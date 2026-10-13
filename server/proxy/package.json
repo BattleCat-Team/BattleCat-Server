@@ -7,6 +7,6 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.cjs\"",
-    "check": "node --check ../prepare-services.cjs && node --check ../config.cjs && node --check ../start_services.cjs && node --check src/main.cjs && node --check src/local-proxy-auth.cjs && node --check src/local-proxy-profile.cjs && node --check src/local-proxy-group.cjs && node --check src/local-proxy-messaging.cjs && node --check src/local-proxy-server-list.cjs && node --check src/proxy-lz4.cjs && node --check src/local-proxy-match.cjs && node --check src/match-tickets.cjs"
+    "check": "node ../check-syntax.cjs src ../config.cjs ../start_services.cjs ../prepare-services.cjs ../check-syntax.cjs"
   }
 }

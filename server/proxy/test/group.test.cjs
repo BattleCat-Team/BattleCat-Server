@@ -1,18 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  guid,
   handleGroup,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   gameServerEndpoint,
-} = require("../src/local-proxy-group.cjs");
-const {
-  string,
-  varint,
-  Reader,
-  authResponse,
-} = require("../src/local-proxy-auth.cjs");
+} = require("../src/services/group.cjs");
+const { string, varint, Reader, nativeUuid: guid } = require("../src/wire.cjs");
+const { authResponse } = require("../src/services/auth.cjs");
 function hello(token = "local-test", option = 0) {
   return Buffer.concat([
     string(token),
@@ -37,10 +32,7 @@ test("verified group hello yields an exact result-only frame", () => {
   assert.equal(r.number(), 0);
   r.done();
   assert.equal(channel.groupSession, session);
-  assert.equal(
-    handleGroup(42, Buffer.alloc(32), channel, new Map()).response,
-    undefined,
-  );
+  assert.equal(handleGroup(7, Buffer.alloc(0), channel, new Map()).event, "group-operation-pending");
 });
 test("validated server-token request yields an opcode 44 frame with the requested IDs", () => {
   const channel = { channel: 1 },
@@ -279,7 +271,7 @@ test("configured local party GUID is serialized as a native UUID struct", () => 
   r.number();
   r.number();
   assert.deepEqual(r.bytes(16), party);
-  assert.throws(() => guid("not-a-guid"), /Invalid local party GUID/);
+  assert.throws(() => guid("not-a-guid"), /Invalid UUID/);
 });
 test("reject unknown and expired session tokens", () => {
   assert.throws(

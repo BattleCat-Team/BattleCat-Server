@@ -3,21 +3,17 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const {
-  Reader,
-  varint,
-  string,
-  authResponse,
-} = require("../src/local-proxy-auth.cjs");
-const { handleProfile } = require("../src/local-proxy-profile.cjs");
-const { handleServerList } = require("../src/local-proxy-server-list.cjs");
-const { handleMatch } = require("../src/local-proxy-match.cjs");
-const { handleGroup } = require("../src/local-proxy-group.cjs");
-const { ticketKey, issueTicket, verifyTicket } = require("../src/match-tickets.cjs");
+const { Reader, varint, string } = require("../src/wire.cjs");
+const { authResponse } = require("../src/services/auth.cjs");
+const { handleProfile } = require("../src/services/profile.cjs");
+const { handleServerList } = require("../src/services/server-list.cjs");
+const { handleMatch } = require("../src/services/match.cjs");
+const { handleGroup } = require("../src/services/group.cjs");
+const { ticketKey, issueTicket, verifyTicket } = require("../src/tickets.cjs");
 const {
   parseGameServerEndpoints,
   gameServerForSession,
-} = require("../src/local-proxy-group.cjs");
+} = require("../src/services/group.cjs");
 
 // Captured request bodies with locally issued replacement grants.
 const CAPTURED_HELLO_TAIL = Buffer.from("f61b0000", "hex");
@@ -82,7 +78,7 @@ const join = (profileToken) =>
 function trainingAssignment() {
   const value = session("main_1963");
   const key = ticketKey("11".repeat(32));
-  let request = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/beta-practice-request.hex"), "utf8").trim(), "hex");
+  let request = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/season3-practice-request.hex"), "utf8").trim(), "hex");
   for (const [from, to] of [
     ["A".repeat(43), value.token],
     ["C".repeat(64), issueTicket(key, "mm", "main_1963", value.token)],

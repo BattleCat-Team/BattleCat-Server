@@ -1,7 +1,9 @@
 "use strict";
-const { Reader, packet } = require("./local-proxy-auth.cjs");
-const { guid, localGrant, localGameInfo, resolveGameServer } = require("./local-proxy-group.cjs");
-const { issueTicket, verifyTicket } = require("./match-tickets.cjs");
+// pvp_match service: solo Practice Zone matchmaking. A verified request is assigned to a
+// "practice_zone" instance on the client build's game server with a signed ticket.
+const { Reader, packet, nativeUuid } = require("../wire.cjs");
+const { localGrant, localGameInfo, resolveGameServer } = require("./group.cjs");
+const { issueTicket, verifyTicket } = require("../tickets.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
 
@@ -75,7 +77,7 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
   channel.matchSession = authentication;
   const endpoint = resolveGameServer(gameServer, authentication);
   const ticket = issueTicket(key, "practice", build, request.authentication.token);
-  const gameInfo = localGameInfo(guid(authentication.claims.profileId), endpoint, "practice_zone");
+  const gameInfo = localGameInfo(nativeUuid(authentication.claims.profileId), endpoint, "practice_zone");
   if (matches) {
     for (const [token, entry] of matches)
       if (entry.expires <= Date.now() || !issuedTokens.has(token)) matches.delete(token);

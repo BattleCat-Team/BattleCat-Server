@@ -93,16 +93,9 @@ function sessionEnvironment(logs, environment = process.env) {
       .join(","),
     // Byte-symmetric UUID avoids REST/native UUID byte-order differences.
     XD_LOCAL_PARTY_ID: "11111111-1111-1111-1111-111111111111",
-    XD_ANNOUNCE_AUTH: "1",
-    XD_LOCAL_AUTH: "1",
-    XD_ANNOUNCE_PROFILE: "1",
-    XD_LOCAL_PROFILE: "1",
-    XD_LOCAL_GROUP: "1",
-    XD_LOCAL_GROUP_SERVER_TOKEN: environment.XD_LOCAL_GROUP_SERVER_TOKEN ?? "1",
     // Wait for the initial group channels before assigning; later channels must not replay it.
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS:
       environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "250",
-    XD_LOCAL_SERVER_LIST: "1",
     // level_frontend is a rejected sentinel; bc_frontend is the menu map.
     XD_GAMESERVER_MAP: environment.XD_GAMESERVER_MAP ?? "bc_frontend",
     XD_GAMESERVER_WORLD: environment.XD_GAMESERVER_WORLD ?? "menu",
@@ -110,16 +103,7 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_GAMESERVER_RUNTIME_DELAY_MS:
       environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
-    XD_GAMESERVER_TRACE:
-      environment.XD_GAMESERVER_TRACE ??
-      "quinn_proto=trace,quinn=debug,rustls=debug",
-    XD_LOCAL_MESSAGING: "1",
-    // Messaging hello is one-way; keep Register pending until its response schema is known.
-    XD_LOCAL_MESSAGING_HELLO_REPLY:
-      environment.XD_LOCAL_MESSAGING_HELLO_REPLY ?? "0",
-    XD_LOCAL_MESSAGING_REGISTER_REPLY:
-      environment.XD_LOCAL_MESSAGING_REGISTER_REPLY ?? "0",
-    XD_PROBE_SERVICES: "messaging,pvp_match,group,server_list",
+    // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_REQUEST_BODIES: "true",
     LOG_RESPONSE_BODIES: "true",
     LOG_FILE: path.join(logs, "backend.ndjson"),

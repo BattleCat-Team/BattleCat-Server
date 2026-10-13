@@ -101,10 +101,6 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     [
       path.join(serverDirectory, "proxy/src/main.cjs"),
       path.join(logs, "proxy"),
-      "--proxy-list",
-      "--pow-tls",
-      "--compressed-main",
-      "--persistent",
     ],
     root,
     env,

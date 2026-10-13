@@ -1,0 +1,82 @@
+"use strict";
+// auth service: the game's login with its revival session ticket. The reply carries the
+// session tokens every other service channel authenticates with.
+const { randomBytes } = require("node:crypto");
+const { Reader, varint, string, lease, packet } = require("../wire.cjs");
+
+/// Profile requests are routed to this process GUID (the second typed ID of the login reply).
+const PROFILE_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-000000000001";
+
+function parseLogin(body, verify) {
+  const r = new Reader(body),
+    ticket = r.string(4096),
+    permissions = r.bytes(9);
+  for (const b of permissions)
+    if (b > 1) throw Error("Invalid permission boolean");
+  const count = r.number(24),
+    locales = [];
+  for (let n = 0; n < count; n++) locales.push(r.string(7));
+  const locale = r.string(4),
+    country = r.string(4);
+  r.done();
+  const claims = verify(ticket);
+  if (!claims) throw Error("Invalid game session");
+  return {
+    ticket,
+    permissions,
+    locales,
+    locale,
+    country,
+    claims,
+  };
+}
+function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
+  if (!Number.isSafeInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > 40000) throw Error("Invalid session token limit");
+  const { claims } = login;
+  if (!Number.isSafeInteger(claims.exp)) throw Error("Invalid game session expiry");
+  const remaining = Math.min(3600, claims.exp - Math.floor(Date.now() / 1000));
+  if (remaining <= 0) throw Error("Expired game session");
+  const token = () => {
+    const value = randomBytes(32).toString("base64url");
+    if (issuedTokens) {
+      const now = Date.now();
+      for (const [key, session] of issuedTokens)
+        if (!session || session.expires <= now) issuedTokens.delete(key);
+      if (issuedTokens.size >= tokenLimit) throw Error("Session token limit");
+      const expires = Math.min(now + 3600000, claims.exp * 1000);
+      issuedTokens.set(value, { claims, get expires() { return !verify || verify(login.ticket) ? expires : 0; } });
+    }
+    return lease(value, remaining);
+  };
+  const uid = (value) =>
+    Buffer.concat([
+      varint(2),
+      varint(Buffer.byteLength(value)),
+      Buffer.from(value),
+    ]);
+  // Wire field order follows the native login parser; token lifetime is in seconds.
+  return packet(
+    1,
+    Buffer.concat([
+      // The second typed ID routes profile requests to process_guid.
+      varint(0),
+      token(),
+      uid(claims.userId),
+      uid(PROFILE_PROCESS_GUID),
+      ...[
+        claims.userId,
+        claims.profileId,
+        claims.nameOnPlatform,
+        claims.sessionId,
+        "",
+      ].map(string),
+      Buffer.from([0, 0, 0, 0, 0]),
+      ...[0, 0, 0].flatMap(() => [varint(0), string("")]),
+      login.permissions,
+      varint(login.locales.length),
+      ...login.locales.map(string),
+      token(),
+    ]),
+  );
+}
+module.exports = { parseLogin, authResponse, PROFILE_PROCESS_GUID };

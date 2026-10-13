@@ -3,12 +3,12 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { Reader, string, varint } = require("../src/local-proxy-auth.cjs");
-const { handleGroup } = require("../src/local-proxy-group.cjs");
-const { parseMatchRequest, handleMatch } = require("../src/local-proxy-match.cjs");
-const { ticketKey, issueTicket, verifyTicket } = require("../src/match-tickets.cjs");
-const { parseGameServerEndpoints, gameServerForSession } = require("../src/local-proxy-group.cjs");
-const captured = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/beta-practice-request.hex"), "utf8").trim(), "hex");
+const { Reader, string, varint } = require("../src/wire.cjs");
+const { handleGroup } = require("../src/services/group.cjs");
+const { parseMatchRequest, handleMatch } = require("../src/services/match.cjs");
+const { ticketKey, issueTicket, verifyTicket } = require("../src/tickets.cjs");
+const { parseGameServerEndpoints, gameServerForSession } = require("../src/services/group.cjs");
+const captured = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/season3-practice-request.hex"), "utf8").trim(), "hex");
 const key = ticketKey("11".repeat(32));
 const season2Request = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/season2-practice-request.hex"), "utf8").trim(), "hex");
 
@@ -53,7 +53,7 @@ test("match tickets bind purpose, client build, login session and server key", (
   assert(!verifyTicket(Buffer.alloc(32), ticket, "mm", "main_1963", "authentication", now));
   assert(!verifyTicket(key, ticket, "mm", "main_1963", "authentication", now + 3600));
   assert(!verifyTicket(key, ticket.replace("main_1963", "s02_65"), "mm", "s02_65", "authentication", now));
-  assert.throws(() => ticketKey(""), /server BAT/);
+  assert.throws(() => ticketKey(""), /Start-Server.bat/);
 });
 
 function requestWithTicket(ticket) {

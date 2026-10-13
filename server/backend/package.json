@@ -11,6 +11,6 @@
     "start": "node src/main.js",
     "dev": "node --watch src/main.js",
     "test": "node --test \"test/*.test.js\"",
-    "check": "node --check src/news.js && node --check src/config.js && node --check src/logger.js && node --check src/router.js && node --check src/server.js && node --check src/handlers.js && node --check src/parties.js && node --check src/websocket.js && node --check src/main.js && node --check src/auth/passwords.js && node --check src/auth/tickets.cjs && node --check src/auth/store.js && node --check src/auth/service.js && node --check src/auth/routes.js && node --check src/endpoints.js && node --check src/auth/game-routes.js && node --check src/auth/game-authority.cjs"
+    "check": "node ../check-syntax.cjs src"
   }
 }

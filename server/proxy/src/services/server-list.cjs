@@ -1,6 +1,8 @@
 "use strict";
-const { Reader, varint, string, packet } = require("./local-proxy-auth.cjs");
-const { isProfileToken } = require("./local-proxy-profile.cjs");
+// server_list service: joins the instance assigned by group (or matchmaking) and hands
+// out the game-server endpoint with the grant the client presents to the game server.
+const { Reader, varint, string, packet } = require("../wire.cjs");
+const { isProfileToken } = require("./profile.cjs");
 const {
   gameServerEndpoint,
   resolveGameServer,
@@ -8,7 +10,7 @@ const {
   localGrant,
   DEFAULT_GAME_SERVER,
   LOCAL_INSTANCE_NAME,
-} = require("./local-proxy-group.cjs");
+} = require("./group.cjs");
 
 // Match the client_auth override to the native default limit of 50.
 const BAD_SERVER_PING_DIFF_LIMIT = 50;

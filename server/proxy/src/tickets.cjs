@@ -1,8 +1,11 @@
 "use strict";
+// Tickets shared with the game server (server/gameserver/src/tickets.rs):
+// xdr.<purpose>.<appBuildId>.<expiry>.<nonce>.<binding>.<hmac>; the binding is the SHA-256
+// of the login token, the HMAC-SHA256 key is XD_MATCHMAKING_KEY.
 const { createHash, createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 
 function ticketKey(value) {
-  if (!/^[a-f0-9]{64}$/u.test(value || "")) throw Error("Missing internal matchmaking key; start the server BAT");
+  if (!/^[a-f0-9]{64}$/u.test(value || "")) throw Error("Missing internal matchmaking key; start the server with Start-Server.bat");
   return Buffer.from(value, "hex");
 }
 

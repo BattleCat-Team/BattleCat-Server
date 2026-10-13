@@ -1,22 +1,9 @@
 "use strict";
+// profile_client service: the player's game profile (GPID) and its profile grant.
 const { randomBytes } = require("node:crypto");
-const { Reader, varint, string, packet } = require("./local-proxy-auth.cjs");
+const { Reader, varint, string, lease, packet, nativeUuid } = require("../wire.cjs");
 const profiles = new Map();
 const PROFILE_TOKEN_LIFETIME_SECONDS = 3600;
-function profileId(uuid) {
-  const b = Buffer.from(uuid.replaceAll("-", ""), "hex");
-  return Buffer.from([
-    b[3],
-    b[2],
-    b[1],
-    b[0],
-    b[5],
-    b[4],
-    b[7],
-    b[6],
-    ...b.subarray(8),
-  ]);
-}
 // Empty or expired profile grants block both game-server join paths.
 function profileToken(profile, now = Date.now()) {
   if (!profile.token || profile.tokenExpires - now < 60000) {
@@ -45,10 +32,7 @@ function descriptor(profile) {
     string(""),
     string(""),
     Buffer.from([0, 0, 1]),
-    string(token),
-    varint(remaining),
-    varint(0),
-    varint(0),
+    lease(token, remaining),
   ]);
 }
 // Bind profile requests to tokens issued by local auth.
@@ -69,7 +53,7 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     const user = session.claims.userId;
     if (!profiles.has(user)) {
       if (profiles.size >= 64) throw Error("Local profile count limit");
-      profiles.set(user, { id: profileId(session.claims.profileId), male: 1 });
+      profiles.set(user, { id: nativeUuid(session.claims.profileId), male: 1 });
     }
     return {
       event: "profile-hello-accepted",
@@ -120,7 +104,7 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     if (!profiles.has(user)) {
       if (profiles.size >= 64) throw Error("Local profile count limit");
       profiles.set(user, {
-        id: profileId(channel.profileSession.claims.profileId),
+        id: nativeUuid(channel.profileSession.claims.profileId),
         male,
       });
     }

@@ -1,0 +1,221 @@
+"use strict";
+// Main proxy connection: LZ4 blocks carrying proxy messages. The proxy announces its
+// services; the client opens a channel per service and exchanges that service's frames
+// inside channel data messages.
+const { Reader, varint, string, packet, splitFrames } = require("./wire.cjs");
+const { lz4Literal, lz4Decode } = require("./lz4.cjs");
+const { parseLogin, authResponse, PROFILE_PROCESS_GUID } = require("./services/auth.cjs");
+const { handleProfile } = require("./services/profile.cjs");
+const { scheduleGroupRequest } = require("./services/group.cjs");
+const { handleMessaging } = require("./services/messaging.cjs");
+const { handleServerList } = require("./services/server-list.cjs");
+const { handleMatch } = require("./services/match.cjs");
+
+const MESSAGE = Object.freeze({
+  open: 0, openResult: 1, close: 2, data: 3, announce: 5, routingPolicy: 7, keepAlive: 9, keepAliveReply: 10,
+});
+const PING = Object.freeze({ ready: 0, request: 1, reply: 2 });
+
+/// Bootstrap auth selects its process GUID from the REST connection profile.
+const AUTH_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-c0d3c0d3c0d3";
+const MAX_CHANNELS = 32;
+const MAX_CHANNEL_DATA = 65536;
+const MAX_MESSAGE = MAX_CHANNEL_DATA + 16;
+const BLOCK_LENGTH_MASK = 0x1fff;
+
+/// Announced channel names, in announcement order.
+const SERVICES = Object.freeze(["auth", "profile_client", "messaging", "pvp_match", "group", "server_list"]);
+const serviceName = (name) => (name === "profile_client" ? "revival-local-profile" : `revival-local-${name}`);
+
+function announcement(name) {
+  const processGuid = name === "auth" ? AUTH_PROCESS_GUID : PROFILE_PROCESS_GUID;
+  return packet(MESSAGE.announce, Buffer.concat([
+    string(serviceName(name)), varint(2), string("type"), string(name), string("process_guid"), string(processGuid),
+  ]));
+}
+
+/// Service handlers: (opcode, body, channel, context) -> { event, fields, response? }.
+const HANDLERS = Object.freeze({
+  auth(opcode, body, channel, { settings, authority, state }) {
+    if (opcode !== 0) return undefined;
+    if (settings.authMode === "accounts") throw Error("Protected game access requires the upcoming client integration");
+    const login = parseLogin(body, authority.verify);
+    const response = authResponse(login, state.issuedTokens, settings.maxConnections * 4, authority.verify);
+    return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
+  },
+  profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
+  messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, state.issuedTokens),
+  server_list: (opcode, body, channel, { settings, state }) =>
+    handleServerList(opcode, body, channel, state.issuedTokens, { gameServer: settings.gameServer, matches: state.matches }),
+  pvp_match: (opcode, body, channel, { settings, state }) =>
+    handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
+});
+
+/// Serves one main connection. `context`: { settings, authority, state, log, port, id }.
+function serveMain(socket, context) {
+  const { settings, state, log, port, id } = context;
+  const write = (frame) => socket.write(lz4Literal(frame));
+  const channels = new Map();
+  const assignments = new Map();
+  let nextChannel = 1;
+  let blocks = Buffer.alloc(0);
+  let history = Buffer.alloc(0);
+  let messages = Buffer.alloc(0);
+
+  // A false routing-policy flag completes the handshake; then announce the services.
+  write(packet(MESSAGE.routingPolicy, Buffer.from([0])));
+  log("routing-policy-sent", { port, id, enabled: false });
+  for (const name of SERVICES) {
+    write(announcement(name));
+    log("service-announced", { port, id, type: name });
+  }
+
+  const fail = (event, error) => {
+    log(event, { port, id, message: error.message });
+    socket.destroy();
+  };
+
+  const reply = (channel, result, extra = {}) => {
+    if (!result) return;
+    if (result.response)
+      write(packet(MESSAGE.data, Buffer.concat([varint(channel), varint(result.response.length), result.response])));
+    log(result.event, { port, id, channel, ...result.fields, ...extra });
+  };
+
+  const dispatch = (opened, opcode, body, control) => {
+    if (control) {
+      log("service-control-frame", { port, id, channel: opened.channel, type: opened.name, opcode, bytes: body.length });
+      return;
+    }
+    if (opened.name === "group") {
+      const delayMs = opcode === 42 ? settings.groupTokenDelayMs : 0;
+      scheduleGroupRequest(opcode, body, opened, state.issuedTokens,
+        () => ({ gameServer: settings.gameServer, assignments, matches: state.matches, latestChannel: nextChannel - 1 }), {
+          delayMs,
+          isActive: () => !socket.destroyed && channels.get(opened.channel) === opened,
+          onResult: (result) => reply(opened.channel, result, { responseDelayMs: delayMs }),
+          onError: (error) => fail("channel-error", error),
+        });
+      return;
+    }
+    reply(opened.channel, HANDLERS[opened.name](opcode, body, opened, context));
+  };
+
+  const open = (payload) => {
+    const r = new Reader(payload.subarray(1));
+    const requestId = r.number(), name = r.string(63), service = r.string(63);
+    r.done();
+    const accepted = SERVICES.includes(name) && service === serviceName(name);
+    if (channels.size >= MAX_CHANNELS) throw Error("Channel count limit");
+    const channel = accepted ? nextChannel++ : 0;
+    if (accepted) channels.set(channel, { requestId, name, service, channel, pending: Buffer.alloc(0) });
+    write(packet(MESSAGE.openResult, Buffer.concat([varint(requestId), varint(channel), Buffer.from([accepted ? 1 : 0])])));
+    log("channel-open-replied", { port, id, requestId, name, service, channel, accepted });
+  };
+
+  const data = (payload) => {
+    const r = new Reader(payload.subarray(1));
+    const channel = r.number(), length = r.number(MAX_CHANNEL_DATA), bytes = r.bytes(length);
+    r.done();
+    const opened = channels.get(channel);
+    if (!opened) throw Error("Unknown channel");
+    const buffered = Buffer.concat([opened.pending, bytes]);
+    if (buffered.length > MAX_CHANNEL_DATA) throw Error("Channel buffer limit");
+    const { frames, rest } = splitFrames(buffered, MAX_CHANNEL_DATA);
+    for (const frame of frames) {
+      const nested = new Reader(frame.payload);
+      const opcode = nested.number();
+      log("channel-message", { port, id, channel, opcode, control: frame.control, length: frame.payload.length });
+      dispatch(opened, opcode, nested.rest(), frame.control);
+    }
+    opened.pending = rest;
+  };
+
+  const close = (payload) => {
+    const r = new Reader(payload.subarray(1));
+    channels.delete(r.number());
+    r.done();
+  };
+
+  const onMessage = (payload) => {
+    log("proxy-message", { port, id, opcode: payload[0], length: payload.length });
+    const handlers = {
+      [MESSAGE.open]: [open, "open-error"],
+      [MESSAGE.data]: [data, "channel-error"],
+      [MESSAGE.close]: [close, "channel-close-error"],
+    };
+    if (handlers[payload[0]]) {
+      const [handle, errorEvent] = handlers[payload[0]];
+      try {
+        handle(payload);
+      } catch (error) {
+        fail(errorEvent, error);
+      }
+    } else if (payload[0] === MESSAGE.keepAlive && payload.length === 1) {
+      write(packet(MESSAGE.keepAliveReply));
+      log("keepalive-replied", { port, id });
+    }
+  };
+
+  socket.on("data", (chunk) => {
+    blocks = Buffer.concat([blocks, chunk]);
+    const decoded = [];
+    while (blocks.length >= 2) {
+      const header = blocks.readUInt16LE(0), length = header & BLOCK_LENGTH_MASK;
+      if (blocks.length < 2 + length) break;
+      if (header & ~BLOCK_LENGTH_MASK) {
+        log("unsupported-block-flags", { port, id, flags: header >>> 13 });
+        socket.destroy();
+        return;
+      }
+      try {
+        const block = lz4Decode(blocks.subarray(2, 2 + length), history);
+        history = Buffer.concat([history, block]).subarray(-65536);
+        decoded.push(block);
+      } catch (error) {
+        fail("block-error", error);
+        return;
+      }
+      blocks = blocks.subarray(2 + length);
+    }
+    let split;
+    try {
+      split = splitFrames(Buffer.concat([messages, ...decoded]), MAX_MESSAGE);
+    } catch (error) {
+      fail("message-error", error);
+      return;
+    }
+    messages = split.rest;
+    for (const frame of split.frames) {
+      if (socket.destroyed) return;
+      onMessage(frame.payload);
+    }
+  });
+}
+
+/// Ping port: uncompressed. A ready message, then each ping request is echoed.
+function servePing(socket, { log, port, id }) {
+  socket.write(packet(PING.ready, varint(0)));
+  log("proxy-ready-sent", { port, id });
+  let pending = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    let split;
+    try {
+      split = splitFrames(Buffer.concat([pending, chunk]), 64);
+    } catch (error) {
+      log("message-error", { port, id, message: error.message });
+      socket.destroy();
+      return;
+    }
+    pending = split.rest;
+    for (const { payload } of split.frames) {
+      log("proxy-message", { port, id, opcode: payload[0], length: payload.length });
+      if (payload[0] === PING.request && payload.length <= 8) {
+        socket.write(packet(PING.reply, payload.subarray(1)));
+        log("ping-replied", { port, id });
+      }
+    }
+  });
+}
+
+module.exports = { serveMain, servePing, SERVICES };

@@ -17,9 +17,6 @@
   <PropertyGroup>
     <OutDir>$(RepositoryRoot)build\bin\$(Configuration)\</OutDir>
     <IntDir>$(RepositoryRoot)build\obj\$(Configuration)\Proxy\</IntDir>
-    <CargoProfile Condition="'$(Configuration)'=='Release'">--release</CargoProfile>
-    <CargoOutputProfile Condition="'$(Configuration)'=='Debug'">debug</CargoOutputProfile>
-    <CargoOutputProfile Condition="'$(Configuration)'=='Release'">release</CargoOutputProfile>
     <NMakeBuildCommandLine>npm --prefix &quot;$(MSBuildProjectDirectory)&quot; run check</NMakeBuildCommandLine>
     <NMakeReBuildCommandLine>npm --prefix &quot;$(MSBuildProjectDirectory)&quot; run check</NMakeReBuildCommandLine>
     <NMakeCleanCommandLine>echo Proxy has no compiled output</NMakeCleanCommandLine>
@@ -27,13 +24,8 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="package.json" />
-    <None Include="src\local-proxy-auth.cjs" />
-    <None Include="src\local-proxy-group.cjs" />
-    <None Include="src\local-proxy-messaging.cjs" />
-    <None Include="src\local-proxy-profile.cjs" />
-    <None Include="src\local-proxy-server-list.cjs" />
-    <None Include="src\main.cjs" />
-    <None Include="src\proxy-lz4.cjs" />
+    <None Include="src\**\*.cjs" />
+    <None Include="test\**\*" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -1,17 +1,13 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { lz4Literal, lz4Decode } = require("../src/proxy-lz4.cjs");
-const {
-  Reader,
-  varint,
-  string,
-  authResponse,
-} = require("../src/local-proxy-auth.cjs");
+const { lz4Literal, lz4Decode } = require("../src/lz4.cjs");
+const { Reader, varint, string } = require("../src/wire.cjs");
+const { authResponse } = require("../src/services/auth.cjs");
 const {
   handleProfile,
   profileToken,
-} = require("../src/local-proxy-profile.cjs");
+} = require("../src/services/profile.cjs");
 test("LZ4 history survives across consecutive profile channel frames", () => {
   const seed = Buffer.from("profile_client/revival-local-profile");
   const first = lz4Literal(seed);

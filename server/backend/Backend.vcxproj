@@ -29,23 +29,9 @@
     <None Include="package.json" />
     <None Include="package-lock.json" />
     <None Include=".env.example" />
-    <None Include="config\routes.json" />
-    <None Include="src\auth\passwords.js" />
-    <None Include="src\auth\tickets.cjs" />
-    <None Include="src\auth\store.js" />
-    <None Include="src\auth\service.js" />
-    <None Include="src\auth\routes.js" />
-    <None Include="src\auth\game-routes.js" />
-    <None Include="src\auth\game-authority.cjs" />
-    <None Include="src\config.js" />
-    <None Include="src\endpoints.js" />
-    <None Include="src\handlers.js" />
-    <None Include="src\logger.js" />
-    <None Include="src\main.js" />
-    <None Include="src\parties.js" />
-    <None Include="src\router.js" />
-    <None Include="src\server.js" />
-    <None Include="src\websocket.js" />
+    <None Include="config\*.json" />
+    <None Include="src\**\*.js;src\**\*.cjs" />
+    <None Include="test\**\*.js" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
