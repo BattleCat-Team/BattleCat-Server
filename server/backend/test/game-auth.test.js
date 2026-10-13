@@ -7,8 +7,11 @@ import { createAuthService } from "../src/auth/service.js";
 import { gameToken, gameSessionResponse } from "../src/auth/game-routes.js";
 import authorityModule from "../src/auth/game-authority.cjs";
 import tickets from "../src/auth/tickets.cjs";
-import proxyAuth from "../../proxy/src/local-proxy-auth.cjs";
-import proxyProfile from "../../proxy/src/local-proxy-profile.cjs";
+import proxyWire from "../../proxy/src/wire.cjs";
+import proxyAuthService from "../../proxy/src/services/auth.cjs";
+import proxyProfile from "../../proxy/src/services/profile.cjs";
+
+const proxyAuth = { ...proxyWire, ...proxyAuthService };
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival game identity & "));
