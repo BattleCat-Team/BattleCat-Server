@@ -1,0 +1,233 @@
+import { hashPassword, validPassword, verifyPassword } from "./passwords.js";
+import { openAccountStore } from "./store.js";
+import tickets from "./tickets.cjs";
+import buildPolicy from "../build-policy.cjs";
+
+export class AuthError extends Error {
+  constructor(status, code, message, retryAfter) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function credentials(username, password, registration = false) {
+  if (typeof username !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(username) ||
+      typeof password !== "string" || !password.isWellFormed() || password.length > 512 || password.includes("\0"))
+    throw new AuthError(400, "invalid_credentials_format", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
+  if (registration && !validPassword(password))
+    throw new AuthError(400, "invalid_password", "Use a password of 15–128 characters.");
+}
+
+function userInfo(account) {
+  return { id: account.id, username: account.username };
+}
+
+export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, sessionSeconds = 86400,
+  now = () => Math.floor(Date.now() / 1000) }) {
+  if (!["open", "accounts"].includes(mode)) throw new Error("Server mode must be 'open' or 'accounts'");
+  if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds < 60 || sessionSeconds > 604800)
+    throw new Error("Session lifetime must be between 60 seconds and seven days");
+  const builds = buildPolicy.parseAllowedBuilds(allowedBuilds);
+  const store = openAccountStore(directory);
+  let issuer;
+  let state;
+  try {
+    issuer = tickets.createTicketIssuer(store.signingKey);
+    store.publishPublicKey(issuer.publicPem);
+    state = store.configureMode(mode, now());
+    store.publishAllowedBuilds(builds);
+  }
+  catch (error) { store.close(); throw error; }
+  const attempts = new Map();
+  let hashing = 0, closed = false, drained, closePromise;
+
+  function throttle(address, username = "") {
+    const time = now();
+    for (const [key, item] of attempts) if (item.until <= time) attempts.delete(key);
+    const keys = [[`ip:${address}`, 20], ...(username ? [[`user:${username.toLowerCase()}`, 10]] : [])];
+    for (const [key, limit] of keys) {
+      const item = attempts.get(key);
+      if (item?.count >= limit || (!item && attempts.size >= 4096))
+        throw new AuthError(429, "too_many_attempts", "Too many attempts. Please try again later.", Math.max(1, (item?.until ?? time + 600) - time));
+    }
+    for (const [key] of keys) {
+      const item = attempts.get(key) ?? { count: 0, until: time + 600 };
+      item.count += 1;
+      attempts.set(key, item);
+    }
+  }
+
+  async function withHashing(action) {
+    if (closed) throw new Error("Account service is closed");
+    if (hashing >= 2) throw new AuthError(503, "authentication_busy", "The server is busy. Please try again.", 3);
+    hashing += 1;
+    try { return await action(); }
+    finally {
+      hashing -= 1;
+      if (!hashing) drained?.();
+    }
+  }
+
+  function authenticated(token, audience = "revival-api") {
+    if (closed) throw new Error("Account service is closed");
+    const time = now();
+    const claims = tickets.verifyTicket(token, issuer.publicKey, audience, time);
+    const account = claims ? store.findSession(claims.sid, time) : null;
+    if (!account || claims.sub !== account.id || claims.iat < account.session_created_at ||
+        claims.exp > account.session_expires_at || claims.serverId !== state.serverId || claims.mode !== mode ||
+        claims.epoch !== state.epoch || store.currentEpoch() !== state.epoch ||
+        account.kind !== (mode === "open" ? "open" : "account"))
+      throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
+    if (audience === "revival-game" || claims.appBuildId !== undefined) requireBuild(claims.appBuildId);
+    return { account, claims };
+  }
+
+  function requireBuild(build) {
+    if (!buildPolicy.SUPPORTED_BUILDS.includes(build))
+      throw new AuthError(400, "unsupported_build", "This game version is not supported.");
+    if (!builds.includes(build))
+      throw new AuthError(403, "build_not_allowed", `This server does not allow ${build}. Allowed versions: ${builds.join(", ")}.`);
+  }
+
+  function requireAccounts() {
+    if (mode !== "accounts") throw new AuthError(409, "mode_mismatch", "This server uses free profiles. Connect with a player name.");
+  }
+
+  function startSession(account) {
+    const time = now();
+    const session = store.createSession(account.id, account.password_hash, time, time + sessionSeconds, mode, state.epoch);
+    if (!session) throw new AuthError(401, "invalid_session", "The server settings changed. Please reconnect.");
+    const accessToken = issuer.issue({ sub: account.id, sid: session.id, iat: time, nbf: time,
+      exp: session.expiresAt, serverId: state.serverId, mode, epoch: state.epoch }, "revival-api");
+    return { accessToken, tokenType: "Bearer", expiresAt: new Date(session.expiresAt * 1000).toISOString(),
+      sessionId: session.id, serverId: state.serverId, mode, user: userInfo(account) };
+  }
+
+  const service = {
+    publicKey: issuer.publicPem,
+    mode,
+    info() {
+      return { serverId: state.serverId, allowedBuilds: builds, authentication: { mode, methods: mode === "open" ? ["name"] : ["session", "password"],
+        registrationEnabled: mode === "accounts" && registrationEnabled } };
+    },
+    connect(username, address) {
+      if (closed) throw new Error("Account service is closed");
+      if (mode !== "open") throw new AuthError(403, "authentication_required", "This server requires account authentication.");
+      throttle(address);
+      if (typeof username !== "string" || !username.isWellFormed())
+        throw new AuthError(400, "invalid_username", "Choose a player name.");
+      const name = username.normalize("NFC").trim();
+      if (!name || /\p{Cc}/u.test(name) || Buffer.byteLength(name, "utf8") > 64)
+        throw new AuthError(400, "invalid_username", "Choose a player name of up to 64 UTF-8 bytes without control characters.");
+      const account = store.openProfile(name, now());
+      if (account.banned) throw new AuthError(403, "profile_unavailable", "This profile is unavailable.");
+      return startSession(account);
+    },
+    async register(username, password, address) {
+      requireAccounts();
+      throttle(address);
+      if (!registrationEnabled) throw new AuthError(403, "registration_disabled", "Registration is closed on this server.");
+      credentials(username, password, true);
+      return withHashing(async () => {
+        const hash = await hashPassword(password);
+        if (store.currentEpoch() !== state.epoch)
+          throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
+        const account = store.createAccount(username, hash, now());
+        if (!account) throw new AuthError(409, "username_unavailable", "That username is unavailable.");
+        return { user: userInfo(account) };
+      });
+    },
+    async login(username, password, address) {
+      requireAccounts();
+      credentials(username, password);
+      throttle(address, username);
+      return withHashing(async () => {
+        const account = store.findByName(username);
+        const valid = await verifyPassword(password, account?.password_hash);
+        if (!valid || !account || account.banned)
+          throw new AuthError(401, "invalid_login", "The username or password is incorrect, or this account is unavailable.");
+        try { return startSession(account); }
+        catch (error) {
+          if (error instanceof AuthError && error.status === 401)
+            throw new AuthError(401, "invalid_login", "Please sign in again.");
+          throw error;
+        }
+      });
+    },
+    session(token) {
+      const { account, claims } = authenticated(token);
+      return { user: userInfo(account), sessionId: claims.sid,
+        expiresAt: new Date(claims.exp * 1000).toISOString() };
+    },
+    logout(token, all = false) {
+      const { account, claims } = authenticated(token);
+      if (all) store.revokeAll(account.id, now()); else store.revokeSession(claims.sid, now());
+    },
+    async changePassword(token, currentPassword, newPassword, address) {
+      requireAccounts();
+      const { account, claims } = authenticated(token);
+      throttle(address, account.username);
+      credentials(account.username, currentPassword);
+      if (!validPassword(newPassword)) throw new AuthError(400, "invalid_password", "Use a password of 15–128 characters.");
+      return withHashing(async () => {
+        if (!await verifyPassword(currentPassword, account.password_hash))
+          throw new AuthError(401, "invalid_login", "The current password is incorrect.");
+        const hash = await hashPassword(newPassword);
+        if (!store.changePassword(account.id, account.password_hash, hash, claims.sid, now()))
+          throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
+      });
+    },
+    issueBootstrapTicket(token) {
+      return service.issueGameTicket(token);
+    },
+    issueGameTicket(token, appBuildId) {
+      const { account, claims } = authenticated(token);
+      if (appBuildId !== undefined) requireBuild(appBuildId);
+      const time = now(), expiresAt = Math.min(time + 600, claims.exp);
+      const ticket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
+        serverId: state.serverId, mode, epoch: state.epoch,
+        userId: account.id, profileId: account.id, idOnPlatform: account.id, nameOnPlatform: account.username,
+        sessionId: claims.sid, appId: "66333333-e688-4d1f-b693-39267e890df2", platformType: "uplay", env: "prod", appBuildId }, "revival-upc");
+      return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
+    },
+    verifyGameTicket(ticket) {
+      const { account, claims } = authenticated(ticket, "revival-upc");
+      return { user: userInfo(account), sessionId: claims.sid, appBuildId: claims.appBuildId };
+    },
+    gameSession(ticket, appBuildId, create = true) {
+      const { account, claims } = authenticated(ticket, create ? "revival-upc" : "revival-game");
+      const build = appBuildId || claims.appBuildId;
+      if (!["main_1963", "s02_65"].includes(build) || (claims.appBuildId && claims.appBuildId !== build))
+        throw new AuthError(400, "unsupported_build", "This game version is not supported.");
+      requireBuild(build);
+      const time = now();
+      const session = store.findSession(claims.sid, time);
+      const expiresAt = session.session_expires_at;
+      const gameTicket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
+        serverId: state.serverId, mode, epoch: state.epoch, userId: account.id, profileId: account.id,
+        idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid,
+        appId: "66333333-e688-4d1f-b693-39267e890df2", spaceId: "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
+      return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
+    },
+    gameIdentity(ticket) {
+      const { account, claims } = authenticated(ticket, "revival-game");
+      return { userId: account.id, name: account.username, sessionId: claims.sid };
+    },
+    setAccountBanned(accountId, banned) {
+      if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
+      return store.setBanned(accountId, banned, now());
+    },
+    close() {
+      closePromise ??= (async () => {
+        closed = true;
+        if (hashing) await new Promise(resolve => { drained = resolve; });
+        store.close();
+      })();
+      return closePromise;
+    },
+  };
+  return Object.freeze(service);
+}

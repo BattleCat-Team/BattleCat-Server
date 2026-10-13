@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{52914F78-9137-4DAC-9D42-1129F63C25EA}</ProjectGuid>
+    <RootNamespace>Backend</RootNamespace>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Makefile</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(RepositoryRoot)build\bin\$(Configuration)\</OutDir>
+    <IntDir>$(RepositoryRoot)build\obj\$(Configuration)\Backend\</IntDir>
+    <CargoProfile Condition="'$(Configuration)'=='Release'">--release</CargoProfile>
+    <CargoOutputProfile Condition="'$(Configuration)'=='Debug'">debug</CargoOutputProfile>
+    <CargoOutputProfile Condition="'$(Configuration)'=='Release'">release</CargoOutputProfile>
+    <NMakeBuildCommandLine>npm --prefix &quot;$(MSBuildProjectDirectory)&quot; run check</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>npm --prefix &quot;$(MSBuildProjectDirectory)&quot; run check</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>echo Backend has no compiled output</NMakeCleanCommandLine>
+    <NMakeOutput></NMakeOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="package.json" />
+    <None Include="package-lock.json" />
+    <None Include=".env.example" />
+    <None Include="config\routes.json" />
+    <None Include="src\auth\passwords.js" />
+    <None Include="src\auth\tickets.cjs" />
+    <None Include="src\auth\store.js" />
+    <None Include="src\auth\service.js" />
+    <None Include="src\auth\routes.js" />
+    <None Include="src\auth\game-routes.js" />
+    <None Include="src\auth\game-authority.cjs" />
+    <None Include="src\config.js" />
+    <None Include="src\endpoints.js" />
+    <None Include="src\handlers.js" />
+    <None Include="src\logger.js" />
+    <None Include="src\main.js" />
+    <None Include="src\parties.js" />
+    <None Include="src\router.js" />
+    <None Include="src\server.js" />
+    <None Include="src\websocket.js" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

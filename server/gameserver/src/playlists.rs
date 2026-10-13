@@ -1,0 +1,330 @@
+//! Menu playlists use build-specific entry layouts; missing entries disable their play-screen tiles.
+
+use crate::build::{Build, PlaylistLayout};
+use crate::protocol;
+use crate::serializer::{Id, IdTable, Writer};
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub enum MenuScreen {
+    Legacy = 0,
+    ShootingGallery = 1,
+    CustomMatch = 2,
+    Casual = 3,
+    Ranked = 4,
+    Welcome = 5,
+    PvE = 6,
+    HighlightedMode = 7,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub enum VotingType {
+    NoVoting = 0,
+    DevVoting = 1,
+    PlayerVoting = 2,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub enum LimitedTimeMode {
+    None = 0,
+    LimitedTimeMode = 1,
+    EventLimitedTimeMode = 2,
+}
+
+/// Localization token: text GUID, fallback text, line version.
+#[derive(Debug, Clone, Copy)]
+pub struct LocText<'a> {
+    pub guid: Id,
+    pub text: &'a str,
+    pub line_version: u32,
+}
+
+impl LocText<'_> {
+    pub const EMPTY: LocText<'static> = LocText { guid: Id::NULL, text: "", line_version: 0 };
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.id(self.guid);
+        w.string(self.text);
+        w.uint(self.line_version);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Item<'a> {
+    pub common_name: &'a str,
+    pub map: Id,
+    pub game_mode: Id,
+    pub all_maps_in_game_mode: Id,
+    pub all_game_modes_in_map: Id,
+    pub test_map_game_mode: Id,
+    pub variant_type: i32,
+}
+
+impl Item<'_> {
+    fn ids(&self) -> [Id; 5] {
+        [self.map, self.game_mode, self.all_maps_in_game_mode, self.all_game_modes_in_map, self.test_map_game_mode]
+    }
+
+    fn write(&self, w: &mut Writer) {
+        w.empty();
+        w.empty();
+        w.string(self.common_name);
+        w.id(self.map);
+        w.id(self.game_mode);
+        w.id(self.all_maps_in_game_mode);
+        w.id(self.test_map_game_mode);
+        w.id(self.all_game_modes_in_map);
+        w.int(self.variant_type);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Playlist<'a> {
+    pub uid: Id,
+    pub common_name: &'a str,
+    pub name: LocText<'a>,
+    pub short_description: LocText<'a>,
+    pub limited_time_mode: LimitedTimeMode,
+    pub date_range: &'a str,
+    pub items: Vec<Item<'a>>,
+    pub player_level_gate: (i32, i32),
+    pub ranked_points_gate: (i32, i32),
+    pub priority: i32,
+    pub icon_sprite: &'a str,
+    pub large_icon_sprite: &'a str,
+    pub background_image: &'a str,
+    pub bink_video: &'a str,
+    pub menu_screen: MenuScreen,
+    pub first_party_activity_id: &'a str,
+    pub voting_type: VotingType,
+    pub lobby_quorum_percent: f32,
+    pub skip_matchmaking: bool,
+    pub is_customizable: bool,
+    pub filter_maps: bool,
+    pub is_test_map_playlist: bool,
+    pub auto_balance_teams: bool,
+    pub allow_join_in_progress: bool,
+    pub bot_config_to_replace_players: &'a str,
+    pub available_in_private_match: bool,
+    pub enable_forfeit_timer: bool,
+    pub enable_kill_cam_replay: bool,
+    pub is_onboarding: bool,
+    pub is_versus_bots: bool,
+    pub show_progression: bool,
+    pub rejoin_matchmaking: bool,
+    pub force_session_creation_timeout_sec: u32,
+}
+
+impl Playlist<'_> {
+    fn write(&self, w: &mut Writer, layout: PlaylistLayout) {
+        w.id(self.uid);
+        w.string(self.common_name);
+        self.name.write(w);
+        self.short_description.write(w);
+        w.int(self.limited_time_mode as i32);
+        w.string(self.date_range);
+        w.uint(u32::try_from(self.items.len()).expect("item count"));
+        for item in &self.items {
+            item.write(w);
+        }
+        w.empty();
+        w.empty();
+        w.empty();
+        w.int(self.player_level_gate.0);
+        w.int(self.player_level_gate.1);
+        w.int(self.ranked_points_gate.0);
+        w.int(self.ranked_points_gate.1);
+        w.int(self.priority);
+        w.string(self.icon_sprite);
+        w.string(self.large_icon_sprite);
+        w.string(self.background_image);
+        w.string(self.bink_video);
+        w.int(self.menu_screen as i32);
+        w.string(self.first_party_activity_id);
+        w.int(self.voting_type as i32);
+        w.float(self.lobby_quorum_percent);
+        w.boolean(self.skip_matchmaking);
+        w.boolean(self.is_customizable);
+        w.boolean(self.filter_maps);
+        w.boolean(self.is_test_map_playlist);
+        w.boolean(self.auto_balance_teams);
+        w.boolean(self.allow_join_in_progress);
+        w.string(self.bot_config_to_replace_players);
+        w.boolean(self.available_in_private_match);
+        w.boolean(self.enable_forfeit_timer);
+        if layout == PlaylistLayout::Beta {
+            w.boolean(self.enable_kill_cam_replay);
+            w.boolean(self.is_onboarding);
+            w.boolean(self.is_versus_bots);
+            w.boolean(self.show_progression);
+            w.boolean(self.rejoin_matchmaking);
+            w.uint(self.force_session_creation_timeout_sec);
+        }
+    }
+
+    fn ids(&self) -> Vec<Id> {
+        let mut ids = vec![self.uid, self.name.guid, self.short_description.guid];
+        for item in &self.items {
+            ids.extend(item.ids());
+        }
+        ids
+    }
+}
+
+pub fn ids(playlists: &[Playlist]) -> Vec<Id> {
+    playlists.iter().flat_map(Playlist::ids).collect()
+}
+
+pub fn event(build: &Build, playlists: &[Playlist], ids: &IdTable) -> Option<Vec<u8>> {
+    let delimiter = build.events.playlists?;
+    let mut w = Writer::with_ids(ids);
+    w.uint(u32::try_from(playlists.len()).expect("playlist count"));
+    for playlist in playlists {
+        playlist.write(&mut w, build.playlist_layout);
+    }
+    Some(protocol::message(delimiter, &w.into_bytes()))
+}
+
+// Playlist maps reference the PvP map descriptor, rather than the loaded world's UID.
+pub const PRACTICE_MAP: Id = Id { low: 0xebd0_34bb_617a_4b1d, high: 0x0006_404b_2c68_2409 };
+pub const PRACTICE_MODE: Id = Id { low: 0x93d8_b0ca_6070_20cc, high: 0x0002_d131_69f7_9247 };
+
+pub fn local(build: &Build) -> Vec<Playlist<'static>> {
+    let item = |common_name| Item {
+        common_name,
+        map: PRACTICE_MAP,
+        game_mode: PRACTICE_MODE,
+        all_maps_in_game_mode: Id::NULL,
+        all_game_modes_in_map: Id::NULL,
+        test_map_game_mode: Id::NULL,
+        variant_type: 0,
+    };
+    let playlist = |low, common_name, menu_screen| Playlist {
+        uid: Id { high: 0x5245_5649_5641_4c31, low },
+        common_name,
+        name: LocText { text: common_name, ..LocText::EMPTY },
+        short_description: LocText::EMPTY,
+        limited_time_mode: LimitedTimeMode::None,
+        // An empty date range is never active; use All dates or a valid bounded range.
+        date_range: "All dates",
+        items: vec![item(common_name)],
+        // Max <= 0 means unlimited; player level is -1 until progression data exists.
+        player_level_gate: (-1000, 0),
+        ranked_points_gate: (-1_000_000, 0),
+        priority: 1,
+        icon_sprite: "",
+        large_icon_sprite: "",
+        background_image: "",
+        bink_video: "",
+        menu_screen,
+        first_party_activity_id: "",
+        voting_type: VotingType::NoVoting,
+        lobby_quorum_percent: 0.5,
+        skip_matchmaking: true,
+        is_customizable: false,
+        filter_maps: false,
+        is_test_map_playlist: false,
+        auto_balance_teams: false,
+        allow_join_in_progress: false,
+        bot_config_to_replace_players: "",
+        available_in_private_match: false,
+        enable_forfeit_timer: false,
+        enable_kill_cam_replay: true,
+        is_onboarding: false,
+        is_versus_bots: false,
+        show_progression: false,
+        rejoin_matchmaking: true,
+        force_session_creation_timeout_sec: 30,
+    };
+    // The beta's WIP Practice tile has no working selection; use its regular playlist menu.
+    let menu = match build.playlist_layout {
+        PlaylistLayout::Beta => MenuScreen::Casual,
+        PlaylistLayout::Season2 => MenuScreen::ShootingGallery,
+    };
+    vec![playlist(2, "Practice Zone", menu)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{BETA, SEASON_2};
+    use crate::protocol::Reader;
+
+    fn string<'a>(r: &mut Reader<'a>) -> &'a str {
+        let len = r.varint().unwrap() as usize;
+        std::str::from_utf8(r.bytes(len).unwrap()).unwrap()
+    }
+
+    fn int(r: &mut Reader) -> i32 {
+        let value = r.varint().unwrap() as u32;
+        ((value >> 1) as i32) ^ -((value & 1) as i32)
+    }
+
+    #[test]
+    fn both_native_layouts_decode_without_trailing_fields() {
+        for build in [&BETA, &SEASON_2] {
+            let lists = local(build);
+            let mut table = IdTable::default();
+            table.add(&[Id::NULL]);
+            table.add(&ids(&lists));
+            let message = protocol::parse_message(&event(build, &lists, &table).unwrap()).unwrap();
+            assert_eq!(Some(message.opcode), build.events.playlists);
+            let mut r = Reader::new(&message.body);
+            assert_eq!(r.varint().unwrap(), 1);
+            assert_eq!(r.varint().unwrap(), table.index(lists[0].uid).unwrap() as u64);
+            assert_eq!(string(&mut r), "Practice Zone");
+            for expected in ["Practice Zone", ""] {
+                assert_eq!(r.varint().unwrap(), 0);
+                assert_eq!(string(&mut r), expected);
+                assert_eq!(r.varint().unwrap(), 0);
+            }
+            assert_eq!(int(&mut r), 0);
+            assert_eq!(string(&mut r), "All dates");
+            assert_eq!(r.varint().unwrap(), 1);
+            assert_eq!(r.varint().unwrap(), 0);
+            assert_eq!(r.varint().unwrap(), 0);
+            assert_eq!(string(&mut r), "Practice Zone");
+            for id in [PRACTICE_MAP, PRACTICE_MODE, Id::NULL, Id::NULL, Id::NULL] {
+                assert_eq!(r.varint().unwrap(), table.index(id).unwrap() as u64);
+            }
+            assert_eq!(int(&mut r), 0);
+            for _ in 0..3 {
+                assert_eq!(r.varint().unwrap(), 0);
+            }
+            assert_eq!((int(&mut r), int(&mut r)), (-1000, 0));
+            assert_eq!((int(&mut r), int(&mut r)), (-1_000_000, 0));
+            assert_eq!(int(&mut r), 1);
+            for _ in 0..4 {
+                assert_eq!(string(&mut r), "");
+            }
+            let menu = if build == &BETA { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
+            assert_eq!(int(&mut r), menu as i32);
+            assert_eq!(string(&mut r), "");
+            assert_eq!(int(&mut r), VotingType::NoVoting as i32);
+            assert_eq!(r.f32().unwrap(), 0.5);
+            // Six flags before the bot string and two after it share this byte.
+            assert_eq!(r.bytes(1).unwrap(), [1]);
+            assert_eq!(string(&mut r), "");
+            if build.playlist_layout == PlaylistLayout::Beta {
+                assert_eq!(r.bytes(1).unwrap(), [0x11]);
+                assert_eq!(r.varint().unwrap(), 30);
+            }
+            r.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn practice_uses_asset_guids_in_client_byte_order() {
+        assert_eq!(PRACTICE_MAP,
+            Id::from_guid("EBD034BB617A4B1D0006404B2C682409").unwrap());
+        assert_eq!(PRACTICE_MODE,
+            Id::from_guid("93D8B0CA607020CC0002D13169F79247").unwrap());
+        let lists = local(&BETA);
+        assert_eq!(lists.len(), 1);
+        assert!(lists[0].skip_matchmaking);
+        assert_eq!(lists[0].items[0].map, PRACTICE_MAP);
+        assert_eq!(lists[0].items[0].game_mode, PRACTICE_MODE);
+    }
+}

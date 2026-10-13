@@ -1,0 +1,57 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { loadServerConfig } = require("../../config.cjs");
+const { spawnSync } = require("node:child_process");
+
+function directory(t, settings) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "revival host settings "));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "server.ini"), `[Server]\n${settings}`);
+  return root;
+}
+
+test("server settings separate listen addresses from addresses advertised to players", t => {
+  const root = directory(t, "Mode=open\nListenAddress=0.0.0.0\nPublicAddress=192.0.2.10\nProxyPort=12005\n");
+  const settings = loadServerConfig(root, {});
+  assert.equal(settings.listenAddress, "0.0.0.0");
+  assert.equal(settings.publicAddress, "192.0.2.10");
+  assert.equal(settings.publicBackendUrl, "https://192.0.2.10");
+  assert.equal(settings.proxyPort, 12005);
+  assert.equal(settings.mode, "open");
+  assert.equal(loadServerConfig(root, { AUTH_MODE: "accounts" }).mode, "accounts");
+});
+
+test("operator URLs allow independent backends and malformed settings fail at startup", t => {
+  const root = directory(t, "PublicAddress=192.0.2.20\nPublicBackendURL=https://community.example\nMode=accounts\n");
+  assert.equal(loadServerConfig(root, {}).publicBackendUrl, "https://community.example");
+  for (const overrides of [{ AUTH_MODE: "typo" }, { XD_PUBLIC_ADDRESS: "0.0.0.0" }, { XD_PROXY_PORT: "65535" },
+    { XD_LISTEN_ADDRESS: "bad\naddress" }, { PUBLIC_BACKEND_URL: "http://example.com" }, { PORT: "443garbage" }])
+    assert.throws(() => loadServerConfig(root, overrides));
+});
+
+test("Season 3 uses its own setting while retaining existing BetaPort configurations", t => {
+  const legacy = directory(t, "BetaPort=22002\n");
+  assert.equal(loadServerConfig(legacy, {}).season3Port, 22002);
+  const current = directory(t, "BetaPort=22002\nSeason3Port=23002\n");
+  assert.equal(loadServerConfig(current, {}).season3Port, 23002);
+  assert.equal(loadServerConfig(current, { XD_GAMESERVER_PORT: "24002" }).season3Port, 24002);
+});
+
+test("build restrictions select the advertised endpoints and actual game server listeners", t => {
+  const root = directory(t, "AllowedBuilds=main_1963,s02_65,main_1963\n");
+  assert.deepEqual(loadServerConfig(root, {}).allowedBuilds, ["main_1963", "s02_65"]);
+  assert.deepEqual(loadServerConfig(root, { XD_ALLOWED_BUILDS: "all" }).allowedBuilds, ["main_1963", "s02_65"]);
+  for (const value of ["", "main_196", "s02_650", "all,s02_65", "main_1963,", "*"])
+    assert.throws(() => loadServerConfig(root, { XD_ALLOWED_BUILDS: value }));
+  const result = spawnSync(process.execPath, ["-e", `const c=require(${JSON.stringify(path.resolve(__dirname, "../../config.cjs"))});
+    console.log(JSON.stringify({ builds:c.gameServerBuilds, endpoints:c.sessionEnvironment("logs").XD_GAMESERVER_ENDPOINTS }));`],
+    { env: { ...process.env, XD_ALLOWED_BUILDS: "s02_65", XD_GAMESERVER_ADDRESS: "192.0.2.44" }, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const config = JSON.parse(result.stdout);
+  assert.equal(config.builds.length, 1);
+  assert.equal(config.builds[0].name, "season2");
+  assert.equal(config.endpoints, `s02_65=192.0.2.44:${config.builds[0].port}`);
+});

@@ -1,0 +1,148 @@
+import fs from "node:fs";
+import path from "node:path";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+export function openAccountStore(directory) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const filename = path.join(directory, "accounts.sqlite");
+  try { fs.closeSync(fs.openSync(filename, "wx", 0o600)); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  const db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, enableDoubleQuotedStringLiterals: false });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+    db.exec("BEGIN IMMEDIATE");
+    const version = db.prepare("PRAGMA user_version").get().user_version;
+    if (version > 2) throw new Error("The account database was created by a newer server version");
+    db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        username_key TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open')),
+        banned INTEGER NOT NULL DEFAULT 0 CHECK (banned IN (0, 1))
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES accounts(id),
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        epoch INTEGER NOT NULL DEFAULT 0,
+        revoked_at INTEGER
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+      CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`);
+    if (version === 1) {
+      db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
+        ALTER TABLE sessions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
+        UPDATE accounts SET username_key = 'account/' || username_key;
+        UPDATE sessions SET revoked_at = 0 WHERE revoked_at IS NULL;
+        PRAGMA user_version = 2;`);
+    } else if (version === 0) db.exec("PRAGMA user_version = 2");
+    db.exec("COMMIT");
+    let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
+    if (!signingKey) {
+      const generated = generateKeyPairSync("rsa", { modulusLength: 2048,
+        privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+      db.prepare("INSERT OR IGNORE INTO settings (name, value) VALUES ('signing_key', ?)").run(generated.privateKey);
+      signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get().value;
+    }
+    const byName = db.prepare("SELECT * FROM accounts WHERE username_key = ?");
+    const byId = db.prepare("SELECT * FROM accounts WHERE id = ?");
+    const activeSession = db.prepare(`SELECT s.id AS session_id, s.created_at AS session_created_at,
+      s.expires_at AS session_expires_at, a.* FROM sessions s JOIN accounts a ON a.id = s.user_id
+      WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0
+        AND s.epoch = CAST((SELECT value FROM settings WHERE name = 'auth_epoch') AS INTEGER)`);
+
+    function transaction(action) {
+      db.exec("BEGIN IMMEDIATE");
+      try { const result = action(); db.exec("COMMIT"); return result; }
+      catch (error) { db.exec("ROLLBACK"); throw error; }
+    }
+
+    return Object.freeze({
+      signingKey,
+      publishPublicKey(pem) {
+        db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('public_key', ?)").run(pem);
+      },
+      publishAllowedBuilds(builds) {
+        db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('allowed_builds', ?)").run(builds.join(","));
+      },
+      findByName: (name, kind = "account") => byName.get(`${kind}/${name.toLowerCase()}`),
+      findById: id => byId.get(id),
+      createAccount(username, passwordHash, now) {
+        const id = randomUUID();
+        const result = db.prepare(`INSERT OR IGNORE INTO accounts
+          (id, username, username_key, password_hash, created_at) VALUES (?, ?, ?, ?, ?)`)
+          .run(id, username, `account/${username.toLowerCase()}`, passwordHash, now);
+        return result.changes ? byId.get(id) : null;
+      },
+      openProfile(username, now) {
+        const key = `open/${username.toLowerCase()}`;
+        db.prepare(`INSERT OR IGNORE INTO accounts
+          (id, username, username_key, password_hash, created_at, kind) VALUES (?, ?, ?, '', ?, 'open')`)
+          .run(randomUUID(), username, key, now);
+        return byName.get(key);
+      },
+      configureMode(mode, now) {
+        return transaction(() => {
+          const get = name => db.prepare("SELECT value FROM settings WHERE name = ?").get(name)?.value;
+          const put = (name, value) => db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES (?, ?)").run(name, String(value));
+          const serverId = get("server_id") ?? randomUUID();
+          const previousMode = get("auth_mode") ?? "accounts";
+          let epoch = Number(get("auth_epoch") ?? "0");
+          if (!Number.isSafeInteger(epoch) || epoch < 0 || epoch >= Number.MAX_SAFE_INTEGER)
+            throw new Error("Invalid session generation in the account database");
+          if (previousMode !== mode) {
+            epoch += 1;
+            db.prepare("UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL").run(now);
+          }
+          put("server_id", serverId);
+          put("auth_mode", mode);
+          put("auth_epoch", epoch);
+          return { serverId, mode, epoch };
+        });
+      },
+      currentEpoch: () => Number(db.prepare("SELECT value FROM settings WHERE name = 'auth_epoch'").get()?.value),
+      createSession(accountId, passwordHash, now, expiresAt, mode, epoch) {
+        return transaction(() => {
+          const account = byId.get(accountId);
+          // Recheck after password hashing, which yields to password changes and bans.
+          const currentEpoch = Number(db.prepare("SELECT value FROM settings WHERE name = 'auth_epoch'").get()?.value);
+          if (!account || account.banned || account.password_hash !== passwordHash || currentEpoch !== epoch ||
+              account.kind !== (mode === "open" ? "open" : "account")) return null;
+          db.prepare("DELETE FROM sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL").run(now);
+          const existing = db.prepare(`SELECT id FROM sessions WHERE user_id = ?
+            ORDER BY created_at DESC, rowid DESC`).all(accountId);
+          for (const session of existing.slice(4))
+            db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, session.id);
+          const id = randomUUID();
+          db.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, epoch) VALUES (?, ?, ?, ?, ?)")
+            .run(id, accountId, now, expiresAt, epoch);
+          return { id, createdAt: now, expiresAt };
+        });
+      },
+      findSession: (id, now) => activeSession.get(id, now),
+      revokeSession: (id, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id),
+      revokeAll: (accountId, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ?").run(now, accountId),
+      changePassword(accountId, expectedHash, newHash, sessionId, now) {
+        return transaction(() => {
+          const session = activeSession.get(sessionId, now);
+          if (!session || session.id !== accountId || session.password_hash !== expectedHash) return false;
+          db.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(newHash, accountId);
+          db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ?").run(now, accountId);
+          return true;
+        });
+      },
+      setBanned(accountId, banned, now) {
+        return transaction(() => {
+          const result = db.prepare("UPDATE accounts SET banned = ? WHERE id = ?").run(banned ? 1 : 0, accountId);
+          if (banned) db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ?").run(now, accountId);
+          return result.changes !== 0;
+        });
+      },
+      close: () => db.close(),
+    });
+  } catch (error) { db.close(); throw error; }
+}

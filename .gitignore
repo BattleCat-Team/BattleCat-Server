@@ -1,0 +1,105 @@
+# ---------------------------------------------------------------------------
+# Private research material: notes, captures, dumps and analysis databases are
+# kept locally and are not part of the published code.
+# ---------------------------------------------------------------------------
+/research/
+/investigation/
+/logs/
+/FINDINGS.md
+/disasm_flow.py
+/disasm_flow.txt
+/decode_tables.py
+/vmp-analysis/
+/probe-server/
+/ida/
+
+# Client binaries, dumps and captured data
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+*.bin
+*.dmp
+
+# Secrets and machine-local configuration
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.srl
+*.crt
+*.cer
+*.der
+*.csr
+*.p7b
+*.p7c
+*.p8
+*.jks
+*.keystore
+certs/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Build output
+/build/
+/out/
+/output/
+/vs2026/build/
+/vs2026/x64/
+**/build-*/
+**/out/build/
+x64/
+Debug/
+Release/
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+*.rlib
+*.rmeta
+*.pch
+*.ipch
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.exe
+*.dll
+*.log
+*.tlog
+*.vcxproj.user
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+.vs/
+target/
+node_modules/
+__pycache__/
+*.pyc
+
+# Service logs
+/backend/logs/
+/backend/data/
+/server/certs/
+/server/backend/data/
+/server/backend/logs/
+/server/logs/
+/tools/build-out/
+
+# Vendored third-party binaries
+# Third-party dependencies are built from source; no prebuilt libraries.
+**/session.bin
+**/session.bin.*

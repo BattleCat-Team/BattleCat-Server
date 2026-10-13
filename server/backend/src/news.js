@@ -1,0 +1,68 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const spaceId = "30101a43-422c-4c6b-ab19-e6ea319a5dfa";
+const defaultFile = fileURLToPath(new URL("../config/news.json", import.meta.url));
+const defaultAssets = fileURLToPath(new URL("../assets/news/", import.meta.url));
+const imageName = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:png|jpg|jpeg)$/u;
+
+export function createNewsService(config, logger) {
+  const filename = config.newsFile ?? defaultFile;
+  const assets = config.newsAssetsDirectory ?? defaultAssets;
+  let entries = [], lastError;
+  function reload() {
+    try {
+      if (fs.statSync(filename).size > 131072) throw new Error("news.json must be smaller than 128 KiB");
+      const data = JSON.parse(fs.readFileSync(filename, "utf8"));
+      if (!Array.isArray(data.news) || data.news.length > 32) throw new Error("news.json needs a news list with at most 32 entries");
+      const ids = new Set();
+      for (const item of data.news) {
+        if (!item || !/^[1-9]\d{0,8}$/u.test(item.id) || ids.has(item.id)) throw new Error("News IDs must be unique positive numbers stored as strings");
+        ids.add(item.id);
+        if (typeof item.title !== "string" || !item.title.trim() || item.title.length > 160 ||
+            typeof item.body !== "string" || item.body.length > 3000) throw new Error("Each news entry needs a title and body");
+        if (!imageName.test(item.image)) throw new Error("Each news entry needs a PNG or JPEG filename from assets/news");
+        if (!Number.isFinite(Date.parse(item.publishedAt)) || !Number.isFinite(Date.parse(item.expiresAt)) ||
+            Date.parse(item.expiresAt) <= Date.parse(item.publishedAt)) throw new Error("News publication and expiry dates must be valid and ordered");
+      }
+      entries = data.news;
+      lastError = undefined;
+    } catch (error) {
+      if (lastError !== error.message) logger.warn("news.invalid_config", { message: error.message });
+      lastError = error.message;
+    }
+  }
+  function match(method, url, headers, identity) {
+    if (method !== "GET") return null;
+    const image = /^\/revival\/news\/media\/([^/]+)$/u.exec(url.pathname);
+    if (image) {
+      if (!imageName.test(image[1])) return { status: 404, body: { error: "image_not_found" } };
+      try {
+        const file = path.join(assets, image[1]);
+        if (fs.statSync(file).size > 8388608) throw new Error("Image is too large");
+        return { status: 200, body: fs.readFileSync(file), headers: {
+          "content-type": image[1].endsWith(".png") ? "image/png" : "image/jpeg",
+          "cache-control": "public, max-age=300",
+        } };
+      } catch { return { status: 404, body: { error: "image_not_found" } }; }
+    }
+    const scope = /^\/v1\/(?:spaces\/([^/]+)\/)?news$/u.exec(url.pathname);
+    if (!scope) return null;
+    reload();
+    const requestedSpace = scope[1] ?? url.searchParams.get("spaceId") ?? spaceId;
+    const now = Date.now();
+    const locale = /^[a-z]{2}-[A-Z]{2}$/u.test(headers["ubi-localecode"] ?? "") ? headers["ubi-localecode"] : "en-US";
+    const timestamp = value => new Date(value).toISOString().replace(/\.(\d{3})Z$/u, ".$10000Z");
+    return { status: 200, headers: { "cache-control": "no-store" }, body: { news: requestedSpace !== spaceId ? [] :
+      entries.filter(item => item.enabled !== false && Date.parse(item.publishedAt) <= now && Date.parse(item.expiresAt) > now)
+        .map((item, index) => ({ profileId: identity?.userId ?? "NULL", spaceId, newsId: item.id,
+          type: "NewsFeed", placement: "Main menu", priority: entries.length - index, displayTime: 10,
+          publicationDate: timestamp(item.publishedAt), expirationDate: timestamp(item.expiresAt), locale,
+          title: item.title, body: item.body, summary: item.title,
+          mediaURL: `https://public-ubiservices.ubi.com/revival/news/media/${item.image}`, mediaType: "Image",
+          links: [], obj: {}, tags: [],
+        })) } };
+  }
+  return { match };
+}

@@ -1,0 +1,128 @@
+const path = require("node:path");
+const fs = require("node:fs");
+const net = require("node:net");
+const { parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
+
+function loadServerConfig(directory = __dirname, environment = process.env) {
+  const filename = path.join(directory, "server.ini");
+  const values = Object.create(null);
+  if (fs.existsSync(filename)) {
+    for (const raw of fs.readFileSync(filename, "utf8").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || /^[;#\[]/.test(line)) continue;
+      const equal = line.indexOf("=");
+      if (equal < 1) throw new Error("Invalid setting in server.ini");
+      values[line.slice(0, equal).trim().toLowerCase()] = line.slice(equal + 1).trim();
+    }
+  }
+  const value = (name, env, fallback) => environment[env] ?? values[name.toLowerCase()] ?? fallback;
+  const port = (name, env, fallback) => {
+    const text = String(value(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < 1 || number > 65535) throw new Error(`${name} must be a port from 1 to 65535`);
+    return number;
+  };
+  const mode = value("Mode", "AUTH_MODE", "open");
+  if (!["open", "accounts"].includes(mode)) throw new Error("Mode must be 'open' or 'accounts'");
+  const listenAddress = value("ListenAddress", "XD_LISTEN_ADDRESS", "127.0.0.1");
+  const publicAddress = value("PublicAddress", "XD_PUBLIC_ADDRESS", "127.0.0.1");
+  if (!net.isIPv4(listenAddress)) throw new Error("ListenAddress must be an IPv4 bind address");
+  for (const address of [listenAddress, publicAddress]) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(address)) throw new Error("Use an IPv4 address or hostname in server.ini");
+  }
+  if (["0.0.0.0", "::"].includes(publicAddress)) throw new Error("PublicAddress must be an address players can reach");
+  const backendPort = port("BackendPort", "PORT", 443);
+  const configuredUrl = value("PublicBackendURL", "PUBLIC_BACKEND_URL", "");
+  const publicBackendUrl = configuredUrl || (publicAddress === "127.0.0.1" ? "" :
+    `https://${publicAddress}${backendPort === 443 ? "" : `:${backendPort}`}`);
+  if (publicBackendUrl) {
+    const parsed = new URL(publicBackendUrl);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash)
+      throw new Error("PublicBackendURL must be an HTTPS origin without a path or credentials");
+  }
+  const maxConnections = Number(value("MaxConnections", "XD_PROXY_MAX_CONNECTIONS", 256));
+  if (!Number.isSafeInteger(maxConnections) || maxConnections < 8 || maxConnections > 10000)
+    throw new Error("MaxConnections must be an integer from 8 to 10000");
+  const proxyPort = port("ProxyPort", "XD_PROXY_PORT", 11005);
+  if (proxyPort === 65535) throw new Error("ProxyPort must leave room for its ping port");
+  const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
+  return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections,
+    publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
+    keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
+    proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
+    proxyPort,
+    season3Port: port("Season3Port", "XD_GAMESERVER_PORT", value("BetaPort", "XD_GAMESERVER_PORT", 20002)),
+    season2Port: port("Season2Port", "XD_GAMESERVER_SEASON2_PORT", 20003) });
+}
+
+const settings = loadServerConfig();
+const address = process.env.XD_GAMESERVER_ADDRESS || settings.publicAddress;
+const listenAddress = settings.listenAddress;
+const gameServerBuilds = [
+  {
+    name: "season3",
+    appBuildId: "main_1963",
+    port: settings.season3Port,
+  },
+  {
+    name: "season2",
+    appBuildId: "s02_65",
+    port: settings.season2Port,
+  },
+].filter(build => settings.allowedBuilds.includes(build.appBuildId));
+
+function sessionEnvironment(logs, environment = process.env) {
+  return {
+    ...environment,
+    HOST: settings.listenAddress,
+    PORT: String(settings.backendPort),
+    WS_PORT: String(settings.wsPort),
+    AUTH_MODE: settings.mode,
+    XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
+    SERVER_NAME: settings.name,
+    PUBLIC_BACKEND_URL: settings.publicBackendUrl,
+    XD_LISTEN_ADDRESS: settings.listenAddress,
+    XD_PUBLIC_ADDRESS: settings.publicAddress,
+    XD_KEY_STORE_PORT: String(settings.keyStorePort),
+    XD_PROXY_LIST_PORT: String(settings.proxyListPort),
+    XD_PROXY_PORT: String(settings.proxyPort),
+    XD_PROXY_MAX_CONNECTIONS: String(settings.maxConnections),
+    XD_PROXY_ID: "0",
+    XD_GAMESERVER_ENDPOINTS: gameServerBuilds
+      .map((b) => `${b.appBuildId}=${address}:${b.port}`)
+      .join(","),
+    // Byte-symmetric UUID avoids REST/native UUID byte-order differences.
+    XD_LOCAL_PARTY_ID: "11111111-1111-1111-1111-111111111111",
+    XD_ANNOUNCE_AUTH: "1",
+    XD_LOCAL_AUTH: "1",
+    XD_ANNOUNCE_PROFILE: "1",
+    XD_LOCAL_PROFILE: "1",
+    XD_LOCAL_GROUP: "1",
+    XD_LOCAL_GROUP_SERVER_TOKEN: environment.XD_LOCAL_GROUP_SERVER_TOKEN ?? "1",
+    // Wait for the initial group channels before assigning; later channels must not replay it.
+    XD_GROUP_TOKEN_RESPONSE_DELAY_MS:
+      environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "250",
+    XD_LOCAL_SERVER_LIST: "1",
+    // level_frontend is a rejected sentinel; bc_frontend is the menu map.
+    XD_GAMESERVER_MAP: environment.XD_GAMESERVER_MAP ?? "bc_frontend",
+    XD_GAMESERVER_WORLD: environment.XD_GAMESERVER_WORLD ?? "menu",
+    // The frontend must stay loaded briefly after join before world info arrives.
+    XD_GAMESERVER_RUNTIME_DELAY_MS:
+      environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
+    XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
+    XD_GAMESERVER_TRACE:
+      environment.XD_GAMESERVER_TRACE ??
+      "quinn_proto=trace,quinn=debug,rustls=debug",
+    XD_LOCAL_MESSAGING: "1",
+    // Messaging hello is one-way; keep Register pending until its response schema is known.
+    XD_LOCAL_MESSAGING_HELLO_REPLY:
+      environment.XD_LOCAL_MESSAGING_HELLO_REPLY ?? "0",
+    XD_LOCAL_MESSAGING_REGISTER_REPLY:
+      environment.XD_LOCAL_MESSAGING_REGISTER_REPLY ?? "0",
+    XD_PROBE_SERVICES: "messaging,pvp_match,group,server_list",
+    LOG_REQUEST_BODIES: "true",
+    LOG_RESPONSE_BODIES: "true",
+    LOG_FILE: path.join(logs, "backend.ndjson"),
+  };
+}
+module.exports = { address, listenAddress, settings, loadServerConfig, gameServerBuilds, sessionEnvironment };

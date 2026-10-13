@@ -1,0 +1,313 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  guid,
+  handleGroup,
+  scheduleGroupRequest,
+  serverPlayTokenResponse,
+  gameServerEndpoint,
+} = require("../src/local-proxy-group.cjs");
+const {
+  string,
+  varint,
+  Reader,
+  authResponse,
+} = require("../src/local-proxy-auth.cjs");
+function hello(token = "local-test", option = 0) {
+  return Buffer.concat([
+    string(token),
+    varint(3600),
+    varint(0),
+    varint(0),
+    varint(option),
+  ]);
+}
+test("verified group hello yields an exact result-only frame", () => {
+  const channel = {},
+    session = { expires: Date.now() + 60000, claims: {} };
+  const result = handleGroup(
+    0,
+    hello(),
+    channel,
+    new Map([["local-test", session]]),
+  );
+  const r = new Reader(result.response);
+  assert.equal(r.number(), 4);
+  assert.equal(r.number(), 1);
+  assert.equal(r.number(), 0);
+  r.done();
+  assert.equal(channel.groupSession, session);
+  assert.equal(
+    handleGroup(42, Buffer.alloc(32), channel, new Map()).response,
+    undefined,
+  );
+});
+test("validated server-token request yields an opcode 44 frame with the requested IDs", () => {
+  const channel = { channel: 1 },
+    session = { expires: Date.now() + 60000, claims: {} };
+  handleGroup(0, hello(), channel, new Map([["local-test", session]]));
+  const request = Buffer.concat([
+    Buffer.alloc(16),
+    Buffer.from("c0d3c0d3c0d3c0d3c0d3c0d3c0d3c0d3", "hex"),
+  ]);
+  const result = handleGroup(42, request, channel, new Map(), {
+    serverPlayToken: true,
+  });
+  assert.equal(result.event, "group-server-play-token-replied");
+  const r = new Reader(result.response);
+  const declared = r.number();
+  assert.equal(declared & 1, 0);
+  assert.equal(declared / 2, result.response.length - r.offset);
+  assert.equal(r.number(), 44);
+  assert.deepEqual(r.bytes(16), Buffer.alloc(16));
+  assert.ok(r.bytes(result.response.length - r.offset).length > 0);
+  r.done();
+  assert.throws(
+    () => serverPlayTokenResponse(Buffer.alloc(31)),
+    /Invalid server-token request/,
+  );
+});
+test("an assignment reaches each group channel open when it was made, not a later one", () => {
+  const session = { expires: Date.now() + 60000, claims: {} },
+    assignments = new Map();
+  const request = Buffer.concat([
+    Buffer.alloc(16),
+    Buffer.from("c0d3c0d3c0d3c0d3c0d3c0d3c0d3c0d3", "hex"),
+  ]);
+  // Open a third channel after assignment to verify the push is not replayed.
+  const ask = (id, latestChannel) => {
+    const channel = { channel: id };
+    handleGroup(0, hello(), channel, new Map([["local-test", session]]));
+    return handleGroup(42, request, channel, new Map(), {
+      serverPlayToken: true,
+      assignments,
+      latestChannel,
+    });
+  };
+  const [first, second, later] = [ask(4, 5), ask(5, 5), ask(6, 6)];
+  assert.ok(first.response);
+  assert.ok(second.response);
+  assert.equal(later.event, "group-server-play-token-already-assigned");
+  assert.equal(later.response, undefined);
+  assert.equal(ask(5, 6).response, undefined);
+  const fresh = { channel: 1 };
+  handleGroup(0, hello(), fresh, new Map([["local-test", session]]));
+  assert.ok(
+    handleGroup(42, request, fresh, new Map(), {
+      serverPlayToken: true,
+      assignments: new Map(),
+    }).response,
+  );
+});
+test("queued assignment discovers concurrent opens but never replays to a late channel", () => {
+  const assignments = new Map(),
+    pending = [],
+    results = [];
+  const tokens = new Map([
+    ["local-test", { expires: Date.now() + 60000, claims: {} }],
+  ]);
+  let latestChannel = 3,
+    active = true;
+  const queue = (id) => {
+    const channel = { channel: id };
+    handleGroup(0, hello(), channel, tokens);
+    scheduleGroupRequest(
+      42,
+      Buffer.alloc(32),
+      channel,
+      tokens,
+      () => ({ serverPlayToken: true, assignments, latestChannel }),
+      {
+        delayMs: 250,
+        isActive: () => active,
+        schedule: (callback) => pending.push(callback),
+        onResult: (result) => results.push(result),
+        onError: (error) => {
+          throw error;
+        },
+      },
+    );
+  };
+  queue(3);
+  latestChannel = 4;
+  queue(4);
+  latestChannel = 5;
+  queue(5);
+  assert.equal(results.length, 0);
+  pending.splice(0).forEach((callback) => callback());
+  assert.equal(results.filter((result) => result.response).length, 3);
+  latestChannel = 6;
+  queue(6);
+  pending.splice(0).forEach((callback) => callback());
+  assert.equal(
+    results.at(-1).event,
+    "group-server-play-token-already-assigned",
+  );
+  queue(3);
+  active = false;
+  pending.splice(0).forEach((callback) => callback());
+  assert.equal(results.length, 4);
+});
+
+test("server-token push preserves the party ID requested by the client", () => {
+  const channel = { channel: 1 },
+    session = { expires: Date.now() + 60000, claims: {} };
+  handleGroup(0, hello(), channel, new Map([["local-test", session]]));
+  const party = Buffer.from("1234567890abcdef1234567890abcdef", "hex");
+  const request = Buffer.concat([party, Buffer.alloc(16)]);
+  const configuredDifferentParty = Buffer.alloc(16, 0x11);
+  const result = handleGroup(42, request, channel, new Map(), {
+    serverPlayToken: true,
+    partyGuid: configuredDifferentParty,
+  });
+  const r = new Reader(result.response);
+  r.number();
+  r.number();
+  assert.deepEqual(r.bytes(16), party);
+});
+test("an auth-issued token remains valid when group opens on a later proxy connection", () => {
+  const tokens = new Map();
+  authResponse(
+    {
+      claims: {
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        userId: "00000000-0000-4000-8000-000000000029",
+        profileId: "12345678-1234-5678-9012-345678901234",
+        sessionId: "00000000-0000-4000-8000-000000000001",
+        nameOnPlatform: "Local test",
+      },
+      permissions: Buffer.alloc(9),
+      locales: [],
+    },
+    tokens,
+  );
+  const token = tokens.keys().next().value;
+  const laterConnection = {};
+  const result = handleGroup(0, hello(token), laterConnection, tokens);
+  assert.equal(result.event, "group-hello-replied");
+  assert.ok(laterConnection.groupSession);
+});
+test("server-token GameInfo retains the native parser field order", () => {
+  const profile = Buffer.from("c0d3c0d3c0d3c0d3c0d3c0d3c0d3c0d3", "hex");
+  const frame = serverPlayTokenResponse(
+    Buffer.concat([Buffer.alloc(16), profile]),
+  );
+  const r = new Reader(frame);
+  r.number();
+  assert.equal(r.number(), 44);
+  r.bytes(16);
+  for (let i = 0; i < 2; i++) {
+    r.string(1024);
+    r.number();
+    r.number();
+    r.number();
+  }
+  const endpointBytes = r.number();
+  assert.ok(endpointBytes > 0);
+  r.bytes(endpointBytes);
+  // Endpoint uses address bytes, uint16 port and zigzag int32 connection type.
+  assert.equal(r.string(64), "127.0.0.1");
+  assert.equal(r.number(), 20002);
+  assert.equal(r.number(), 2);
+  assert.deepEqual(r.bytes(16), profile);
+  assert.deepEqual(r.bytes(16), Buffer.alloc(16));
+  r.number();
+  r.number();
+  assert.equal(r.number(), 0);
+  assert.equal(r.number(), 0);
+  assert.equal(r.number(), 0);
+  assert.equal(r.number(), 0);
+  r.bytes(8);
+  r.bytes(8);
+  r.number();
+  r.number();
+  r.bytes(4);
+  r.number();
+  r.number();
+  r.number();
+  r.number();
+  r.number();
+  r.number();
+  r.number();
+  for (let i = 0; i < 9; i++) r.number();
+  r.done();
+});
+test("game-server endpoint encodes address, port and zigzag connection type", () => {
+  const r = new Reader(
+    gameServerEndpoint({ address: "10.0.0.5", port: 7777, connectionType: 2 }),
+  );
+  assert.equal(r.string(64), "10.0.0.5");
+  assert.equal(r.number(), 7777);
+  assert.equal(r.number(), 4);
+  r.done();
+  assert.equal(
+    new Reader(
+      gameServerEndpoint({ address: "a", port: 1, connectionType: -1 }),
+    )
+      .bytes(4)
+      .at(-1),
+    1,
+  );
+  assert.throws(
+    () =>
+      gameServerEndpoint({
+        address: "x".repeat(64),
+        port: 1,
+        connectionType: 1,
+      }),
+    /address/,
+  );
+  assert.throws(
+    () => gameServerEndpoint({ address: "a\0b", port: 1, connectionType: 1 }),
+    /address/,
+  );
+  assert.throws(
+    () => gameServerEndpoint({ address: "a", port: 65536, connectionType: 1 }),
+    /port/,
+  );
+  assert.throws(
+    () =>
+      gameServerEndpoint({ address: "a", port: 1, connectionType: 2 ** 31 }),
+    /int32/,
+  );
+});
+test("configured local party GUID is serialized as a native UUID struct", () => {
+  const party = guid("12345678-9abc-def0-1234-56789abcdef0");
+  assert.equal(party.toString("hex"), "78563412bc9af0de123456789abcdef0");
+  const response = serverPlayTokenResponse(Buffer.alloc(32), party);
+  const r = new Reader(response);
+  r.number();
+  r.number();
+  assert.deepEqual(r.bytes(16), party);
+  assert.throws(() => guid("not-a-guid"), /Invalid local party GUID/);
+});
+test("reject unknown and expired session tokens", () => {
+  assert.throws(
+    () => handleGroup(0, hello(), {}, new Map()),
+    /Invalid group session/,
+  );
+  assert.throws(
+    () =>
+      handleGroup(0, hello(), {}, new Map([["local-test", { expires: 0 }]])),
+    /Invalid group session/,
+  );
+});
+test("reject malformed hello and unauthenticated operations", () => {
+  assert.throws(
+    () => handleGroup(0, hello().subarray(0, -1), {}, new Map()),
+    /Truncated/,
+  );
+  assert.throws(
+    () =>
+      handleGroup(0, Buffer.concat([hello(), Buffer.from([0])]), {}, new Map()),
+    /Trailing/,
+  );
+  assert.throws(
+    () => handleGroup(0, hello("local-test", 2), {}, new Map()),
+    /bounds/,
+  );
+  assert.throws(
+    () => handleGroup(42, Buffer.alloc(32), {}, new Map()),
+    /unauthenticated/,
+  );
+});

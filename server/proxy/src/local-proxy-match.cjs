@@ -1,0 +1,98 @@
+"use strict";
+const { Reader, packet } = require("./local-proxy-auth.cjs");
+const { guid, localGrant, localGameInfo, resolveGameServer } = require("./local-proxy-group.cjs");
+const { issueTicket, verifyTicket } = require("./match-tickets.cjs");
+
+const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
+
+function lease(reader) {
+  const token = reader.string(0x8000);
+  const remaining = reader.number(Number.MAX_SAFE_INTEGER);
+  const flags = reader.number(), flags2 = reader.number();
+  return { token, remaining, flags, flags2 };
+}
+
+function parseMatchRequest(body, build = "main_1963") {
+  if (!["main_1963", "s02_65"].includes(build)) throw Error("Unsupported matchmaking build");
+  const r = new Reader(body);
+  const authentication = lease(r), service = lease(r);
+  const participants = [];
+  const count = r.number(12);
+  for (let i = 0; i < count; i++) {
+    const identityType = r.number(255);
+    const identity = r.bytes(r.number(63));
+    const name = r.string(63), level = r.number(), rating = r.number();
+    const pings = [];
+    for (let j = r.number(64); j > 0; j--) pings.push([r.number(), r.number()]);
+    const blocked = [];
+    for (let j = r.number(256); j > 0; j--) blocked.push(r.number());
+    const platform = r.number(), token = lease(r), permission = r.number(255);
+    participants.push({ identityType, identity, name, level, rating, pings, blocked, platform, token, permission });
+  }
+  const playlists = [];
+  for (let i = r.number(128); i > 0; i--)
+    playlists.push({ id: r.bytes(16), name: r.string(63), variant: r.number(), flag: r.number(255) });
+  const exclusions = [];
+  for (let i = r.number(256); i > 0; i--) exclusions.push(r.bytes(16));
+  const groupId = r.bytes(16), sessionId = r.bytes(16), developer = r.string(63);
+  const target = r.bytes(16), timeout = r.number();
+  const options = Buffer.from([r.number(255), r.number(255), r.number(255)]);
+  const first = r.number(255), second = r.number(255);
+  // Season 2 serializer 842f10 ends here; Season 3 adds map/mode customization.
+  const map = build === "main_1963" ? r.bytes(16) : null;
+  const mode = build === "main_1963" ? r.bytes(16) : null;
+  const mapVariant = build === "main_1963" ? r.number() : null;
+  const modeVariant = build === "main_1963" ? r.number() : null;
+  const custom = r.number(255);
+  r.done();
+  return { authentication, service, participants, playlists, exclusions, groupId, sessionId,
+    developer, target, timeout, options, first, second, map, mode, mapVariant, modeVariant, custom };
+}
+
+function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, matches }) {
+  if (opcode !== 0) {
+    return { event: "match-operation-pending", fields: { opcode, bytes: body.length } };
+  }
+  const sessionLease = lease(new Reader(body));
+  const authentication = issuedTokens.get(sessionLease.token);
+  const authorized = authentication && authentication.expires > Date.now() && sessionLease.remaining > 0;
+  if (!authorized) {
+    return { event: "match-request-rejected", fields: {
+      reason: "invalid-session", authenticationKnown: Boolean(authentication),
+      authenticationActive: Boolean(authentication && authentication.expires > Date.now()),
+    }, response: packet(1, Buffer.from([1])) };
+  }
+  const build = authentication.claims.appBuildId;
+  const request = parseMatchRequest(body, build);
+  // Solo practice authenticates with the login and signed game ticket, not the native auxiliary lease.
+  if (request.participants.length !== 1 || !request.groupId.equals(Buffer.alloc(16)) || request.playlists.length !== 1 ||
+      !request.playlists[0].id.equals(PRACTICE_PLAYLIST)) {
+    return { event: "match-request-rejected", fields: { reason: "unsupported-playlist-or-party" }, response: packet(1, Buffer.from([5])) };
+  }
+  const participant = request.participants[0];
+  if (!participant.token.remaining || !verifyTicket(key, participant.token.token, "mm", build, request.authentication.token))
+    return { event: "match-request-rejected", fields: { reason: "invalid-matchmaking-token" }, response: packet(1, Buffer.from([1])) };
+  channel.matchSession = authentication;
+  const endpoint = resolveGameServer(gameServer, authentication);
+  const ticket = issueTicket(key, "practice", build, request.authentication.token);
+  const gameInfo = localGameInfo(guid(authentication.claims.profileId), endpoint, "practice_zone");
+  if (matches) {
+    for (const [token, entry] of matches)
+      if (entry.expires <= Date.now() || !issuedTokens.has(token)) matches.delete(token);
+    matches.set(request.authentication.token, {
+      ticket, gameInfo, endpoint, instance: "practice_zone",
+      expires: Math.min(authentication.expires, Date.now() + 3600000),
+    });
+  }
+  const assignment = packet(3, Buffer.concat([
+    localGrant(ticket), localGrant(ticket), Buffer.from([0, 0, 0, 0]),
+    gameInfo,
+  ]));
+  return { event: "practice-match-assigned", response: Buffer.concat([packet(1, Buffer.from([0])), assignment]), fields: {
+    build: authentication.claims.appBuildId, participants: request.participants.length,
+    playlist: request.playlists[0].name, instance: "practice_zone",
+    pingCount: request.participants[0].pings.length,
+  } };
+}
+
+module.exports = { parseMatchRequest, handleMatch, PRACTICE_PLAYLIST };

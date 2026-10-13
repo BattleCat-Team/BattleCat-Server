@@ -1,0 +1,58 @@
+import { AuthError } from "./service.js";
+
+export function isAuthPath(pathname) {
+  return pathname === "/revival/v1/auth" || pathname.startsWith("/revival/v1/auth/");
+}
+
+function bearer(headers) {
+  const match = /^Bearer ([A-Za-z0-9._-]{1,4096})$/u.exec(headers.authorization ?? "");
+  if (!match) throw new AuthError(401, "invalid_session", "Please sign in.");
+  return match[1];
+}
+
+function jsonBody(body, headers, fields) {
+  if (!/^application\/json(?:\s*;.*)?$/iu.test(headers["content-type"] ?? ""))
+    throw new AuthError(415, "unsupported_media_type", "Send account requests as JSON.");
+  let value;
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
+  catch { throw new AuthError(400, "invalid_json", "The request is not valid JSON."); }
+  if (!value || Array.isArray(value) || typeof value !== "object" ||
+      Object.keys(value).some(field => !fields.includes(field)) || fields.some(field => typeof value[field] !== "string"))
+    throw new AuthError(400, "invalid_request", "The request contains missing or unsupported fields.");
+  return value;
+}
+
+export async function handleAuthRequest({ method, pathname, headers, body, address, auth }) {
+  const route = pathname.slice("/revival/v1/auth".length);
+  const methods = { "/connect": "POST", "/register": "POST", "/login": "POST", "/session": "GET", "/logout": "POST",
+    "/logout-all": "POST", "/password": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST" };
+  if (!Object.hasOwn(methods, route)) return { status: 404, body: { error: "route_not_found" } };
+  if (methods[route] !== method) return { status: 405, headers: { allow: methods[route] }, body: { error: "method_not_allowed" } };
+  if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
+  if (route === "/connect") {
+    const { username } = jsonBody(body, headers, ["username"]);
+    return { status: 200, body: auth.connect(username, address) };
+  }
+  if (route === "/register" || route === "/login") {
+    const { username, password } = jsonBody(body, headers, ["username", "password"]);
+    const result = await auth[route.slice(1)](username, password, address);
+    return { status: route === "/register" ? 201 : 200, body: result };
+  }
+  const token = bearer(headers);
+  if (route === "/bootstrap-ticket") {
+    jsonBody(body, headers, []);
+    return { status: 200, body: auth.issueBootstrapTicket(token) };
+  }
+  if (route === "/session") return { status: 200, body: auth.session(token) };
+  if (route === "/logout" || route === "/logout-all") {
+    auth.logout(token, route === "/logout-all");
+    return { status: 204, body: null };
+  }
+  if (route === "/password") {
+    const { currentPassword, newPassword } = jsonBody(body, headers, ["currentPassword", "newPassword"]);
+    await auth.changePassword(token, currentPassword, newPassword, address);
+    return { status: 204, body: null };
+  }
+  const { appBuildId } = jsonBody(body, headers, ["appBuildId"]);
+  return { status: 200, body: auth.issueGameTicket(token, appBuildId) };
+}
