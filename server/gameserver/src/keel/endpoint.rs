@@ -7,8 +7,8 @@ use anyhow::Context;
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-pub const KEEL_ALPN_STR: &str = "ubisoft.harbour.keel/1.0";
-pub const KEEL_CID_LEN: usize = 16;
+pub const ALPN: &str = "ubisoft.harbour.keel/1.0";
+const CONNECTION_ID_LENGTH: usize = 16;
 
 pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endpoint> {
     // The client skips server-certificate verification in local mode; generate an ephemeral cert.
@@ -18,13 +18,13 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
 
     let mut provider = rustls::crypto::ring::default_provider();
-    provider.kx_groups.push(crate::kx_x448::X448);
+    provider.kx_groups.push(super::x448::X448);
     let provider = Arc::new(provider);
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)?;
-    tls.alpn_protocols = vec![KEEL_ALPN_STR.as_bytes().to_vec()];
+    tls.alpn_protocols = vec![ALPN.as_bytes().to_vec()];
 
     let mut transport = quinn::TransportConfig::default();
     // Keep-alives prevent the client's five-second idle timeout.
@@ -36,7 +36,7 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
     config.transport_config(Arc::new(transport));
 
     let mut endpoint = quinn::EndpointConfig::default();
-    endpoint.cid_generator(|| Box::new(quinn_proto::RandomConnectionIdGenerator::new(KEEL_CID_LEN)));
+    endpoint.cid_generator(|| Box::new(quinn_proto::RandomConnectionIdGenerator::new(CONNECTION_ID_LENGTH)));
     let socket = std::net::UdpSocket::bind(bind).with_context(|| format!("bind {bind}"))?;
     let runtime = quinn::default_runtime().context("no async runtime")?;
     Ok(quinn::Endpoint::new(endpoint, Some(config), socket, runtime)?)

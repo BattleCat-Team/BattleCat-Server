@@ -28,19 +28,8 @@
   <ItemGroup>
     <None Include="Cargo.toml" />
     <None Include="Cargo.lock" />
-    <None Include="src\admin.rs" />
-    <None Include="src\build.rs" />
-    <None Include="src\eventlog.rs" />
-    <None Include="src\events.rs" />
-    <None Include="src\keel.rs" />
-    <None Include="src\kx_x448.rs" />
-    <None Include="src\main.rs" />
-    <None Include="src\match_info.rs" />
-    <None Include="src\playlists.rs" />
-    <None Include="src\protocol.rs" />
-    <None Include="src\serializer.rs" />
-    <None Include="src\session.rs" />
-    <None Include="src\transport.rs" />
+    <None Include="src\**\*.rs" />
+    <None Include="test\**\*" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

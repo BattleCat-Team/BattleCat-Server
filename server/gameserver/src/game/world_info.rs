@@ -1,0 +1,327 @@
+//! WorldInfo: the world the client loads and the local player it constructs.
+
+use crate::build::{Build, WorldInfoLayout};
+use crate::wire::{Id, IdTable, Writer};
+
+use super::world::LocalPlayer;
+
+/// IDs WorldInfo references, in announcement order.
+pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
+    let mut ids = vec![Id::NULL, map, player.entity];
+    if build.player_profile != Id::NULL {
+        ids.push(build.player_profile);
+    }
+    ids
+}
+
+pub fn event(build: &Build, map: Id, player: &LocalPlayer, menu: bool, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    body(&mut w, &build.world_info, map, player, build.player_profile, menu);
+    w.empties(3);
+    w.into_message(build.events.world_info)
+}
+
+/// Field comments are Season 3 struct offsets (event +16); the layout holds build differences.
+fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer, profile: Id, menu: bool) {
+    w.id(map); // +8 map ID, compared with the level's map descriptor
+    w.uint(0); // +24
+    w.int(-2); // +28 (reset value -2)
+    w.int(0); // +32, must be < 256 (validator 246dab0)
+    for _ in 0..2 * layout.int_array_len {
+        w.int(0); // +36..+380, two int arrays (Season 3: 43 each)
+    }
+    w.empty(); // +384
+    w.boolean(false); // +400
+    w.empties(3); // +408, +424, +440
+    w.uint(0); // +456
+    w.empty(); // +464 (25ce2e0)
+    w.empty(); // +488 (25ce2e0)
+    // Applied during player construction, before PlayerReady and subsequent health snapshots.
+    w.int(player.initial_health); // S3 +512, S2 +400: current health
+    w.int(0); // +516
+    for _ in 0..3 {
+        w.float(0.0); // +536 vector, must be finite
+    }
+    w.float(0.0); // +548, must be finite
+    w.id(Id::NULL); // +552
+    w.string(""); // +568
+    w.int(0); // +824
+    w.id(Id::NULL); // +832
+    w.string(""); // +848
+    w.int(0); // +1104
+    w.string(player.archetype); // +1108 local player archetype name
+    w.id(profile); // S3 +1368 / S2 +1256: Player archetype; separate from class name.
+    w.boolean(false); // +1384
+    w.empty(); // +1392
+    w.id(player.entity); // +1408 local player entity ID
+    w.uint(0); // +1424 (22493e0)
+    if layout.byte_1440 {
+        w.byte(0xff); // +1440 (2247fd0, reset value -1)
+    }
+    w.raw(&[0; 16]); // +1456
+    w.uint(0); // +1472 (418320): kind,
+    w.uint(0); //   length 0 (no text)
+    w.int(1); // +1536 (reset value 1; native 184b20 zigzag serializer)
+    w.raw(&[0; 16]); // +1540
+    w.empties(13); // +1560 .. +1752
+    w.empty(); // +1768
+    w.boolean(false); // +1829
+    // S3 1ac1990 / S2 2dcc300 copy this flag into the native IsInPvP state.
+    w.boolean(!menu); // S3 +1851 / S2 +1723
+    w.int(12); // +1852 (reset value 12; native 184b20 zigzag serializer)
+    w.boolean(false); // +1856
+    w.id(Id::NULL); // +1784
+    w.id(Id::NULL); // +1800
+    w.int(0); // +1816
+    w.int(0); // +1820
+    w.uint(0); // +1824
+    w.boolean(false); // +1828
+    w.boolean(false); // +1830
+    w.boolean(false); // +1831
+    w.float(0.0); // +1832
+    w.boolean(false); // +1836
+    w.float(0.0); // +1840
+    w.u16(0); // +1844
+    w.u16(0); // +1846
+    w.u16(0); // +1848
+    w.boolean(false); // +1850
+    w.boolean(false); // +1857
+    w.boolean(false); // +1858
+    // The menu flag needs the client's -worldservermenu option to preserve the frontend UI.
+    w.boolean(menu); // +1859
+    w.id(Id::NULL); // +1864 (25c6c60): ID,
+    w.empty(); //   entries
+    w.empty(); // +1904
+    w.int(i32::try_from(layout.id_array_len).expect("ID array length")); // +1920 (reset value: the length)
+    for _ in 0..3 * layout.id_array_len {
+        w.id(Id::NULL); // +1928..+3416, three ID arrays (Season 3: 31 each)
+    }
+    w.empty(); // +3416
+    w.empties(layout.collections_3432); // +3432 .. +3480
+    w.boolean(false); // +3496
+    w.int(layout.int_3500); // +3500 (reset value; native 184b20 zigzag serializer)
+    w.id(Id::NULL); // +3504
+    w.id(Id::NULL); // +3520
+    w.empty(); // +3536
+    w.empty(); // +3552
+    w.boolean(false); // +3568 (1a737e0): enabled (false: no payload)
+    w.boolean(false); //   flag
+    w.int(0); //   int
+    w.int(0); //   int
+    w.id(Id::NULL); // +3680
+    w.empty(); // +3696
+    w.empty(); // +3712
+    w.boolean(false); // +3728
+    w.string(""); // +3736
+    // Serialize the revision even for an empty collection or all following fields shift.
+    w.empty();
+    w.int(0);
+    w.empty(); // +3800 (2432000): entries,
+    w.empty(); //   entries,
+    w.uint(0); //   uint,
+    // Reset timestamps use the six-component format, not empty strings.
+    w.string("0000-00-00-00-00-00");
+    w.string("0000-00-00-00-00-00");
+    w.id(Id::NULL); //   ID
+    w.uint(0); // +3888
+    w.empty(); // +3896
+    w.empty(); // +3928
+    w.empty(); // +3944
+    w.int(0); // +520
+    w.empty(); // +3912
+    w.empty(); // +3960
+    w.empty(); // +3976
+    w.empty(); // +3992
+    w.string(""); // +4008 (2247450): name,
+    w.empties(layout.collections_4008); //   collections
+    w.empty(); // +4480
+    w.boolean(false); // +4496
+    for _ in 0..3 {
+        w.id(Id::NULL); // +4504, +4520, +4536
+    }
+    for _ in 0..11 {
+        w.id(Id::NULL); // +4552..+4728, arrays of 8 and 3 IDs
+    }
+    w.empty(); // +4728
+    w.empty(); // +4744
+    w.empty(); // +4760
+    w.boolean(false); // +4776
+    w.id(Id::NULL); // +4784 (2177eb0): ID,
+    w.empties(3); //   +24 (1191fc0)
+    w.empties(3); //   +80 (1192000)
+    if layout.member_4784_third_part {
+        w.empties(4); //   +136 (1847cb0): collections,
+        w.boolean(false); //   bool,
+        w.int(0); //   int
+    }
+    w.empty(); // +5000
+    match_settings(w, layout.match_settings_extra_fields, player.predict_health); // +5016
+    w.string(""); // +5336
+    w.int(0); // +5352
+    if layout.map_5360 {
+        w.empty(); // +5360
+    }
+}
+
+fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
+    // The runtime expects constructor defaults, including the two nonempty curves, not an all-zero ruleset.
+    w.float(60.0); // +8
+    if extra_fields {
+        w.u16(2); // +16
+        w.u16(5); // +18
+        w.u16(4); // +20
+        w.u16(6); // +22
+    }
+    w.float(3.0); // +24
+    w.float(0.0); // +28
+    w.int(80); // +32
+    w.int(200); // +36
+    w.int(80); // +40
+    w.int(40); // +44
+    w.float(1.5); // +48
+    w.int(500); // +52
+    w.int(500); // +56
+    w.float(2.0); // +60
+    w.float(1.0); // +64
+    w.int(100); // +68
+    w.int(250); // +72
+    w.float(1.1); // +76
+    w.float(0.2); // +80
+    w.float(1.1); // +84
+    w.boolean(true); // +88
+    curve(w, &[(70, 1.1), (120, 1.2)]); // +96
+    curve(w, &[(70, 1.1), (120, 1.2), (300, 1.5)]); // +112
+    w.int(16); // +184
+    w.int(5000); // +188
+    w.int(5000); // +192
+    w.int(200); // +196
+    w.int(300); // +200
+    w.int(3); // +204
+    w.int(1); // +208
+    w.float(50.0); // +212
+    w.int(120); // +220
+    w.float(0.7); // +224
+    w.float(42.0); // +228
+    w.float(0.75); // +232
+    w.float(0.3); // +236
+    w.float(0.000_025); // +252 (936490775)
+    w.float(0.000_025); // +256
+    w.boolean(true); // +260
+    w.boolean(true); // +261
+    w.int(120); // +264
+    w.int(120); // +268
+    w.boolean(false); // +284
+    for offset in 285..=292 {
+        // Native local health snapshots are ignored at +288 when prediction is enabled.
+        w.boolean(offset != 288 || predict_health);
+    }
+    if extra_fields {
+        w.boolean(false); // +308
+    }
+}
+
+fn curve(w: &mut Writer, points: &[(i32, f32)]) {
+    w.uint(u32::try_from(points.len()).expect("curve length"));
+    for &(key, value) in points {
+        w.uint(u32::try_from(key).expect("non-negative curve key"));
+        w.float(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::BUILDS;
+    use crate::game::maps;
+    use crate::game::world::{World, WorldKind};
+    use crate::wire::{Message, Reader};
+
+    fn world(kind: WorldKind) -> World {
+        World { kind, map: maps::id("ubermap_alpha") }
+    }
+
+    fn table(build: &Build, world: &World) -> IdTable {
+        let mut ids = IdTable::default();
+        ids.add(&super::ids(build, world.map, &world.player()));
+        ids
+    }
+
+    #[test]
+    fn practice_disables_only_health_prediction() {
+        for build in BUILDS {
+            let (normal, training) = (world(WorldKind::Match), world(WorldKind::Practice));
+            let ids = table(build, &normal);
+            let normal = event(build, normal.map, &normal.player(), false, &ids);
+            let training = event(build, training.map, &training.player(), false, &ids);
+            assert_eq!(normal.len(), training.len());
+            let changes: Vec<_> = normal.iter().zip(&training).filter(|(before, after)| before != after).collect();
+            assert_eq!(changes.len(), 1);
+            let bit = if build.app_build_id == "s02_65" { 2 } else { 3 };
+            assert_eq!(changes[0].0 ^ changes[0].1, 1 << bit);
+            assert!(changes[0].0 & (1 << bit) != 0);
+        }
+    }
+
+    #[test]
+    fn menu_and_practice_create_a_living_player_before_ready() {
+        for build in BUILDS {
+            for (kind, menu) in [(WorldKind::Menu, true), (WorldKind::Practice, false)] {
+                let world = world(kind);
+                let packet = Message::parse(&event(build, world.map, &world.player(), menu, &table(build, &world))).unwrap();
+                let mut r = Reader::new(&packet.body);
+                // Decode the native prefix through S3 event+528 / S2 event+416.
+                for _ in 0..4 + 2 * build.world_info.int_array_len {
+                    r.varint().unwrap();
+                }
+                assert_eq!(r.varint().unwrap(), 0); // Empty +384 collection.
+                // The serializer shares this bool byte across later fields;
+                // IsInPvP is bit 3 (S3 struct +1851 / S2 struct +1723).
+                let world_flags = r.byte().unwrap();
+                assert_eq!(world_flags & 8 != 0, !menu);
+                for _ in 0..6 {
+                    assert_eq!(r.varint().unwrap(), 0); // Three empty collections, uint, two empty collections.
+                }
+                assert_eq!(r.int().unwrap(), 100);
+                assert_eq!(r.varint().unwrap(), 0); // Independent secondary resource.
+                assert_eq!([r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()], [0.0; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_player_profile_is_announced_and_selected() {
+        for build in BUILDS {
+            let world = world(WorldKind::Practice);
+            let ids = table(build, &world);
+            let announced = super::ids(build, world.map, &world.player());
+            assert_eq!(announced.contains(&crate::build::SEASON_2.player_profile), build.player_profile != Id::NULL);
+            let packet = Message::parse(&event(build, world.map, &world.player(), false, &ids)).unwrap();
+            let mut r = Reader::new(&packet.body);
+            for _ in 0..4 + 2 * build.world_info.int_array_len {
+                r.varint().unwrap();
+            }
+            r.varint().unwrap(); // Collection before the shared flag byte.
+            r.byte().unwrap();
+            for _ in 0..8 {
+                r.varint().unwrap(); // Collections and two health fields.
+            }
+            r.bytes(16).unwrap(); // Position and heading.
+            for _ in 0..6 {
+                assert_eq!(r.varint().unwrap(), 0); // Two empty graph parameters.
+            }
+            assert_eq!(r.string(16).unwrap(), "soldier");
+            assert_eq!(r.varint().unwrap(), u64::from(ids.index(build.player_profile).unwrap()));
+        }
+    }
+
+    #[test]
+    fn world_info_is_one_frame_using_table_indices() {
+        for build in BUILDS {
+            let world = world(WorldKind::Match);
+            let packet = Message::parse(&event(build, world.map, &world.player(), false, &table(build, &world))).unwrap();
+            assert_eq!(packet.opcode, build.events.world_info);
+            assert!(!packet.control);
+            assert_eq!(packet.body[0], 1, "map index");
+        }
+    }
+}

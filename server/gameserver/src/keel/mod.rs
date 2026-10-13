@@ -1,49 +1,30 @@
-//! The game stream uses plain Snowdrop messages, without Keel's u16 framing.
+//! Keel: Ubisoft's game-server protocol over QUIC. Stream 1 carries the handshake
+//! (see handshake), runtime streams 2..4 carry events. Game streams use plain Snowdrop
+//! frames without Keel's u16 framing.
+
+mod endpoint;
+pub mod handshake;
+mod streams;
+mod x448;
+
+use std::sync::Arc;
 
 use serde_json::json;
 
+use crate::Server;
 use crate::build::Build;
-use crate::eventlog::{EventLog, hex};
-use crate::session;
+use crate::eventlog::EventLog;
+use crate::wire::hex;
 
-/// Stream ID: initiator bit 0, direction bit 1, unreliable bit 2, priority bits 3..4,
-/// flow bit 5, type in bits 8 and above.
-pub fn stream_id(stream_type: u16, server_initiated: bool) -> u64 {
-    (u64::from(stream_type) << 8) | u64::from(server_initiated)
-}
-
-/// Open and retain lower IDs first; dropping them sends finish/stop frames to the peer.
-pub struct TypedStream {
-    pub send: quinn::SendStream,
-    pub recv: quinn::RecvStream,
-    _skipped: Vec<(quinn::SendStream, quinn::RecvStream)>,
-}
-
-pub struct KeepOpen(#[allow(dead_code)] Vec<(quinn::SendStream, quinn::RecvStream)>);
-
-impl TypedStream {
-    pub fn into_parts(self) -> (quinn::SendStream, quinn::RecvStream, KeepOpen) {
-        (self.send, self.recv, KeepOpen(self._skipped))
-    }
-}
-
-pub async fn open_typed_bi(connection: &quinn::Connection, stream_type: u16) -> anyhow::Result<TypedStream> {
-    let target = stream_id(stream_type, true);
-    let mut skipped = Vec::new();
-    loop {
-        let (send, recv) = connection.open_bi().await?;
-        let id = u64::from(send.id());
-        anyhow::ensure!(id <= target, "stream {id} passed the Keel stream ID {target}");
-        if id == target {
-            return Ok(TypedStream { send, recv, _skipped: skipped });
-        }
-        skipped.push((send, recv));
-    }
-}
+pub use endpoint::{ALPN, server_endpoint};
+pub use streams::{KeepOpen, open_typed_bi};
 
 const MAX_LOGGED_BYTES: usize = 16 * 1024;
 
-pub async fn handle_incoming(incoming: quinn::Incoming, build: &'static Build, log: EventLog) {
+/// Completes the QUIC handshake, starts the game session and records anything else the
+/// client opens on its own (no client-initiated stream is part of the known protocol).
+pub async fn serve_connection(incoming: quinn::Incoming, build: &'static Build, server: Arc<Server>) {
+    let log = &server.log;
     let remote = incoming.remote_address().to_string();
     let connection = match incoming.await {
         Ok(connection) => connection,
@@ -60,7 +41,7 @@ pub async fn handle_incoming(incoming: quinn::Incoming, build: &'static Build, l
         .map(|protocol| String::from_utf8_lossy(&protocol).into_owned());
     log.event("connected", json!({"conn": id, "remote": remote, "alpn": alpn, "build": build.name,
         "maxDatagram": connection.max_datagram_size()}));
-    tokio::spawn(session::run(connection.clone(), build, log.clone()));
+    tokio::spawn(crate::session::run(connection.clone(), build, server.clone()));
 
     loop {
         tokio::select! {
@@ -69,19 +50,19 @@ pub async fn handle_incoming(incoming: quinn::Incoming, build: &'static Build, l
                     log.event("stream-opened", json!({"conn": id, "stream": u64::from(recv.id()), "kind": "bi"}));
                     tokio::spawn(record_stream(id, recv, Some(send), log.clone()));
                 }
-                Err(error) => { closed(&log, id, error); break; }
+                Err(error) => { closed(log, id, error); break; }
             },
             stream = connection.accept_uni() => match stream {
                 Ok(recv) => {
                     log.event("stream-opened", json!({"conn": id, "stream": u64::from(recv.id()), "kind": "uni"}));
                     tokio::spawn(record_stream(id, recv, None, log.clone()));
                 }
-                Err(error) => { closed(&log, id, error); break; }
+                Err(error) => { closed(log, id, error); break; }
             },
             datagram = connection.read_datagram() => match datagram {
                 Ok(bytes) => log.event("datagram", json!({"conn": id, "bytes": bytes.len(),
-                    "hex": hex(&bytes[..bytes.len().min(MAX_LOGGED_BYTES)])})),
-                Err(error) => { closed(&log, id, error); break; }
+                    "hex": hex::encode(&bytes[..bytes.len().min(MAX_LOGGED_BYTES)])})),
+                Err(error) => { closed(log, id, error); break; }
             },
         }
     }
@@ -91,7 +72,7 @@ fn closed(log: &EventLog, id: usize, error: quinn::ConnectionError) {
     log.event("closed", json!({"conn": id, "reason": error.to_string()}));
 }
 
-/// Keep a bidirectional stream's send half alive while logging its receive half.
+/// Keeps a bidirectional stream's send half alive while logging its receive half.
 async fn record_stream(id: usize, mut recv: quinn::RecvStream, send: Option<quinn::SendStream>, log: EventLog) {
     let stream = u64::from(recv.id());
     let mut total = 0usize;
@@ -100,7 +81,7 @@ async fn record_stream(id: usize, mut recv: quinn::RecvStream, send: Option<quin
             Ok(Some(chunk)) => {
                 total += chunk.bytes.len();
                 log.event("stream-data", json!({"conn": id, "stream": stream, "offset": chunk.offset,
-                    "bytes": chunk.bytes.len(), "hex": hex(&chunk.bytes)}));
+                    "bytes": chunk.bytes.len(), "hex": hex::encode(&chunk.bytes)}));
             }
             Ok(None) => {
                 log.event("stream-finished", json!({"conn": id, "stream": stream, "total": total}));
@@ -113,15 +94,4 @@ async fn record_stream(id: usize, mut recv: quinn::RecvStream, send: Option<quin
         }
     }
     drop(send);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn game_stream_id() {
-        assert_eq!(stream_id(1, true), 0x101);
-        assert_eq!(stream_id(0, false), 0, "the client's connection stream");
-    }
 }

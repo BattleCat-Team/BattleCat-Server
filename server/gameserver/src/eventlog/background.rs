@@ -17,8 +17,10 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // The final owner drains pending records at shutdown, outside live packet handling.
         self.sender.take();
-        if let Ok(thread) = self.thread.get_mut() {
-            if let Some(thread) = thread.take() { let _ = thread.join(); }
+        if let Ok(thread) = self.thread.get_mut()
+            && let Some(thread) = thread.take()
+        {
+            let _ = thread.join();
         }
     }
 }

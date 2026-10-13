@@ -1,22 +1,15 @@
-//! Byte-exact snapshots of everything the server sends, frozen before refactoring.
-//! Regenerate only for an intended wire change: XD_UPDATE_GOLDEN=1 cargo test golden.
+//! Byte-exact snapshots of everything the server sends. They were frozen before the
+//! refactoring; regenerate only for an intended wire change:
+//! `XD_UPDATE_GOLDEN=1 cargo test golden`.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::build::{BUILDS, Build};
-use crate::eventlog::hex;
-use crate::events::{self, LocalPlayer};
-use crate::matchmaking::SessionToken;
-use crate::practice::InputClock;
-use crate::protocol;
-use crate::serializer::{Id, IdTable};
-use crate::{match_info, playlists};
-
-fn decode(text: &str) -> Vec<u8> {
-    let text = text.trim();
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
-}
+use crate::build::{BUILDS, Season};
+use crate::game::maps;
+use crate::game::world::{World, WorldKind};
+use crate::tickets::MatchmakingToken;
+use crate::wire::{FrameReader, Id, hex};
 
 fn check(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/golden").join(format!("{name}.txt"));
@@ -29,37 +22,20 @@ fn check(name: &str, actual: &str) {
     assert_eq!(actual, expected.replace("\r\n", "\n"), "wire output changed: {name}");
 }
 
-#[derive(Clone, Copy)]
-enum WorldKind { Menu, Match, Practice }
-
-/// Mirrors the stream-2 bootstrap in session::serve.
-fn bootstrap(build: &Build, kind: WorldKind) -> (IdTable, Vec<u8>) {
-    let practice = matches!(kind, WorldKind::Practice);
-    let menu = matches!(kind, WorldKind::Menu);
-    let map = Id::from_guid(if menu { "4F163D6C5F4EF4320002F198D055DBDC" } else { "3668D4135E956C9F00031B698F4DFE2F" }).unwrap();
-    let player = if practice { LocalPlayer::TRAINING } else { LocalPlayer::DEFAULT };
-    let lists = if menu && build.events.playlists.is_some() { playlists::local(build) } else { Vec::new() };
-    let mut ids = IdTable::default();
-    let mut wanted = events::world_info_ids(build, map, &player);
-    wanted.extend(playlists::ids(&lists));
-    if practice {
-        wanted.extend(match_info::practice_ids());
+fn lines(label: &str, frames: &[u8], out: &mut String) {
+    let mut reader = FrameReader::default();
+    reader.push(frames);
+    while let Some(frame) = reader.next_frame().unwrap() {
+        writeln!(out, "{label} {}", hex::encode(&frame)).unwrap();
     }
-    let added = ids.add(&wanted);
-    let mut out = [events::id_table(build, &added), events::world_info(build, map, &player, menu, &ids)].concat();
-    if let Some(event) = playlists::event(build, &lists, &ids).filter(|_| !lists.is_empty()) {
-        out.extend(event);
-    }
-    out.extend(SessionToken::fixed("golden-matchmaking-token").response(build, &[], &ids).unwrap());
-    (ids, out)
 }
 
-fn lines(label: &str, bytes: &[u8], out: &mut String) {
-    let mut reader = protocol::MessageReader::default();
-    reader.push(bytes);
-    while let Some(raw) = reader.next_raw().unwrap() {
-        writeln!(out, "{label} {}", hex(&raw)).unwrap();
-    }
+fn world(kind: WorldKind) -> World {
+    World { kind, map: maps::id(if kind == WorldKind::Menu { "bc_frontend" } else { "ubermap_alpha" }) }
+}
+
+fn token() -> MatchmakingToken {
+    MatchmakingToken::fixed("golden-matchmaking-token")
 }
 
 #[test]
@@ -67,7 +43,7 @@ fn golden_bootstrap_announcements() {
     for build in BUILDS {
         for (kind, name) in [(WorldKind::Menu, "menu"), (WorldKind::Match, "match"), (WorldKind::Practice, "practice")] {
             let mut out = String::new();
-            lines("announce", &bootstrap(build, kind).1, &mut out);
+            lines("announce", &world(kind).bootstrap(build, &token()).unwrap().1, &mut out);
             check(&format!("{}-bootstrap-{name}", build.name), &out);
         }
     }
@@ -75,43 +51,40 @@ fn golden_bootstrap_announcements() {
 
 #[test]
 fn golden_practice_flow() {
+    use crate::game::practice::Practice;
     let season2_inputs = [
-        include_str!("../test/fixtures/season2-practice-input.hex"),
-        include_str!("../test/fixtures/season2-faction-input-0.hex"),
-        include_str!("../test/fixtures/season2-faction-input-1.hex"),
-        include_str!("../test/fixtures/season2-landing-input.hex"),
+        fixture!("season2-practice-input"),
+        fixture!("season2-faction-input-0"),
+        fixture!("season2-faction-input-1"),
+        fixture!("season2-landing-input"),
     ];
-    let season3_inputs = ["60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008"];
+    let season3_inputs = [hex::decode(
+        "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap()];
     for build in BUILDS {
-        let (ids, _) = bootstrap(build, WorldKind::Practice);
-        let player = LocalPlayer::DEFAULT.entity;
-        let mut clock = InputClock::default();
+        let (ids, _) = world(WorldKind::Practice).bootstrap(build, &token()).unwrap();
+        let inputs: &[Vec<u8>] = if build.season == Season::Season2 { &season2_inputs } else { &season3_inputs };
+        let body = |frame: &[u8]| crate::wire::Message::parse(frame).unwrap().body;
+        let mut practice = Practice::default();
         let mut out = String::new();
-        let inputs: &[&str] = if build.app_build_id == "s02_65" { &season2_inputs } else { &season3_inputs };
+        let record = |label: &str, result: anyhow::Result<Option<Vec<u8>>>, out: &mut String| match result {
+            Ok(Some(reply)) => lines(label, &reply, out),
+            Ok(None) => writeln!(out, "{label} none").unwrap(),
+            Err(error) => writeln!(out, "{label} error {error:#}").unwrap(),
+        };
         // Input before PlayerReady, then the ready/selection sequence, then live input.
-        let first = protocol::parse_message(&decode(inputs[0])).unwrap();
-        match clock.checkpoint(build, &first.body, player, &ids, 1000) {
-            Ok(Some(reply)) => lines("input-before-ready", &reply, &mut out),
-            Ok(None) => writeln!(out, "input-before-ready none").unwrap(),
-            Err(error) => writeln!(out, "input-before-ready error {error:#}").unwrap(),
-        }
-        lines("ready", &clock.enter_world(build, player, &ids, 2100).unwrap(), &mut out);
-        assert!(clock.enter_world(build, player, &ids, 2200).is_none());
+        record("input-before-ready", practice.on_input(build, &body(&inputs[0]), &ids, 1000), &mut out);
+        lines("ready", &practice.on_player_ready(build, &ids, 2100).unwrap(), &mut out);
+        assert!(practice.on_player_ready(build, &ids, 2200).is_none());
         let loadout = Id { low: 17029637830952058408, high: 844462955212494 };
-        lines("loadout", &clock.select_loadout(build, loadout, &ids).unwrap(), &mut out);
-        assert!(clock.select_loadout(build, loadout, &ids).is_none());
+        lines("loadout", &practice.on_loadout(build, loadout, &ids).unwrap(), &mut out);
+        assert!(practice.on_loadout(build, loadout, &ids).is_none());
         for (index, input) in inputs.iter().enumerate() {
-            let message = protocol::parse_message(&decode(input)).unwrap();
             for repeat in 0..2 {
-                let label = format!("input{index}.{repeat}");
-                match clock.checkpoint(build, &message.body, player, &ids, 3000 + 100 * index as u64) {
-                    Ok(Some(reply)) => lines(&label, &reply, &mut out),
-                    Ok(None) => writeln!(out, "{label} none").unwrap(),
-                    Err(error) => writeln!(out, "{label} error {error:#}").unwrap(),
-                }
+                let result = practice.on_input(build, &body(input), &ids, 3000 + 100 * index as u64);
+                record(&format!("input{index}.{repeat}"), result, &mut out);
             }
         }
-        writeln!(out, "character {:?}", clock.selected_character()).unwrap();
+        writeln!(out, "character {:?}", practice.character()).unwrap();
         check(&format!("{}-practice-flow", build.name), &out);
     }
 }

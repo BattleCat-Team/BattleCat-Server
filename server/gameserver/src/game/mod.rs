@@ -1,0 +1,131 @@
+//! Game layer: the world a connection joins and the handling of its client events.
+
+mod actions;
+mod events;
+mod input;
+mod loadout;
+pub mod maps;
+mod match_info;
+mod playlists;
+pub mod practice;
+pub mod world;
+mod world_info;
+mod world_layers;
+
+use serde_json::json;
+
+use crate::build::Build;
+use crate::eventlog::EventLog;
+use crate::session::Outgoing;
+use crate::tickets::Admission;
+use crate::wire::{IdTable, Message, hex};
+
+use events::ExitAfterlife;
+use practice::Practice;
+use world::{World, WorldKind};
+
+/// A client event read from one of the runtime streams.
+pub struct ClientEvent {
+    pub stream_type: u16,
+    pub frame: Vec<u8>,
+    pub message: Message,
+}
+
+/// Per-connection game state. Events from all runtime streams are handled in order.
+pub struct Game {
+    build: &'static Build,
+    ids: IdTable,
+    admission: Admission,
+    practice: Option<Practice>,
+    log: EventLog,
+    conn: usize,
+}
+
+impl Game {
+    pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize) -> Self {
+        let practice = (world.kind == WorldKind::Practice).then(Practice::default);
+        Self { build, ids, admission, practice, log, conn }
+    }
+
+    /// Handles one client event; `server_clock` is the session time in milliseconds.
+    pub fn handle(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+        let events = &self.build.events;
+        let opcode = event.message.opcode;
+        if opcode == events.input_batch && self.practice.is_some() {
+            self.on_input(event, server_clock)
+        } else if opcode == events.client_player_ready {
+            self.on_player_ready(server_clock)
+        } else if opcode == events.request_matchmaking_token {
+            let token = self.admission.issue_matchmaking_token();
+            match token.and_then(|token| token.event(self.build, &event.message.body, &self.ids)) {
+                Ok(reply) => Some(("matchmaking-token", reply)),
+                Err(error) => self.rejected(event, error),
+            }
+        } else if opcode == events.profile_operation && self.practice.is_some() {
+            self.on_profile_operation(event)
+        } else if opcode == events.exit_afterlife {
+            self.on_exit_afterlife(event)
+        } else {
+            None
+        }
+    }
+
+    fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+        let practice = self.practice.as_mut()?;
+        let before = practice.character();
+        match practice.on_input(self.build, &event.message.body, &self.ids, server_clock) {
+            Ok(reply) => {
+                if let Some(character) = practice.character().filter(|_| practice.character() != before) {
+                    self.log.event("practice-character-request", json!({"conn": self.conn, "type": event.stream_type,
+                        "character": character.to_guid(), "applied": false}));
+                }
+                reply.map(|reply| ("practice-input-checkpoint", reply))
+            }
+            Err(error) => {
+                self.log.event("practice-input-unsupported", json!({"conn": self.conn, "type": event.stream_type,
+                    "hex": hex::encode(&event.frame), "error": format!("{error:#}")}));
+                None
+            }
+        }
+    }
+
+    fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
+        match &mut self.practice {
+            Some(practice) => practice.on_player_ready(self.build, &self.ids, server_clock)
+                .map(|reply| ("practice-enter-world", reply)),
+            None => Some(("enter-world", events::enter_world(self.build))),
+        }
+    }
+
+    fn on_profile_operation(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+        match loadout::selected(&event.message.body) {
+            Ok(Some(loadout)) => {
+                self.log.event("practice-loadout-selected", json!({"conn": self.conn,
+                    "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
+                self.practice.as_mut()?.on_loadout(self.build, loadout, &self.ids)
+                    .map(|reply| ("practice-match-start", reply))
+            }
+            Ok(None) => None,
+            Err(error) => self.rejected(event, error),
+        }
+    }
+
+    /// Respawn requests are echoed as the spawn, as the original server confirmed them.
+    fn on_exit_afterlife(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+        match ExitAfterlife::parse(&event.message.body) {
+            Ok(request) if self.ids.index(request.agent).is_some() && self.ids.index(request.other).is_some() =>
+                Some(("exit-afterlife", request.message(self.build, &self.ids))),
+            Ok(request) => {
+                self.log.event("exit-afterlife-unknown-ids", json!({"conn": self.conn, "request": format!("{request:?}")}));
+                None
+            }
+            Err(error) => self.rejected(event, error),
+        }
+    }
+
+    fn rejected(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
+        self.log.event("client-event-error", json!({"conn": self.conn, "type": event.stream_type,
+            "delimiter": event.message.opcode, "error": format!("{error:#}")}));
+        None
+    }
+}

@@ -1,15 +1,17 @@
-//! Menu playlists use build-specific entry layouts; missing entries disable their play-screen tiles.
+//! Menu playlists. Entry layouts differ per season; a playlist whose map/mode references
+//! do not resolve, or whose feature switch is off, leaves its play-screen tile disabled.
 
-use crate::build::{Build, PlaylistLayout};
-use crate::protocol;
-use crate::serializer::{Id, IdTable, Writer};
+use crate::build::{Build, Season};
+use crate::wire::{Id, IdTable, Writer, message};
 
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
 pub enum MenuScreen {
     Legacy = 0,
+    /// "Practice Zone"
     ShootingGallery = 1,
     CustomMatch = 2,
+    /// "Unranked"
     Casual = 3,
     Ranked = 4,
     Welcome = 5,
@@ -17,8 +19,9 @@ pub enum MenuScreen {
     HighlightedMode = 7,
 }
 
+/// Variant names follow the native enums.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::enum_variant_names)]
 pub enum VotingType {
     NoVoting = 0,
     DevVoting = 1,
@@ -26,7 +29,7 @@ pub enum VotingType {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::enum_variant_names)]
 pub enum LimitedTimeMode {
     None = 0,
     LimitedTimeMode = 1,
@@ -44,7 +47,7 @@ pub struct LocText<'a> {
 impl LocText<'_> {
     pub const EMPTY: LocText<'static> = LocText { guid: Id::NULL, text: "", line_version: 0 };
 
-    pub(crate) fn write(&self, w: &mut Writer) {
+    pub fn write(&self, w: &mut Writer) {
         w.id(self.guid);
         w.string(self.text);
         w.uint(self.line_version);
@@ -109,6 +112,7 @@ pub struct Playlist<'a> {
     pub bot_config_to_replace_players: &'a str,
     pub available_in_private_match: bool,
     pub enable_forfeit_timer: bool,
+    // Season 3 only:
     pub enable_kill_cam_replay: bool,
     pub is_onboarding: bool,
     pub is_versus_bots: bool,
@@ -118,7 +122,7 @@ pub struct Playlist<'a> {
 }
 
 impl Playlist<'_> {
-    fn write(&self, w: &mut Writer, layout: PlaylistLayout) {
+    fn write(&self, w: &mut Writer, season: Season) {
         w.id(self.uid);
         w.string(self.common_name);
         self.name.write(w);
@@ -129,9 +133,7 @@ impl Playlist<'_> {
         for item in &self.items {
             item.write(w);
         }
-        w.empty();
-        w.empty();
-        w.empty();
+        w.empties(3);
         w.int(self.player_level_gate.0);
         w.int(self.player_level_gate.1);
         w.int(self.ranked_points_gate.0);
@@ -154,7 +156,7 @@ impl Playlist<'_> {
         w.string(self.bot_config_to_replace_players);
         w.boolean(self.available_in_private_match);
         w.boolean(self.enable_forfeit_timer);
-        if layout == PlaylistLayout::Beta {
+        if season == Season::Season3 {
             w.boolean(self.enable_kill_cam_replay);
             w.boolean(self.is_onboarding);
             w.boolean(self.is_versus_bots);
@@ -177,20 +179,20 @@ pub fn ids(playlists: &[Playlist]) -> Vec<Id> {
     playlists.iter().flat_map(Playlist::ids).collect()
 }
 
-pub fn event(build: &Build, playlists: &[Playlist], ids: &IdTable) -> Option<Vec<u8>> {
-    let delimiter = build.events.playlists?;
+pub fn event(delimiter: u16, season: Season, playlists: &[Playlist], ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.uint(u32::try_from(playlists.len()).expect("playlist count"));
     for playlist in playlists {
-        playlist.write(&mut w, build.playlist_layout);
+        playlist.write(&mut w, season);
     }
-    Some(protocol::message(delimiter, &w.into_bytes()))
+    message(delimiter, &w.into_bytes())
 }
 
-// Playlist maps reference the PvP map descriptor, rather than the loaded world's UID.
+/// Playlist maps reference the PvP map descriptor, not the loaded world's UID.
 pub const PRACTICE_MAP: Id = Id { low: 0xebd0_34bb_617a_4b1d, high: 0x0006_404b_2c68_2409 };
 pub const PRACTICE_MODE: Id = Id { low: 0x93d8_b0ca_6070_20cc, high: 0x0002_d131_69f7_9247 };
 
+/// The playlists this server offers: the Practice Zone.
 pub fn local(build: &Build) -> Vec<Playlist<'static>> {
     let item = |common_name| Item {
         common_name,
@@ -238,10 +240,10 @@ pub fn local(build: &Build) -> Vec<Playlist<'static>> {
         rejoin_matchmaking: true,
         force_session_creation_timeout_sec: 30,
     };
-    // The beta's WIP Practice tile has no working selection; use its regular playlist menu.
-    let menu = match build.playlist_layout {
-        PlaylistLayout::Beta => MenuScreen::Casual,
-        PlaylistLayout::Season2 => MenuScreen::ShootingGallery,
+    // Season 3's work-in-progress Practice tile has no working selection; use its regular playlist menu.
+    let menu = match build.season {
+        Season::Season3 => MenuScreen::Casual,
+        Season::Season2 => MenuScreen::ShootingGallery,
     };
     vec![playlist(2, "Practice Zone", menu)]
 }
@@ -249,65 +251,55 @@ pub fn local(build: &Build) -> Vec<Playlist<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{BETA, SEASON_2};
-    use crate::protocol::Reader;
-
-    fn string<'a>(r: &mut Reader<'a>) -> &'a str {
-        let len = r.varint().unwrap() as usize;
-        std::str::from_utf8(r.bytes(len).unwrap()).unwrap()
-    }
-
-    fn int(r: &mut Reader) -> i32 {
-        let value = r.varint().unwrap() as u32;
-        ((value >> 1) as i32) ^ -((value & 1) as i32)
-    }
+    use crate::build::{SEASON_2, SEASON_3};
+    use crate::wire::{Message, Reader};
 
     #[test]
     fn both_native_layouts_decode_without_trailing_fields() {
-        for build in [&BETA, &SEASON_2] {
+        for build in [&SEASON_3, &SEASON_2] {
             let lists = local(build);
             let mut table = IdTable::default();
             table.add(&[Id::NULL]);
             table.add(&ids(&lists));
-            let message = protocol::parse_message(&event(build, &lists, &table).unwrap()).unwrap();
+            let message = Message::parse(&event(build.events.playlists.unwrap(), build.season, &lists, &table)).unwrap();
             assert_eq!(Some(message.opcode), build.events.playlists);
             let mut r = Reader::new(&message.body);
             assert_eq!(r.varint().unwrap(), 1);
-            assert_eq!(r.varint().unwrap(), table.index(lists[0].uid).unwrap() as u64);
-            assert_eq!(string(&mut r), "Practice Zone");
+            assert_eq!(r.varint().unwrap(), u64::from(table.index(lists[0].uid).unwrap()));
+            assert_eq!(r.string(64).unwrap(), "Practice Zone");
             for expected in ["Practice Zone", ""] {
                 assert_eq!(r.varint().unwrap(), 0);
-                assert_eq!(string(&mut r), expected);
+                assert_eq!(r.string(64).unwrap(), expected);
                 assert_eq!(r.varint().unwrap(), 0);
             }
-            assert_eq!(int(&mut r), 0);
-            assert_eq!(string(&mut r), "All dates");
+            assert_eq!(r.int().unwrap(), 0);
+            assert_eq!(r.string(64).unwrap(), "All dates");
             assert_eq!(r.varint().unwrap(), 1);
             assert_eq!(r.varint().unwrap(), 0);
             assert_eq!(r.varint().unwrap(), 0);
-            assert_eq!(string(&mut r), "Practice Zone");
+            assert_eq!(r.string(64).unwrap(), "Practice Zone");
             for id in [PRACTICE_MAP, PRACTICE_MODE, Id::NULL, Id::NULL, Id::NULL] {
-                assert_eq!(r.varint().unwrap(), table.index(id).unwrap() as u64);
+                assert_eq!(r.varint().unwrap(), u64::from(table.index(id).unwrap()));
             }
-            assert_eq!(int(&mut r), 0);
+            assert_eq!(r.int().unwrap(), 0);
             for _ in 0..3 {
                 assert_eq!(r.varint().unwrap(), 0);
             }
-            assert_eq!((int(&mut r), int(&mut r)), (-1000, 0));
-            assert_eq!((int(&mut r), int(&mut r)), (-1_000_000, 0));
-            assert_eq!(int(&mut r), 1);
+            assert_eq!((r.int().unwrap(), r.int().unwrap()), (-1000, 0));
+            assert_eq!((r.int().unwrap(), r.int().unwrap()), (-1_000_000, 0));
+            assert_eq!(r.int().unwrap(), 1);
             for _ in 0..4 {
-                assert_eq!(string(&mut r), "");
+                assert_eq!(r.string(64).unwrap(), "");
             }
-            let menu = if build == &BETA { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
-            assert_eq!(int(&mut r), menu as i32);
-            assert_eq!(string(&mut r), "");
-            assert_eq!(int(&mut r), VotingType::NoVoting as i32);
+            let menu = if build.season == Season::Season3 { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
+            assert_eq!(r.int().unwrap(), menu as i32);
+            assert_eq!(r.string(64).unwrap(), "");
+            assert_eq!(r.int().unwrap(), VotingType::NoVoting as i32);
             assert_eq!(r.f32().unwrap(), 0.5);
             // Six flags before the bot string and two after it share this byte.
             assert_eq!(r.bytes(1).unwrap(), [1]);
-            assert_eq!(string(&mut r), "");
-            if build.playlist_layout == PlaylistLayout::Beta {
+            assert_eq!(r.string(64).unwrap(), "");
+            if build.season == Season::Season3 {
                 assert_eq!(r.bytes(1).unwrap(), [0x11]);
                 assert_eq!(r.varint().unwrap(), 30);
             }
@@ -317,14 +309,11 @@ mod tests {
 
     #[test]
     fn practice_uses_asset_guids_in_client_byte_order() {
-        assert_eq!(PRACTICE_MAP,
-            Id::from_guid("EBD034BB617A4B1D0006404B2C682409").unwrap());
-        assert_eq!(PRACTICE_MODE,
-            Id::from_guid("93D8B0CA607020CC0002D13169F79247").unwrap());
-        let lists = local(&BETA);
+        assert_eq!(PRACTICE_MAP, Id::from_guid("EBD034BB617A4B1D0006404B2C682409").unwrap());
+        assert_eq!(PRACTICE_MODE, Id::from_guid("93D8B0CA607020CC0002D13169F79247").unwrap());
+        let lists = local(&SEASON_3);
         assert_eq!(lists.len(), 1);
         assert!(lists[0].skip_matchmaking);
-        assert_eq!(lists[0].items[0].map, PRACTICE_MAP);
-        assert_eq!(lists[0].items[0].game_mode, PRACTICE_MODE);
+        assert_eq!((lists[0].items[0].map, lists[0].items[0].game_mode), (PRACTICE_MAP, PRACTICE_MODE));
     }
 }
