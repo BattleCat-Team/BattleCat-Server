@@ -1,5 +1,5 @@
 import process from "node:process";
-import { loadConfig, loadRoutes } from "./config.js";
+import { loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createAuthService } from "./auth/service.js";
 import { close, createBackendServer, listen } from "./server.js";
@@ -7,11 +7,10 @@ import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websoc
 
 const config = loadConfig();
 const logger = createLogger({ filePath: config.logFile, level: config.logLevel });
-const routes = loadRoutes(config.routesFile);
 const auth = createAuthService({ directory: config.authDataDirectory,
   mode: config.authMode, allowedBuilds: config.allowedBuilds,
   registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds });
-const server = createBackendServer({ config, routes, logger, auth });
+const server = createBackendServer({ config, logger, auth });
 const wsServer = config.useTls ? createWebSocketServer({ config, logger }) : null;
 
 let shuttingDown = false;
@@ -43,8 +42,6 @@ try {
     port: address.port,
     protocol: config.useTls ? "https" : "http",
     discoveryMode: config.discoveryMode,
-    diagnosticSessionDelayMs: config.diagnosticSessionDelayMs,
-    routeCount: routes.size,
   });
   if (wsServer) {
     const wsAddress = await listenWebSocket(wsServer, { host: config.host, port: config.wsPort });

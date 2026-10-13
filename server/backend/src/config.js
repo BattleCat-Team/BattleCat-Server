@@ -62,7 +62,6 @@ export function loadConfig(overrides = {}) {
     tlsKey: resolveFromProject(
       process.env.TLS_KEY ?? "../certs/probe-server-key.pem",
     ),
-    routesFile: resolveFromProject(process.env.ROUTES_FILE ?? "./config/routes.json"),
     logFile: resolveFromProject(process.env.LOG_FILE ?? "./logs/backend.ndjson"),
     logLevel: process.env.LOG_LEVEL ?? "info",
     authDataDirectory: resolveFromProject(process.env.AUTH_DATA_DIRECTORY ?? "./data"),
@@ -79,7 +78,6 @@ export function loadConfig(overrides = {}) {
     discoveryMode: booleanValue("DISCOVERY_MODE", true),
     discoveryStatus: integerValue("DISCOVERY_STATUS", 200, 100, 599),
     maxBodyBytes: integerValue("MAX_BODY_BYTES", 1_048_576, 1, 16_777_216),
-    diagnosticSessionDelayMs: integerValue("DIAGNOSTIC_SESSION_DELAY_MS", 0, 0, 10_000),
     // Immediate local replies make startup tasks restart within one frame and spin.
     responseLatencyMs: integerValue("RESPONSE_LATENCY_MS", 250, 0, 5000),
     logRequestBodies: booleanValue("LOG_REQUEST_BODIES", false),
@@ -101,24 +99,4 @@ export function loadConfig(overrides = {}) {
   }
 
   return Object.freeze(config);
-}
-
-export function loadRoutes(filePath) {
-  const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  if (!parsed || !Array.isArray(parsed.routes)) {
-    throw new Error(`Invalid routes file: ${filePath}`);
-  }
-
-  const routes = new Map();
-  for (const route of parsed.routes) {
-    if (!route || typeof route.method !== "string" || typeof route.path !== "string") {
-      throw new Error("Every route needs string fields 'method' and 'path'");
-    }
-    const status = route.status ?? 200;
-    if (!Number.isInteger(status) || status < 100 || status > 599) {
-      throw new Error(`Invalid status for ${route.method} ${route.path}`);
-    }
-    routes.set(`${route.method.toUpperCase()} ${route.path}`, { ...route, status });
-  }
-  return routes;
 }

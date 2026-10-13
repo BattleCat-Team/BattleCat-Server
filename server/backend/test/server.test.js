@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { request as httpRequest } from "node:http";
 import { after, before, test } from "node:test";
+import { createAuthService } from "../src/auth/service.js";
 import { createLogger, redactHeaders } from "../src/logger.js";
 import { close, createBackendServer, listen } from "../src/server.js";
 
@@ -16,14 +20,15 @@ const config = {
   discoveryMode: true,
   discoveryStatus: 200,
 };
-const routes = new Map([
-  [
-    "GET /api/v1/status",
-    { status: 200, body: { service: "test", status: "online" } },
-  ],
-]);
-
-const server = createBackendServer({ config, routes, logger });
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival-server-test-"));
+const auth = createAuthService({ directory, mode: "open" });
+const server = createBackendServer({ config, logger, auth });
+const login = auth.connect("ServerTest", "127.0.0.1");
+/// The launcher's bootstrap ticket, which the game presents when it creates its session.
+const bootstrap = () => auth.issueBootstrapTicket(login.accessToken).ticket;
+const game = auth.gameSession(bootstrap(), "s02_65", true);
+/// Headers of an SDK request after the game created its session.
+const signedIn = { authorization: `Ubi_v1 t=${game.ticket}` };
 let baseUrl;
 
 before(async () => {
@@ -33,7 +38,9 @@ before(async () => {
 
 after(async () => {
   await close(server);
+  await auth.close();
   await logger.close();
+  fs.rmSync(directory, { recursive: true, force: true });
 });
 
 test("health endpoint reports readiness", async () => {
@@ -43,11 +50,6 @@ test("health endpoint reports readiness", async () => {
   assert.equal(body.status, "ok");
   assert.equal(body.service, "xdefiant-revival-backend");
   assert.ok(response.headers.get("x-request-id"));
-});
-
-test("configured route returns its fixture", async () => {
-  const response = await fetch(`${baseUrl}/api/v1/status`);
-  assert.deepEqual(await response.json(), { service: "test", status: "online" });
 });
 
 test("discovery mode accepts and answers unknown routes", async () => {
@@ -68,7 +70,7 @@ test("post-login responses contain the native SDK's required collections", async
     ["/v1/profiles/local-profile/parties?limit=20&offset=0&spaceId=local-space", "parties"],
     ["/v2/profiles/entities?spaceId=local-space&offset=0&limit=10", "entities"],
   ]) {
-    const response = await fetch(`${baseUrl}${path}`);
+    const response = await fetch(`${baseUrl}${path}`, { headers: signedIn });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { [field]: [] });
   }
@@ -77,14 +79,24 @@ test("post-login responses contain the native SDK's required collections", async
 test("party creation reads the client object from the HTTP request body", async () => {
   const space = "30101a43-422c-4c6b-ab19-e6ea319a5dfa";
   const response = await fetch(`${baseUrl}/v1/spaces/${space}/parties`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", ...signedIn },
     body: JSON.stringify({ obj: { mode: "local" } }),
   });
   assert.equal(response.status, 200);
   const party = await response.json();
   assert.deepEqual(party.obj, { mode: "local" });
-  const deleted = await fetch(`${baseUrl}/v1/parties/${party.partyId}`, { method: "DELETE" });
+  assert.equal(party.ownerProfileId, login.user.id);
+  const deleted = await fetch(`${baseUrl}/v1/parties/${party.partyId}`, { method: "DELETE", headers: signedIn });
   assert.equal(deleted.status, 204);
+});
+
+test("player endpoints require the game's session ticket", async () => {
+  for (const [method, path] of [["GET", `/v3/users/${login.user.id}`], ["GET", `/v1/profiles/${login.user.id}/parties`]]) {
+    assert.equal((await fetch(`${baseUrl}${path}`, { method })).status, 401);
+    assert.equal((await fetch(`${baseUrl}${path}`, { method, headers: { authorization: "Ubi_v1 t=forged.ticket.value" } })).status, 401);
+  }
+  const user = await (await fetch(`${baseUrl}/v3/users/${login.user.id}`, { headers: signedIn })).json();
+  assert.equal(user.nameOnPlatform, "ServerTest");
 });
 
 test("PlayerPrivilegesNext has a usable URL in application and space config", async () => {
@@ -147,7 +159,7 @@ test("localization metadata identifies a downloadable file with matching digest"
 test("session login returns a ubiservices session object", async () => {
   const response = await fetch(`${baseUrl}/v3/profiles/sessions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: `Ubi_v1 t=${bootstrap()}`, "ubi-appbuildid": "s02_65" },
     body: JSON.stringify({}),
   });
   assert.equal(response.status, 200);
@@ -166,26 +178,26 @@ test("session login returns a ubiservices session object", async () => {
 });
 
 test("session ticket carries the client build for the game-server choice", async () => {
+  const session = (headers) => fetch(`${baseUrl}/v3/profiles/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Ubi_v1 t=${bootstrap()}`, ...headers },
+    body: JSON.stringify({}),
+  });
   const claims = async (headers) => {
-    const response = await fetch(`${baseUrl}/v3/profiles/sessions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({}),
-    });
-    const { ticket } = await response.json();
+    const { ticket } = await (await session(headers)).json();
     return JSON.parse(Buffer.from(ticket.split(".")[1], "base64url").toString("utf8"));
   };
   assert.equal((await claims({ "ubi-appbuildid": "s02_65" })).appBuildId, "s02_65");
   assert.equal((await claims({ "ubi-appbuildid": "main_1963" })).appBuildId, "main_1963");
-  assert.equal((await claims({})).appBuildId, undefined);
-  assert.equal((await claims({ "ubi-appbuildid": "bad build/id" })).appBuildId, undefined);
+  assert.equal((await session({})).status, 400, "the build decides the game server");
+  assert.equal((await session({ "ubi-appbuildid": "bad build/id" })).status, 400);
 });
 
 test("session login drains its request body before replying", { timeout: 3000 }, async () => {
   const { status, body } = await new Promise((resolve, reject) => {
     const request = httpRequest(`${baseUrl}/v3/profiles/sessions`, {
       method: "POST",
-      headers: { "content-length": "2" },
+      headers: { "content-length": "2", authorization: `Ubi_v1 t=${bootstrap()}`, "ubi-appbuildid": "s02_65" },
     }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));

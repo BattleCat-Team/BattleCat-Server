@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import https from "node:https";
 import { createHash, randomUUID } from "node:crypto";
+import ubi from "./ubi.cjs";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const upgradedSockets = new WeakMap();
@@ -100,7 +101,7 @@ export function createWebSocketServer({ config, logger }) {
     sockets.add(socket);
     // Upgrade response headers supply the ConnectionInfoOwn fields required by the SDK.
     const connectionId = randomUUID();
-    const SPACE_ID = "30101a43-422c-4c6b-ab19-e6ea319a5dfa";
+    const SPACE_ID = ubi.SPACE_ID;
     const WS_HOST = config.endpoints?.websocketUrl ?? "wss://127.0.0.1:8443/v1/websocket";
     const contactUrl = `${config.endpoints?.origin ?? "https://public-ubiservices.ubi.com"}/v3/profiles/connections/${connectionId}`;
     const spaceIds = req.headers["spaceids"] ?? SPACE_ID;
@@ -153,10 +154,9 @@ export function createWebSocketServer({ config, logger }) {
     const sendJson = (obj) => send(0x1, Buffer.from(JSON.stringify(obj), "utf8"));
 
     // content must be a nested ConnectionInfoOwn object, not a parameter-group envelope.
-    const iso7 = (ms) =>
-      new Date(Date.now() + ms).toISOString().replace(/\.(\d{3})Z$/u, (_a, x) => `.${x}0000Z`);
+    const iso7 = (ms) => ubi.ubiTime(Date.now() + ms);
     const ubiLocaleCode = req.headers["ubi-localecode"] ?? "en-US";
-    const applicationId = req.headers["ubi-appid"] ?? "66333333-e688-4d1f-b693-39267e890df2";
+    const applicationId = req.headers["ubi-appid"] ?? ubi.APP_ID;
     const connectionContent = {
       connectionId,
       contactUrl,

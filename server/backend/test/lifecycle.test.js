@@ -58,7 +58,7 @@ test("WebSocket shutdown closes an upgraded client that never replies", { timeou
 });
 
 test("HTTP/2 shutdown is bounded with a client holding an unfinished request", { timeout: 3000 }, async () => {
-  const server = createBackendServer({ config: loadConfig(), routes: new Map(), logger });
+  const server = createBackendServer({ config: loadConfig(), logger });
   const address = await listen(server, { host: "127.0.0.1", port: 0 });
   const client = http2.connect(`https://127.0.0.1:${address.port}`, { rejectUnauthorized: false });
   client.on("error", () => {});

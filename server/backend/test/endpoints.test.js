@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { advertisedResponse, publicEndpoints } from "../src/endpoints.js";
-import { matchDynamic } from "../src/handlers.js";
+import { createAuthService } from "../src/auth/service.js";
+import { gameSessionResponse } from "../src/auth/game-routes.js";
+import { ubiservicesResponse } from "../src/ubiservices/routes.js";
+
+const get = (path, origin) => ubiservicesResponse({ method: "GET", url: new URL(path, origin), headers: {} });
 
 test("remote configuration publishes operator addresses in SDK and notification contracts", () => {
   const endpoints = publicEndpoints({ publicBackendUrl: "https://community.example:9443",
@@ -10,16 +17,16 @@ test("remote configuration publishes operator addresses in SDK and notification 
   for (const path of [
     "/v2/applications/local/parameters?parameterGroups=us-sdkClientUrls,us-sdkClientUrlsPlaceholders,battlecat-serverEnvironmentSettings",
     "/v2/spaces/local/parameters?parameterGroups=us-sdkClientUrls",
-    "/v3/profiles/connections/local", "/v2/spaces/local/localization/all",
+    "/v2/spaces/local/localization/all",
   ]) {
-    const result = advertisedResponse(matchDynamic("GET", new URL(path, endpoints.origin), {}), endpoints);
+    const result = advertisedResponse(get(path, endpoints.origin), endpoints);
     const text = JSON.stringify(result.body);
     assert.equal(text.includes("127.0.0.1"), false);
     assert.equal(text.includes("public-ubiservices.ubi.com"), false);
     assert.ok(text.includes("community.example:9443"));
   }
-  const config = advertisedResponse(matchDynamic("GET", new URL(
-    "/v2/applications/local/parameters?parameterGroups=battlecat-serverEnvironmentSettings", endpoints.origin), {}), endpoints);
+  const config = advertisedResponse(get(
+    "/v2/applications/local/parameters?parameterGroups=battlecat-serverEnvironmentSettings", endpoints.origin), endpoints);
   assert.equal(config.body.parameters["battlecat-serverEnvironmentSettings"].fields.ProxylistServerAddress, "192.0.2.10:12001");
   assert.equal(config.body.parameters["battlecat-serverEnvironmentSettings"].fields.PublicKeyStoreAddress, "192.0.2.10:12000");
 });
@@ -43,7 +50,11 @@ test("endpoint rewriting preserves identity strings and binary localization payl
   assert.equal(result.body.getUrl, "https://other.example/file");
 });
 
-test("session responses report the caller address provided by the transport", () => {
-  const session = matchDynamic("POST", new URL("https://local.invalid/v3/profiles/sessions"), {}, { clientIp: "192.0.2.30" });
+test("session responses report the caller address provided by the transport", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival-session-ip-"));
+  const auth = createAuthService({ directory, mode: "open" });
+  t.after(async () => { await auth.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const ticket = auth.issueBootstrapTicket(auth.connect("Address", "test").accessToken).ticket;
+  const session = gameSessionResponse(auth, "POST", { authorization: `Ubi_v1 t=${ticket}`, "ubi-appbuildid": "s02_65" }, "192.0.2.30");
   assert.equal(session.body.clientIp, "192.0.2.30");
 });

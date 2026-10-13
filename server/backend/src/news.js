@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ubi from "./ubi.cjs";
 
-const spaceId = "30101a43-422c-4c6b-ab19-e6ea319a5dfa";
+const spaceId = ubi.SPACE_ID;
 const defaultFile = fileURLToPath(new URL("../config/news.json", import.meta.url));
 const defaultAssets = fileURLToPath(new URL("../assets/news/", import.meta.url));
 const imageName = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:png|jpg|jpeg)$/u;
@@ -53,7 +54,7 @@ export function createNewsService(config, logger) {
     const requestedSpace = scope[1] ?? url.searchParams.get("spaceId") ?? spaceId;
     const now = Date.now();
     const locale = /^[a-z]{2}-[A-Z]{2}$/u.test(headers["ubi-localecode"] ?? "") ? headers["ubi-localecode"] : "en-US";
-    const timestamp = value => new Date(value).toISOString().replace(/\.(\d{3})Z$/u, ".$10000Z");
+    const timestamp = value => ubi.ubiTime(Date.parse(value));
     return { status: 200, headers: { "cache-control": "no-store" }, body: { news: requestedSpace !== spaceId ? [] :
       entries.filter(item => item.enabled !== false && Date.parse(item.publishedAt) <= now && Date.parse(item.expiresAt) > now)
         .map((item, index) => ({ profileId: identity?.userId ?? "NULL", spaceId, newsId: item.id,

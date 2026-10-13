@@ -233,7 +233,7 @@ async function httpsFixture(t, options = {}) {
     (event, fields) => events.push({ level, event, ...fields })]));
   const config = loadConfig({ host: "127.0.0.1", port: 0, responseLatencyMs: 0,
     logRequestBodies: true, logResponseBodies: true, authMode: f.auth.mode });
-  const server = createBackendServer({ config, routes: new Map(), logger, auth: f.auth });
+  const server = createBackendServer({ config, logger, auth: f.auth });
   const address = await listen(server, config);
   t.after(() => close(server));
   const ca = fs.readFileSync(path.join(path.dirname(config.tlsCert), "probe-ca.pem"));
@@ -435,10 +435,11 @@ test("real HTTPS game login accepts a server-issued bootstrap and never logs ses
   assert.equal(game.body.userId, connected.body.user.id);
   assert.equal(game.body.sessionId, connected.body.sessionId);
   assert.equal(game.headers["cache-control"], "no-store");
-  const identity = await f.request("/v3/profiles", { headers: { authorization: `ubi_v1 t=${game.body.ticket}` } });
+  const user = `/v3/users/${connected.body.user.id}`;
+  const identity = await f.request(user, { headers: { authorization: `ubi_v1 t=${game.body.ticket}` } });
   assert.equal(identity.status, 200);
-  assert.equal(identity.body.profiles[0].nameOnPlatform, "NetworkFriend");
-  assert.equal((await f.request("/v3/profiles", { headers: { authorization: `Ubi_v1 t=${bootstrap.body.ticket}` } })).status, 401);
+  assert.equal(identity.body.nameOnPlatform, "NetworkFriend");
+  assert.equal((await f.request(user, { headers: { authorization: `Ubi_v1 t=${bootstrap.body.ticket}` } })).status, 401);
   const gameHeaders = { authorization: `Ubi_v1 t=${game.body.ticket}` };
   const party = await f.request("/v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties",
     { method: "POST", headers: gameHeaders, body: {} });

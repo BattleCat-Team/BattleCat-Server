@@ -3,6 +3,7 @@ const { DatabaseSync } = require("node:sqlite");
 const { createPublicKey } = require("node:crypto");
 const { verifyTicket } = require("./tickets.cjs");
 const { parseAllowedBuilds } = require("../build-policy.cjs");
+const { APP_ID } = require("../ubi.cjs");
 
 function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000)) {
   let db;
@@ -30,7 +31,7 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
           account.kind !== (values.auth_mode === "open" ? "open" : "account") || account.epoch !== claims.epoch ||
           claims.iat < account.created_at || claims.exp > account.expires_at ||
           !["main_1963", "s02_65"].includes(claims.appBuildId) ||
-          claims.appId !== "66333333-e688-4d1f-b693-39267e890df2" || claims.platformType !== "uplay") return null;
+          claims.appId !== APP_ID || claims.platformType !== "uplay") return null;
       return claims;
     } catch { return null; }
   }

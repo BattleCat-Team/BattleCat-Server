@@ -18,6 +18,7 @@ export function createPartyService({
     const byId = /\/parties\/([^/]+)(?:\/(accessTokens|members))?$/u.exec(path);
     const autoRemove = /\/profiles\/([^/]+)\/parties\/([^/]+)\/autoRemoveOnDisconnect$/u.exec(path);
     if (!create && !list && !byId && !autoRemove) return null;
+    if (!profileId) return { status: 401, body: { error: "invalid_session" } };
     const time = now();
     for (const [id, record] of parties) if (record.deadline <= time) parties.delete(id);
     let input = {};

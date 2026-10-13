@@ -55,7 +55,7 @@ test("news edits take effect immediately and invalid edits retain the last valid
 });
 
 test("HTTP feed and local image endpoints work with discovery disabled", async t => {
-  const f = fixture(t), server = createBackendServer({ config: f.config, routes: new Map(), logger: f.logger });
+  const f = fixture(t), server = createBackendServer({ config: f.config, logger: f.logger });
   t.after(() => close(server));
   const address = await listen(server, f.config), origin = `http://127.0.0.1:${address.port}`;
   const feed = await fetch(`${origin}/v1/news`);

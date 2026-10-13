@@ -18,8 +18,8 @@ function trackTransports(server) {
   return server;
 }
 
-export function createBackendServer({ config, routes, logger, auth }) {
-  const handler = createRequestHandler({ config, routes, logger, auth });
+export function createBackendServer({ config, logger, auth }) {
+  const handler = createRequestHandler({ config, logger, auth });
 
   if (!config.useTls) {
     return trackTransports(http.createServer(handler));

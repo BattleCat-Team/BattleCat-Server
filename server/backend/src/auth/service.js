@@ -2,6 +2,7 @@ import { hashPassword, validPassword, verifyPassword } from "./passwords.js";
 import { openAccountStore } from "./store.js";
 import tickets from "./tickets.cjs";
 import buildPolicy from "../build-policy.cjs";
+import ubi from "../ubi.cjs";
 
 export class AuthError extends Error {
   constructor(status, code, message, retryAfter) {
@@ -189,7 +190,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const ticket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch,
         userId: account.id, profileId: account.id, idOnPlatform: account.id, nameOnPlatform: account.username,
-        sessionId: claims.sid, appId: "66333333-e688-4d1f-b693-39267e890df2", platformType: "uplay", env: "prod", appBuildId }, "revival-upc");
+        sessionId: claims.sid, appId: ubi.APP_ID, platformType: "uplay", env: "prod", appBuildId }, "revival-upc");
       return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
     },
     verifyGameTicket(ticket) {
@@ -208,7 +209,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const gameTicket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch, userId: account.id, profileId: account.id,
         idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid,
-        appId: "66333333-e688-4d1f-b693-39267e890df2", spaceId: "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        appId: ubi.APP_ID, spaceId: ubi.SPACE_ID,
         platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
