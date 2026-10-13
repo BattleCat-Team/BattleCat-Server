@@ -51,7 +51,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
     proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
     proxyPort,
-    season3Port: port("Season3Port", "XD_GAMESERVER_PORT", value("BetaPort", "XD_GAMESERVER_PORT", 20002)),
+    season3Port: port("Season3Port", "XD_GAMESERVER_PORT", 20002),
     season2Port: port("Season2Port", "XD_GAMESERVER_SEASON2_PORT", 20003) });
 }
 

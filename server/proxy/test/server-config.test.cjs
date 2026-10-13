@@ -32,12 +32,11 @@ test("operator URLs allow independent backends and malformed settings fail at st
     assert.throws(() => loadServerConfig(root, overrides));
 });
 
-test("Season 3 uses its own setting while retaining existing BetaPort configurations", t => {
-  const legacy = directory(t, "BetaPort=22002\n");
-  assert.equal(loadServerConfig(legacy, {}).season3Port, 22002);
-  const current = directory(t, "BetaPort=22002\nSeason3Port=23002\n");
+test("Season 3 uses its own port setting, overridable from the environment", t => {
+  const current = directory(t, "Season3Port=23002\n");
   assert.equal(loadServerConfig(current, {}).season3Port, 23002);
   assert.equal(loadServerConfig(current, { XD_GAMESERVER_PORT: "24002" }).season3Port, 24002);
+  assert.equal(loadServerConfig(directory(t, ""), {}).season3Port, 20002);
 });
 
 test("build restrictions select the advertised endpoints and actual game server listeners", t => {

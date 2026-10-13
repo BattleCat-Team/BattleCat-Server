@@ -149,26 +149,26 @@ test("a short bootstrap ticket cannot be reused after it expires", t => {
 test("exact build restrictions apply to SDK sessions and existing native grants without deleting profiles", async t => {
   const f = fixture(t), session = f.auth.connect("Friend", "test");
   const bootstrap = f.auth.issueBootstrapTicket(session.accessToken).ticket;
-  const beta = f.auth.gameSession(bootstrap, "main_1963").ticket;
+  const season3 = f.auth.gameSession(bootstrap, "main_1963").ticket;
   const season2 = f.auth.gameSession(bootstrap, "s02_65").ticket;
   const grants = new Map();
-  proxyAuth.authResponse(proxyAuth.parseLogin(loginPacket(beta), f.authority.verify), grants, 32, f.authority.verify);
+  proxyAuth.authResponse(proxyAuth.parseLogin(loginPacket(season3), f.authority.verify), grants, 32, f.authority.verify);
   const grant = grants.values().next().value;
   assert.ok(grant.expires > Date.now());
   await f.restart("open", "s02_65");
   assert.deepEqual(f.auth.info().allowedBuilds, ["s02_65"]);
-  assert.equal(f.authority.verify(beta), null);
+  assert.equal(f.authority.verify(season3), null);
   assert.equal(grant.expires, 0);
   assert.equal(f.authority.verify(season2).appBuildId, "s02_65");
   assert.equal(f.auth.session(session.accessToken).user.id, session.user.id);
   const blocked = error => error.status === 403 && error.code === "build_not_allowed";
-  assert.throws(() => f.auth.gameIdentity(beta), blocked);
-  assert.throws(() => f.auth.gameSession(beta, "main_1963", false), blocked);
+  assert.throws(() => f.auth.gameIdentity(season3), blocked);
+  assert.throws(() => f.auth.gameSession(season3, "main_1963", false), blocked);
   assert.throws(() => f.auth.issueGameTicket(session.accessToken, "main_1963"), blocked);
   assert.throws(() => gameSessionResponse(f.auth, "POST", {
     authorization: `uplaypc_v1 t=${bootstrap}`, "ubi-appbuildid": "main_1963",
   }, "127.0.0.1"), blocked);
   assert.equal(f.auth.gameSession(bootstrap, "s02_65").user.id, session.user.id);
   await f.restart();
-  assert.equal(f.auth.gameIdentity(beta).userId, session.user.id);
+  assert.equal(f.auth.gameIdentity(season3).userId, session.user.id);
 });
