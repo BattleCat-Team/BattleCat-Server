@@ -30,10 +30,12 @@ pub struct Events {
     pub input_batch: u16,
     /// Server acknowledgement of the newest input record.
     pub input_ack: u16,
-    /// Agent state snapshot (health and secondary resource).
+    /// Agent state snapshot (health, secondary resource, and stamina).
     pub health_snapshot: u16,
     /// Server echo of an accepted agent input action; None until reconstructed.
     pub agent_action: Option<u16>,
+    /// NavMesh MultiState activation; None until its event codec is verified.
+    pub navmesh_sync: Option<u16>,
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.
@@ -56,6 +58,13 @@ pub struct Spawn {
     pub angle: f32,
 }
 
+/// Numeric NavMesh state ID and stage; independent of the visual mutex-layer indices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NavMeshState {
+    pub id: u64,
+    pub stage: u16,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Practice {
     /// Indices in the world manager's layer-name table enabled for the Practice map.
@@ -63,6 +72,10 @@ pub struct Practice {
     pub mutex_layers: &'static [u16],
     /// Entry spawn of the Practice map; None until verified against the build's assets.
     pub spawn: Option<Spawn>,
+    /// Initial stamina in native resource units; None until its snapshot codec is verified.
+    pub initial_stamina: Option<i32>,
+    /// NavMesh states enabled for the Practice map; empty until verified for the build.
+    pub navmesh_states: &'static [NavMeshState],
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,6 +114,7 @@ pub const SEASON_3: Build = Build {
         input_ack: 36,
         health_snapshot: 17,
         agent_action: None,
+        navmesh_sync: None,
     },
     world_info: WorldInfoLayout {
         int_array_len: 43,
@@ -114,7 +128,7 @@ pub const SEASON_3: Build = Build {
         map_5360: true,
     },
     player_profile: Id::NULL,
-    practice: Practice { mutex_layers: &[], spawn: None },
+    practice: Practice { mutex_layers: &[], spawn: None, initial_stamina: None, navmesh_states: &[] },
 };
 
 pub const SEASON_2: Build = Build {
@@ -139,6 +153,7 @@ pub const SEASON_2: Build = Build {
         input_ack: 33,
         health_snapshot: 14,
         agent_action: Some(205),
+        navmesh_sync: Some(332),
     },
     world_info: WorldInfoLayout {
         int_array_len: 29,
@@ -156,6 +171,8 @@ pub const SEASON_2: Build = Build {
     practice: Practice {
         // 64 = Practice, 65 = its weather, 96 = its high-quality weather.
         mutex_layers: &[64, 65, 96],
+        initial_stamina: Some(200),
+        navmesh_states: &[NavMeshState { id: 1, stage: 18 }],
         // Navserver Practice MultiStateID 1, stage 18, spawn 93D8B0CA618540C7000AA4FACCEC2AD4
         // in pilot4283034180106622852, read through the original MC_Bin getter.
         spawn: Some(Spawn { position: [-750.47955, 25.002342, 290.38483], angle: 0.0 }),
@@ -212,6 +229,7 @@ mod tests {
                 ("inputAck", e.input_ack.into()),
                 ("healthSnapshot", e.health_snapshot.into()),
                 ("agentAction", optional(e.agent_action)),
+                ("navmeshSync", optional(e.navmesh_sync)),
             ] {
                 assert_eq!(events[key], value, "{} {key}", build.name);
             }
@@ -230,6 +248,10 @@ mod tests {
             assert_eq!(profile["playerProfile"].as_str(), profile_guid.as_deref(), "{}", build.name);
             let practice = &profile["practice"];
             assert_eq!(practice["mutexLayerIndices"], serde_json::json!(build.practice.mutex_layers));
+            assert_eq!(practice["initialStamina"], build.practice.initial_stamina.map_or(Value::Null, Value::from));
+            let navmesh: Vec<_> = build.practice.navmesh_states.iter()
+                .map(|state| serde_json::json!({"id": state.id, "stage": state.stage})).collect();
+            assert_eq!(practice["navmeshStates"], serde_json::json!(navmesh));
             let spawn = &practice["spawn"];
             match build.practice.spawn {
                 Some(expected) => {

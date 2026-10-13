@@ -32,6 +32,17 @@ pub fn health_snapshot(build: &Build, agent: Id, clock: i64, health: i32, ids: &
     w.into_message(build.events.health_snapshot)
 }
 
+/// Stamina-only agent snapshot (mask 0x20), verified with the Season 2 native codec.
+/// Unlike health, this mask carries no snapshot clock. The client clamps to its native maximum.
+pub fn stamina_snapshot(build: &Build, agent: Id, stamina: i32, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(2);
+    w.u64(0x20);
+    w.int(stamina);
+    w.into_message(build.events.health_snapshot)
+}
+
 /// RShared_ExitAfterlifeNetworkEvent: a respawn request (client) or spawn (server).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExitAfterlife {
@@ -115,6 +126,15 @@ mod tests {
             assert_eq!(event.opcode, delimiter);
             assert_eq!(event.body, fixture);
         }
+    }
+
+    #[test]
+    fn stamina_snapshot_matches_the_season2_native_encoder_and_decoder() {
+        // 1a66980 -> 177b3e0 -> 177aef0 -> 16b13b0; current stamina at snapshot+540.
+        // Applied by 24871b0 through resource virtual+56 (1b37c10).
+        let event = Message::parse(&stamina_snapshot(&SEASON_2, LOCAL_PLAYER, 200, &table())).unwrap();
+        assert_eq!(event.opcode, 14);
+        assert_eq!(event.body, fixture!("season2-initial-stamina"));
     }
 
     #[test]

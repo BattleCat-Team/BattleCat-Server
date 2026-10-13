@@ -7,7 +7,7 @@ use super::events::{self, ExitAfterlife};
 use super::input::{self, Checkpoint};
 use super::match_info::{self, GameModeState};
 use super::world::LOCAL_PLAYER;
-use super::world_layers;
+use super::{navmesh, world_layers};
 
 const INITIAL_HEALTH: i32 = 100;
 
@@ -40,13 +40,17 @@ impl Practice {
     }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.
-    /// Health precedes everything else, even when the first input batch is unsupported.
+    /// Vitals precede everything else, even when the first input batch is unsupported.
     pub fn on_player_ready(&mut self, build: &Build, ids: &IdTable, server_clock: u64) -> Option<Vec<u8>> {
         if self.phase != Phase::AwaitingPlayer {
             return None;
         }
         let mut reply = events::health_snapshot(build, LOCAL_PLAYER, server_clock as i64, INITIAL_HEALTH, ids);
+        if let Some(stamina) = build.practice.initial_stamina {
+            reply.extend(events::stamina_snapshot(build, LOCAL_PLAYER, stamina, ids));
+        }
         reply.extend(world_layers::practice(build, ids));
+        reply.extend(navmesh::practice(build));
         reply.extend(events::enter_world(build));
         reply.extend(match_info::game_mode_state(build, GameModeState::FactionAndLoadoutSelection));
         self.phase = Phase::SelectingLoadout;
@@ -156,13 +160,26 @@ mod tests {
     }
 
     #[test]
-    fn ready_initializes_health_before_entering_the_world() {
+    fn ready_initializes_vitals_before_entering_the_world() {
         for build in BUILDS {
             let mut practice = Practice::default();
             let reply = practice.on_player_ready(build, &ids(), 199).unwrap();
             let mut expected = vec![build.events.health_snapshot];
+            if let Some(stamina) = build.practice.initial_stamina {
+                expected.push(build.events.health_snapshot);
+                let event = &messages(&reply)[1];
+                let mut r = Reader::new(&event.body);
+                assert_eq!(r.uint().unwrap(), 1, "local player table index");
+                assert_eq!(r.byte().unwrap(), 2);
+                assert_eq!(r.u64().unwrap(), 0x20);
+                assert_eq!(r.int().unwrap(), stamina);
+                r.finish().unwrap();
+            }
             if !build.practice.mutex_layers.is_empty() {
                 expected.push(build.events.generic_command);
+            }
+            if !build.practice.navmesh_states.is_empty() {
+                expected.push(build.events.navmesh_sync.expect("verified NavMesh event"));
             }
             expected.extend([build.events.enter_world, build.events.game_mode_state]);
             assert_eq!(opcodes(&reply), expected);

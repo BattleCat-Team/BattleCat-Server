@@ -6,6 +6,7 @@ mod input;
 mod loadout;
 pub mod maps;
 mod match_info;
+mod navmesh;
 mod playlists;
 pub mod practice;
 pub mod world;
