@@ -1,0 +1,1820 @@
+{
+  "main_1963": [
+    {
+      "request": "GET /revival/v1/server",
+      "label": "discovery",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "protocol": "xdefiant-revival",
+        "protocolVersion": 1,
+        "name": "XDefiant Revival",
+        "serverId": "<uuid>",
+        "allowedBuilds": [
+          "main_1963",
+          "s02_65"
+        ],
+        "authentication": {
+          "mode": "open",
+          "methods": [
+            "name"
+          ],
+          "registrationEnabled": false
+        },
+        "gameClientReady": true,
+        "services": {
+          "backend": "https://127.0.0.1",
+          "websocket": "wss://127.0.0.1:8443/v1/websocket",
+          "proxyList": "127.0.0.1:11001"
+        }
+      }
+    },
+    {
+      "request": "POST /revival/v1/auth/connect",
+      "label": "connect",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "accessToken": "<ticket>",
+        "tokenType": "Bearer",
+        "expiresAt": "<time>",
+        "sessionId": "<uuid>",
+        "serverId": "<uuid>",
+        "mode": "open",
+        "user": {
+          "id": "<uuid>",
+          "username": "ReplayTester"
+        }
+      }
+    },
+    {
+      "request": "GET /revival/v1/auth/session",
+      "label": "session",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "user": {
+          "id": "<uuid>",
+          "username": "ReplayTester"
+        },
+        "sessionId": "<uuid>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "POST /revival/v1/auth/bootstrap-ticket",
+      "label": "bootstrap",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ticket": "<ticket>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "POST /v3/profiles/sessions",
+      "label": "game session",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "platformType": "uplay",
+        "ticket": "<ticket>",
+        "twoFactorAuthenticationTicket": null,
+        "profileId": "<uuid>",
+        "userId": "<uuid>",
+        "idOnPlatform": "<uuid>",
+        "nameOnPlatform": "ReplayTester",
+        "environment": "Prod",
+        "expiration": "<time>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "clientIp": "127.0.0.1",
+        "clientIpCountry": "US",
+        "serverTime": "<time>",
+        "sessionId": "<uuid>",
+        "sessionKey": "<token>",
+        "rememberMeTicket": null
+      }
+    },
+    {
+      "request": "GET /v2/applications/66333333-e688-4d1f-b693-39267e890df2/parameters?parameterGroups=us-staging,us-sdkClientUrlsPlaceholders,us-sdkClientHttpConfig,us-sdkClientAegirSettings,us-sdkClientClub,us-sdkClientFeaturesSwitches,us-sdkClientLogin,us-sdkClientUrls,us-sdkClientChina,us-sdkClientUplay,us-sdkClientFleet,us-sdkClientGlobalAppConfig,us-sdkClientRemoteGaming,us-sdkClientTelemetry,battlecat-serverEnvironmentSettings,battlecat-serverMaintenanceStatus",
+      "label": "application parameters",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parameters": {
+          "us-staging": {
+            "fields": {
+              "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrlsPlaceholders": {
+            "fields": {
+              "baseurl_aws": {
+                "Standard": "https://{env}public-ubiservices.ubi.com",
+                "China": "https://public-ubiservices.ubisoft.cn",
+                "China_GAAP": "https://gaap.ubiservices.ubi.com:12000"
+              },
+              "baseurl_msr": {
+                "Standard": "https://msr-{env}public-ubiservices.ubi.com",
+                "China": "https://public-ubiservices.ubisoft.cn",
+                "China_GAAP": "https://gaap.ubiservices.ubi.com:12000"
+              },
+              "baseurl_ws": {
+                "Standard": "wss://{env}public-ws-ubiservices.ubi.com",
+                "China": "wss://gaap.ubiservices.ubi.com:16000",
+                "China_GAAP": "wss://gaap.ubiservices.ubi.com:16000"
+              }
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientHttpConfig": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientAegirSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientClub": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientFeaturesSwitches": {
+            "fields": {
+              "populationsAutomaticUpdate": false,
+              "notificationRequestConnections": true,
+              "notificationWebsocket": true,
+              "webSocketClient": true
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientLogin": {
+            "fields": {
+              "populationHttpRequestOptimizationEnabled": true,
+              "populationHttpRequestOptimizationRetryCount": 0,
+              "populationHttpRequestOptimizationRetryTimeoutIntervalMsec": 5000,
+              "populationHttpRequestOptimizationRetryTimeoutIncrementMsec": 1000
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrls": {
+            "fields": {
+              "websocketNotifications": "wss://127.0.0.1:8443/v1/websocket",
+              "websocketServer": "wss://127.0.0.1:8443",
+              "connections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/connections",
+              "allConnections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/connections",
+              "eventsDefinitions": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/eventsDefinitions",
+              "configsEvents": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/events",
+              "profilesMeEvents": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/events",
+              "profilesNotifications": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications",
+              "profilesNotificationsBatch": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications/batch",
+              "usersMeOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses",
+              "usersMeOnlineStatusesManualStatus": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses/manualStatus",
+              "usersOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/onlineStatuses",
+              "populations": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/populations",
+              "profiles": "https://{env}public-ubiservices.ubi.com/{version}/profiles",
+              "profilesEntities": "https://{env}public-ubiservices.ubi.com/{version}/profiles/entities",
+              "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
+              "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
+              "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
+              "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
+              "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
+              "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
+              "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
+              "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
+              "spacesNews": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/news",
+              "policies": "https://{env}public-ubiservices.ubi.com/{version}/policies",
+              "usersPolicies": "https://{env}public-ubiservices.ubi.com/{version}/users/{userId}/policies",
+              "localization": "https://{env}public-ubiservices.ubi.com/{version}/localization",
+              "localizationAll": "https://{env}public-ubiservices.ubi.com/{version}/localization/all",
+              "profilesReputation": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/reputation",
+              "profilesInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/primarystore",
+              "profilesMeInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/inventory/primarystore",
+              "profilesInventory": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory",
+              "profilesInventoryExpiredDetails": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/expiredDetails",
+              "profilesInventoryInstances": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/instances",
+              "profilesInventoryReserves": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/reserves",
+              "profilesInventoryTransactions": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/transactions",
+              "spacesBattlepasses": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses",
+              "spacesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses/seasons",
+              "profilesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons",
+              "profilesBattlepassesSeasonsTiers": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons/{seasonId}/tiers",
+              "spacesConfigsPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/primarystore",
+              "secondaryStoreInventoryRulesExecution": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/inventory/rulesExecution",
+              "spacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/offers",
+              "profilesOffersDiscounts": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/offers/discounts",
+              "spacesConfigsSsiRules": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/rules",
+              "spacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/items",
+              "allSpacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/items",
+              "allSpacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/offers",
+              "spacesConfigsSsiAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/attributes",
+              "spacesConfigsSsiListsOfAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/listsOfAttributes",
+              "spacesConfigsUgc": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ugc"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientChina": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientUplay": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientFleet": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientGlobalAppConfig": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteGaming": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientTelemetry": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-serverEnvironmentSettings": {
+            "fields": {
+              "ServerRegion": "",
+              "ProxylistServerAddress": "127.0.0.1:11001",
+              "PublicKeyStoreAddress": "127.0.0.1:11000",
+              "OverrideServerEnvironmentCommandLineArgsIfPresent": false
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-serverMaintenanceStatus": {
+            "fields": {
+              "IsServerUnderMaintenance": false
+            },
+            "relatedPopulation": null
+          }
+        }
+      }
+    },
+    {
+      "request": "PUT /v1/profiles/me/populations/data",
+      "label": "population",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "populations": []
+      }
+    },
+    {
+      "request": "GET /v1/profiles/me/populations",
+      "label": "populations",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "populations": []
+      }
+    },
+    {
+      "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parameters?parameterGroups=us-sdkClientFeaturesSwitches,us-GlobalSpaceConfig,us-sdkClientRemoteLogsGame,us-sdkClientSettings,us-sdkClientSettingsHttpGame,us-sdkClientSettingsHttpInternal,us-sdkClientUrls,us-sdkClientMocks,us-simulation,us-sdkClientSettingsCacheTTL,us-sdkClientRemoteLogsInternal,us-sdkClientNotificationsGame,us-sdkClientNotificationsInternal,us-sdkClientNotificationsSpaceIds,us-override,us-sdkClientSettingsSecondaryStoreSync,us-sdkClientStorm,us-sdkClientSettingsWebSocketGame,us-sdkClientSettingsWebSocketInternal,us-sdkClientFeaturesSwitches,battlecat-baseFeatureSwitches,battlecat-customSettings,battlecat-liveEventSettings,UbiConnect,battlecat-clientTelemetry,battlecat-keelSettings,battlecat-serverEnvironmentSettings,battlecat-microServiceKillSwitches",
+      "label": "space parameters",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parameters": {
+          "us-sdkClientFeaturesSwitches": {
+            "fields": {
+              "populationsAutomaticUpdate": false,
+              "notificationRequestConnections": true,
+              "notificationWebsocket": true,
+              "webSocketClient": true
+            },
+            "relatedPopulation": null
+          },
+          "us-GlobalSpaceConfig": {
+            "fields": {
+              "friendsSpaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+              "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteLogsGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsHttpGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsHttpInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrls": {
+            "fields": {
+              "websocketNotifications": "wss://127.0.0.1:8443/v1/websocket",
+              "websocketServer": "wss://127.0.0.1:8443",
+              "connections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/connections",
+              "allConnections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/connections",
+              "eventsDefinitions": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/eventsDefinitions",
+              "configsEvents": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/events",
+              "profilesMeEvents": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/events",
+              "profilesNotifications": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications",
+              "profilesNotificationsBatch": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications/batch",
+              "usersMeOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses",
+              "usersMeOnlineStatusesManualStatus": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses/manualStatus",
+              "usersOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/onlineStatuses",
+              "populations": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/populations",
+              "profiles": "https://{env}public-ubiservices.ubi.com/{version}/profiles",
+              "profilesEntities": "https://{env}public-ubiservices.ubi.com/{version}/profiles/entities",
+              "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
+              "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
+              "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
+              "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
+              "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
+              "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
+              "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
+              "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
+              "spacesNews": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/news",
+              "policies": "https://{env}public-ubiservices.ubi.com/{version}/policies",
+              "usersPolicies": "https://{env}public-ubiservices.ubi.com/{version}/users/{userId}/policies",
+              "localization": "https://{env}public-ubiservices.ubi.com/{version}/localization",
+              "localizationAll": "https://{env}public-ubiservices.ubi.com/{version}/localization/all",
+              "profilesReputation": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/reputation",
+              "profilesInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/primarystore",
+              "profilesMeInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/inventory/primarystore",
+              "profilesInventory": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory",
+              "profilesInventoryExpiredDetails": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/expiredDetails",
+              "profilesInventoryInstances": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/instances",
+              "profilesInventoryReserves": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/reserves",
+              "profilesInventoryTransactions": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/transactions",
+              "spacesBattlepasses": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses",
+              "spacesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses/seasons",
+              "profilesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons",
+              "profilesBattlepassesSeasonsTiers": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons/{seasonId}/tiers",
+              "spacesConfigsPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/primarystore",
+              "secondaryStoreInventoryRulesExecution": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/inventory/rulesExecution",
+              "spacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/offers",
+              "profilesOffersDiscounts": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/offers/discounts",
+              "spacesConfigsSsiRules": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/rules",
+              "spacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/items",
+              "allSpacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/items",
+              "allSpacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/offers",
+              "spacesConfigsSsiAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/attributes",
+              "spacesConfigsSsiListsOfAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/listsOfAttributes",
+              "spacesConfigsUgc": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ugc"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientMocks": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-simulation": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsCacheTTL": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteLogsInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsSpaceIds": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-override": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsSecondaryStoreSync": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientStorm": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsWebSocketGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsWebSocketInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-baseFeatureSwitches": {
+            "fields": {
+              "playCasual": true,
+              "playShootingGallery": true,
+              "playCustomMatch": true,
+              "playHighlightedMode": true,
+              "profile": true,
+              "loadoutsTab": true,
+              "factionTab": true,
+              "challengesProfileTab": true,
+              "progressionProfileTab": true,
+              "partyManagement": true,
+              "quickParty": true,
+              "followSystem": true,
+              "textChat": true,
+              "quickChat": true,
+              "pingSystem": true,
+              "killcamReplay": true,
+              "killCounter": true,
+              "careerStats": true,
+              "careerStatsV2": true,
+              "characterSkins": true,
+              "weaponSkins": true,
+              "weaponChallenges": true,
+              "dailyChallenges": true,
+              "medalChallenges": true,
+              "factionMastery": true,
+              "factionLoadoutSelectV2": true,
+              "detailedFactionFlow": true,
+              "endOfMatchProgression": true,
+              "postMatchProgressParade": true,
+              "teamChange": true,
+              "gameServerLobby": true,
+              "gameServerLobbyLooping": true,
+              "gameServerLobbyPreserveUIStateAcrossTransition": true,
+              "dynamicSpawnHeading": true,
+              "mantleV0": true,
+              "oneShotKillsV2": true,
+              "pistolSprintV2": true,
+              "firebombv2": true,
+              "spiderbotv2": true,
+              "pickUpsUltra": true,
+              "customizablePlayerCard": true,
+              "customizableEmojis": true,
+              "customizableMVPAnimations": true,
+              "weaponMasteryV2": true,
+              "weaponMasteryChallenges": true,
+              "weaponMasteryUIParade": true,
+              "weaponReticleCustomization": true,
+              "prestigeSystem": true,
+              "privateCustomLoadouts": true,
+              "customLoadoutRules": true,
+              "playScreenWithNewModeShortcut": true
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-customSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-liveEventSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "UbiConnect": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-clientTelemetry": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-keelSettings": {
+            "fields": {
+              "ShouldVerifyGameServerServerCertificate": false,
+              "keel.disable_timeout": true
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-serverEnvironmentSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-microServiceKillSwitches": {
+            "fields": {},
+            "relatedPopulation": null
+          }
+        }
+      }
+    },
+    {
+      "request": "GET /v2/profiles/<uuid>/privileges?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&privilegeIds=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "privileges",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "privileges": {
+          "30101a43-422c-4c6b-ab19-e6ea319a5dfa": {
+            "computedValue": {
+              "isGranted": true,
+              "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624"
+            },
+            "displayValues": {
+              "name": "Local access",
+              "description": "Enabled by the local revival server"
+            },
+            "lastModifiedAt": "<time>",
+            "reasons": [
+              {
+                "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
+                "displayValues": {
+                  "name": "Local access",
+                  "description": "Enabled by the local revival server"
+                },
+                "isDefault": true,
+                "isGranted": true,
+                "lastModifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/configs/primarystore",
+      "label": "primary store",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "mappings": []
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/eventsDefinitions",
+      "label": "event definitions",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "attributes": [
+          {
+            "name": "absolutePlaytime",
+            "type": "double",
+            "isOptional": true
+          },
+          {
+            "name": "relativePlaytime",
+            "type": "double",
+            "isOptional": true
+          }
+        ],
+        "compositions": [
+          {
+            "name": "<ticket>",
+            "type": "standard",
+            "typeAttributes": [],
+            "customAttributes": [
+              "absolutePlaytime",
+              "relativePlaytime"
+            ]
+          }
+        ],
+        "signals": []
+      }
+    },
+    {
+      "request": "GET /v4/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/configs/events",
+      "label": "event config",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "publicConfig": {
+          "sendPeriodSeconds": 60,
+          "playtimeEventPeriodSeconds": 60,
+          "hmacEnabled": false
+        },
+        "types": [
+          "<ticket>"
+        ]
+      }
+    },
+    {
+      "request": "GET /v4/configs/events",
+      "label": "global event config",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "publicConfig": {
+          "sendPeriodSeconds": 60,
+          "playtimeEventPeriodSeconds": 60,
+          "hmacEnabled": false
+        },
+        "types": [
+          "<ticket>"
+        ]
+      }
+    },
+    {
+      "request": "PATCH /v3/profiles/connections/<uuid>",
+      "label": "notification connection",
+      "status": 204,
+      "type": null,
+      "body": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/items/all",
+      "label": "items",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "compressedItems": "H4sIAAAAAAAACqtWyixJzS1WsoqOrQUAHR9D6gwAAAA=",
+        "lastModified": "<time>",
+        "sha256": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1",
+        "md5": "52f30c97cbacaf796aed3ba46af9737b"
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/offers/all",
+      "label": "offers",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "compressedOffers": "H4sIAAAAAAAACqtWyk9LSy0qVrKKjq0FAP+1ep0NAAAA",
+        "lastModified": "<time>",
+        "sha256": "8acca811dd3b09305760bae81d90cc79ffc5f4592c605d5d3d56e0d8b9363520",
+        "md5": "235e1595151f59c23b9339766406702d"
+      }
+    },
+    {
+      "request": "DELETE /v1/profiles/<uuid>/inventory/expiredDetails?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&expiredBefore=2026-10-12T20:13:28Z",
+      "label": "expired inventory",
+      "status": 204,
+      "type": null,
+      "body": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "request": "GET /v3/users/<uuid>?fields=country,preferredLanguage",
+      "label": "user",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "userId": "<uuid>",
+        "profileId": "<uuid>",
+        "username": "ReplayTester",
+        "nameOnPlatform": "ReplayTester",
+        "country": "US",
+        "preferredLanguage": "en-US"
+      }
+    },
+    {
+      "request": "GET /v3/profiles/<uuid>/friends?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "friends",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "friends": []
+      }
+    },
+    {
+      "request": "GET /v1/localization/all?tag=Battlecat",
+      "label": "localization",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "getUrl": "https://127.0.0.1/revival/localization/file",
+        "getUrlExpiresAt": "<time>",
+        "localeCode": "en-US",
+        "md5": "ceda4e9257deacb5f766dadc6272a3f5",
+        "spaceRevision": 1,
+        "revision": 1
+      }
+    },
+    {
+      "request": "GET /revival/localization/file",
+      "label": "localization file",
+      "status": 200,
+      "type": "application/octet-stream",
+      "body": {
+        "bytes": 92,
+        "sha256": "4435c898fc5d3d29553a603db85f95fc6b121db692db1b0a576dd7cc2aa817c9"
+      }
+    },
+    {
+      "request": "GET /v1/news?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "news",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "news": [
+          {
+            "profileId": "<uuid>",
+            "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+            "newsId": "1",
+            "type": "NewsFeed",
+            "placement": "Main menu",
+            "priority": 1,
+            "displayTime": 10,
+            "publicationDate": "<time>",
+            "expirationDate": "<time>",
+            "locale": "en-US",
+            "title": "Replay news",
+            "body": "Fixed text.",
+            "summary": "Replay news",
+            "mediaURL": "https://public-ubiservices.ubi.com/revival/news/media/news-background.png",
+            "mediaType": "Image",
+            "links": [],
+            "obj": {},
+            "tags": []
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /v1/profiles/<uuid>/inventory?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "inventory",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "request": "GET /v2/profiles/entities?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&offset=0&limit=10",
+      "label": "entities",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "entities": []
+      }
+    },
+    {
+      "request": "POST /v2/profiles/entities",
+      "label": "entity save",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/battlepasses/seasons?orderBy=visibilityStartsAt&tags=&tierDetails=true",
+      "label": "battle pass seasons",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "seasons": []
+      }
+    },
+    {
+      "request": "GET /v2/profiles/<uuid>/battlepasses/seasons?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "battle pass progress",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "progressions": []
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties",
+      "label": "party",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "partyId": "11111111-1111-1111-1111-111111111111",
+        "ownerProfileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "groupId": "<uuid>",
+        "obj": {
+          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+        },
+        "createdAt": "<time>",
+        "lastModifiedAt": "<time>",
+        "lockState": "Unlocked",
+        "expiresAt": "<time>",
+        "revision": "1",
+        "crossPlayEnabled": false
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties",
+      "label": "party again",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "partyId": "11111111-1111-1111-1111-111111111111",
+        "ownerProfileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "groupId": "<uuid>",
+        "obj": {
+          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+        },
+        "createdAt": "<time>",
+        "lastModifiedAt": "<time>",
+        "lockState": "Unlocked",
+        "expiresAt": "<time>",
+        "revision": "1",
+        "crossPlayEnabled": false
+      }
+    },
+    {
+      "request": "GET /v1/profiles/<uuid>/parties?limit=20&offset=0&spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "parties",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parties": [
+          {
+            "partyId": "11111111-1111-1111-1111-111111111111",
+            "ownerProfileId": "<uuid>",
+            "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+            "groupId": "<uuid>",
+            "obj": {
+              "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+            },
+            "createdAt": "<time>",
+            "lastModifiedAt": "<time>",
+            "lockState": "Unlocked",
+            "expiresAt": "<time>",
+            "revision": "1",
+            "crossPlayEnabled": false
+          }
+        ]
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties/11111111-1111-1111-1111-111111111111/accessTokens",
+      "label": "party token",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "accessToken": "<token>",
+        "createdAt": "<time>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "PUT /v1/profiles/<uuid>/parties/11111111-1111-1111-1111-111111111111/autoRemoveOnDisconnect",
+      "label": "party auto-remove",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "applicationIds": [
+          "66333333-e688-4d1f-b693-39267e890df2"
+        ]
+      }
+    },
+    {
+      "request": "DELETE /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties/11111111-1111-1111-1111-111111111111/members/<uuid>",
+      "label": "leave party",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /v1/not/a/real/endpoint",
+      "label": "unknown endpoint",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /<uuid>/default_146_146.png",
+      "label": "avatar",
+      "status": 200,
+      "type": "image/png",
+      "body": {
+        "bytes": 70,
+        "sha256": "db62451d9b64fbc7e491d8baa77a2b672e7f62836d5c70d19a65fa24caeb80c0"
+      }
+    },
+    {
+      "request": "GET /revival/news/media/news-background.png",
+      "label": "news image",
+      "status": 200,
+      "type": "image/png",
+      "body": {
+        "bytes": 1453030,
+        "sha256": "cca34999f50b8c19867fefd73b00d8f39e4488a41e45c466c02d5ae01b0278cb"
+      }
+    }
+  ],
+  "s02_65": [
+    {
+      "request": "GET /revival/v1/server",
+      "label": "discovery",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "protocol": "xdefiant-revival",
+        "protocolVersion": 1,
+        "name": "XDefiant Revival",
+        "serverId": "<uuid>",
+        "allowedBuilds": [
+          "main_1963",
+          "s02_65"
+        ],
+        "authentication": {
+          "mode": "open",
+          "methods": [
+            "name"
+          ],
+          "registrationEnabled": false
+        },
+        "gameClientReady": true,
+        "services": {
+          "backend": "https://127.0.0.1",
+          "websocket": "wss://127.0.0.1:8443/v1/websocket",
+          "proxyList": "127.0.0.1:11001"
+        }
+      }
+    },
+    {
+      "request": "POST /revival/v1/auth/connect",
+      "label": "connect",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "accessToken": "<ticket>",
+        "tokenType": "Bearer",
+        "expiresAt": "<time>",
+        "sessionId": "<uuid>",
+        "serverId": "<uuid>",
+        "mode": "open",
+        "user": {
+          "id": "<uuid>",
+          "username": "ReplayTester"
+        }
+      }
+    },
+    {
+      "request": "GET /revival/v1/auth/session",
+      "label": "session",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "user": {
+          "id": "<uuid>",
+          "username": "ReplayTester"
+        },
+        "sessionId": "<uuid>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "POST /revival/v1/auth/bootstrap-ticket",
+      "label": "bootstrap",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "ticket": "<ticket>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "POST /v3/profiles/sessions",
+      "label": "game session",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "platformType": "uplay",
+        "ticket": "<ticket>",
+        "twoFactorAuthenticationTicket": null,
+        "profileId": "<uuid>",
+        "userId": "<uuid>",
+        "idOnPlatform": "<uuid>",
+        "nameOnPlatform": "ReplayTester",
+        "environment": "Prod",
+        "expiration": "<time>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "clientIp": "127.0.0.1",
+        "clientIpCountry": "US",
+        "serverTime": "<time>",
+        "sessionId": "<uuid>",
+        "sessionKey": "<token>",
+        "rememberMeTicket": null
+      }
+    },
+    {
+      "request": "GET /v2/applications/66333333-e688-4d1f-b693-39267e890df2/parameters?parameterGroups=us-staging,us-sdkClientUrlsPlaceholders,us-sdkClientHttpConfig,us-sdkClientAegirSettings,us-sdkClientClub,us-sdkClientFeaturesSwitches,us-sdkClientLogin,us-sdkClientUrls,us-sdkClientChina,us-sdkClientUplay,us-sdkClientFleet,us-sdkClientGlobalAppConfig,us-sdkClientRemoteGaming,us-sdkClientTelemetry,battlecat-serverEnvironmentSettings,battlecat-serverMaintenanceStatus",
+      "label": "application parameters",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parameters": {
+          "us-staging": {
+            "fields": {
+              "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrlsPlaceholders": {
+            "fields": {
+              "baseurl_aws": {
+                "Standard": "https://{env}public-ubiservices.ubi.com",
+                "China": "https://public-ubiservices.ubisoft.cn",
+                "China_GAAP": "https://gaap.ubiservices.ubi.com:12000"
+              },
+              "baseurl_msr": {
+                "Standard": "https://msr-{env}public-ubiservices.ubi.com",
+                "China": "https://public-ubiservices.ubisoft.cn",
+                "China_GAAP": "https://gaap.ubiservices.ubi.com:12000"
+              },
+              "baseurl_ws": {
+                "Standard": "wss://{env}public-ws-ubiservices.ubi.com",
+                "China": "wss://gaap.ubiservices.ubi.com:16000",
+                "China_GAAP": "wss://gaap.ubiservices.ubi.com:16000"
+              }
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientHttpConfig": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientAegirSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientClub": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientFeaturesSwitches": {
+            "fields": {
+              "populationsAutomaticUpdate": false,
+              "notificationRequestConnections": true,
+              "notificationWebsocket": true,
+              "webSocketClient": true
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientLogin": {
+            "fields": {
+              "populationHttpRequestOptimizationEnabled": true,
+              "populationHttpRequestOptimizationRetryCount": 0,
+              "populationHttpRequestOptimizationRetryTimeoutIntervalMsec": 5000,
+              "populationHttpRequestOptimizationRetryTimeoutIncrementMsec": 1000
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrls": {
+            "fields": {
+              "websocketNotifications": "wss://127.0.0.1:8443/v1/websocket",
+              "websocketServer": "wss://127.0.0.1:8443",
+              "connections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/connections",
+              "allConnections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/connections",
+              "eventsDefinitions": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/eventsDefinitions",
+              "configsEvents": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/events",
+              "profilesMeEvents": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/events",
+              "profilesNotifications": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications",
+              "profilesNotificationsBatch": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications/batch",
+              "usersMeOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses",
+              "usersMeOnlineStatusesManualStatus": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses/manualStatus",
+              "usersOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/onlineStatuses",
+              "populations": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/populations",
+              "profiles": "https://{env}public-ubiservices.ubi.com/{version}/profiles",
+              "profilesEntities": "https://{env}public-ubiservices.ubi.com/{version}/profiles/entities",
+              "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
+              "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
+              "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
+              "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
+              "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
+              "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
+              "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
+              "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
+              "spacesNews": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/news",
+              "policies": "https://{env}public-ubiservices.ubi.com/{version}/policies",
+              "usersPolicies": "https://{env}public-ubiservices.ubi.com/{version}/users/{userId}/policies",
+              "localization": "https://{env}public-ubiservices.ubi.com/{version}/localization",
+              "localizationAll": "https://{env}public-ubiservices.ubi.com/{version}/localization/all",
+              "profilesReputation": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/reputation",
+              "profilesInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/primarystore",
+              "profilesMeInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/inventory/primarystore",
+              "profilesInventory": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory",
+              "profilesInventoryExpiredDetails": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/expiredDetails",
+              "profilesInventoryInstances": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/instances",
+              "profilesInventoryReserves": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/reserves",
+              "profilesInventoryTransactions": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/transactions",
+              "spacesBattlepasses": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses",
+              "spacesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses/seasons",
+              "profilesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons",
+              "profilesBattlepassesSeasonsTiers": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons/{seasonId}/tiers",
+              "spacesConfigsPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/primarystore",
+              "secondaryStoreInventoryRulesExecution": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/inventory/rulesExecution",
+              "spacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/offers",
+              "profilesOffersDiscounts": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/offers/discounts",
+              "spacesConfigsSsiRules": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/rules",
+              "spacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/items",
+              "allSpacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/items",
+              "allSpacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/offers",
+              "spacesConfigsSsiAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/attributes",
+              "spacesConfigsSsiListsOfAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/listsOfAttributes",
+              "spacesConfigsUgc": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ugc"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientChina": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientUplay": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientFleet": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientGlobalAppConfig": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteGaming": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientTelemetry": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-serverEnvironmentSettings": {
+            "fields": {
+              "ServerRegion": "",
+              "ProxylistServerAddress": "127.0.0.1:11001",
+              "PublicKeyStoreAddress": "127.0.0.1:11000",
+              "OverrideServerEnvironmentCommandLineArgsIfPresent": false
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-serverMaintenanceStatus": {
+            "fields": {
+              "IsServerUnderMaintenance": false
+            },
+            "relatedPopulation": null
+          }
+        }
+      }
+    },
+    {
+      "request": "PUT /v1/profiles/me/populations/data",
+      "label": "population",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "populations": []
+      }
+    },
+    {
+      "request": "GET /v1/profiles/me/populations",
+      "label": "populations",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "populations": []
+      }
+    },
+    {
+      "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parameters?parameterGroups=us-sdkClientFeaturesSwitches,us-GlobalSpaceConfig,us-sdkClientRemoteLogsGame,us-sdkClientSettings,us-sdkClientSettingsHttpGame,us-sdkClientSettingsHttpInternal,us-sdkClientUrls,us-sdkClientMocks,us-simulation,us-sdkClientSettingsCacheTTL,us-sdkClientRemoteLogsInternal,us-sdkClientNotificationsGame,us-sdkClientNotificationsInternal,us-sdkClientNotificationsSpaceIds,us-override,us-sdkClientSettingsSecondaryStoreSync,us-sdkClientStorm,us-sdkClientSettingsWebSocketGame,us-sdkClientSettingsWebSocketInternal,us-sdkClientFeaturesSwitches,battlecat-baseFeatureSwitches,battlecat-customSettings,battlecat-liveEventSettings,UbiConnect,battlecat-clientTelemetry,battlecat-keelSettings,battlecat-serverEnvironmentSettings,battlecat-microServiceKillSwitches",
+      "label": "space parameters",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parameters": {
+          "us-sdkClientFeaturesSwitches": {
+            "fields": {
+              "populationsAutomaticUpdate": false,
+              "notificationRequestConnections": true,
+              "notificationWebsocket": true,
+              "webSocketClient": true
+            },
+            "relatedPopulation": null
+          },
+          "us-GlobalSpaceConfig": {
+            "fields": {
+              "friendsSpaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+              "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteLogsGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsHttpGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsHttpInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientUrls": {
+            "fields": {
+              "websocketNotifications": "wss://127.0.0.1:8443/v1/websocket",
+              "websocketServer": "wss://127.0.0.1:8443",
+              "connections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/connections",
+              "allConnections": "https://{env}public-ubiservices.ubi.com/{version}/profiles/connections",
+              "eventsDefinitions": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/eventsDefinitions",
+              "configsEvents": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/events",
+              "profilesMeEvents": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/events",
+              "profilesNotifications": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications",
+              "profilesNotificationsBatch": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/notifications/batch",
+              "usersMeOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses",
+              "usersMeOnlineStatusesManualStatus": "https://{env}public-ubiservices.ubi.com/{version}/users/me/onlineStatuses/manualStatus",
+              "usersOnlineStatuses": "https://{env}public-ubiservices.ubi.com/{version}/users/onlineStatuses",
+              "populations": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/populations",
+              "profiles": "https://{env}public-ubiservices.ubi.com/{version}/profiles",
+              "profilesEntities": "https://{env}public-ubiservices.ubi.com/{version}/profiles/entities",
+              "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
+              "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
+              "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
+              "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
+              "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
+              "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
+              "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
+              "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
+              "spacesNews": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/news",
+              "policies": "https://{env}public-ubiservices.ubi.com/{version}/policies",
+              "usersPolicies": "https://{env}public-ubiservices.ubi.com/{version}/users/{userId}/policies",
+              "localization": "https://{env}public-ubiservices.ubi.com/{version}/localization",
+              "localizationAll": "https://{env}public-ubiservices.ubi.com/{version}/localization/all",
+              "profilesReputation": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/reputation",
+              "profilesInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/primarystore",
+              "profilesMeInventoryPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/profiles/me/inventory/primarystore",
+              "profilesInventory": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory",
+              "profilesInventoryExpiredDetails": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/expiredDetails",
+              "profilesInventoryInstances": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/instances",
+              "profilesInventoryReserves": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/reserves",
+              "profilesInventoryTransactions": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/inventory/transactions",
+              "spacesBattlepasses": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses",
+              "spacesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/battlepasses/seasons",
+              "profilesBattlepassesSeasons": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons",
+              "profilesBattlepassesSeasonsTiers": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/battlepasses/seasons/{seasonId}/tiers",
+              "spacesConfigsPrimarystore": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/primarystore",
+              "secondaryStoreInventoryRulesExecution": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/inventory/rulesExecution",
+              "spacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/offers",
+              "profilesOffersDiscounts": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/offers/discounts",
+              "spacesConfigsSsiRules": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/rules",
+              "spacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/items",
+              "allSpacesItems": "https://{env}public-ubiservices.ubi.com/{version}/spaces/items",
+              "allSpacesOffers": "https://{env}public-ubiservices.ubi.com/{version}/spaces/offers",
+              "spacesConfigsSsiAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/attributes",
+              "spacesConfigsSsiListsOfAttributes": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ssi/listsOfAttributes",
+              "spacesConfigsUgc": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/configs/ugc"
+            },
+            "relatedPopulation": null
+          },
+          "us-sdkClientMocks": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-simulation": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsCacheTTL": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientRemoteLogsInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientNotificationsSpaceIds": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-override": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsSecondaryStoreSync": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientStorm": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsWebSocketGame": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "us-sdkClientSettingsWebSocketInternal": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-baseFeatureSwitches": {
+            "fields": {
+              "playCasual": true,
+              "playShootingGallery": true,
+              "playCustomMatch": true,
+              "playHighlightedMode": true,
+              "profile": true,
+              "loadoutsTab": true,
+              "factionTab": true,
+              "challengesProfileTab": true,
+              "progressionProfileTab": true,
+              "partyManagement": true,
+              "quickParty": true,
+              "followSystem": true,
+              "textChat": true,
+              "quickChat": true,
+              "pingSystem": true,
+              "killcamReplay": true,
+              "killCounter": true,
+              "careerStats": true,
+              "careerStatsV2": true,
+              "characterSkins": true,
+              "weaponSkins": true,
+              "weaponChallenges": true,
+              "dailyChallenges": true,
+              "medalChallenges": true,
+              "factionMastery": true,
+              "factionLoadoutSelectV2": true,
+              "detailedFactionFlow": true,
+              "endOfMatchProgression": true,
+              "postMatchProgressParade": true,
+              "teamChange": true,
+              "gameServerLobby": true,
+              "gameServerLobbyLooping": true,
+              "gameServerLobbyPreserveUIStateAcrossTransition": true,
+              "dynamicSpawnHeading": true,
+              "mantleV0": true,
+              "oneShotKillsV2": true,
+              "pistolSprintV2": true,
+              "firebombv2": true,
+              "spiderbotv2": true,
+              "pickUpsUltra": true,
+              "customizablePlayerCard": true,
+              "customizableEmojis": true,
+              "customizableMVPAnimations": true,
+              "weaponMasteryV2": true,
+              "weaponMasteryChallenges": true,
+              "weaponMasteryUIParade": true,
+              "weaponReticleCustomization": true,
+              "prestigeSystem": true,
+              "privateCustomLoadouts": true,
+              "customLoadoutRules": true,
+              "playScreenWithNewModeShortcut": true
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-customSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-liveEventSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "UbiConnect": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-clientTelemetry": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-keelSettings": {
+            "fields": {
+              "ShouldVerifyGameServerServerCertificate": false,
+              "keel.disable_timeout": true
+            },
+            "relatedPopulation": null
+          },
+          "battlecat-serverEnvironmentSettings": {
+            "fields": {},
+            "relatedPopulation": null
+          },
+          "battlecat-microServiceKillSwitches": {
+            "fields": {},
+            "relatedPopulation": null
+          }
+        }
+      }
+    },
+    {
+      "request": "GET /v2/profiles/<uuid>/privileges?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&privilegeIds=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "privileges",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "privileges": {
+          "30101a43-422c-4c6b-ab19-e6ea319a5dfa": {
+            "computedValue": {
+              "isGranted": true,
+              "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624"
+            },
+            "displayValues": {
+              "name": "Local access",
+              "description": "Enabled by the local revival server"
+            },
+            "lastModifiedAt": "<time>",
+            "reasons": [
+              {
+                "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
+                "displayValues": {
+                  "name": "Local access",
+                  "description": "Enabled by the local revival server"
+                },
+                "isDefault": true,
+                "isGranted": true,
+                "lastModifiedAt": "<time>"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/configs/primarystore",
+      "label": "primary store",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "mappings": []
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/eventsDefinitions",
+      "label": "event definitions",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "attributes": [
+          {
+            "name": "absolutePlaytime",
+            "type": "double",
+            "isOptional": true
+          },
+          {
+            "name": "relativePlaytime",
+            "type": "double",
+            "isOptional": true
+          }
+        ],
+        "compositions": [
+          {
+            "name": "<ticket>",
+            "type": "standard",
+            "typeAttributes": [],
+            "customAttributes": [
+              "absolutePlaytime",
+              "relativePlaytime"
+            ]
+          }
+        ],
+        "signals": []
+      }
+    },
+    {
+      "request": "GET /v4/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/configs/events",
+      "label": "event config",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "publicConfig": {
+          "sendPeriodSeconds": 60,
+          "playtimeEventPeriodSeconds": 60,
+          "hmacEnabled": false
+        },
+        "types": [
+          "<ticket>"
+        ]
+      }
+    },
+    {
+      "request": "GET /v4/configs/events",
+      "label": "global event config",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "publicConfig": {
+          "sendPeriodSeconds": 60,
+          "playtimeEventPeriodSeconds": 60,
+          "hmacEnabled": false
+        },
+        "types": [
+          "<ticket>"
+        ]
+      }
+    },
+    {
+      "request": "PATCH /v3/profiles/connections/<uuid>",
+      "label": "notification connection",
+      "status": 204,
+      "type": null,
+      "body": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/items/all",
+      "label": "items",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "compressedItems": "H4sIAAAAAAAACqtWyixJzS1WsoqOrQUAHR9D6gwAAAA=",
+        "lastModified": "<time>",
+        "sha256": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1",
+        "md5": "52f30c97cbacaf796aed3ba46af9737b"
+      }
+    },
+    {
+      "request": "GET /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/offers/all",
+      "label": "offers",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "compressedOffers": "H4sIAAAAAAAACqtWyk9LSy0qVrKKjq0FAP+1ep0NAAAA",
+        "lastModified": "<time>",
+        "sha256": "8acca811dd3b09305760bae81d90cc79ffc5f4592c605d5d3d56e0d8b9363520",
+        "md5": "235e1595151f59c23b9339766406702d"
+      }
+    },
+    {
+      "request": "DELETE /v1/profiles/<uuid>/inventory/expiredDetails?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&expiredBefore=2026-10-12T20:13:28Z",
+      "label": "expired inventory",
+      "status": 204,
+      "type": null,
+      "body": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "request": "GET /v3/users/<uuid>?fields=country,preferredLanguage",
+      "label": "user",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "userId": "<uuid>",
+        "profileId": "<uuid>",
+        "username": "ReplayTester",
+        "nameOnPlatform": "ReplayTester",
+        "country": "US",
+        "preferredLanguage": "en-US"
+      }
+    },
+    {
+      "request": "GET /v3/profiles/<uuid>/friends?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "friends",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "friends": []
+      }
+    },
+    {
+      "request": "GET /v1/localization/all?tag=Battlecat",
+      "label": "localization",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "getUrl": "https://127.0.0.1/revival/localization/file",
+        "getUrlExpiresAt": "<time>",
+        "localeCode": "en-US",
+        "md5": "ceda4e9257deacb5f766dadc6272a3f5",
+        "spaceRevision": 1,
+        "revision": 1
+      }
+    },
+    {
+      "request": "GET /revival/localization/file",
+      "label": "localization file",
+      "status": 200,
+      "type": "application/octet-stream",
+      "body": {
+        "bytes": 92,
+        "sha256": "4435c898fc5d3d29553a603db85f95fc6b121db692db1b0a576dd7cc2aa817c9"
+      }
+    },
+    {
+      "request": "GET /v1/news?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "news",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "news": [
+          {
+            "profileId": "<uuid>",
+            "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+            "newsId": "1",
+            "type": "NewsFeed",
+            "placement": "Main menu",
+            "priority": 1,
+            "displayTime": 10,
+            "publicationDate": "<time>",
+            "expirationDate": "<time>",
+            "locale": "en-US",
+            "title": "Replay news",
+            "body": "Fixed text.",
+            "summary": "Replay news",
+            "mediaURL": "https://public-ubiservices.ubi.com/revival/news/media/news-background.png",
+            "mediaType": "Image",
+            "links": [],
+            "obj": {},
+            "tags": []
+          }
+        ]
+      }
+    },
+    {
+      "request": "GET /v1/profiles/<uuid>/inventory?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "inventory",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "request": "GET /v2/profiles/entities?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa&offset=0&limit=10",
+      "label": "entities",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "entities": []
+      }
+    },
+    {
+      "request": "POST /v2/profiles/entities",
+      "label": "entity save",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/battlepasses/seasons?orderBy=visibilityStartsAt&tags=&tierDetails=true",
+      "label": "battle pass seasons",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "seasons": []
+      }
+    },
+    {
+      "request": "GET /v2/profiles/<uuid>/battlepasses/seasons?spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "battle pass progress",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "progressions": []
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties",
+      "label": "party",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "partyId": "11111111-1111-1111-1111-111111111111",
+        "ownerProfileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "groupId": "<uuid>",
+        "obj": {
+          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+        },
+        "createdAt": "<time>",
+        "lastModifiedAt": "<time>",
+        "lockState": "Unlocked",
+        "expiresAt": "<time>",
+        "revision": "1",
+        "crossPlayEnabled": false
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties",
+      "label": "party again",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "partyId": "11111111-1111-1111-1111-111111111111",
+        "ownerProfileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "groupId": "<uuid>",
+        "obj": {
+          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+        },
+        "createdAt": "<time>",
+        "lastModifiedAt": "<time>",
+        "lockState": "Unlocked",
+        "expiresAt": "<time>",
+        "revision": "1",
+        "crossPlayEnabled": false
+      }
+    },
+    {
+      "request": "GET /v1/profiles/<uuid>/parties?limit=20&offset=0&spaceId=30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+      "label": "parties",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "parties": [
+          {
+            "partyId": "11111111-1111-1111-1111-111111111111",
+            "ownerProfileId": "<uuid>",
+            "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+            "groupId": "<uuid>",
+            "obj": {
+              "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+            },
+            "createdAt": "<time>",
+            "lastModifiedAt": "<time>",
+            "lockState": "Unlocked",
+            "expiresAt": "<time>",
+            "revision": "1",
+            "crossPlayEnabled": false
+          }
+        ]
+      }
+    },
+    {
+      "request": "POST /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties/11111111-1111-1111-1111-111111111111/accessTokens",
+      "label": "party token",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "accessToken": "<token>",
+        "createdAt": "<time>",
+        "expiresAt": "<time>"
+      }
+    },
+    {
+      "request": "PUT /v1/profiles/<uuid>/parties/11111111-1111-1111-1111-111111111111/autoRemoveOnDisconnect",
+      "label": "party auto-remove",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "applicationIds": [
+          "66333333-e688-4d1f-b693-39267e890df2"
+        ]
+      }
+    },
+    {
+      "request": "DELETE /v1/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parties/11111111-1111-1111-1111-111111111111/members/<uuid>",
+      "label": "leave party",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /v1/not/a/real/endpoint",
+      "label": "unknown endpoint",
+      "status": 200,
+      "type": "application/json; charset=utf-8",
+      "body": {}
+    },
+    {
+      "request": "GET /<uuid>/default_146_146.png",
+      "label": "avatar",
+      "status": 200,
+      "type": "image/png",
+      "body": {
+        "bytes": 70,
+        "sha256": "db62451d9b64fbc7e491d8baa77a2b672e7f62836d5c70d19a65fa24caeb80c0"
+      }
+    },
+    {
+      "request": "GET /revival/news/media/news-background.png",
+      "label": "news image",
+      "status": 200,
+      "type": "image/png",
+      "body": {
+        "bytes": 1453030,
+        "sha256": "cca34999f50b8c19867fefd73b00d8f39e4488a41e45c466c02d5ae01b0278cb"
+      }
+    }
+  ]
+}
