@@ -15,6 +15,8 @@ mod serializer;
 mod session;
 mod transport;
 mod world_layers;
+#[cfg(test)]
+mod golden_tests;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

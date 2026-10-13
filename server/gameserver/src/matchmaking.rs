@@ -91,6 +91,9 @@ impl Context {
 }
 
 impl SessionToken {
+    #[cfg(test)]
+    pub fn fixed(text: &str) -> Self { Self(text.to_owned()) }
+
     pub fn response(&self, build: &Build, request: &[u8], ids: &IdTable) -> anyhow::Result<Vec<u8>> {
         ensure!(request.is_empty(), "matchmaking-token request must have an empty body");
         let mut writer = Writer::with_ids(ids);
