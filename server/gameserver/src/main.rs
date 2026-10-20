@@ -15,6 +15,7 @@ macro_rules! fixture {
 mod admin;
 mod build;
 mod config;
+mod content;
 mod eventlog;
 mod game;
 #[cfg(test)]
@@ -53,6 +54,7 @@ fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
 async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     build::load(&config.data)?;
+    content::load(&config.data)?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
     let listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;

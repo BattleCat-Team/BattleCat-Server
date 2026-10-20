@@ -29,7 +29,7 @@ Layers, from bytes to gameplay:
 - `wire`: encoding of values, IDs and event frames.
 - `keel`: QUIC transport and handshake.
 - `session`: one client connection, with its streams and its game task.
-- `game`: worlds, Practice, input, inventory and skills.
+- `game`: worlds, game modes (Practice so far), input, inventory and abilities. `abilities.rs` and `skills/` work the same in every mode.
 
 **Worlds.** There are three kinds: menu, Practice and match. Today every connection gets its own world, because multiplayer does not exist yet. Two players never see each other.
 
@@ -72,7 +72,15 @@ To add a build:
 | What exists in the game | `data/content/` | we |
 | What the host wants | `server.ini` | the server operator |
 
-Run `python sdk/generate.py` after changing `data/builds/`.
+`data/content/` holds:
+
+- `factions.json`: each faction's abilities and ultimate
+- `characters.json`: characters and their default outfits
+- `practice-loadouts.json`: the Practice presets
+- `weapons/`: ammunition and attachment sockets
+- `abilities/` and `gadgets/`: one file per item ([abilities.md](abilities.md))
+
+The game server reads `data/` once at startup (`XD_DATA_DIR`, set by the service launcher) and stops with a clear error if a file is invalid. The package ships the JSON files with the server. Run `python sdk/generate.py` after changing `data/builds/`.
 
 ## Tests
 

@@ -1,9 +1,9 @@
 //! Game layer: the world a connection joins and the handling of its client events.
 
+mod abilities;
 mod actions;
 mod clock;
 mod events;
-mod factions;
 mod input;
 mod inventory;
 mod loadout;

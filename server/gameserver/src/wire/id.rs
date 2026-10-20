@@ -22,8 +22,8 @@ impl Id {
 /// Data files write IDs as 32-digit GUIDs.
 impl<'de> serde::Deserialize<'de> for Id {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = <&str>::deserialize(deserializer)?;
-        Id::from_guid(text).map_err(serde::de::Error::custom)
+        let text = String::deserialize(deserializer)?;
+        Id::from_guid(&text).map_err(serde::de::Error::custom)
     }
 }
 

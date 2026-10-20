@@ -5,23 +5,24 @@ use std::time::Duration;
 use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable};
 
+use crate::content;
+
 use super::actions::{BasicAction, Echo, FACTION_ON_RESPAWN, FactionUpdate};
 use super::clock::Clock;
 use super::events::{self, ExitAfterlife};
-use super::factions;
 use super::input::{self, Checkpoint};
-use super::inventory::{self, Inventory};
+use super::inventory::Inventory;
 use super::match_info::{self, GameModeState};
-use super::skills::{EquippedSkill, Frag, StartRequest, barrier::{self, Barrier}, equipped};
+use super::skills::StartRequest;
 use super::world::LOCAL_PLAYER;
 use super::{navmesh, practice_stations, world_layers};
 
+use super::abilities::{Abilities, Refill};
+
 const INITIAL_HEALTH: i32 = 100;
-/// Practice replenishment; normal-match cooldowns belong to their own game mode.
-const RESUPPLY_DELAY_MS: u64 = 5000;
-/// Keep Practice's Ultra ready before the native short recharge permits another use.
-const ULTRA_RESUPPLY_DELAY_MS: u64 = 1000;
-const MAX_ACTIVE_FRAGS: usize = 16;
+/// Practice refills quickly; a match uses its own timing. The ultimate is ready again before
+/// the client's native short recharge allows another use.
+const REFILL: Refill = Refill { ability_ms: 5000, ultimate_ms: 1000, gadget_ms: 5000 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
@@ -60,7 +61,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Practice {
     settings: Settings,
     phase: Phase,
@@ -72,13 +73,6 @@ pub struct Practice {
     weapon: Option<u32>,
     weapon_state: Option<u32>,
     equip: Option<u32>,
-    thrown: Option<u32>,
-    frags: Vec<Frag>,
-    barrier: Option<Barrier>,
-    equipped_skill: Option<EquippedSkill>,
-    ultra_resupply: Option<(Id, u64)>,
-    barrier_resupply: Option<(Id, u64)>,
-    gadget_resupply_at: Option<u64>,
     loadout: Option<Id>,
     /// A loadout changed during play, granted at the next respawn.
     respawn_loadout: Option<Id>,
@@ -89,6 +83,7 @@ pub struct Practice {
     /// The faction, ability and character this client last received.
     applied: Option<Applied>,
     inventory: Inventory,
+    abilities: Abilities,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +93,17 @@ struct Applied {
     character: Option<Id>,
 }
 
+impl Default for Practice {
+    fn default() -> Self {
+        Self::new(Settings::default())
+    }
+}
+
 impl Practice {
     pub fn new(settings: Settings) -> Self {
-        Self { settings, ..Self::default() }
+        Self { settings, phase: Phase::default(), input: None, clock: Clock::default(), action: None, navigation: None,
+            weapon: None, weapon_state: None, equip: None, loadout: None, respawn_loadout: None, character: None,
+            faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(REFILL) }
     }
 
     pub fn clock_origin(&self) -> Option<(u64, u64)> {
@@ -112,44 +115,12 @@ impl Practice {
         self.character.map(|(character, _)| character)
     }
 
-    /// Track a supported, owned equipment graph. Its prediction already runs in the client.
+    /// A skill graph the client started for its own prediction.
     pub fn on_skill_start(&mut self, build: &Build, request: &StartRequest, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
-        if self.phase != Phase::Playing || request.instance.high == LOCAL_PLAYER.high
-            || ids.index(request.instance).is_some() {
+        if self.phase != Phase::Playing {
             return None;
         }
-        let skill = EquippedSkill::from_start(request, self.inventory.skill_items()?, now)?;
-        let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-        if self.equipped_skill.is_some() || self.ultra_resupply.is_some_and(|(_, ready_at)| now < ready_at) {
-            // A rejected prediction must end too, otherwise its HUD stays active locally.
-            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
-            return Some(frames);
-        }
-        if self.ultra_resupply.take().is_some() {
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, equipped::MAX_CHARGE, ids));
-        }
-        self.equipped_skill = Some(skill);
-        // The original receiver acknowledges this predicted instance without starting it again.
-        frames.extend(request.message(ids, build));
-        Some(frames)
-    }
-
-    fn stop_equipped_skill(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let skill = self.equipped_skill.take();
-        let replenishing = self.ultra_resupply.take().is_some();
-        let mut frames = skill.map_or_else(Vec::new, |skill| skill.stop(LOCAL_PLAYER, ids, build));
-        if skill.is_some() || replenishing {
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, equipped::MAX_CHARGE, ids));
-        }
-        frames
-    }
-
-    fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
-        let skill = self.equipped_skill.take().expect("active ultimate");
-        self.ultra_resupply = Some((skill.item, now + ULTRA_RESUPPLY_DELAY_MS));
-        let mut frames = skill.stop(LOCAL_PLAYER, ids, build);
-        frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
-        frames
+        self.abilities.on_skill_start(build, &self.inventory, request, ids, now)
     }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.
@@ -209,7 +180,7 @@ impl Practice {
     /// Grants a loadout and applies a faction choice made during play; the caller sends the
     /// spawn afterwards.
     pub fn on_respawn(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        let mut frames = self.stop_equipped_skill(build, ids);
+        let mut frames = self.abilities.stop_ultimate(build, ids);
         frames.extend(match self.respawn_loadout.take() {
             Some(loadout) => {
                 self.loadout = Some(loadout);
@@ -227,7 +198,7 @@ impl Practice {
     /// Unchanged parts are not resent.
     fn apply_faction(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let Some((faction, requested, _)) = self.faction else { return Vec::new() };
-        let Some(data) = factions::faction(faction) else { return Vec::new() };
+        let Some(data) = content::get().faction(faction) else { return Vec::new() };
         let Some(ability) = data.ability(requested) else { return Vec::new() };
         let wanted = Applied { faction, ability, character: self.character() };
         let previous = self.applied;
@@ -236,12 +207,7 @@ impl Practice {
         }
         let mut frames = Vec::new();
         if previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability)) {
-            frames.extend(self.stop_equipped_skill(build, ids));
-            self.ultra_resupply = None;
-            if let Some(barrier) = self.barrier.take() {
-                frames.extend(barrier.remove(build, ids));
-            }
-            self.barrier_resupply = None;
+            frames.extend(self.abilities.end_skill_uses(build, ids));
             frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
             let skills = self.inventory.skill_items().expect("granted skills");
             let update = FactionUpdate { ability, skills, skill_modules: self.inventory.skill_modules(),
@@ -249,7 +215,7 @@ impl Practice {
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
         }
         if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
-            let outfit = factions::character(character).and_then(|character| character.default_outfit);
+            let outfit = content::get().character(character).and_then(|character| character.default_outfit);
             frames.extend(events::announce(build, ids, &[Some(character), outfit].into_iter().flatten().collect::<Vec<_>>()));
             let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, faction) };
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
@@ -264,10 +230,10 @@ impl Practice {
     }
 
     fn grant(&mut self, build: &Build, loadout: Id, ids: &mut IdTable) -> Option<Vec<u8>> {
-        let granted = self.inventory.grant(build, LOCAL_PLAYER, inventory::preset(loadout)?, ids)?;
-        let mut frames = self.stop_equipped_skill(build, ids);
+        let granted = self.inventory.grant(build, LOCAL_PLAYER, content::get().loadout(loadout)?, ids)?;
+        let mut frames = self.abilities.stop_ultimate(build, ids);
         frames.extend(granted);
-        self.gadget_resupply_at = None;
+        self.abilities.end_gadget_refill();
         Some(frames)
     }
 
@@ -296,44 +262,7 @@ impl Practice {
         let mut confirmed = Vec::new();
         let mut confirm_ammo = false;
         if self.phase == Phase::Playing {
-            if self.equipped_skill.is_some_and(|skill| skill.expired(server_clock)) {
-                echoes.extend(self.finish_ultimate(build, ids, server_clock));
-            } else if let Some(skill) = &mut self.equipped_skill
-                && let Some(charge) = skill.update(server_clock) {
-                echoes.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
-            }
-            if let Some((item, _)) = self.ultra_resupply.filter(|&(_, at)| server_clock >= at) {
-                if self.inventory.skill_items().is_some_and(|skills| skills[0].0 == item) {
-                    echoes.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, equipped::MAX_CHARGE, ids));
-                }
-                self.ultra_resupply = None;
-            }
-            if let Some(barrier) = &mut self.barrier {
-                if barrier.expired(server_clock) {
-                    echoes.extend(barrier.remove(build, ids));
-                    self.barrier = None;
-                } else {
-                    echoes.extend(barrier.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids));
-                }
-            }
-            if let Some((item, _)) = self.barrier_resupply.filter(|&(_, at)| server_clock >= at) {
-                if self.inventory.ability() == Some((item, barrier::ITEM)) {
-                    echoes.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER,
-                        &[(item, inventory::Ammo { clip: 1, reserve: 0 })], ids));
-                }
-                self.barrier_resupply = None;
-            }
-            self.frags.retain(|frag| {
-                if server_clock < frag.handover_at { return true; }
-                let instance = self.inventory.instance();
-                echoes.extend(events::announce(build, ids, &[Frag::SCRIPT, instance]));
-                echoes.extend(frag.message(LOCAL_PLAYER, instance, server_clock, ids, build));
-                false
-            });
-            if self.gadget_resupply_at.is_some_and(|at| server_clock >= at) {
-                echoes.extend(self.inventory.replenish_gadget(build, LOCAL_PLAYER, ids));
-                self.gadget_resupply_at = None;
-            }
+            echoes.extend(self.abilities.tick(build, &mut self.inventory, ids, server_clock, clock));
             // Records arrive on streams 3 and 4 and are retransmitted; echo each action once.
             for action in &batch.actions {
                 if self.action.is_none_or(|newest| action.sequence > newest) {
@@ -368,42 +297,11 @@ impl Practice {
             }
             for request in &batch.equip_requests {
                 if self.inventory.accepts(request) && newer(&mut self.equip, request.echo.sequence) {
-                    if self.equipped_skill.is_some_and(|skill| request.item != skill.item) {
-                        echoes.extend(self.finish_ultimate(build, ids, server_clock));
-                    }
+                    echoes.extend(self.abilities.on_equip(build, request.item, ids, server_clock));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
-            let mut throws: Vec<_> = batch.throws.iter().collect();
-            throws.sort_by_key(|request| request.echo.sequence);
-            for request in throws {
-                if self.thrown.is_some_and(|newest| request.echo.sequence <= newest)
-                    || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
-                    continue;
-                }
-                if self.inventory.ability() == Some((request.item, barrier::ITEM))
-                    && Barrier::matches(request) && self.barrier_resupply.is_none()
-                {
-                    if let Some(previous) = self.barrier.take() {
-                        echoes.extend(previous.remove(build, ids));
-                    }
-                    let instance = self.inventory.instance();
-                    let entity = self.inventory.instance();
-                    echoes.extend(events::announce(build, ids, &[barrier::SCRIPT, barrier::EQUIP_SCRIPT, barrier::TEMPLATE, instance, entity]));
-                    self.barrier = Some(Barrier::accepted(request, clock as i64, server_clock, instance, entity));
-                    self.barrier_resupply = Some((request.item, server_clock + RESUPPLY_DELAY_MS));
-                    echoes.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER,
-                        &[(request.item, inventory::Ammo { clip: 0, reserve: 0 })], ids));
-                } else if self.frags.len() < MAX_ACTIVE_FRAGS && self.inventory.consume_throw(request) {
-                    self.frags.push(Frag::accepted(request, clock as i64, server_clock));
-                    self.gadget_resupply_at = Some(server_clock + RESUPPLY_DELAY_MS);
-                } else {
-                    continue;
-                }
-                echoes.extend(events::announce(build, ids, &request.echo.ids()));
-                echoes.extend(request.confirmation(ids, build, clock));
-                self.thrown = Some(request.echo.sequence);
-            }
+            echoes.extend(self.abilities.on_throws(build, &mut self.inventory, &batch.throws, ids, server_clock, clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(Self::confirm(build, ids, confirmed));
@@ -450,6 +348,7 @@ fn newer(newest: &mut Option<u32>, sequence: u32) -> bool {
 mod tests {
     use super::*;
     use crate::build::{all, season2, season3};
+    use crate::content::items;
     use crate::game::actions::BasicAction;
     use crate::wire::{FrameReader, Message, Reader, Writer};
 
@@ -507,8 +406,8 @@ mod tests {
         let mut table = ids();
         practice.on_player_ready(season2(), &table, 0).unwrap();
         practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-        let phantoms = factions::faction(8).unwrap();
-        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        let phantoms = content::get().faction(8).unwrap();
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
         let captured = Message::parse(&fixture!("season2-aegis-equip-input")).unwrap();
         let batch = input::decode(season2(), &captured.body, LOCAL_PLAYER, None).unwrap();
         let request = &batch.equip_requests[0];
@@ -520,7 +419,7 @@ mod tests {
         foreign.item = Id::NULL;
         assert!(!practice.inventory.accepts(&foreign));
         let mut foreign = request.clone();
-        foreign.item_type = barrier::ITEM;
+        foreign.item_type = items::MAG_BARRIER;
         assert!(!practice.inventory.accepts(&foreign));
         let mut foreign = request.clone();
         foreign.slot = 3;
@@ -530,7 +429,7 @@ mod tests {
         assert!(opcodes(&reply).contains(&season2().events.inventory_equip));
         assert!(!opcodes(&reply).contains(&34), "there is no tracked skill to stop");
         assert!(practice.on_input(season2(), &returned.body, &mut table, 5001).unwrap().is_none());
-        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
         assert!(!practice.inventory.accepts(request), "replaced skill instances cannot be selected");
     }
 
@@ -544,16 +443,16 @@ mod tests {
         practice.on_player_ready(season2(), &table, 0).unwrap();
         practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         assert!(practice.on_skill_start(season2(), &request, &mut table, 0).is_none(), "Aegis was not granted");
-        let phantoms = factions::faction(8).unwrap();
-        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        let phantoms = content::get().faction(8).unwrap();
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
         let reply = practice.on_skill_start(season2(), &request, &mut table, 0).unwrap();
         assert_eq!(opcodes(&reply), [23, 37], "acknowledge the existing prediction to remove its request timeout");
-        let skill = practice.equipped_skill.unwrap();
+        let skill = practice.abilities.equipped.unwrap();
         assert!(practice.on_skill_start(season2(), &request, &mut table, 1).is_none());
         let selected = Message::parse(&fixture!("season2-aegis-equip-input")).unwrap();
         let reply = practice.on_input(season2(), &selected.body, &mut table, 100).unwrap().unwrap();
         assert!(!opcodes(&reply).contains(&34), "equipping Aegis does not cancel it");
-        assert_eq!(practice.equipped_skill.map(|skill| skill.instance), Some(skill.instance));
+        assert_eq!(practice.abilities.equipped.map(|skill| skill.instance), Some(skill.instance));
         let returned = Message::parse(&fixture!("season2-aegis-return-weapon-input")).unwrap();
         let reply = practice.on_input(season2(), &returned.body, &mut table, 5000).unwrap().unwrap();
         let frames = messages(&reply);
@@ -561,10 +460,10 @@ mod tests {
         let equip = frames.iter().position(|frame| frame.opcode == season2().events.inventory_equip).unwrap();
         assert!(stop < equip);
         assert_eq!(frames[stop].body, Message::parse(&skill.stop(LOCAL_PLAYER, &table, season2())).unwrap().body);
-        assert!(practice.equipped_skill.is_none());
+        assert!(practice.abilities.equipped.is_none());
         assert!(practice.on_input(season2(), &returned.body, &mut table, 5001).unwrap().is_none());
         assert!(practice.on_skill_start(season2(), &request, &mut table, 5002).is_none(), "finished instances cannot be replayed");
-        assert_eq!(practice.ultra_resupply, Some((skill.item, 6000)));
+        assert_eq!(practice.abilities.ultra_refill.map(|refill| (refill.item, refill.at)), Some((skill.item, 6000)));
         assert_eq!(opcodes(&practice.on_input(season2(), &returned.body, &mut table, 6000).unwrap().unwrap()), [14]);
         request.instance.low += 1;
         request.instance.high = LOCAL_PLAYER.high;
@@ -573,7 +472,7 @@ mod tests {
         assert!(practice.on_skill_start(season2(), &request, &mut table, 10_001).is_some(), "a subsequent use gets its own instance");
         let reply = practice.on_respawn(season2(), &mut table);
         assert_eq!(opcodes(&reply), [34, 14]);
-        assert!(practice.equipped_skill.is_none());
+        assert!(practice.abilities.equipped.is_none());
     }
 
     #[test]
@@ -586,14 +485,14 @@ mod tests {
             let mut table = ids();
             practice.on_player_ready(build, &table, 0).unwrap();
             practice.on_loadout(build, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-            practice.inventory.grant_skills(build, LOCAL_PLAYER, barrier::ITEM, factions::faction(8).unwrap().ultimate, &mut table);
+            practice.inventory.grant_skills(build, LOCAL_PLAYER, items::MAG_BARRIER, content::get().faction(8).unwrap().ultimate, &mut table);
             practice.on_skill_start(build, &request, &mut table, 1000).unwrap();
             let body = Message::parse(&input).unwrap().body;
             practice.on_input(build, &body, &mut table, 15_999).unwrap();
-            assert!(practice.equipped_skill.is_some());
+            assert!(practice.abilities.equipped.is_some());
             let reply = practice.on_input(build, &body, &mut table, 16_000).unwrap().unwrap();
             assert!(opcodes(&reply).contains(&build.events.skill_stop));
-            assert!(practice.equipped_skill.is_none());
+            assert!(practice.abilities.equipped.is_none());
             let before = practice.clone();
             assert!(practice.on_input(build, &body, &mut table, 16_001).unwrap().is_none());
             assert_eq!(practice, before);
@@ -601,7 +500,7 @@ mod tests {
             assert!(practice.on_input(build, &body, &mut table, 16_999).unwrap().is_none());
             let reply = practice.on_input(build, &body, &mut table, 17_000).unwrap().unwrap();
             assert_eq!(opcodes(&reply), [build.events.health_snapshot]);
-            assert!(practice.ultra_resupply.is_none());
+            assert!(practice.abilities.ultra_refill.is_none());
             assert!(practice.on_input(build, &body, &mut table, 17_001).unwrap().is_none());
         }
     }
@@ -615,26 +514,26 @@ mod tests {
             let mut table = ids();
             practice.on_player_ready(build, &table, 0).unwrap();
             practice.on_loadout(build, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-            practice.inventory.grant_skills(build, LOCAL_PLAYER, barrier::ITEM, factions::faction(8).unwrap().ultimate, &mut table);
+            practice.inventory.grant_skills(build, LOCAL_PLAYER, items::MAG_BARRIER, content::get().faction(8).unwrap().ultimate, &mut table);
             practice.on_skill_start(build, &request, &mut table, 0).unwrap();
-            let active = practice.equipped_skill;
+            let active = practice.abilities.equipped;
             request.instance.low += 1;
             let stop = build.events.skill_stop;
             let reply = practice.on_skill_start(build, &request, &mut table, 100).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);
-            assert_eq!(practice.equipped_skill, active, "a rejected new prediction cannot replace the active graph");
-            practice.finish_ultimate(build, &table, 1000);
+            assert_eq!(practice.abilities.equipped, active, "a rejected new prediction cannot replace the active graph");
+            practice.abilities.finish_ultimate(build, &table, 1000);
             request.instance.low += 1;
             let reply = practice.on_skill_start(build, &request, &mut table, 1999).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);
-            assert!(practice.equipped_skill.is_none());
-            assert!(practice.ultra_resupply.is_some());
+            assert!(practice.abilities.equipped.is_none());
+            assert!(practice.abilities.ultra_refill.is_some());
             request.instance.low += 1;
             let reply = practice.on_skill_start(build, &request, &mut table, 2000).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, build.events.health_snapshot,
                 build.events.skill_start]);
-            assert_eq!(practice.equipped_skill.unwrap().instance, request.instance);
-            assert!(practice.ultra_resupply.is_none());
+            assert_eq!(practice.abilities.equipped.unwrap().instance, request.instance);
+            assert!(practice.abilities.ultra_refill.is_none());
             assert!(practice.on_skill_start(build, &request, &mut table, 2001).is_none(), "duplicate packets cannot restart a graph");
         }
     }
@@ -649,23 +548,23 @@ mod tests {
         let reply = practice.on_input(season2(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert!(opcodes(&reply).contains(&543));
         assert!(!opcodes(&reply).contains(&37));
-        assert_eq!(practice.frags.len(), 1);
-        assert_eq!(practice.gadget_resupply_at, Some(5100));
-        let frag = practice.frags[0];
+        assert_eq!(practice.abilities.grenades.len(), 1);
+        assert_eq!(practice.abilities.gadget_refill_at, Some(5100));
+        let frag = practice.abilities.grenades[0];
         assert_eq!((frag.handover_at, frag.explode_at), (1001, 3594));
         let repeated = Message::parse(&fixture!("season2-frag-throw-retransmit-input")).unwrap();
         practice.on_input(season2(), &repeated.body, &mut table, 101).unwrap();
-        assert_eq!(practice.frags, [frag], "a retransmitted throw must not consume another grenade");
-        assert_eq!(practice.gadget_resupply_at, Some(5100));
+        assert_eq!(practice.abilities.grenades, [frag], "a retransmitted throw must not consume another grenade");
+        assert_eq!(practice.abilities.gadget_refill_at, Some(5100));
         assert!(practice.on_input(season2(), &repeated.body, &mut table, 1000).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season2(), &repeated.body, &mut table, 1001).unwrap().unwrap()), [23, 37]);
-        assert!(practice.frags.is_empty());
+        assert!(practice.abilities.grenades.is_empty());
         assert!(practice.on_input(season2(), &repeated.body, &mut table, 5099).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season2(), &repeated.body, &mut table, 5100).unwrap().unwrap()), [14]);
         assert!(practice.on_input(season2(), &repeated.body, &mut table, 5101).unwrap().is_none());
         let mut unarmed = playing();
         let reply = unarmed.on_input(season2(), &frame.body, &mut ids(), 100).unwrap().unwrap();
-        assert!(!opcodes(&reply).contains(&543) && unarmed.frags.is_empty());
+        assert!(!opcodes(&reply).contains(&543) && unarmed.abilities.grenades.is_empty());
     }
 
     #[test]
@@ -680,26 +579,26 @@ mod tests {
         let state = practice.clone();
         assert!(practice.on_input(season3(), &frame.body, &mut table, 101).unwrap().is_none());
         assert_eq!(practice, state, "retransmissions neither consume twice nor postpone resupply");
-        let frag = practice.frags[0];
+        let frag = practice.abilities.grenades[0];
         assert!(frag.handover_at < frag.explode_at && frag.explode_at < 5099);
         assert!(practice.on_input(season3(), &frame.body, &mut table, frag.handover_at - 1).unwrap().is_none());
         let handover = practice.on_input(season3(), &frame.body, &mut table, frag.handover_at).unwrap().unwrap();
         assert_eq!(opcodes(&handover), [26, 40]);
-        assert!(practice.frags.is_empty());
+        assert!(practice.abilities.grenades.is_empty());
         assert!(practice.on_input(season3(), &frame.body, &mut table, frag.handover_at + 1).unwrap().is_none());
         assert!(practice.on_input(season3(), &frame.body, &mut table, frag.explode_at).unwrap().is_none());
         assert!(practice.on_input(season3(), &frame.body, &mut table, 5099).unwrap().is_none());
         let refill = practice.on_input(season3(), &frame.body, &mut table, 5100).unwrap().unwrap();
         assert_eq!(opcodes(&refill), [17]);
-        assert_eq!(practice.gadget_resupply_at, None);
+        assert_eq!(practice.abilities.gadget_refill_at, None);
         assert!(practice.on_input(season3(), &frame.body, &mut table, 5200).unwrap().is_none());
 
         let mut unarmed = playing();
         let mut table = ids();
         let reply = unarmed.on_input(season3(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36], "unowned objects are not announced or created");
-        assert_eq!((unarmed.thrown, unarmed.gadget_resupply_at), (None, None));
-        assert!(unarmed.frags.is_empty());
+        assert_eq!((unarmed.abilities.thrown, unarmed.abilities.gadget_refill_at), (None, None));
+        assert!(unarmed.abilities.grenades.is_empty());
     }
 
     #[test]
@@ -720,7 +619,7 @@ mod tests {
         let frame = Message::parse(&captures[1]).unwrap();
         let refill = practice.on_input(season3(), &frame.body, &mut table, 5101).unwrap().unwrap();
         assert_eq!(opcodes(&refill), [26, 40, 26, 40, 17]);
-        assert!(practice.frags.is_empty());
+        assert!(practice.abilities.grenades.is_empty());
         assert!(practice.on_input(season3(), &frame.body, &mut table, 5102).unwrap().is_none());
     }
 
@@ -729,8 +628,8 @@ mod tests {
         let frame = Message::parse(&fixture!("season2-barrier-throw-input")).unwrap();
         let mut practice = playing();
         let mut table = ids();
-        let ultimate = factions::faction(1).unwrap().ultimate;
-        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, ultimate, &mut table);
+        let ultimate = content::get().faction(1).unwrap().ultimate;
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, items::MAG_BARRIER, ultimate, &mut table);
         let first = practice.on_input(season2(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&first), [33, 23, 14, 23, 543]);
         let before = practice.clone();
@@ -740,7 +639,7 @@ mod tests {
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 201).unwrap().unwrap()), [14, 36]);
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 5100).unwrap().unwrap()), [14]);
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 10_200).unwrap().unwrap()), [76]);
-        assert!(practice.barrier.is_none() && practice.barrier_resupply.is_none());
+        assert!(practice.abilities.deployment.is_none() && practice.abilities.deployment_refill.is_none());
     }
 
     #[test]
@@ -749,8 +648,8 @@ mod tests {
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let mut practice = playing();
         let mut table = ids();
-        let phantoms = factions::faction(1).unwrap();
-        practice.inventory.grant_skills(season3(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        let phantoms = content::get().faction(1).unwrap();
+        practice.inventory.grant_skills(season3(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
         let (item, _) = practice.inventory.ability().unwrap();
         let raw_id = |id| { let mut w = Writer::default(); w.raw_id(id); w.into_bytes() };
         let (old, new) = (raw_id(request.item), raw_id(item));
@@ -760,11 +659,11 @@ mod tests {
         body[at..at + old.len()].copy_from_slice(&new);
         let mut unarmed = playing();
         assert_eq!(opcodes(&unarmed.on_input(season3(), &body, &mut ids(), 100).unwrap().unwrap()), [36]);
-        assert!(unarmed.barrier.is_none());
+        assert!(unarmed.abilities.deployment.is_none());
 
         let reply = practice.on_input(season3(), &body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36, 26, 17, 26, 547]);
-        assert_eq!(practice.barrier_resupply, Some((item, 5100)));
+        assert_eq!(practice.abilities.deployment_refill, Some((item, 5100)));
         let before = practice.clone();
         assert!(practice.on_input(season3(), &body, &mut table, 100).unwrap().is_none());
         assert_eq!(practice, before);
@@ -773,11 +672,11 @@ mod tests {
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 1).unwrap().unwrap()), [17, 39]);
         assert!(practice.on_input(season3(), &body, &mut table, 5099).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, 5100).unwrap().unwrap()), [17]);
-        assert!(practice.barrier_resupply.is_none());
+        assert!(practice.abilities.deployment_refill.is_none());
         assert!(practice.on_input(season3(), &body, &mut table, 5101).unwrap().is_none());
         assert!(practice.on_input(season3(), &body, &mut table, land + 9999).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 10_000).unwrap().unwrap()), [79]);
-        assert!(practice.barrier.is_none());
+        assert!(practice.abilities.deployment.is_none());
     }
 
     #[test]
@@ -785,16 +684,16 @@ mod tests {
         let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
         let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let mut inventory = Inventory::default();
-        let preset = inventory::preset(Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap()).unwrap();
+        let preset = content::get().loadout(Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap()).unwrap();
         inventory.grant(season3(), LOCAL_PLAYER, preset, &mut ids()).unwrap();
         let before = inventory;
         for fuse in [-1, 3501, i64::MAX] {
             request.fuse_ms = fuse;
-            assert!(!inventory.consume_throw(&request));
+            assert!(inventory.consume_throw(&request).is_none());
             assert_eq!(inventory, before);
         }
         request.fuse_ms = 3500;
-        assert!(inventory.consume_throw(&request));
+        assert!(inventory.consume_throw(&request).is_some());
     }
 
     #[test]
@@ -805,9 +704,9 @@ mod tests {
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         practice.on_loadout(season2(), assault, &mut table).unwrap();
         // The captures come from a bare M4A1 (30 rounds) as the first granted instance.
-        let preset = inventory::preset(assault).unwrap();
-        let bare = inventory::Loadout {
-            primary: inventory::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() },
+        let preset = content::get().loadout(assault).unwrap();
+        let bare = content::Loadout {
+            primary: content::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() },
             ..preset.clone()
         };
         practice.inventory = Inventory::default();

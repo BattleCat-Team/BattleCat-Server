@@ -3,6 +3,7 @@
 
 use super::{Echo, Field, Recorder};
 use crate::build::{Build, Codec};
+use crate::content::ThrownImpact;
 use crate::wire::{Id, IdTable, Reader};
 use anyhow::ensure;
 
@@ -75,12 +76,9 @@ impl ThrowRequest {
             echo: Echo { sequence, fields: f.fields } })
     }
 
-    /// The original handler derives the projectile configuration from this owned weapon.
-    pub fn matches_frag(&self, item_type: Id) -> bool {
-        item_type == Id { low: 0x5C421F5C5FCDF460, high: 0x0002D876115C6466 }
-            && self.object_ids[0] != Id::NULL
-            && self.variant == 0
-            && (0..=3500).contains(&self.fuse_ms)
+    /// The original handler derives the projectile configuration from the owned weapon.
+    pub fn matches_grenade(&self, grenade: &ThrownImpact) -> bool {
+        self.object_ids[0] != Id::NULL && self.variant == grenade.variant && (0..=grenade.max_fuse_ms).contains(&self.fuse_ms)
     }
 
     /// Remote-agent projectile replication. The local owner skips its handler, so this
@@ -97,6 +95,7 @@ impl ThrowRequest {
 mod tests {
     use super::*;
     use crate::build::{season2, season3};
+    use crate::content::items;
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
 
@@ -142,7 +141,7 @@ mod tests {
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert_eq!((request.fuse_ms, request.counter, request.path_points), (-1, 1, 2));
         assert_eq!(request.object_ids[0], Id::NULL);
-        assert!(!request.matches_frag(Id { low: 0x5C421F5C5FCDF460, high: 0x0002D876115C6466 }));
+        assert!(!request.matches_grenade(&items::grenade()));
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         ids.add(&request.echo.ids());

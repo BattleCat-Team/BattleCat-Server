@@ -1,0 +1,10 @@
+{
+  "name": "Frag Grenade",
+  "item": "5C421F5C5FCDF4600002D876115C6466",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "BCDE37F15FCA092C000310BCF754E379",
+    "variant": 0,
+    "maxFuseMs": 3500
+  }
+}

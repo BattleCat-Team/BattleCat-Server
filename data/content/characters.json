@@ -186,10 +186,7 @@
    "name": "Fac011_Char001",
    "faction": 10,
    "gender": 1,
-   "defaultOutfit": {
-    "id": null,
-    "name": null
-   }
+   "defaultOutfit": null
   },
   {
    "id": "EBD6BCB56242C70E0002FB3A98BCDF40",

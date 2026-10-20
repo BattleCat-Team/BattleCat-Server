@@ -6,11 +6,12 @@ use anyhow::ensure;
 use crate::build::Build;
 use crate::wire::{Id, IdTable, Reader, Writer};
 
-mod frag;
-pub use frag::Frag;
-pub mod barrier;
-pub mod equipped;
+mod deployment;
+mod equipped;
+mod grenade;
+pub use deployment::Deployment;
 pub use equipped::EquippedSkill;
+pub use grenade::Grenade;
 
 #[derive(Debug, PartialEq)]
 pub struct Argument {

@@ -1,6 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <Filter Include="data">
+      <UniqueIdentifier>{F6E9F1B8-A5D6-55C5-9475-43E09B6996CE}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="data\content">
+      <UniqueIdentifier>{6DDAEB80-6A3D-5AE9-8C87-C17364DD6F56}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="data\content\abilities">
+      <UniqueIdentifier>{9053111E-DA60-5848-B11E-98CA645E9E00}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="data\content\gadgets">
+      <UniqueIdentifier>{BD168055-AE0E-54F8-9218-602896FB8202}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="data\content\weapons">
+      <UniqueIdentifier>{ACC51DEB-8210-596E-AA28-1258DADD256F}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src">
       <UniqueIdentifier>{5E21DDC3-2E52-52A0-BB42-C5B2A53C33AB}</UniqueIdentifier>
     </Filter>
@@ -33,6 +48,60 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\..\data\content\abilities\skill004.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill005.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_activecamo.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_barriershield_cylinder.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_dronestrike.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_gas.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_missilerain.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_overheal.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_skill011.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_skill015.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_techhack.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_tankshield.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\characters.json">
+      <Filter>data\content</Filter>
+    </None>
+    <None Include="..\..\data\content\factions.json">
+      <Filter>data\content</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\frag.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\practice-loadouts.json">
+      <Filter>data\content</Filter>
+    </None>
+    <None Include="..\..\data\content\weapons\ammo.json">
+      <Filter>data\content\weapons</Filter>
+    </None>
+    <None Include="..\..\data\content\weapons\attachments.json">
+      <Filter>data\content\weapons</Filter>
+    </None>
     <None Include="Cargo.lock" />
     <None Include="Cargo.toml" />
     <None Include="src\admin.rs">
@@ -44,11 +113,17 @@
     <None Include="src\config.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\content.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\eventlog\background.rs">
       <Filter>src\eventlog</Filter>
     </None>
     <None Include="src\eventlog\mod.rs">
       <Filter>src\eventlog</Filter>
+    </None>
+    <None Include="src\game\abilities.rs">
+      <Filter>src\game</Filter>
     </None>
     <None Include="src\game\actions.rs">
       <Filter>src\game</Filter>
@@ -60,9 +135,6 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\events.rs">
-      <Filter>src\game</Filter>
-    </None>
-    <None Include="src\game\factions.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\input.rs">
@@ -101,13 +173,13 @@
     <None Include="src\game\skills.rs">
       <Filter>src\game</Filter>
     </None>
-    <None Include="src\game\skills\barrier.rs">
+    <None Include="src\game\skills\deployment.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\equipped.rs">
       <Filter>src\game\skills</Filter>
     </None>
-    <None Include="src\game\skills\frag.rs">
+    <None Include="src\game\skills\grenade.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\world.rs">

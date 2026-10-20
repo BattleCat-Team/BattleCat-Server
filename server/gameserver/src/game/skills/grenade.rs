@@ -1,25 +1,28 @@
-//! Native Frag impact effects. Flight is still the client's predicted trajectory;
-//! this module does not resolve collisions or apply authoritative blast damage.
+//! Thrown grenades (mechanic "thrown-impact"): the native impact graph keeps the grenade on
+//! the ground and explodes it. Flight is still the client's predicted trajectory; this
+//! module does not resolve collisions or apply authoritative blast damage.
 
 use super::{Argument, StartRequest};
 use crate::build::Build;
+use crate::content::ThrownImpact;
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::wire::{Id, IdTable};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Frag {
+pub struct Grenade {
     pub handover_at: u64,
     pub explode_at: u64,
     end: TrajectoryEnd,
     counter: u8,
     overcooked: bool,
+    /// The native impact graph.
+    pub script: Id,
+    weapon: Id,
 }
 
-impl Frag {
-    pub const SCRIPT: Id = Id { low: 0xBCDE_37F1_5FCA_092C, high: 0x0003_10BC_F754_E379 };
-
+impl Grenade {
     /// Called only after ownership, supported type, fuse, sequence and ammo checks.
-    pub fn accepted(request: &ThrowRequest, input_clock: i64, server_clock: u64) -> Self {
+    pub fn accepted(request: &ThrowRequest, grenade: ThrownImpact, weapon: Id, input_clock: i64, server_clock: u64) -> Self {
         let overcooked = request.fuse_ms == 0;
         // An overcooked request still carries a predicted flight, but never leaves the hand.
         let end = if overcooked {
@@ -29,7 +32,7 @@ impl Frag {
         let remaining = request.fuse_ms.saturating_sub(elapsed).max(0) as u64;
         let flight_left = end.elapsed_ms.min(request.fuse_ms).saturating_sub(elapsed).max(0) as u64;
         Self { handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
-            end, counter: request.counter, overcooked }
+            end, counter: request.counter, overcooked, script: grenade.impact_script, weapon }
     }
 
     /// The impact graph keeps its own ground grenade until this remaining fuse expires.
@@ -46,10 +49,10 @@ impl Frag {
             HitSurfaceNormal = {nx} {ny} {nz}, ThrowId = {}, TimeLeftMS = {remaining}, \
             TrajectoryDirectionOnEnd = {dx} {dy} {dz}, \
             Transform = {{ 1 0 0 {x}, 0 1 0 {y}, 0 0 1 {z}, 0 0 0 1, }}, Type = \"Ballistic\", \
-            WeaponItemTypeUID = #5C421F5C5FCDF4600002D876115C6466, myDeploymentTimestamp = l0, \
+            WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, \
             myFireEventIndex = 0, myInitialOrientation = 0 0 0, myOvercooked = {overcooked}, myTimedOut = {timed_out}, }}",
-            self.counter);
-        StartRequest { actor, scripts: [Self::SCRIPT, Id::NULL, Id::NULL], instance,
+            self.counter, self.weapon.to_guid());
+        StartRequest { actor, scripts: [self.script, Id::NULL, Id::NULL], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
             flags: 0, reused_instance: false }.message(ids, build)
     }
@@ -59,6 +62,7 @@ impl Frag {
 mod tests {
     use super::*;
     use crate::build::{season2, season3};
+    use crate::content::items::{self, FRAG};
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
 
@@ -69,12 +73,12 @@ mod tests {
             let batch = input::decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
             let request = &batch.throws[0];
             assert_eq!(request.item, Id { low: 0x10a, high: 0x100000000 });
-            assert!(request.matches_frag(Id { low: 0x5C421F5C5FCDF460, high: 0x0002D876115C6466 }));
+            assert!(request.matches_grenade(&items::grenade()));
             assert_eq!((request.input_clock, request.started_at, request.fuse_ms, request.end.elapsed_ms, request.counter),
                 (102_865, 432_283, 3494, 901, 3));
-            let frag = Frag::accepted(request, request.input_clock + 100, 1000);
+            let frag = Grenade::accepted(request, items::grenade(), FRAG, request.input_clock + 100, 1000);
             assert_eq!((frag.handover_at, frag.explode_at), (1801, 4394));
-            let held = Frag::accepted(&crate::game::actions::ThrowRequest { fuse_ms: 0, ..request.clone() }, request.input_clock, 1000);
+            let held = Grenade::accepted(&crate::game::actions::ThrowRequest { fuse_ms: 0, ..request.clone() }, items::grenade(), FRAG, request.input_clock, 1000);
             assert_eq!((held.handover_at, held.explode_at), (1000, 1000));
             assert_eq!(held.end.position, request.origin);
             assert!(held.overcooked);
@@ -87,14 +91,14 @@ mod tests {
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert_eq!((request.started_at, request.input_clock, request.fuse_ms), (218365, 68677, 3497));
         assert_eq!(request.end.elapsed_ms, 1228);
-        let frag = Frag::accepted(&request, 68777, 1000);
+        let frag = Grenade::accepted(&request, items::grenade(), FRAG, 68777, 1000);
         assert_eq!((frag.handover_at, frag.explode_at), (2128, 4397));
-        let late_landing = Frag::accepted(&request, 70177, 1000);
+        let late_landing = Grenade::accepted(&request, items::grenade(), FRAG, 70177, 1000);
         assert_eq!((late_landing.handover_at, late_landing.explode_at), (1000, 2997));
-        assert_eq!(Frag::accepted(&request, 72312, 1000).explode_at, 1000);
-        assert!(!Frag::accepted(&request, 72312, 1000).overcooked,
+        assert_eq!(Grenade::accepted(&request, items::grenade(), FRAG, 72312, 1000).explode_at, 1000);
+        assert!(!Grenade::accepted(&request, items::grenade(), FRAG, 72312, 1000).overcooked,
             "a delayed normal throw is not an in-hand detonation");
-        assert_eq!(Frag::accepted(&request, 68676, 1000).explode_at, 4497);
+        assert_eq!(Grenade::accepted(&request, items::grenade(), FRAG, 68676, 1000).explode_at, 4497);
         assert_eq!(request.end.position, [-744.53326, 25.035688, 306.0916]);
     }
 
@@ -104,25 +108,26 @@ mod tests {
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert_eq!((request.started_at, request.input_clock, request.fuse_ms, request.end.elapsed_ms),
             (1268027, 58005, 3496, 791));
-        let frag = Frag::accepted(&request, 58025, 1000);
+        let frag = Grenade::accepted(&request, items::grenade(), FRAG, 58025, 1000);
         assert_eq!((frag.handover_at, frag.explode_at), (1771, 4476));
     }
 
     #[test]
     fn impact_effect_matches_the_original_encoder() {
-        let frag = Frag { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
+        let frag = Grenade { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
+            script: items::grenade().impact_script, weapon: FRAG,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 500 } };
         let instance = Id { low: 0x200, high: 0x100000000 };
         let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER, Frag::SCRIPT, instance]);
+        ids.add(&[Id::NULL, LOCAL_PLAYER, frag.script, instance]);
         assert_eq!(frag.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-explosion"));
-        let season2 = Message::parse(&frag.message(LOCAL_PLAYER, instance, 1000, &ids, season2())).unwrap();
-        assert_eq!(season2.opcode, 37);
-        assert_eq!(season2.body, Message::parse(&fixture!("season3-frag-explosion")).unwrap().body);
-        let waiting = Frag { explode_at: 3000, ..frag };
+        let event = Message::parse(&frag.message(LOCAL_PLAYER, instance, 1000, &ids, season2())).unwrap();
+        assert_eq!(event.opcode, season2().events.skill_start);
+        assert_eq!(event.body, Message::parse(&fixture!("season3-frag-explosion")).unwrap().body);
+        let waiting = Grenade { explode_at: 3000, ..frag };
         assert_eq!(waiting.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-impact-pending"));
         assert_eq!(frag.message(LOCAL_PLAYER, instance, 2000, &ids, season3()), fixture!("season3-frag-explosion"));
-        let overcooked = Frag { overcooked: true, ..frag };
+        let overcooked = Grenade { overcooked: true, ..frag };
         assert_eq!(overcooked.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-overcooked-explosion"));
     }
 
@@ -137,7 +142,7 @@ mod tests {
         assert_eq!(request.origin, batch.impacts[0].position);
         assert_eq!(batch.impacts[0].started_at, batch.impacts[0].impact_at);
         assert_ne!(request.origin, request.end.position);
-        let frag = Frag::accepted(request, request.input_clock, 1000);
+        let frag = Grenade::accepted(request, items::grenade(), FRAG, request.input_clock, 1000);
         assert_eq!((frag.handover_at, frag.explode_at), (1000, 1000));
         assert_eq!(frag.end.position, request.origin);
         assert_eq!(frag.end.direction, request.direction);

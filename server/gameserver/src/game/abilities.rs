@@ -1,0 +1,207 @@
+//! Ability, ultimate and gadget use of one player in any game mode: acceptance, the native
+//! graphs the server starts, object lifetimes and refills. Each item's mechanic comes from
+//! data/content (docs/abilities.md); the game mode supplies its refill timing.
+
+use crate::build::Build;
+use crate::content::{self, Ammo, DeployedNpc, Mechanic};
+use crate::game::actions::ThrowRequest;
+use crate::game::events;
+use crate::game::inventory::{self, Inventory};
+use crate::game::skills::{Deployment, EquippedSkill, Grenade, StartRequest};
+use crate::game::world::LOCAL_PLAYER;
+use crate::wire::{Id, IdTable};
+
+const MAX_ACTIVE_GRENADES: usize = 16;
+
+/// How long after a use the server makes an ability, ultimate or gadget available again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refill {
+    pub ability_ms: u64,
+    pub ultimate_ms: u64,
+    pub gadget_ms: u64,
+}
+
+/// An ultimate's charge, restored once its Practice delay has passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UltraRefill {
+    pub(super) item: Id,
+    charge: i32,
+    pub(super) at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Abilities {
+    refill: Refill,
+    /// Sequence of the newest accepted throw.
+    pub(super) thrown: Option<u32>,
+    pub(super) grenades: Vec<Grenade>,
+    pub(super) deployment: Option<Deployment>,
+    pub(super) equipped: Option<EquippedSkill>,
+    pub(super) ultra_refill: Option<UltraRefill>,
+    /// The deployed ability's item instance and the time it is refilled.
+    pub(super) deployment_refill: Option<(Id, u64)>,
+    pub(super) gadget_refill_at: Option<u64>,
+}
+
+impl Abilities {
+    pub fn new(refill: Refill) -> Self {
+        Self { refill, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, ultra_refill: None,
+            deployment_refill: None, gadget_refill_at: None }
+    }
+
+    /// Tracks a supported, owned equipment graph. Its prediction already runs in the client.
+    pub fn on_skill_start(&mut self, build: &Build, inventory: &Inventory, request: &StartRequest, ids: &mut IdTable, now: u64)
+        -> Option<Vec<u8>> {
+        if request.instance.high == LOCAL_PLAYER.high || ids.index(request.instance).is_some() {
+            return None;
+        }
+        let skill = EquippedSkill::from_start(request, inventory.skill_items()?, now)?;
+        let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
+        if self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+            // A rejected prediction must end too, otherwise its HUD stays active locally.
+            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
+            return Some(frames);
+        }
+        if self.ultra_refill.take().is_some() {
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, skill.charge(), ids));
+        }
+        self.equipped = Some(skill);
+        // The original receiver acknowledges this predicted instance without starting it again.
+        frames.extend(request.message(ids, build));
+        Some(frames)
+    }
+
+    /// Ends an active or refilling ultimate and restores its full charge.
+    pub fn stop_ultimate(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let skill = self.equipped.take();
+        let refill = self.ultra_refill.take();
+        let mut frames = skill.map_or_else(Vec::new, |skill| skill.stop(LOCAL_PLAYER, ids, build));
+        if let Some(charge) = skill.map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
+        }
+        frames
+    }
+
+    /// The granted ability or ultimate is replaced: end their uses and pending refills.
+    pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames = self.stop_ultimate(build, ids);
+        if let Some(deployment) = self.deployment.take() {
+            frames.extend(deployment.remove(build, ids));
+        }
+        self.deployment_refill = None;
+        frames
+    }
+
+    /// A new loadout replaces the gadget and its ammunition.
+    pub fn end_gadget_refill(&mut self) {
+        self.gadget_refill_at = None;
+    }
+
+    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
+        let skill = self.equipped.take().expect("active ultimate");
+        self.ultra_refill = Some(UltraRefill { item: skill.item, charge: skill.charge(), at: now + self.refill.ultimate_ms });
+        let mut frames = skill.stop(LOCAL_PLAYER, ids, build);
+        frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+        frames
+    }
+
+    /// Advances timed uses and refills; runs before the batch's own actions.
+    pub fn tick(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, server_clock: u64, clock: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
+            frames.extend(self.finish_ultimate(build, ids, server_clock));
+        } else if let Some(skill) = &mut self.equipped
+            && let Some(charge) = skill.update(server_clock) {
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
+        }
+        if let Some(refill) = self.ultra_refill.filter(|refill| server_clock >= refill.at) {
+            if inventory.skill_items().is_some_and(|skills| skills[0].0 == refill.item) {
+                frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, refill.charge, ids));
+            }
+            self.ultra_refill = None;
+        }
+        if let Some(deployment) = &mut self.deployment {
+            if deployment.expired(server_clock) {
+                frames.extend(deployment.remove(build, ids));
+                self.deployment = None;
+            } else {
+                frames.extend(deployment.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids));
+            }
+        }
+        if let Some((item, _)) = self.deployment_refill.filter(|&(_, at)| server_clock >= at) {
+            if inventory.ability().is_some_and(|(instance, _)| instance == item) {
+                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 1, reserve: 0 })], ids));
+            }
+            self.deployment_refill = None;
+        }
+        self.grenades.retain(|grenade| {
+            if server_clock < grenade.handover_at { return true; }
+            let instance = inventory.instance();
+            frames.extend(events::announce(build, ids, &[grenade.script, instance]));
+            frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
+            false
+        });
+        if self.gadget_refill_at.is_some_and(|at| server_clock >= at) {
+            frames.extend(inventory.replenish_gadget(build, LOCAL_PLAYER, ids));
+            self.gadget_refill_at = None;
+        }
+        frames
+    }
+
+    /// An accepted selection of another item ends the active ultimate.
+    pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64) -> Vec<u8> {
+        if self.equipped.is_some_and(|skill| item != skill.item) {
+            self.finish_ultimate(build, ids, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Accepts each new throw of an owned deployable ability or grenade and confirms it.
+    pub fn on_throws(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
+        server_clock: u64, clock: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        let mut throws: Vec<_> = throws.iter().collect();
+        throws.sort_by_key(|request| request.echo.sequence);
+        for request in throws {
+            if self.thrown.is_some_and(|newest| request.echo.sequence <= newest)
+                || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
+                continue;
+            }
+            if let Some((weapon, npc)) = deployed_ability(inventory, request)
+                && Deployment::matches(request, &npc) && self.deployment_refill.is_none()
+            {
+                if let Some(previous) = self.deployment.take() {
+                    frames.extend(previous.remove(build, ids));
+                }
+                let instance = inventory.instance();
+                let entity = inventory.instance();
+                let [script, equip, template] = Deployment::resources(&npc);
+                frames.extend(events::announce(build, ids, &[script, equip, template, instance, entity]));
+                self.deployment = Some(Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity));
+                self.deployment_refill = Some((request.item, server_clock + self.refill.ability_ms));
+                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+            } else if self.grenades.len() < MAX_ACTIVE_GRENADES
+                && let Some((weapon, grenade)) = inventory.consume_throw(request)
+            {
+                self.grenades.push(Grenade::accepted(request, grenade, weapon, clock as i64, server_clock));
+                self.gadget_refill_at = Some(server_clock + self.refill.gadget_ms);
+            } else {
+                continue;
+            }
+            frames.extend(events::announce(build, ids, &request.echo.ids()));
+            frames.extend(request.confirmation(ids, build, clock));
+            self.thrown = Some(request.echo.sequence);
+        }
+        frames
+    }
+}
+
+/// The granted ability's item type and deployment data, when this throw uses it.
+fn deployed_ability(inventory: &Inventory, request: &ThrowRequest) -> Option<(Id, DeployedNpc)> {
+    let (_, item_type) = inventory.ability().filter(|&(instance, _)| instance == request.item)?;
+    match content::get().ability(item_type)?.mechanic? {
+        Mechanic::DeployedNpc(npc) => Some((item_type, npc)),
+        _ => None,
+    }
+}

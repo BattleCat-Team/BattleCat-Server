@@ -1,0 +1,15 @@
+{
+  "name": "Aegis",
+  "item": "D68B02A45F6B22DD0002F702AE7FDD86",
+  "itemName": "player_weapon_ultimate_tankshield",
+  "module": {
+    "id": "D68B02A45F6B22DD0002F703B9A37B3C",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "D68B02A45F6B22D70002F6FDAD75DEC1",
+    "durationMs": 15000,
+    "charge": 2000
+  }
+}

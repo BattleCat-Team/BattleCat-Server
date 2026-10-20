@@ -1,0 +1,18 @@
+{
+  "name": "Mag Barrier",
+  "item": "2736EF8C5E72F0C50003224BF99271FD",
+  "itemName": "player_weapon_skill_barriershield_cylinder",
+  "module": {
+    "id": "2736EF8C5E72F0EF00032251AC422885",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "2736EF8C5E73074C00032143CB197BCC",
+    "deployScript": "2736EF8C5E72EFFF0003216473C16E25",
+    "npcTemplate": "08F17DF161551EBC00030C7F0201292F",
+    "spawnNode": 3343,
+    "lifetimeMs": 10000,
+    "maxFlightMs": 10000
+  }
+}

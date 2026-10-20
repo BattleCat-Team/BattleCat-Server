@@ -3,13 +3,10 @@
 //! while the server grants and confirms inventory items. Ammunition is server state too: the
 //! agent snapshot's mask 0x400000 sets the clip and reserve of each weapon instance.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
-
-use anyhow::Context;
-use serde_json::Value;
+use std::collections::HashSet;
 
 use crate::build::{Build, Codec};
+use crate::content::{self, Ammo, Loadout, LoadoutWeapon, Mechanic, ThrownImpact};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::actions::{EquipRequest, ThrowRequest, WeaponAction};
@@ -46,142 +43,6 @@ pub(super) const SKILL_POUCH: i32 = 5;
 /// gadget equipped last stayed drawn and locked firing, switching and reloading.
 const GADGET_SLOT: i32 = 5;
 
-/// A loadout weapon: its item type and the item types of its attachments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadoutWeapon {
-    pub item_type: Id,
-    pub modifiers: Vec<Id>,
-}
-
-/// A preset loadout's weapons and gadget, as the client lists them
-/// (data/content/practice-loadouts.json).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loadout {
-    pub id: Id,
-    pub primary: LoadoutWeapon,
-    pub secondary: LoadoutWeapon,
-    pub gadget: Option<Id>,
-}
-
-static PRESETS: LazyLock<Vec<Loadout>> = LazyLock::new(|| {
-    parse_presets(include_str!("../../../../data/content/practice-loadouts.json"))
-        .expect("Season 2 practice loadout data")
-});
-
-fn guid(value: &Value) -> anyhow::Result<Id> {
-    Id::from_guid(value.as_str().context("GUID text")?)
-}
-
-fn parse_presets(text: &str) -> anyhow::Result<Vec<Loadout>> {
-    let data: Value = serde_json::from_str(text)?;
-    let weapon = |loadout: &Value, slot: &str| -> anyhow::Result<LoadoutWeapon> {
-        Ok(LoadoutWeapon {
-            item_type: guid(&loadout[slot]["id"])?,
-            modifiers: loadout[format!("{slot}Modifiers")].as_array().context("modifier list")?
-                .iter().map(|modifier| guid(&modifier["id"])).collect::<anyhow::Result<_>>()?,
-        })
-    };
-    data["loadouts"].as_array().context("loadouts")?.iter().map(|loadout| Ok(Loadout {
-        id: guid(&loadout["id"])?,
-        primary: weapon(loadout, "primary")?,
-        secondary: weapon(loadout, "secondary")?,
-        gadget: if loadout["gadget"].is_null() { None } else { Some(guid(&loadout["gadget"]["id"])?) },
-    })).collect()
-}
-
-pub fn preset(id: Id) -> Option<&'static Loadout> {
-    PRESETS.iter().find(|loadout| loadout.id == id)
-}
-
-/// Rounds per clip and starting reserve of a weapon item type, as the client derives them
-/// from the item's stats (data/content/weapons/ammo.json).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ammo {
-    pub clip: i32,
-    pub reserve: i32,
-}
-
-impl Ammo {
-    /// Ammunition with attachments: the magazine bonus changes the clip, and the reserve keeps
-    /// its number of clips. Live: an M4A1 with Quick Mag (+5) reloads to 35 rounds, and the
-    /// client's own preview of that weapon holds 35 / 140 instead of 30 / 120.
-    fn with_magazine(self, bonus: i32) -> Option<Self> {
-        let clip = self.clip.checked_add(bonus).filter(|clip| *clip > 0)?;
-        (self.clip > 0 && self.reserve % self.clip == 0)
-            .then(|| Self { clip, reserve: self.reserve / self.clip * clip })
-    }
-}
-
-static AMMO: LazyLock<HashMap<Id, Ammo>> = LazyLock::new(|| {
-    parse_ammo(include_str!("../../../../data/content/weapons/ammo.json")).expect("Season 2 weapon ammo data")
-});
-
-fn parse_ammo(text: &str) -> anyhow::Result<HashMap<Id, Ammo>> {
-    let data: Value = serde_json::from_str(text)?;
-    let number = |value: &Value| -> anyhow::Result<i32> { Ok(i32::try_from(value.as_i64().context("ammo count")?)?) };
-    data["weapons"].as_object().context("weapons")?.iter().map(|(guid, weapon)| Ok((Id::from_guid(guid)?,
-        Ammo { clip: number(&weapon["clipSize"])?, reserve: number(&weapon["reserve"])? }))).collect()
-}
-
-pub fn ammo(item_type: Id) -> Option<Ammo> {
-    AMMO.get(&item_type).copied()
-}
-
-/// Weapon sockets and attachments (data/content/weapons/attachments.json). An attachment fits the
-/// socket whose tag it lists; the client drops an attachment sent for any other socket.
-#[derive(Debug, Default)]
-struct Attachments {
-    /// Socket tag per socket index; None for an untyped socket.
-    sockets: HashMap<Id, Vec<Option<u32>>>,
-    mods: HashMap<Id, Attachment>,
-}
-
-#[derive(Debug)]
-struct Attachment {
-    tags: HashSet<u32>,
-    /// Flat magazine-capacity bonus.
-    magazine: i32,
-}
-
-impl Attachments {
-    /// The attachment's socket index on the weapon, if exactly one socket fits.
-    fn socket(&self, weapon: Id, modifier: Id) -> Option<(i32, &Attachment)> {
-        let attachment = self.mods.get(&modifier)?;
-        let mut fitting = self.sockets.get(&weapon)?.iter().enumerate()
-            .filter(|(_, tag)| tag.is_some_and(|tag| attachment.tags.contains(&tag)));
-        let (socket, _) = fitting.next()?;
-        if fitting.next().is_some() {
-            return None;
-        }
-        Some((i32::try_from(socket).ok()?, attachment))
-    }
-}
-
-static ATTACHMENTS: LazyLock<Attachments> = LazyLock::new(|| {
-    parse_attachments(include_str!("../../../../data/content/weapons/attachments.json"))
-        .expect("Season 2 weapon attachment data")
-});
-
-fn parse_attachments(text: &str) -> anyhow::Result<Attachments> {
-    let data: Value = serde_json::from_str(text)?;
-    let tag = |value: &Value| -> anyhow::Result<u32> { Ok(u32::try_from(value.as_u64().context("socket tag")?)?) };
-    let sockets = data["weapons"].as_object().context("weapons")?.iter().map(|(guid, weapon)| {
-        let tags = weapon["sockets"].as_array().context("sockets")?.iter()
-            .map(|value| if value.is_null() { Ok(None) } else { tag(value).map(Some) })
-            .collect::<anyhow::Result<_>>()?;
-        Ok((Id::from_guid(guid)?, tags))
-    }).collect::<anyhow::Result<_>>()?;
-    let mods = data["mods"].as_object().context("mods")?.iter().map(|(guid, attachment)| Ok((Id::from_guid(guid)?,
-        Attachment {
-            tags: attachment["tags"].as_array().context("tags")?.iter().map(tag).collect::<anyhow::Result<_>>()?,
-            magazine: match attachment.get("magazine") {
-                Some(value) => i32::try_from(value.as_i64().context("magazine bonus")?)?,
-                None => 0,
-            },
-        }))).collect::<anyhow::Result<_>>()?;
-    Ok(Attachments { sockets, mods })
-}
-
 /// A loadout weapon with its attachment sockets and ammunition, before item instances exist.
 #[derive(Debug)]
 struct Fitted {
@@ -199,34 +60,17 @@ impl Fitted {
         let mut magazine = 0i32;
         let mut modifiers = Vec::with_capacity(weapon.modifiers.len());
         for &modifier in &weapon.modifiers {
-            let (socket, attachment) = ATTACHMENTS.socket(weapon.item_type, modifier)?;
+            let (socket, attachment) = content::get().socket(weapon.item_type, modifier)?;
             if !used.insert(socket) {
                 return None;
             }
             magazine = magazine.checked_add(attachment.magazine)?;
             modifiers.push((modifier, socket));
         }
-        let ammo = ammo(weapon.item_type)?.with_magazine(magazine)?;
+        let ammo = content::get().ammo(weapon.item_type)?.with_magazine(magazine)?;
         Some(Self { item_type: weapon.item_type, slot, modifiers, ammo })
     }
 }
-
-#[derive(Debug, Clone, Copy)]
-struct SkillModule {
-    item_type: Id,
-    socket: i32,
-}
-
-static SKILL_MODULES: LazyLock<HashMap<Id, SkillModule>> = LazyLock::new(|| {
-    let data: Value = serde_json::from_str(include_str!("../../../../data/content/skill-modules.json"))
-        .expect("skill module data");
-    data["modules"].as_object().expect("skill modules").iter().map(|(weapon, module)| {
-        (Id::from_guid(weapon).expect("skill weapon ID"), SkillModule {
-            item_type: guid(&module["id"]).expect("skill module ID"),
-            socket: i32::try_from(module["socket"].as_i64().expect("skill module socket")).expect("socket index"),
-        })
-    }).collect()
-});
 
 /// Allocates item instances and server action sequences for one session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,9 +156,9 @@ impl Inventory {
         if let Some(old) = std::mem::replace(&mut self.gadget, gadget) {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
         }
-        self.gadget_ammo = gadget.and_then(|item| ammo(item.item_type));
+        self.gadget_ammo = gadget.and_then(|item| content::get().ammo(item.item_type));
         let mut initial_ammo = vec![(primary.0.instance, primary.1.ammo), (secondary.0.instance, secondary.1.ammo)];
-        initial_ammo.extend(gadget.into_iter().filter_map(|item| ammo(item.item_type).map(|ammo| (item.instance, ammo))));
+        initial_ammo.extend(gadget.into_iter().filter_map(|item| content::get().ammo(item.item_type).map(|ammo| (item.instance, ammo))));
         frames.extend(ammo_snapshot(build, agent, &initial_ammo, ids));
         self.weapons = [Some(Weapon::new(primary.0, primary.1.ammo, &primary_mods)),
             Some(Weapon::new(secondary.0, secondary.1.ammo, &secondary_mods))];
@@ -332,8 +176,8 @@ impl Inventory {
         let equip = Route { codec: build.codec, delimiter: equip, agent };
         let skills = [Item { instance: self.instance(), item_type: ability, slot: ABILITY_SLOT },
                       Item { instance: self.instance(), item_type: ultimate, slot: ULTIMATE_SLOT }];
-        let modules = skills.map(|item| SKILL_MODULES.get(&item.item_type).map(|module| Modifier {
-            instance: self.instance(), item_type: module.item_type, socket: module.socket, pouch: 4,
+        let modules = skills.map(|item| content::get().ability(item.item_type).and_then(|ability| ability.module).map(|module| Modifier {
+            instance: self.instance(), item_type: module.id, socket: module.socket, pouch: 4,
         }));
         let wanted: Vec<Id> = skills.iter().flat_map(|item| [item.item_type, item.instance])
             .chain(modules.iter().flatten().flat_map(|module| [module.item_type, module.instance])).collect();
@@ -396,20 +240,20 @@ impl Inventory {
         self.weapons.iter().flatten().any(|weapon| weapon.item.instance == item && weapon.item.item_type == item_type)
     }
 
-    /// Only a granted supported gadget with remaining ammunition
-    /// may create a thrown item. Practice deduplicates the request before calling this.
-    pub fn consume_throw(&mut self, request: &ThrowRequest) -> bool {
-        let Some(item) = self.gadget else { return false };
-        if item.instance != request.item || !request.matches_frag(item.item_type) { return false; }
-        let Some(ammo) = &mut self.gadget_ammo else { return false };
-        if ammo.clip + ammo.reserve == 0 { return false; }
+    /// Only a granted grenade with remaining ammunition may create a thrown item; returns its
+    /// item type and mechanic. Practice deduplicates the request before calling this.
+    pub fn consume_throw(&mut self, request: &ThrowRequest) -> Option<(Id, ThrownImpact)> {
+        let item = self.gadget.filter(|item| item.instance == request.item)?;
+        let Some(Mechanic::ThrownImpact(grenade)) = content::get().ability(item.item_type)?.mechanic else { return None };
+        if !request.matches_grenade(&grenade) { return None; }
+        let ammo = self.gadget_ammo.as_mut().filter(|ammo| ammo.clip + ammo.reserve != 0)?;
         if ammo.clip != 0 { ammo.clip -= 1; } else { ammo.reserve -= 1; }
-        true
+        Some((item.item_type, grenade))
     }
 
     pub fn replenish_gadget(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
         let Some(item) = self.gadget else { return Vec::new() };
-        let Some(ammo) = ammo(item.item_type) else { return Vec::new() };
+        let Some(ammo) = content::get().ammo(item.item_type) else { return Vec::new() };
         self.gadget_ammo = Some(ammo);
         ammo_snapshot(build, agent, &[(item.instance, ammo)], ids)
     }
@@ -662,7 +506,7 @@ mod tests {
     }
 
     fn preset(guid: &str) -> &'static Loadout {
-        super::preset(Id::from_guid(guid).unwrap()).unwrap()
+        content::get().loadout(Id::from_guid(guid).unwrap()).unwrap()
     }
 
     fn instance(low: u64) -> Id {
@@ -782,8 +626,6 @@ mod tests {
         ids.add(&[ability, instance(0x10e), module_type, instance(0x10f)]);
         let item = Item { instance: instance(0x10e), item_type: ability, slot: ABILITY_SLOT };
         let module = Modifier { instance: instance(0x10f), item_type: module_type, socket: 0, pouch: 4 };
-        let definition = SKILL_MODULES.get(&ability).unwrap();
-        assert_eq!((definition.item_type, definition.socket), (module_type, 0));
         for (build, inventory, selection) in [
             (season2(), fixture!("season2-skill-module-inventory"), fixture!("season2-skill-module-selection")),
             (season3(), fixture!("season3-skill-module-inventory"), fixture!("season3-skill-module-selection")),
@@ -850,15 +692,15 @@ mod tests {
         assert_eq!(loadout.primary.item_type, Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap());
         assert_eq!(loadout.secondary.item_type, Id::from_guid("694566366196C7620002DF68CCF14EE3").unwrap());
         assert_eq!((loadout.primary.modifiers.len(), loadout.secondary.modifiers.len()), (5, 3));
-        assert_eq!(PRESETS.len(), 6);
-        assert_eq!(ammo(loadout.primary.item_type), Some(Ammo { clip: 30, reserve: 120 }));
-        assert_eq!(ammo(loadout.secondary.item_type), Some(Ammo { clip: 15, reserve: 60 }));
-        assert!(super::preset(Id::NULL).is_none());
+        assert_eq!(content::get().loadouts.len(), 6);
+        assert_eq!(content::get().ammo(loadout.primary.item_type), Some(Ammo { clip: 30, reserve: 120 }));
+        assert_eq!(content::get().ammo(loadout.secondary.item_type), Some(Ammo { clip: 15, reserve: 60 }));
+        assert!(content::get().loadout(Id::NULL).is_none());
     }
 
     #[test]
     fn every_preset_fits_its_attachments_into_the_live_sockets() {
-        for loadout in PRESETS.iter() {
+        for loadout in &content::get().loadouts {
             for weapon in [&loadout.primary, &loadout.secondary] {
                 let fitted = Fitted::new(weapon, PRIMARY_SLOT).unwrap_or_else(|| panic!("{:?}", weapon.item_type));
                 assert_eq!(fitted.modifiers.len(), weapon.modifiers.len());
@@ -997,16 +839,16 @@ mod tests {
                 _ => unreachable!(),
             }
             let before = inventory;
-            assert!(!inventory.consume_throw(&request));
+            assert!(inventory.consume_throw(&request).is_none());
             assert_eq!(inventory, before);
         }
-        assert!(inventory.consume_throw(&original));
-        assert!(inventory.consume_throw(&original));
-        assert!(!inventory.consume_throw(&original), "the initial Frag grant has two uses");
+        assert!(inventory.consume_throw(&original).is_some());
+        assert!(inventory.consume_throw(&original).is_some());
+        assert!(inventory.consume_throw(&original).is_none(), "the initial Frag grant has two uses");
         let mut ids = table();
         ids.add(&[original.item]);
         inventory.replenish_gadget(season3(), LOCAL_PLAYER, &ids);
-        assert!(inventory.consume_throw(&original));
+        assert!(inventory.consume_throw(&original).is_some());
     }
 
     #[test]

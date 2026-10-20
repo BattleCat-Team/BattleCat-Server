@@ -30,6 +30,7 @@
     <None Include="Cargo.lock" />
     <None Include="src\**\*.rs" />
     <None Include="test\**\*" />
+    <None Include="..\..\data\content\**\*" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
