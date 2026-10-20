@@ -1,5 +1,6 @@
 //! Process settings, read once from the environment at startup (server/config.cjs sets them).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
@@ -9,6 +10,8 @@ use crate::game::practice::{LoadoutChange, Settings};
 use crate::wire::Id;
 
 pub struct Config {
+    /// The repository's data folder (XD_DATA_DIR): build profiles and game content.
+    pub data: PathBuf,
     /// Map of non-Practice worlds (XD_GAMESERVER_MAP): the menu, or a plain match world.
     pub world_map: Id,
     /// Map of Practice worlds (XD_GAMESERVER_PRACTICE_MAP).
@@ -42,6 +45,7 @@ impl Config {
             Ok(Duration::from_millis(milliseconds))
         };
         Ok(Self {
+            data: PathBuf::from(text("XD_DATA_DIR").context("XD_DATA_DIR is not set")?),
             world_map: map("XD_GAMESERVER_MAP")?,
             practice_map: map("XD_GAMESERVER_PRACTICE_MAP")?,
             menu_world: text("XD_GAMESERVER_WORLD").is_some_and(|kind| kind == "menu"),

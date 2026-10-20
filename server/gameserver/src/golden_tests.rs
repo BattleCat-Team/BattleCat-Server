@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use crate::build::{BUILDS, Season};
+use crate::build::{all, Codec};
 use crate::game::maps;
 use crate::game::world::{World, WorldKind};
 use crate::tickets::MatchmakingToken;
@@ -40,7 +40,7 @@ fn token() -> MatchmakingToken {
 
 #[test]
 fn golden_bootstrap_announcements() {
-    for build in BUILDS {
+    for build in all() {
         for (kind, name) in [(WorldKind::Menu, "menu"), (WorldKind::Match, "match"), (WorldKind::Practice, "practice")] {
             let mut out = String::new();
             lines("announce", &world(kind).bootstrap(build, &token()).unwrap().1, &mut out);
@@ -60,9 +60,9 @@ fn golden_practice_flow() {
     ];
     let season3_inputs = [hex::decode(
         "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap()];
-    for build in BUILDS {
+    for build in all() {
         let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token()).unwrap();
-        let inputs: &[Vec<u8>] = if build.season == Season::Season2 { &season2_inputs } else { &season3_inputs };
+        let inputs: &[Vec<u8>] = if build.codec == Codec::Season2 { &season2_inputs } else { &season3_inputs };
         let body = |frame: &[u8]| crate::wire::Message::parse(frame).unwrap().body;
         let mut practice = Practice::default();
         let mut out = String::new();

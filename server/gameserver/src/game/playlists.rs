@@ -1,7 +1,7 @@
-//! Menu playlists. Entry layouts differ per season; a playlist whose map/mode references
+//! Menu playlists. Entry layouts differ per codec; a playlist whose map/mode references
 //! do not resolve, or whose feature switch is off, leaves its play-screen tile disabled.
 
-use crate::build::{Build, Season};
+use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Writer, message};
 
 #[derive(Debug, Clone, Copy)]
@@ -122,7 +122,7 @@ pub struct Playlist<'a> {
 }
 
 impl Playlist<'_> {
-    fn write(&self, w: &mut Writer, season: Season) {
+    fn write(&self, w: &mut Writer, codec: Codec) {
         w.id(self.uid);
         w.string(self.common_name);
         self.name.write(w);
@@ -156,7 +156,7 @@ impl Playlist<'_> {
         w.string(self.bot_config_to_replace_players);
         w.boolean(self.available_in_private_match);
         w.boolean(self.enable_forfeit_timer);
-        if season == Season::Season3 {
+        if codec == Codec::Season3 {
             w.boolean(self.enable_kill_cam_replay);
             w.boolean(self.is_onboarding);
             w.boolean(self.is_versus_bots);
@@ -179,11 +179,11 @@ pub fn ids(playlists: &[Playlist]) -> Vec<Id> {
     playlists.iter().flat_map(Playlist::ids).collect()
 }
 
-pub fn event(delimiter: u16, season: Season, playlists: &[Playlist], ids: &IdTable) -> Vec<u8> {
+pub fn event(delimiter: u16, codec: Codec, playlists: &[Playlist], ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.uint(u32::try_from(playlists.len()).expect("playlist count"));
     for playlist in playlists {
-        playlist.write(&mut w, season);
+        playlist.write(&mut w, codec);
     }
     message(delimiter, &w.into_bytes())
 }
@@ -241,9 +241,9 @@ pub fn local(build: &Build) -> Vec<Playlist<'static>> {
         force_session_creation_timeout_sec: 30,
     };
     // Season 3's work-in-progress Practice tile has no working selection; use its regular playlist menu.
-    let menu = match build.season {
-        Season::Season3 => MenuScreen::Casual,
-        Season::Season2 => MenuScreen::ShootingGallery,
+    let menu = match build.codec {
+        Codec::Season3 => MenuScreen::Casual,
+        Codec::Season2 => MenuScreen::ShootingGallery,
     };
     vec![playlist(2, "Practice Zone", menu)]
 }
@@ -251,17 +251,17 @@ pub fn local(build: &Build) -> Vec<Playlist<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{SEASON_2, SEASON_3};
+    use crate::build::{season2, season3};
     use crate::wire::{Message, Reader};
 
     #[test]
     fn both_native_layouts_decode_without_trailing_fields() {
-        for build in [&SEASON_3, &SEASON_2] {
+        for build in [season3(), season2()] {
             let lists = local(build);
             let mut table = IdTable::default();
             table.add(&[Id::NULL]);
             table.add(&ids(&lists));
-            let message = Message::parse(&event(build.events.playlists, build.season, &lists, &table)).unwrap();
+            let message = Message::parse(&event(build.events.playlists, build.codec, &lists, &table)).unwrap();
             assert_eq!(message.opcode, build.events.playlists);
             let mut r = Reader::new(&message.body);
             assert_eq!(r.varint().unwrap(), 1);
@@ -291,7 +291,7 @@ mod tests {
             for _ in 0..4 {
                 assert_eq!(r.string(64).unwrap(), "");
             }
-            let menu = if build.season == Season::Season3 { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
+            let menu = if build.codec == Codec::Season3 { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
             assert_eq!(r.int().unwrap(), menu as i32);
             assert_eq!(r.string(64).unwrap(), "");
             assert_eq!(r.int().unwrap(), VotingType::NoVoting as i32);
@@ -299,7 +299,7 @@ mod tests {
             // Six flags before the bot string and two after it share this byte.
             assert_eq!(r.bytes(1).unwrap(), [1]);
             assert_eq!(r.string(64).unwrap(), "");
-            if build.season == Season::Season3 {
+            if build.codec == Codec::Season3 {
                 assert_eq!(r.bytes(1).unwrap(), [0x11]);
                 assert_eq!(r.varint().unwrap(), 30);
             }
@@ -311,7 +311,7 @@ mod tests {
     fn practice_uses_asset_guids_in_client_byte_order() {
         assert_eq!(PRACTICE_MAP, Id::from_guid("EBD034BB617A4B1D0006404B2C682409").unwrap());
         assert_eq!(PRACTICE_MODE, Id::from_guid("93D8B0CA607020CC0002D13169F79247").unwrap());
-        let lists = local(&SEASON_3);
+        let lists = local(season3());
         assert_eq!(lists.len(), 1);
         assert!(lists[0].skip_matchmaking);
         assert_eq!((lists[0].items[0].map, lists[0].items[0].game_mode), (PRACTICE_MAP, PRACTICE_MODE));

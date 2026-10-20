@@ -2,6 +2,8 @@
   "appBuildId": "main_1963",
   "version": "main_D6126914_C6126671_S6126854_1963_S3_1_CM5",
   "protocolVersion": 144395,
+  "codec": "season3",
+  "defaultPort": 20002,
   "events": {
     "idTable": 26,
     "worldInfo": 147,
@@ -27,7 +29,27 @@
     "inventoryEquip": 541,
     "inventoryDestroy": 539,
     "agentActions": 15,
-    "propState": null
+    "propState": null,
+    "throwConfirmation": 547,
+    "skillStart": 40,
+    "skillStop": 37,
+    "spawnResult": 39,
+    "createNpc": 27,
+    "removeEntity": 79
+  },
+  "actions": {
+    "navigation": 0,
+    "basic": 1,
+    "equip": 7,
+    "weapon": 12,
+    "throw": 13,
+    "impact": 14,
+    "faction": 16,
+    "weaponState": 17
+  },
+  "layout": {
+    "npcStateCounters": 35,
+    "factionNone": 31
   },
   "worldInfo": {
     "intArrayLength": 43,

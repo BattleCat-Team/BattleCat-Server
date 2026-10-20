@@ -43,12 +43,26 @@ Layers, from bytes to gameplay:
 
 The client numbers its events by registration order, and the names are obfuscated per build. When a new event is added, all numbers after it shift. Each build therefore has a folder `data/builds/<name>/`:
 
-- `build.json`: app build ID, protocol version, event numbers, layout differences and native addresses.
+- `build.json`: the profile every part reads.
+  - app build ID and protocol version
+  - `codec`: which codec family it uses
+  - `defaultPort`
+  - `events`: event numbers
+  - `actions`: action-registry indices
+  - `layout`: counts that differ
+  - `worldInfo`: the WorldInfo layout
+  - `native`: client addresses for Trust
 - `events.tsv`: the client's complete event registry.
 - `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
 - `feature-switches.txt`: the switch names the client knows.
 
-Codecs whose structure differs (not just a count or a number) still branch on `Season` in the Rust code. A new build either reuses those codecs or needs new ones.
+Encodings whose structure differs (not just a number or a count) branch on the codec family (`Codec::Season2` / `Codec::Season3` in Rust). A new build either names an existing family or needs a new one.
+
+To add a build:
+
+1. Create its folder.
+2. Run `python sdk/generate.py`.
+3. Add its port to `server.ini` if the default port is taken.
 
 ## Data and settings
 

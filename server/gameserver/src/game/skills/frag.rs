@@ -2,7 +2,7 @@
 //! this module does not resolve collisions or apply authoritative blast damage.
 
 use super::{Argument, StartRequest};
-use crate::build::Season;
+use crate::build::Build;
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::wire::{Id, IdTable};
 
@@ -33,7 +33,7 @@ impl Frag {
     }
 
     /// The impact graph keeps its own ground grenade until this remaining fuse expires.
-    pub fn message(&self, actor: Id, instance: Id, server_clock: u64, ids: &IdTable, season: Season) -> Vec<u8> {
+    pub fn message(&self, actor: Id, instance: Id, server_clock: u64, ids: &IdTable, build: &Build) -> Vec<u8> {
         let remaining = self.explode_at.saturating_sub(server_clock);
         let timed_out = remaining == 0;
         let overcooked = self.overcooked;
@@ -51,13 +51,14 @@ impl Frag {
             self.counter);
         StartRequest { actor, scripts: [Self::SCRIPT, Id::NULL, Id::NULL], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: 0, reused_instance: false }.message(ids, season)
+            flags: 0, reused_instance: false }.message(ids, build)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::{season2, season3};
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
 
@@ -65,7 +66,7 @@ mod tests {
     fn captured_season2_throws_use_the_same_relative_fuse() {
         for captured in [fixture!("season2-frag-throw-input"), fixture!("season2-frag-throw-retransmit-input")] {
             let frame = Message::parse(&captured).unwrap();
-            let batch = input::decode_season2(&frame.body, LOCAL_PLAYER).unwrap();
+            let batch = input::decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
             let request = &batch.throws[0];
             assert_eq!(request.item, Id { low: 0x10a, high: 0x100000000 });
             assert!(request.matches_frag(Id { low: 0x5C421F5C5FCDF460, high: 0x0002D876115C6466 }));
@@ -83,7 +84,7 @@ mod tests {
     #[test]
     fn the_fuse_accounts_for_time_already_elapsed_and_never_waits_past_expiry() {
         let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
-        let request = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert_eq!((request.started_at, request.input_clock, request.fuse_ms), (218365, 68677, 3497));
         assert_eq!(request.end.elapsed_ms, 1228);
         let frag = Frag::accepted(&request, 68777, 1000);
@@ -100,7 +101,7 @@ mod tests {
     #[test]
     fn a_long_menu_wait_does_not_mix_projectile_and_input_clock_epochs() {
         let frame = Message::parse(&fixture!("season3-frag-throw-menu-epoch")).unwrap();
-        let request = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert_eq!((request.started_at, request.input_clock, request.fuse_ms, request.end.elapsed_ms),
             (1268027, 58005, 3496, 791));
         let frag = Frag::accepted(&request, 58025, 1000);
@@ -114,22 +115,22 @@ mod tests {
         let instance = Id { low: 0x200, high: 0x100000000 };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, Frag::SCRIPT, instance]);
-        assert_eq!(frag.message(LOCAL_PLAYER, instance, 1000, &ids, Season::Season3), fixture!("season3-frag-explosion"));
-        let season2 = Message::parse(&frag.message(LOCAL_PLAYER, instance, 1000, &ids, Season::Season2)).unwrap();
+        assert_eq!(frag.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-explosion"));
+        let season2 = Message::parse(&frag.message(LOCAL_PLAYER, instance, 1000, &ids, season2())).unwrap();
         assert_eq!(season2.opcode, 37);
         assert_eq!(season2.body, Message::parse(&fixture!("season3-frag-explosion")).unwrap().body);
         let waiting = Frag { explode_at: 3000, ..frag };
-        assert_eq!(waiting.message(LOCAL_PLAYER, instance, 1000, &ids, Season::Season3), fixture!("season3-frag-impact-pending"));
-        assert_eq!(frag.message(LOCAL_PLAYER, instance, 2000, &ids, Season::Season3), fixture!("season3-frag-explosion"));
+        assert_eq!(waiting.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-impact-pending"));
+        assert_eq!(frag.message(LOCAL_PLAYER, instance, 2000, &ids, season3()), fixture!("season3-frag-explosion"));
         let overcooked = Frag { overcooked: true, ..frag };
-        assert_eq!(overcooked.message(LOCAL_PLAYER, instance, 1000, &ids, Season::Season3), fixture!("season3-frag-overcooked-explosion"));
+        assert_eq!(overcooked.message(LOCAL_PLAYER, instance, 1000, &ids, season3()), fixture!("season3-frag-overcooked-explosion"));
     }
 
     #[test]
     fn holding_past_the_fuse_explodes_at_the_hand_instead_of_the_predicted_landing() {
         let frame = Message::parse(&fixture!("season3-frag-held-input")).unwrap();
         let previous = input::Checkpoint { sequence: 13443, clock: 440489 };
-        let batch = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, Some(previous)).unwrap();
+        let batch = input::decode(season3(), &frame.body, LOCAL_PLAYER, Some(previous)).unwrap();
         let request = &batch.throws[0];
         assert_eq!((request.fuse_ms, request.counter, request.end.elapsed_ms), (0, 11, 1228));
         assert_eq!(request.origin, [-753.31683, 26.550247, 281.9841]);

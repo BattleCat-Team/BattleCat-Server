@@ -243,7 +243,7 @@ fn curve(w: &mut Writer, points: &[(i32, f32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::BUILDS;
+    use crate::build::all;
     use crate::game::maps;
     use crate::game::world::{World, WorldKind};
     use crate::wire::{Message, Reader};
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn practice_disables_health_prediction_independently_of_the_spawn() {
-        for build in BUILDS {
+        for build in all() {
             let (normal, training) = (world(WorldKind::Match), world(WorldKind::Practice));
             let ids = table(build, &normal);
             let normal = event(build, normal.map, &normal.player(build), false, &ids);
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn worlds_initialize_health_and_the_build_specific_start_transform() {
-        for build in BUILDS {
+        for build in all() {
             for (kind, menu) in [(WorldKind::Menu, true), (WorldKind::Match, false), (WorldKind::Practice, false)] {
                 let world = world(kind);
                 let packet = Message::parse(&event(build, world.map, &world.player(build), menu, &table(build, &world))).unwrap();
@@ -297,7 +297,7 @@ mod tests {
                 }
                 assert_eq!(r.int().unwrap(), 100);
                 assert_eq!(r.varint().unwrap(), 0); // Independent secondary resource.
-                let spawn = if kind == WorldKind::Practice && build.season == crate::build::Season::Season3 {
+                let spawn = if kind == WorldKind::Practice && build.codec == crate::build::Codec::Season3 {
                     build.practice.spawn
                 } else {
                     crate::build::Spawn { position: [0.0; 3], angle: 0.0 }
@@ -310,11 +310,11 @@ mod tests {
 
     #[test]
     fn the_player_profile_is_announced_and_selected() {
-        for build in BUILDS {
+        for build in all() {
             let world = world(WorldKind::Practice);
             let ids = table(build, &world);
             let announced = super::ids(build, world.map, &world.player(build));
-            assert_eq!(announced.contains(&crate::build::SEASON_2.player_profile), build.player_profile != Id::NULL);
+            assert_eq!(announced.contains(&crate::build::season2().player_profile), build.player_profile != Id::NULL);
             let packet = Message::parse(&event(build, world.map, &world.player(build), false, &ids)).unwrap();
             let mut r = Reader::new(&packet.body);
             for _ in 0..4 + 2 * build.world_info.int_array_len {
@@ -337,8 +337,8 @@ mod tests {
     #[test]
     fn menu_feature_rollout_matches_both_native_codecs() {
         for (build, expected) in [
-            (&crate::build::SEASON_2, fixture!("season2-menu-feature-rollout")),
-            (&crate::build::SEASON_3, fixture!("season3-menu-feature-rollout")),
+            (&crate::build::season2(), fixture!("season2-menu-feature-rollout")),
+            (&crate::build::season3(), fixture!("season3-menu-feature-rollout")),
         ] {
             let mut w = Writer::default();
             feature_rollout(&mut w, build.world_info.collections_4008, true);
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn world_info_is_one_frame_using_table_indices() {
-        for build in BUILDS {
+        for build in all() {
             let world = world(WorldKind::Match);
             let packet = Message::parse(&event(build, world.map, &world.player(build), false, &table(build, &world))).unwrap();
             assert_eq!(packet.opcode, build.events.world_info);

@@ -1,6 +1,6 @@
 //! Lifecycle of locally started equipment graphs whose item the server granted.
 
-use crate::build::Season;
+use crate::build::Build;
 use crate::wire::{Id, IdTable, Writer};
 
 use super::StartRequest;
@@ -40,19 +40,20 @@ impl EquippedSkill {
     }
 
     /// False includes locally created instances in the native graph-cleanup queue.
-    pub fn stop(self, actor: Id, ids: &IdTable, season: Season) -> Vec<u8> {
+    pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         w.int(1);
         w.id(actor);
         w.id(self.instance);
         w.boolean(false);
-        w.into_message(match season { Season::Season2 => 34, Season::Season3 => 37 })
+        w.into_message(build.events.skill_stop)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
@@ -81,8 +82,8 @@ mod tests {
         let instance = Id { low: 0x220, high: LOCAL_PLAYER.high };
         ids.add(&[Id::NULL, LOCAL_PLAYER, instance]);
         let skill = EquippedSkill { item: Id::NULL, instance, started_at: 0, last_charge: MAX_CHARGE };
-        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, Season::Season2), fixture!("season2-skill-stop-unconditional"));
-        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, Season::Season3), fixture!("season3-skill-stop-unconditional"));
+        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, season2()), fixture!("season2-skill-stop-unconditional"));
+        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, season3()), fixture!("season3-skill-stop-unconditional"));
     }
 
     #[test]

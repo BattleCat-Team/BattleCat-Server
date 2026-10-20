@@ -8,7 +8,7 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     if build.practice.mutex_layers.is_empty() {
         return Vec::new();
     }
-    force_sync(build, build.practice.mutex_layers, ids)
+    force_sync(build, &build.practice.mutex_layers, ids)
 }
 
 /// The argument lists indices in the world manager's layer-name table, not the map's
@@ -28,14 +28,14 @@ fn force_sync(build: &Build, layers: &[u16], ids: &IdTable) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{SEASON_2, SEASON_3};
+    use crate::build::{season2, season3};
     use crate::wire::Message;
 
     #[test]
     fn season3_uses_its_own_layer_name_indices() {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL]);
-        let event = Message::parse(&practice(&SEASON_3, &ids)).unwrap();
+        let event = Message::parse(&practice(season3(), &ids)).unwrap();
         assert_eq!(event.opcode, 131);
         assert!(event.body.windows(8).any(|bytes| bytes == b"62 63 84"));
     }
@@ -46,8 +46,8 @@ mod tests {
         // I/O, allocation and the ID-table interface were mocked.
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL]);
-        for (build, expected) in [(&SEASON_2, fixture!("season2-practice-layer")),
-                                  (&SEASON_3, fixture!("season3-mutex-layer-format"))] {
+        for (build, expected) in [(season2(), fixture!("season2-practice-layer")),
+                                  (season3(), fixture!("season3-mutex-layer-format"))] {
             let event = Message::parse(&force_sync(build, &[64, 65, 96], &ids)).unwrap();
             assert_eq!(event.opcode, build.events.generic_command);
             assert_eq!(event.body, expected);

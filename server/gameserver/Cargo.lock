@@ -1100,6 +1100,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tracing-subscriber",

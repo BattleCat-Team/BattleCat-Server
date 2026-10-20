@@ -1,7 +1,7 @@
 //! Mag Barrier deployment and lifetime. Combat damage is not simulated here.
 
 use super::{Argument, StartRequest};
-use crate::build::{Build, Season};
+use crate::build::{Build, Codec};
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::game::events;
 use crate::wire::{Id, IdTable, Writer};
@@ -17,7 +17,6 @@ enum Phase { Flying, Spawning, Linked }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Barrier {
-    season: Season,
     pub instance: Id,
     pub entity: Id,
     deploy_at: u64,
@@ -36,10 +35,10 @@ impl Barrier {
             && request.variant == 0 && (0..=10_000).contains(&request.end.elapsed_ms)
     }
 
-    pub fn accepted(request: &ThrowRequest, input_clock: i64, now: u64, instance: Id, entity: Id, season: Season) -> Self {
+    pub fn accepted(request: &ThrowRequest, input_clock: i64, now: u64, instance: Id, entity: Id) -> Self {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
-        Self { season, instance, entity, deploy_at: now + flight, expires_at: now + flight + LIFETIME_MS,
+        Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + LIFETIME_MS,
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter }
     }
@@ -52,30 +51,30 @@ impl Barrier {
         match self.phase {
             Phase::Flying if now >= self.deploy_at => {
                 self.phase = Phase::Spawning;
-                let mut frames = self.start(actor, ids);
-                frames.extend(self.spawn(actor, ids));
+                let mut frames = self.start(build, actor, ids);
+                frames.extend(self.spawn(build, actor, ids));
                 frames
             }
             Phase::Spawning => {
                 self.phase = Phase::Linked;
                 // NPC creation does not initialize health. The native HUD reads its 0..100 resource.
                 let mut frames = events::health_snapshot(build, self.entity, clock, 100, ids);
-                frames.extend(self.spawn_result(actor, ids));
+                frames.extend(self.spawn_result(build, actor, ids));
                 frames
             }
             _ => Vec::new(),
         }
     }
 
-    pub fn remove(&self, ids: &IdTable) -> Vec<u8> {
+    pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if self.phase == Phase::Flying { return Vec::new(); }
         let mut w = Writer::with_ids(ids);
         w.uint(1);
         w.id(self.entity);
-        w.into_message(match self.season { Season::Season2 => 76, Season::Season3 => 79 })
+        w.into_message(build.events.remove_entity)
     }
 
-    fn start(&self, actor: Id, ids: &IdTable) -> Vec<u8> {
+    fn start(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let [x, y, z] = self.end.position;
         let [dx, dy, dz] = self.end.direction;
         let [nx, ny, nz] = self.end.normal;
@@ -92,11 +91,11 @@ impl Barrier {
         // Native child graphs inherit their equipment resource for HUD lookup.
         StartRequest { actor, scripts: [SCRIPT, EQUIP_SCRIPT, EQUIP_SCRIPT], instance: self.instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: 0, reused_instance: false }.message(ids, self.season)
+            flags: 0, reused_instance: false }.message(ids, build)
     }
 
     /// Original common-agent factory defaults followed by NPC ownership.
-    fn spawn(&self, actor: Id, ids: &IdTable) -> Vec<u8> {
+    fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         for coordinate in self.end.position { w.float(coordinate); }
         w.float(self.heading);
@@ -104,13 +103,12 @@ impl Barrier {
         w.empty(); w.int(0); w.id(Id::NULL); w.empty(); w.int(0);
         w.boolean(false);
         // Agent state counters and the initial attribute map, not hit points.
-        let states = match self.season { Season::Season2 => 21, Season::Season3 => 35 };
-        for _ in 0..states { w.int(0); }
+        for _ in 0..build.layout.npc_state_counters { w.int(0); }
         w.empty();
         w.id(self.entity);
         w.uint(u32::try_from(self.entity.low).expect("server NPC handle"));
         w.int(-1);
-        if self.season == Season::Season3 { w.uint(0); }
+        if build.codec == Codec::Season3 { w.uint(0); }
         w.boolean(true);
         w.int(2); // NPC agent role; the template supplies archetype 39.
         for _ in 0..3 { w.int(0); }
@@ -123,70 +121,66 @@ impl Barrier {
         w.id(Id::NULL); w.id(self.instance); w.id(Id::NULL);
         w.boolean(false); w.boolean(false); w.boolean(false);
         w.string("");
-        w.into_message(match self.season { Season::Season2 => 24, Season::Season3 => 27 })
+        w.into_message(build.events.create_npc)
     }
 
-    fn spawn_result(&self, actor: Id, ids: &IdTable) -> Vec<u8> {
+    fn spawn_result(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         w.int(1); w.id(actor); w.id(self.instance); w.int(3343); w.boolean(false);
         w.id(self.entity);
-        w.into_message(match self.season { Season::Season2 => 36, Season::Season3 => 39 })
+        w.into_message(build.events.spawn_result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::SEASON_3;
+    use crate::build::{season2, season3};
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
 
     #[test]
     fn npc_creation_spawn_result_and_removal_match_the_original_codecs() {
         let mut ids = IdTable::default();
-        let mut barrier = Barrier { season: Season::Season3, instance: Id { low: 0x201, high: 0x100000000 },
+        let mut barrier = Barrier { instance: Id { low: 0x201, high: 0x100000000 },
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: LIFETIME_MS,
             phase: Phase::Spawning, heading: 0.25, counter: 1,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 } };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, TEMPLATE]);
-        assert_eq!(barrier.spawn(LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
-        assert_eq!(barrier.remove(&ids), fixture!("season3-barrier-npc-remove"));
-        barrier.season = Season::Season2;
-        assert_eq!(barrier.spawn(LOCAL_PLAYER, &ids), fixture!("season2-barrier-npc-create"));
-        assert_eq!(barrier.remove(&ids), fixture!("season2-barrier-npc-remove"));
-        barrier.season = Season::Season3;
+        assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
+        assert_eq!(barrier.remove(season3(), &ids), fixture!("season3-barrier-npc-remove"));
+        assert_eq!(barrier.spawn(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-npc-create"));
+        assert_eq!(barrier.remove(season2(), &ids), fixture!("season2-barrier-npc-remove"));
         barrier.instance.low = 0xF0000040;
         barrier.entity.low = 0xF0010001;
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.instance, barrier.entity]);
-        assert_eq!(barrier.spawn_result(LOCAL_PLAYER, &ids), fixture!("season3-barrier-spawn-result"));
-        barrier.season = Season::Season2;
-        assert_eq!(barrier.spawn_result(LOCAL_PLAYER, &ids), fixture!("season2-barrier-spawn-result"));
+        assert_eq!(barrier.spawn_result(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-spawn-result"));
+        assert_eq!(barrier.spawn_result(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-spawn-result"));
     }
 
     #[test]
     fn a_throw_deploys_once_then_links_and_expires() {
         let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
-        let request = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         assert!(Barrier::matches(&request));
         let mut barrier = Barrier::accepted(&request, request.input_clock, 1000,
-            Id { low: 0x201, high: 0x100000000 }, Id { low: 0x200, high: 0x100000000 }, Season::Season3);
+            Id { low: 0x201, high: 0x100000000 }, Id { low: 0x200, high: 0x100000000 });
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, SCRIPT, EQUIP_SCRIPT, TEMPLATE, barrier.instance, barrier.entity]);
-        for season in [Season::Season2, Season::Season3] {
-            barrier.season = season;
-            let start = Message::parse(&barrier.start(LOCAL_PLAYER, &ids)).unwrap();
+        for build in [season2(), season3()] {
+            let start = Message::parse(&barrier.start(build, LOCAL_PLAYER, &ids)).unwrap();
             // Original start header: actor, deployment, HUD source, instance, parent resource.
             assert_eq!(&start.body[..5], &[1, 2, 3, 5, 3]);
         }
-        assert!(barrier.update(LOCAL_PLAYER, 1000, 52105, &SEASON_3, &ids).is_empty());
-        assert!(barrier.remove(&ids).is_empty());
-        assert!(!barrier.update(LOCAL_PLAYER, barrier.deploy_at, 52105, &SEASON_3, &ids).is_empty());
-        let linked = barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 52105, &SEASON_3, &ids);
-        let health = events::health_snapshot(&SEASON_3, barrier.entity, 52105, 100, &ids);
+        assert!(barrier.update(LOCAL_PLAYER, 1000, 52105, season3(), &ids).is_empty());
+        assert!(barrier.remove(season3(), &ids).is_empty());
+        assert!(!barrier.update(LOCAL_PLAYER, barrier.deploy_at, 52105, season3(), &ids).is_empty());
+        let linked = barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 52105, season3(), &ids);
+        let health = events::health_snapshot(season3(), barrier.entity, 52105, 100, &ids);
         assert!(linked.starts_with(&health));
-        assert_eq!(Message::parse(&linked[health.len()..]).unwrap().opcode, 39);
-        assert!(barrier.update(LOCAL_PLAYER, barrier.deploy_at + 2, 52105, &SEASON_3, &ids).is_empty());
+        assert_eq!(Message::parse(&linked[health.len()..]).unwrap().opcode, season3().events.spawn_result);
+        assert!(barrier.update(LOCAL_PLAYER, barrier.deploy_at + 2, 52105, season3(), &ids).is_empty());
         assert!(!barrier.expired(barrier.expires_at - 1));
         assert!(barrier.expired(barrier.expires_at));
     }

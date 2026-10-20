@@ -1,16 +1,16 @@
-//! Input actions carried inside input records; season-specific bases and payloads.
+//! Input actions carried inside input records; codec-specific bases and payloads.
 
 use anyhow::ensure;
 
-use crate::build::Season;
+use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Reader, Writer};
 
 mod thrown;
 pub use thrown::{ImpactRequest, ThrowRequest, TrajectoryEnd};
 
-/// Registry entry 1: basic locomotion (body codec 1a6cd10, base 177ae60). Main event 205
-/// (wrapper 1a6cbd0) routes accepted actions back to the native agent controller (2adf790).
-/// Only verified variants without weapon, damage or extra payload fields are accepted.
+/// Basic locomotion. The agent-action event routes accepted actions back to the native
+/// agent controller. Only verified variants without weapon, damage or extra payload fields
+/// are accepted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BasicAction {
     pub agent: Id,
@@ -22,38 +22,29 @@ pub struct BasicAction {
 const VERIFIED_LOCOMOTION: [i32; 11] = [1, 2, 7, 8, 9, 10, 16, 18, 19, 20, 21];
 
 impl BasicAction {
-    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        Self::read_for(r, player, Season::Season2)
-    }
-
-    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
-        let agent = if season == Season::Season2 { r.raw_id()? } else { player };
+    pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
+        let agent = if codec == Codec::Season2 { r.raw_id()? } else { player };
         ensure!(agent == player, "input action belongs to a different player");
-        let clock = if season == Season::Season2 { r.i64()? } else { 0 };
+        let clock = if codec == Codec::Season2 { r.i64()? } else { 0 };
         let sequence = r.uint()?;
         let kind = r.int()?;
         ensure!(VERIFIED_LOCOMOTION.contains(&kind), "unsupported locomotion action {kind}");
         Ok(Self { agent, clock, sequence, kind })
     }
 
-    #[cfg(test)]
-    pub fn message(&self, delimiter: u16, ids: &IdTable) -> Vec<u8> {
-        self.message_for(delimiter, ids, Season::Season2)
-    }
-
-    pub fn message_for(&self, delimiter: u16, ids: &IdTable, season: Season) -> Vec<u8> {
+    pub fn message(&self, delimiter: u16, ids: &IdTable, codec: Codec) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         w.id(self.agent);
-        if season == Season::Season2 { w.i64(self.clock); }
+        if codec == Codec::Season2 { w.i64(self.clock); }
         w.uint(self.sequence);
         w.int(self.kind);
         w.into_message(delimiter)
     }
 }
 
-/// Registry entry 17: FactionUpdateAction (faction, character, outfit and ability requests).
+/// FactionUpdateAction requests (faction, character, outfit and ability).
 /// The client never applies them itself; the server applies them with the immediate kinds
-/// (see FactionUpdate). Its own event 461 has no client handler; echoed live, it was ignored.
+/// (see FactionUpdate). Echoing the request itself is ignored by the client.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactionRequest {
     pub sequence: u32,
@@ -61,7 +52,7 @@ pub struct FactionRequest {
     /// 5 (character on respawn) and 8 (preferred character); 4 and 5 confirm a character.
     pub kind: i32,
     pub character: Id,
-    /// Native faction enum at +412; 18 is none, as the client's own faction state starts.
+    /// Native faction enum at +412; its "none" value is in the build layout.
     pub faction: i32,
     /// +416: the ability chosen for the faction (kind 1), a skill weapon item type.
     pub ability: Id,
@@ -72,21 +63,16 @@ pub struct FactionRequest {
 pub const FACTION_ON_RESPAWN: i32 = 1;
 
 impl FactionRequest {
-    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        Self::read_for(r, player, Season::Season2)
-    }
-
-    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
-        let mut f = Recorder::new(r, season);
+    pub fn read(r: &mut Reader, player: Id, build: &Build) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, build.codec);
         let sequence = f.base(player)?; // Some captured requests leave the clock uninitialized.
         ensure!(f.id()? == player, "faction request targets a different player"); // +328
         let kind = f.int()?; // +408
         ensure!((0..13).contains(&kind), "unsupported faction request {kind}");
         let character = f.id()?; // +344; character change requests 4/5/8.
         f.id()?; // +360
-        let faction = f.int()?; // +412: native 18-value faction enum.
-        let none = if season == Season::Season2 { 18 } else { 31 };
-        ensure!((0..=none).contains(&faction), "invalid faction enum");
+        let faction = f.int()?; // +412
+        ensure!((0..=build.layout.faction_none).contains(&faction), "invalid faction enum");
         f.boolean()?; // +436
         let ability = f.id()?; // +416
         f.id()?; // +376
@@ -105,11 +91,7 @@ impl FactionRequest {
     }
 }
 
-/// Agent action list registry entry of FactionUpdateAction (action registry 17, handler 174a150).
-const FACTION_UPDATE: u16 = 17;
-
-/// A FactionUpdateAction the server applies on the owning client, one per agent action list
-/// (event 12, serializer 177aea0). The client executes it through component slot 12 (21d8920).
+/// A FactionUpdateAction the server applies on the owning client, one per agent action list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FactionUpdate {
     pub kind: i32,
@@ -136,22 +118,18 @@ impl FactionUpdate {
         Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
     }
 
-    /// The action list's IsValid (17b4570) needs a non-zero uint and at least one action; an
-    /// invalid list disconnected the client with DELTA-08. Booleans share one byte across the
-    /// list, so each list carries a single action.
-    #[cfg(test)]
-    pub fn message(&self, delimiter: u16, agent: Id, sequence: u32, ids: &IdTable) -> Vec<u8> {
-        self.message_for(delimiter, agent, sequence, ids, Season::Season2)
-    }
-
-    pub fn message_for(&self, delimiter: u16, agent: Id, sequence: u32, ids: &IdTable, season: Season) -> Vec<u8> {
+    /// The action list's IsValid needs a non-zero uint and at least one action; an invalid
+    /// list disconnected the client with DELTA-08. Booleans share one byte across the list,
+    /// so each list carries a single action.
+    pub fn message(&self, build: &Build, agent: Id, sequence: u32, ids: &IdTable) -> Vec<u8> {
+        let codec = build.codec;
         let mut w = Writer::with_ids(ids);
         w.id(agent);
-        if season == Season::Season2 { w.uint(1); }
+        if codec == Codec::Season2 { w.uint(1); }
         w.u64(0);
         w.byte(1); // Action count.
-        w.u16(if season == Season::Season2 { FACTION_UPDATE } else { 16 });
-        if season == Season::Season2 {
+        w.u16(build.actions.faction);
+        if codec == Codec::Season2 {
             w.id(agent);
             w.i64(0);
         }
@@ -167,10 +145,10 @@ impl FactionUpdate {
         w.id(Id::NULL); // +392
         w.int(-1); // +432
         for ((instance, item_type), module) in self.skills.into_iter().zip(self.skill_modules) {
-            super::inventory::write_skill_selection(&mut w, instance, item_type, module, season);
+            super::inventory::write_skill_selection(&mut w, instance, item_type, module, codec);
         }
         w.boolean(false); // +437
-        w.into_message(delimiter)
+        w.into_message(build.events.agent_actions)
     }
 }
 
@@ -194,12 +172,12 @@ const MAX_COLLECTION: u64 = 0x2000;
 struct Recorder<'r, 'a> {
     r: &'r mut Reader<'a>,
     fields: Vec<Field>,
-    season: Season,
+    codec: Codec,
 }
 
 impl<'r, 'a> Recorder<'r, 'a> {
-    fn new(r: &'r mut Reader<'a>, season: Season) -> Self {
-        Self { r, fields: Vec::new(), season }
+    fn new(r: &'r mut Reader<'a>, codec: Codec) -> Self {
+        Self { r, fields: Vec::new(), codec }
     }
 
     fn uint(&mut self) -> anyhow::Result<u64> {
@@ -272,7 +250,7 @@ impl<'r, 'a> Recorder<'r, 'a> {
 
     /// Base action (177ae60): agent, clock, sequence.
     fn base(&mut self, player: Id) -> anyhow::Result<u32> {
-        if self.season == Season::Season2 {
+        if self.codec == Codec::Season2 {
             ensure!(self.id()? == player, "input action belongs to a different player");
             self.long()?;
         } else {
@@ -308,15 +286,10 @@ impl Echo {
         }).collect()
     }
 
-    #[cfg(test)]
-    pub fn message(&self, delimiter: u16, ids: &IdTable) -> Vec<u8> {
-        self.message_for(delimiter, ids, Season::Season2)
-    }
-
-    pub fn message_for(&self, delimiter: u16, ids: &IdTable, season: Season) -> Vec<u8> {
+    pub fn message(&self, delimiter: u16, ids: &IdTable, codec: Codec) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         for (index, field) in self.fields.iter().enumerate() {
-            if season == Season::Season3 && index == 1 { continue; }
+            if codec == Codec::Season3 && index == 1 { continue; }
             match *field {
                 Field::Uint(value) => w.u64(value),
                 Field::Int(value) => w.int(value),
@@ -331,7 +304,7 @@ impl Echo {
     }
 }
 
-/// Registry entry 7, kind 1: an EquipItem request (168a950 / 168d860).
+/// Kind 1: an EquipItem request.
 /// The item is the client's current description, including modifier socket indices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EquipRequest {
@@ -344,12 +317,8 @@ pub struct EquipRequest {
 }
 
 impl EquipRequest {
-    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        Self::read_for(r, player, Season::Season2)
-    }
-
-    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
-        let mut f = Recorder::new(r, season);
+    pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
         ensure!(f.int()? == 1, "unsupported S2 inventory action kind");
         ensure!(f.int()? == 0, "unsupported S2 equip action type");
@@ -359,7 +328,7 @@ impl EquipRequest {
         let slot = f.int()?;
         read_modifiers(&mut f, 0)?;
         f.ids()?;
-        if season == Season::Season2 {
+        if codec == Codec::Season2 {
             read_customization(&mut f)?;
         }
         let flags_field = f.fields.len();
@@ -405,9 +374,8 @@ fn read_modifiers(f: &mut Recorder, depth: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Registry entry 12: WeaponAction (16c7ac0; body 1779e00, payload 177a900, projectile
-/// records 177a2b0), one per shot or reload step. The client predicts its clip and sends the
-/// rounds left after the action; main event 541 confirms it.
+/// WeaponAction, one per shot or reload step. The client predicts its clip and sends the
+/// rounds left after the action; the weapon-action event confirms it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeaponAction {
     /// Weapon item instance and its item type (.mitem).
@@ -426,18 +394,14 @@ pub struct WeaponAction {
 }
 
 impl WeaponAction {
-    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        Self::read_for(r, player, Season::Season2)
-    }
-
-    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
-        let mut f = Recorder::new(r, season);
+    pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
         ensure!(f.id()? == player, "weapon action targets a different player"); // +8
         let item = f.id()?; // +24
         let item_type = f.id()?; // +40
         f.int()?; // +56
-        if season == Season::Season3 {
+        if codec == Codec::Season3 {
             let mut ammo_operations = Vec::new();
             for _ in 0..f.count()? {
                 ammo_operations.push(AmmoOperation::read(&mut f)?);
@@ -497,7 +461,7 @@ impl AmmoOperation {
     }
 }
 
-/// S3 registry 17 (232a270 / 232a100), separate from shot/ammo actions.
+/// S3 weapon state, separate from shot and ammunition actions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeaponStateAction {
     pub item: Id,
@@ -508,7 +472,7 @@ pub struct WeaponStateAction {
 
 impl WeaponStateAction {
     pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        let mut f = Recorder::new(r, Season::Season3);
+        let mut f = Recorder::new(r, Codec::Season3);
         let sequence = f.base(player)?;
         ensure!(f.id()? == player, "weapon state targets a different player");
         let item = f.id()?;
@@ -627,8 +591,7 @@ fn read_projectile(f: &mut Recorder) -> anyhow::Result<Option<ProjectileHit>> {
     Ok(hit)
 }
 
-/// Registry entry 0: NavigationAction (196a640; body 1a6f1e0, path 1a62460, path points
-/// 177a230): mantling, vaulting and ladders. Main event 220 confirms it.
+/// NavigationAction: mantling, vaulting and ladders. The navigation-action event confirms it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavigationAction {
     /// Native navigation type at +84.
@@ -637,12 +600,8 @@ pub struct NavigationAction {
 }
 
 impl NavigationAction {
-    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        Self::read_for(r, player, Season::Season2)
-    }
-
-    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
-        let mut f = Recorder::new(r, season);
+    pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
         let kind = f.int()?; // +84
         f.vec3()?; // +48
@@ -682,7 +641,7 @@ fn read_selection_item(f: &mut Recorder) -> anyhow::Result<()> {
     f.int()?; // +92
     read_modifiers(f, 0)?;
     f.ids()?;
-    if f.season == Season::Season2 {
+    if f.codec == Codec::Season2 {
         read_customization(f)?;
     }
     Ok(())
@@ -691,6 +650,7 @@ fn read_selection_item(f: &mut Recorder) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::season2;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
@@ -714,7 +674,7 @@ mod tests {
         let character = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
         let ids = table_with(&[(27, character)]);
         let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, 0) };
-        let packet = Message::parse(&update.message(12, LOCAL_PLAYER, 7, &ids)).unwrap();
+        let packet = Message::parse(&update.message(season2(), LOCAL_PLAYER, 7, &ids)).unwrap();
         assert_eq!(packet.opcode, 12);
         assert_eq!(crate::wire::hex::encode(&packet.body), "020100011102000702081b000000000000010000000000000100010000220000010000000000000000000001000100002200000100000000");
         let [ability, ultimate, ultimate_item, ability_item] = [
@@ -723,7 +683,7 @@ mod tests {
         let ids = table_with(&[(28, ability), (29, ultimate), (30, ultimate_item), (31, ability_item)]);
         let update = FactionUpdate { ability, skills: [(ultimate_item, ultimate), (ability_item, ability)],
             ..FactionUpdate::new(FactionUpdate::FACTION, 0) };
-        let packet = Message::parse(&update.message(12, LOCAL_PLAYER, 0x40, &ids)).unwrap();
+        let packet = Message::parse(&update.message(season2(), LOCAL_PLAYER, 0x40, &ids)).unwrap();
         assert_eq!(crate::wire::hex::encode(&packet.body), "02010001110200400200000000001c0000011e1d000000000100010000220a0001000000001f1c000000000100010000220a000100000000");
     }
 
@@ -732,7 +692,7 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
         let action = BasicAction { agent: LOCAL_PLAYER, clock: 0, sequence: 163, kind: 9 };
-        let packet = Message::parse(&action.message(205, &ids)).unwrap();
+        let packet = Message::parse(&action.message(205, &ids, Codec::Season2)).unwrap();
         assert_eq!(packet.opcode, 205);
         assert_eq!(packet.body, fixture!("season2-landing-action"));
     }
@@ -747,8 +707,8 @@ mod tests {
             w.int(kind);
             w.into_bytes()
         };
-        assert!(BasicAction::read(&mut Reader::new(&encode(LOCAL_PLAYER, 9)), LOCAL_PLAYER).is_ok());
-        assert!(BasicAction::read(&mut Reader::new(&encode(Id::NULL, 9)), LOCAL_PLAYER).is_err());
-        assert!(BasicAction::read(&mut Reader::new(&encode(LOCAL_PLAYER, 3)), LOCAL_PLAYER).is_err());
+        assert!(BasicAction::read(&mut Reader::new(&encode(LOCAL_PLAYER, 9)), LOCAL_PLAYER, Codec::Season2).is_ok());
+        assert!(BasicAction::read(&mut Reader::new(&encode(Id::NULL, 9)), LOCAL_PLAYER, Codec::Season2).is_err());
+        assert!(BasicAction::read(&mut Reader::new(&encode(LOCAL_PLAYER, 3)), LOCAL_PLAYER, Codec::Season2).is_err());
     }
 }

@@ -1,6 +1,6 @@
 //! The world a connection joins and its bootstrap, sent first on runtime stream 2.
 
-use crate::build::{Build, Season, Spawn};
+use crate::build::{Build, Codec, Spawn};
 use crate::config::Config;
 use crate::tickets::MatchmakingToken;
 use crate::wire::{Id, IdTable};
@@ -54,7 +54,7 @@ impl World {
             archetype: "soldier",
             predict_health: self.kind != WorldKind::Practice,
             initial_health: 100,
-            initial_spawn: if self.kind == WorldKind::Practice && build.season == Season::Season3 {
+            initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(build.practice.spawn)
             } else {
                 None
@@ -80,7 +80,7 @@ impl World {
         let mut frames = events::id_table(build, 0, &added);
         frames.extend(world_info::event(build, self.map, &player, menu, &ids));
         if let Some(lists) = &playlists {
-            frames.extend(playlists::event(build.events.playlists, build.season, lists, &ids));
+            frames.extend(playlists::event(build.events.playlists, build.codec, lists, &ids));
         }
         frames.extend(token.event(build, &[], &ids)?);
         Ok((ids, frames))

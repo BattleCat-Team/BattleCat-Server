@@ -26,7 +26,7 @@ test("Season 2 requests use the shorter native tail and cannot fall back to anot
 });
 
 test("the captured native practice request decodes completely", () => {
-  const request = parseMatchRequest(captured);
+  const request = parseMatchRequest(captured, "main_1963");
   assert.equal(request.authentication.token, "A".repeat(43));
   assert.equal(request.service.token, "B".repeat(43));
   assert.equal(request.participants.length, 1);
@@ -37,8 +37,8 @@ test("the captured native practice request decodes completely", () => {
   assert.equal(request.timeout, 0xffffffff);
   assert.equal(request.first, 31);
   assert.equal(request.second, 201);
-  for (let i = 0; i < captured.length; i++) assert.throws(() => parseMatchRequest(captured.subarray(0, i)));
-  assert.throws(() => parseMatchRequest(Buffer.concat([captured, Buffer.from([0])])), /Trailing/);
+  for (let i = 0; i < captured.length; i++) assert.throws(() => parseMatchRequest(captured.subarray(0, i), "main_1963"));
+  assert.throws(() => parseMatchRequest(Buffer.concat([captured, Buffer.from([0])]), "main_1963"), /Trailing/);
 });
 
 test("match tickets bind purpose, client build, login session and server key", () => {

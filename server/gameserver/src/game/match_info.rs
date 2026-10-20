@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::build::{Build, Season};
+use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::playlists::{LocText, PRACTICE_MAP, PRACTICE_MODE};
@@ -23,7 +23,7 @@ pub fn practice_ids() -> [Id; 2] {
 
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
-    let season3 = build.season == Season::Season3;
+    let season3 = build.codec == Codec::Season3;
     let mut w = Writer::with_ids(ids);
     w.id(PRACTICE_MODE);
     w.id(Id::NULL);
@@ -81,14 +81,14 @@ pub fn game_mode_state(build: &Build, state: GameModeState, limit: Duration) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{BUILDS, SEASON_2, SEASON_3};
+    use crate::build::{all, season2, season3};
     use crate::game::{maps, world::LOCAL_PLAYER};
     use crate::wire::{Message, hex};
 
     #[test]
     fn practice_configuration_matches_the_native_serializers() {
-        for (build, expected) in [(&SEASON_3, fixture!("season3-practice-match")),
-                                  (&SEASON_2, fixture!("season2-practice-match"))] {
+        for (build, expected) in [(season3(), fixture!("season3-practice-match")),
+                                  (season2(), fixture!("season2-practice-match"))] {
             // The frozen native captures used this ID table.
             let mut ids = IdTable::default();
             ids.add(&[Id::NULL, maps::id("ubermap_alpha"), LOCAL_PLAYER]);
@@ -104,7 +104,7 @@ mod tests {
         // The layout both native codecs round-tripped: state, duration, time left, accumulated
         // pause time, pause flag. A full InGame time left was applied live.
         let hour = Duration::from_secs(3600);
-        for build in BUILDS {
+        for build in all() {
             for (state, limit, expected) in [(GameModeState::FactionAndLoadoutSelection, Duration::ZERO, "1000000000"),
                                              (GameModeState::InGame, hour, "1680dddb0180dddb010000")] {
                 let packet = Message::parse(&game_mode_state(build, state, limit)).unwrap();

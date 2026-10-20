@@ -4,13 +4,16 @@ const path = require("node:path");
 const net = require("node:net");
 const { randomBytes } = require("node:crypto");
 const serverDirectory = path.resolve(process.argv[2] || __dirname);
+const root = path.resolve(serverDirectory, "..");
+// A package carries its own data folder; a source checkout uses the repository's.
+const packagedData = path.join(serverDirectory, "data");
+process.env.XD_DATA_DIR = fs.existsSync(packagedData) ? packagedData : path.join(root, "data");
 const {
   listenAddress,
   settings,
   gameServerBuilds,
   sessionEnvironment,
 } = require(path.join(serverDirectory, "config.cjs"));
-const root = path.resolve(serverDirectory, "..");
 // Channel IDs restart each launch; separate captures to avoid mixing connections.
 const logs = path.join(
   serverDirectory,

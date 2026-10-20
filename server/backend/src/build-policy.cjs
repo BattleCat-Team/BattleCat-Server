@@ -1,4 +1,28 @@
-const SUPPORTED_BUILDS = Object.freeze(["main_1963", "s02_65"]);
+const fs = require("node:fs");
+const path = require("node:path");
+
+// XD_DATA_DIR is set by the service launcher; running from source uses the repository's data folder.
+const DATA_DIRECTORY = path.resolve(process.env.XD_DATA_DIR || path.join(__dirname, "../../../data"));
+
+function readBuilds(directory) {
+  const folder = path.join(directory, "builds");
+  return fs.readdirSync(folder, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => entry.name)
+    .sort()
+    .reverse() // Highest folder name first: season3 before season2.
+    .map(name => {
+      const profile = JSON.parse(fs.readFileSync(path.join(folder, name, "build.json"), "utf8"));
+      return Object.freeze({ name, appBuildId: profile.appBuildId, codec: profile.codec, defaultPort: profile.defaultPort });
+    });
+}
+
+const BUILDS = Object.freeze(readBuilds(DATA_DIRECTORY));
+const SUPPORTED_BUILDS = Object.freeze(BUILDS.map(build => build.appBuildId));
+
+function findBuild(appBuildId) {
+  return BUILDS.find(build => build.appBuildId === appBuildId);
+}
 
 function parseAllowedBuilds(value = "all") {
   if (value === "all") return SUPPORTED_BUILDS;
@@ -8,4 +32,4 @@ function parseAllowedBuilds(value = "all") {
   return Object.freeze([...new Set(builds)]);
 }
 
-module.exports = { SUPPORTED_BUILDS, parseAllowedBuilds };
+module.exports = { DATA_DIRECTORY, BUILDS, SUPPORTED_BUILDS, findBuild, parseAllowedBuilds };

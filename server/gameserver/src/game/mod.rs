@@ -21,7 +21,7 @@ mod world_layers;
 
 use serde_json::json;
 
-use crate::build::{Build, Season};
+use crate::build::Build;
 use crate::eventlog::EventLog;
 use crate::session::Outgoing;
 use crate::tickets::Admission;
@@ -74,8 +74,7 @@ impl Game {
             self.on_profile_operation(event)
         } else if opcode == events.exit_afterlife {
             self.on_exit_afterlife(event)
-        } else if opcode == match self.build.season { Season::Season2 => 37, Season::Season3 => 40 }
-            && self.practice.is_some() {
+        } else if opcode == events.skill_start && self.practice.is_some() {
             self.on_skill_start(event, server_clock)
         } else {
             None

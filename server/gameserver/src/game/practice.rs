@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::build::{Build, Season};
+use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable};
 
 use super::actions::{BasicAction, Echo, FACTION_ON_RESPAWN, FactionUpdate};
@@ -122,7 +122,7 @@ impl Practice {
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
         if self.equipped_skill.is_some() || self.ultra_resupply.is_some_and(|(_, ready_at)| now < ready_at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
-            frames.extend(skill.stop(LOCAL_PLAYER, ids, build.season));
+            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
             return Some(frames);
         }
         if self.ultra_resupply.take().is_some() {
@@ -130,14 +130,14 @@ impl Practice {
         }
         self.equipped_skill = Some(skill);
         // The original receiver acknowledges this predicted instance without starting it again.
-        frames.extend(request.message(ids, build.season));
+        frames.extend(request.message(ids, build));
         Some(frames)
     }
 
     fn stop_equipped_skill(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let skill = self.equipped_skill.take();
         let replenishing = self.ultra_resupply.take().is_some();
-        let mut frames = skill.map_or_else(Vec::new, |skill| skill.stop(LOCAL_PLAYER, ids, build.season));
+        let mut frames = skill.map_or_else(Vec::new, |skill| skill.stop(LOCAL_PLAYER, ids, build));
         if skill.is_some() || replenishing {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, equipped::MAX_CHARGE, ids));
         }
@@ -147,7 +147,7 @@ impl Practice {
     fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
         let skill = self.equipped_skill.take().expect("active ultimate");
         self.ultra_resupply = Some((skill.item, now + ULTRA_RESUPPLY_DELAY_MS));
-        let mut frames = skill.stop(LOCAL_PLAYER, ids, build.season);
+        let mut frames = skill.stop(LOCAL_PLAYER, ids, build);
         frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
         frames
     }
@@ -158,7 +158,7 @@ impl Practice {
         if self.phase != Phase::AwaitingPlayer {
             return None;
         }
-        let clock = if build.season == Season::Season2 { self.clock.now(server_clock) } else { server_clock };
+        let clock = if build.codec == Codec::Season2 { self.clock.now(server_clock) } else { server_clock };
         let mut reply = events::health_snapshot(build, LOCAL_PLAYER, clock as i64, INITIAL_HEALTH, ids);
         reply.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         reply.extend(world_layers::practice(build, ids));
@@ -226,7 +226,6 @@ impl Practice {
     /// both skill items, the character and its default outfit with immediate FactionUpdateActions.
     /// Unchanged parts are not resent.
     fn apply_faction(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        let delimiter = build.events.agent_actions;
         let Some((faction, requested, _)) = self.faction else { return Vec::new() };
         let Some(data) = factions::faction(faction) else { return Vec::new() };
         let Some(ability) = data.ability(requested) else { return Vec::new() };
@@ -240,23 +239,23 @@ impl Practice {
             frames.extend(self.stop_equipped_skill(build, ids));
             self.ultra_resupply = None;
             if let Some(barrier) = self.barrier.take() {
-                frames.extend(barrier.remove(ids));
+                frames.extend(barrier.remove(build, ids));
             }
             self.barrier_resupply = None;
             frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
             let skills = self.inventory.skill_items().expect("granted skills");
             let update = FactionUpdate { ability, skills, skill_modules: self.inventory.skill_modules(),
                 ..FactionUpdate::new(FactionUpdate::FACTION, faction) };
-            frames.extend(update.message_for(delimiter, LOCAL_PLAYER, self.inventory.sequence(), ids, build.season));
+            frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
         }
         if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
             let outfit = factions::character(character).and_then(|character| character.default_outfit);
             frames.extend(events::announce(build, ids, &[Some(character), outfit].into_iter().flatten().collect::<Vec<_>>()));
             let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, faction) };
-            frames.extend(update.message_for(delimiter, LOCAL_PLAYER, self.inventory.sequence(), ids, build.season));
+            frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
             if let Some(outfit) = outfit {
                 let update = FactionUpdate { outfit, ..FactionUpdate::new(FactionUpdate::OUTFIT, faction) };
-                frames.extend(update.message_for(delimiter, LOCAL_PLAYER, self.inventory.sequence(), ids, build.season));
+                frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
                 frames.extend(self.inventory.grant_outfit(build, LOCAL_PLAYER, outfit, ids));
             }
         }
@@ -276,10 +275,7 @@ impl Practice {
     /// fails to decode leaves the session unchanged.
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
-        let batch = match build.season {
-            Season::Season2 => input::decode_season2(body, LOCAL_PLAYER)?,
-            Season::Season3 => input::decode_season3_batch(body, LOCAL_PLAYER, self.input)?,
-        };
+        let batch = input::decode(build, body, LOCAL_PLAYER, self.input)?;
         let checkpoint = batch.newest(self.input);
         let clock = match checkpoint {
             Some(checkpoint) => self.clock.observe(checkpoint.clock, server_clock),
@@ -314,7 +310,7 @@ impl Practice {
             }
             if let Some(barrier) = &mut self.barrier {
                 if barrier.expired(server_clock) {
-                    echoes.extend(barrier.remove(ids));
+                    echoes.extend(barrier.remove(build, ids));
                     self.barrier = None;
                 } else {
                     echoes.extend(barrier.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids));
@@ -331,7 +327,7 @@ impl Practice {
                 if server_clock < frag.handover_at { return true; }
                 let instance = self.inventory.instance();
                 echoes.extend(events::announce(build, ids, &[Frag::SCRIPT, instance]));
-                echoes.extend(frag.message(LOCAL_PLAYER, instance, server_clock, ids, build.season));
+                echoes.extend(frag.message(LOCAL_PLAYER, instance, server_clock, ids, build));
                 false
             });
             if self.gadget_resupply_at.is_some_and(|at| server_clock >= at) {
@@ -341,7 +337,7 @@ impl Practice {
             // Records arrive on streams 3 and 4 and are retransmitted; echo each action once.
             for action in &batch.actions {
                 if self.action.is_none_or(|newest| action.sequence > newest) {
-                    echoes.extend(BasicAction { clock: clock as i64, ..*action }.message_for(build.events.agent_action, ids, build.season));
+                    echoes.extend(BasicAction { clock: clock as i64, ..*action }.message(build.events.agent_action, ids, build.codec));
                     self.action = Some(action.sequence);
                 }
             }
@@ -389,12 +385,12 @@ impl Practice {
                     && Barrier::matches(request) && self.barrier_resupply.is_none()
                 {
                     if let Some(previous) = self.barrier.take() {
-                        echoes.extend(previous.remove(ids));
+                        echoes.extend(previous.remove(build, ids));
                     }
                     let instance = self.inventory.instance();
                     let entity = self.inventory.instance();
                     echoes.extend(events::announce(build, ids, &[barrier::SCRIPT, barrier::EQUIP_SCRIPT, barrier::TEMPLATE, instance, entity]));
-                    self.barrier = Some(Barrier::accepted(request, clock as i64, server_clock, instance, entity, build.season));
+                    self.barrier = Some(Barrier::accepted(request, clock as i64, server_clock, instance, entity));
                     self.barrier_resupply = Some((request.item, server_clock + RESUPPLY_DELAY_MS));
                     echoes.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER,
                         &[(request.item, inventory::Ammo { clip: 0, reserve: 0 })], ids));
@@ -405,7 +401,7 @@ impl Practice {
                     continue;
                 }
                 echoes.extend(events::announce(build, ids, &request.echo.ids()));
-                echoes.extend(request.confirmation(ids, build.season, clock));
+                echoes.extend(request.confirmation(ids, build, clock));
                 self.thrown = Some(request.echo.sequence);
             }
         }
@@ -435,7 +431,7 @@ impl Practice {
         let wanted: Vec<Id> = confirmed.iter().flat_map(|(_, echo)| echo.ids()).collect();
         let mut frames = events::announce(build, ids, &wanted);
         for (delimiter, echo) in confirmed {
-            frames.extend(echo.message_for(delimiter, ids, build.season));
+            frames.extend(echo.message(delimiter, ids, build.codec));
         }
         frames
     }
@@ -453,7 +449,7 @@ fn newer(newest: &mut Option<u32>, sequence: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{BUILDS, SEASON_2, SEASON_3};
+    use crate::build::{all, season2, season3};
     use crate::game::actions::BasicAction;
     use crate::wire::{FrameReader, Message, Reader, Writer};
 
@@ -490,18 +486,18 @@ mod tests {
     #[test]
     fn owned_weapon_input_updates_ammunition_once_without_replaying_its_effects() {
         let body = Message::parse(&fixture!("season2-m4a1-shot-input")).unwrap().body;
-        let batch = input::decode_season2(&body, LOCAL_PLAYER).unwrap();
+        let batch = input::decode(season2(), &body, LOCAL_PLAYER, None).unwrap();
         assert!(!batch.weapon_actions.is_empty());
         let mut table = ids();
         let mut practice = Practice::default();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         let previous_ids = table.next_index();
-        let reply = practice.on_input(&SEASON_2, &body, &mut table, 4000).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &body, &mut table, 4000).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33, 14]);
         assert_eq!(table.next_index(), previous_ids, "hit IDs are not needed for local ammo replication");
         let before = practice.clone();
-        assert!(practice.on_input(&SEASON_2, &body, &mut table, 4100).unwrap().is_none());
+        assert!(practice.on_input(season2(), &body, &mut table, 4100).unwrap().is_none());
         assert_eq!(practice, before);
     }
 
@@ -509,17 +505,17 @@ mod tests {
     fn a_granted_aegis_selection_and_return_to_the_rifle_are_confirmed_once() {
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         let phantoms = factions::faction(8).unwrap();
-        practice.inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
         let captured = Message::parse(&fixture!("season2-aegis-equip-input")).unwrap();
-        let batch = input::decode_season2(&captured.body, LOCAL_PLAYER).unwrap();
+        let batch = input::decode(season2(), &captured.body, LOCAL_PLAYER, None).unwrap();
         let request = &batch.equip_requests[0];
         assert_eq!((request.item_type, request.slot, request.counter), (phantoms.ultimate, 4, 8));
-        let reply = practice.on_input(&SEASON_2, &captured.body, &mut table, 100).unwrap().unwrap();
-        assert!(opcodes(&reply).contains(&SEASON_2.events.inventory_equip));
-        assert!(practice.on_input(&SEASON_2, &captured.body, &mut table, 101).unwrap().is_none());
+        let reply = practice.on_input(season2(), &captured.body, &mut table, 100).unwrap().unwrap();
+        assert!(opcodes(&reply).contains(&season2().events.inventory_equip));
+        assert!(practice.on_input(season2(), &captured.body, &mut table, 101).unwrap().is_none());
         let mut foreign = request.clone();
         foreign.item = Id::NULL;
         assert!(!practice.inventory.accepts(&foreign));
@@ -530,11 +526,11 @@ mod tests {
         foreign.slot = 3;
         assert!(!practice.inventory.accepts(&foreign));
         let returned = Message::parse(&fixture!("season2-aegis-return-weapon-input")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &returned.body, &mut table, 5000).unwrap().unwrap();
-        assert!(opcodes(&reply).contains(&SEASON_2.events.inventory_equip));
+        let reply = practice.on_input(season2(), &returned.body, &mut table, 5000).unwrap().unwrap();
+        assert!(opcodes(&reply).contains(&season2().events.inventory_equip));
         assert!(!opcodes(&reply).contains(&34), "there is no tracked skill to stop");
-        assert!(practice.on_input(&SEASON_2, &returned.body, &mut table, 5001).unwrap().is_none());
-        practice.inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        assert!(practice.on_input(season2(), &returned.body, &mut table, 5001).unwrap().is_none());
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
         assert!(!practice.inventory.accepts(request), "replaced skill instances cannot be selected");
     }
 
@@ -544,38 +540,38 @@ mod tests {
         let mut table = ids();
         let start = Message::parse(&fixture!("season2-aegis-skill-start")).unwrap();
         let mut request = StartRequest::parse(&start.body, LOCAL_PLAYER).unwrap();
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 0).is_none());
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 0).is_none(), "Aegis was not granted");
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 0).is_none());
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 0).is_none(), "Aegis was not granted");
         let phantoms = factions::faction(8).unwrap();
-        practice.inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
-        let reply = practice.on_skill_start(&SEASON_2, &request, &mut table, 0).unwrap();
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        let reply = practice.on_skill_start(season2(), &request, &mut table, 0).unwrap();
         assert_eq!(opcodes(&reply), [23, 37], "acknowledge the existing prediction to remove its request timeout");
         let skill = practice.equipped_skill.unwrap();
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 1).is_none());
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 1).is_none());
         let selected = Message::parse(&fixture!("season2-aegis-equip-input")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &selected.body, &mut table, 100).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &selected.body, &mut table, 100).unwrap().unwrap();
         assert!(!opcodes(&reply).contains(&34), "equipping Aegis does not cancel it");
         assert_eq!(practice.equipped_skill.map(|skill| skill.instance), Some(skill.instance));
         let returned = Message::parse(&fixture!("season2-aegis-return-weapon-input")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &returned.body, &mut table, 5000).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &returned.body, &mut table, 5000).unwrap().unwrap();
         let frames = messages(&reply);
         let stop = frames.iter().position(|frame| frame.opcode == 34).unwrap();
-        let equip = frames.iter().position(|frame| frame.opcode == SEASON_2.events.inventory_equip).unwrap();
+        let equip = frames.iter().position(|frame| frame.opcode == season2().events.inventory_equip).unwrap();
         assert!(stop < equip);
-        assert_eq!(frames[stop].body, Message::parse(&skill.stop(LOCAL_PLAYER, &table, Season::Season2)).unwrap().body);
+        assert_eq!(frames[stop].body, Message::parse(&skill.stop(LOCAL_PLAYER, &table, season2())).unwrap().body);
         assert!(practice.equipped_skill.is_none());
-        assert!(practice.on_input(&SEASON_2, &returned.body, &mut table, 5001).unwrap().is_none());
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 5002).is_none(), "finished instances cannot be replayed");
+        assert!(practice.on_input(season2(), &returned.body, &mut table, 5001).unwrap().is_none());
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 5002).is_none(), "finished instances cannot be replayed");
         assert_eq!(practice.ultra_resupply, Some((skill.item, 6000)));
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &returned.body, &mut table, 6000).unwrap().unwrap()), [14]);
+        assert_eq!(opcodes(&practice.on_input(season2(), &returned.body, &mut table, 6000).unwrap().unwrap()), [14]);
         request.instance.low += 1;
         request.instance.high = LOCAL_PLAYER.high;
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 10_001).is_none(), "client cannot reserve server IDs");
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 10_001).is_none(), "client cannot reserve server IDs");
         request.instance.high = skill.instance.high;
-        assert!(practice.on_skill_start(&SEASON_2, &request, &mut table, 10_001).is_some(), "a subsequent use gets its own instance");
-        let reply = practice.on_respawn(&SEASON_2, &mut table);
+        assert!(practice.on_skill_start(season2(), &request, &mut table, 10_001).is_some(), "a subsequent use gets its own instance");
+        let reply = practice.on_respawn(season2(), &mut table);
         assert_eq!(opcodes(&reply), [34, 14]);
         assert!(practice.equipped_skill.is_none());
     }
@@ -584,8 +580,8 @@ mod tests {
     fn both_builds_end_aegis_after_fifteen_seconds_and_refill_once_in_practice() {
         let frame = Message::parse(&fixture!("season2-aegis-skill-start")).unwrap();
         let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
-        for (build, input) in [(&SEASON_2, fixture!("season2-aegis-equip-input")),
-                               (&SEASON_3, fixture!("season3-locomotion-input"))] {
+        for (build, input) in [(season2(), fixture!("season2-aegis-equip-input")),
+                               (season3(), fixture!("season3-locomotion-input"))] {
             let mut practice = Practice::default();
             let mut table = ids();
             practice.on_player_ready(build, &table, 0).unwrap();
@@ -596,7 +592,7 @@ mod tests {
             practice.on_input(build, &body, &mut table, 15_999).unwrap();
             assert!(practice.equipped_skill.is_some());
             let reply = practice.on_input(build, &body, &mut table, 16_000).unwrap().unwrap();
-            assert!(opcodes(&reply).contains(&(if build.season == Season::Season2 { 34 } else { 37 })));
+            assert!(opcodes(&reply).contains(&build.events.skill_stop));
             assert!(practice.equipped_skill.is_none());
             let before = practice.clone();
             assert!(practice.on_input(build, &body, &mut table, 16_001).unwrap().is_none());
@@ -613,7 +609,7 @@ mod tests {
     #[test]
     fn rapid_practice_reuse_cancels_rejected_predictions_and_accepts_ready_starts_without_an_input_tick() {
         let start = Message::parse(&fixture!("season2-aegis-skill-start")).unwrap();
-        for build in [&SEASON_2, &SEASON_3] {
+        for build in [season2(), season3()] {
             let mut request = StartRequest::parse(&start.body, LOCAL_PLAYER).unwrap();
             let mut practice = Practice::default();
             let mut table = ids();
@@ -623,7 +619,7 @@ mod tests {
             practice.on_skill_start(build, &request, &mut table, 0).unwrap();
             let active = practice.equipped_skill;
             request.instance.low += 1;
-            let stop = match build.season { Season::Season2 => 34, Season::Season3 => 37 };
+            let stop = build.events.skill_stop;
             let reply = practice.on_skill_start(build, &request, &mut table, 100).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);
             assert_eq!(practice.equipped_skill, active, "a rejected new prediction cannot replace the active graph");
@@ -636,7 +632,7 @@ mod tests {
             request.instance.low += 1;
             let reply = practice.on_skill_start(build, &request, &mut table, 2000).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, build.events.health_snapshot,
-                match build.season { Season::Season2 => 37, Season::Season3 => 40 }]);
+                build.events.skill_start]);
             assert_eq!(practice.equipped_skill.unwrap().instance, request.instance);
             assert!(practice.ultra_resupply.is_none());
             assert!(practice.on_skill_start(build, &request, &mut table, 2001).is_none(), "duplicate packets cannot restart a graph");
@@ -647,10 +643,10 @@ mod tests {
     fn season2_frag_is_handed_over_once_and_replenished_after_five_seconds() {
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         let frame = Message::parse(&fixture!("season2-frag-throw-input")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &frame.body, &mut table, 100).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert!(opcodes(&reply).contains(&543));
         assert!(!opcodes(&reply).contains(&37));
         assert_eq!(practice.frags.len(), 1);
@@ -658,17 +654,17 @@ mod tests {
         let frag = practice.frags[0];
         assert_eq!((frag.handover_at, frag.explode_at), (1001, 3594));
         let repeated = Message::parse(&fixture!("season2-frag-throw-retransmit-input")).unwrap();
-        practice.on_input(&SEASON_2, &repeated.body, &mut table, 101).unwrap();
+        practice.on_input(season2(), &repeated.body, &mut table, 101).unwrap();
         assert_eq!(practice.frags, [frag], "a retransmitted throw must not consume another grenade");
         assert_eq!(practice.gadget_resupply_at, Some(5100));
-        assert!(practice.on_input(&SEASON_2, &repeated.body, &mut table, 1000).unwrap().is_none());
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &repeated.body, &mut table, 1001).unwrap().unwrap()), [23, 37]);
+        assert!(practice.on_input(season2(), &repeated.body, &mut table, 1000).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season2(), &repeated.body, &mut table, 1001).unwrap().unwrap()), [23, 37]);
         assert!(practice.frags.is_empty());
-        assert!(practice.on_input(&SEASON_2, &repeated.body, &mut table, 5099).unwrap().is_none());
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &repeated.body, &mut table, 5100).unwrap().unwrap()), [14]);
-        assert!(practice.on_input(&SEASON_2, &repeated.body, &mut table, 5101).unwrap().is_none());
+        assert!(practice.on_input(season2(), &repeated.body, &mut table, 5099).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season2(), &repeated.body, &mut table, 5100).unwrap().unwrap()), [14]);
+        assert!(practice.on_input(season2(), &repeated.body, &mut table, 5101).unwrap().is_none());
         let mut unarmed = playing();
-        let reply = unarmed.on_input(&SEASON_2, &frame.body, &mut ids(), 100).unwrap().unwrap();
+        let reply = unarmed.on_input(season2(), &frame.body, &mut ids(), 100).unwrap().unwrap();
         assert!(!opcodes(&reply).contains(&543) && unarmed.frags.is_empty());
     }
 
@@ -677,30 +673,30 @@ mod tests {
         let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_3, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_3, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-        let reply = practice.on_input(&SEASON_3, &frame.body, &mut table, 100).unwrap().unwrap();
+        practice.on_player_ready(season3(), &table, 0).unwrap();
+        practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        let reply = practice.on_input(season3(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36, 26, 547]);
         let state = practice.clone();
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, 101).unwrap().is_none());
+        assert!(practice.on_input(season3(), &frame.body, &mut table, 101).unwrap().is_none());
         assert_eq!(practice, state, "retransmissions neither consume twice nor postpone resupply");
         let frag = practice.frags[0];
         assert!(frag.handover_at < frag.explode_at && frag.explode_at < 5099);
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, frag.handover_at - 1).unwrap().is_none());
-        let handover = practice.on_input(&SEASON_3, &frame.body, &mut table, frag.handover_at).unwrap().unwrap();
+        assert!(practice.on_input(season3(), &frame.body, &mut table, frag.handover_at - 1).unwrap().is_none());
+        let handover = practice.on_input(season3(), &frame.body, &mut table, frag.handover_at).unwrap().unwrap();
         assert_eq!(opcodes(&handover), [26, 40]);
         assert!(practice.frags.is_empty());
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, frag.handover_at + 1).unwrap().is_none());
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, frag.explode_at).unwrap().is_none());
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, 5099).unwrap().is_none());
-        let refill = practice.on_input(&SEASON_3, &frame.body, &mut table, 5100).unwrap().unwrap();
+        assert!(practice.on_input(season3(), &frame.body, &mut table, frag.handover_at + 1).unwrap().is_none());
+        assert!(practice.on_input(season3(), &frame.body, &mut table, frag.explode_at).unwrap().is_none());
+        assert!(practice.on_input(season3(), &frame.body, &mut table, 5099).unwrap().is_none());
+        let refill = practice.on_input(season3(), &frame.body, &mut table, 5100).unwrap().unwrap();
         assert_eq!(opcodes(&refill), [17]);
         assert_eq!(practice.gadget_resupply_at, None);
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, 5200).unwrap().is_none());
+        assert!(practice.on_input(season3(), &frame.body, &mut table, 5200).unwrap().is_none());
 
         let mut unarmed = playing();
         let mut table = ids();
-        let reply = unarmed.on_input(&SEASON_3, &frame.body, &mut table, 100).unwrap().unwrap();
+        let reply = unarmed.on_input(season3(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36], "unowned objects are not announced or created");
         assert_eq!((unarmed.thrown, unarmed.gadget_resupply_at), (None, None));
         assert!(unarmed.frags.is_empty());
@@ -710,22 +706,22 @@ mod tests {
     fn season3_frag_confirmation_accepts_fresh_object_ids_and_changing_throw_counters() {
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_3, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_3, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        practice.on_player_ready(season3(), &table, 0).unwrap();
+        practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         let captures = [fixture!("season3-frag-throw-counter-1"), fixture!("season3-frag-throw-counter-3")];
         for (index, capture) in captures.iter().enumerate() {
             let frame = Message::parse(capture).unwrap();
-            let reply = practice.on_input(&SEASON_3, &frame.body, &mut table, 100 + index as u64).unwrap().unwrap();
+            let reply = practice.on_input(season3(), &frame.body, &mut table, 100 + index as u64).unwrap().unwrap();
             assert_eq!(opcodes(&reply), [36, 26, 547]);
             let before = practice.clone();
-            assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, 200 + index as u64).unwrap().is_none());
+            assert!(practice.on_input(season3(), &frame.body, &mut table, 200 + index as u64).unwrap().is_none());
             assert_eq!(practice, before);
         }
         let frame = Message::parse(&captures[1]).unwrap();
-        let refill = practice.on_input(&SEASON_3, &frame.body, &mut table, 5101).unwrap().unwrap();
+        let refill = practice.on_input(season3(), &frame.body, &mut table, 5101).unwrap().unwrap();
         assert_eq!(opcodes(&refill), [26, 40, 26, 40, 17]);
         assert!(practice.frags.is_empty());
-        assert!(practice.on_input(&SEASON_3, &frame.body, &mut table, 5102).unwrap().is_none());
+        assert!(practice.on_input(season3(), &frame.body, &mut table, 5102).unwrap().is_none());
     }
 
     #[test]
@@ -734,27 +730,27 @@ mod tests {
         let mut practice = playing();
         let mut table = ids();
         let ultimate = factions::faction(1).unwrap().ultimate;
-        practice.inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, barrier::ITEM, ultimate, &mut table);
-        let first = practice.on_input(&SEASON_2, &frame.body, &mut table, 100).unwrap().unwrap();
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, barrier::ITEM, ultimate, &mut table);
+        let first = practice.on_input(season2(), &frame.body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&first), [33, 23, 14, 23, 543]);
         let before = practice.clone();
-        assert!(practice.on_input(&SEASON_2, &frame.body, &mut table, 100).unwrap().is_none());
+        assert!(practice.on_input(season2(), &frame.body, &mut table, 100).unwrap().is_none());
         assert_eq!(practice, before);
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &frame.body, &mut table, 200).unwrap().unwrap()), [37, 24]);
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &frame.body, &mut table, 201).unwrap().unwrap()), [14, 36]);
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &frame.body, &mut table, 5100).unwrap().unwrap()), [14]);
-        assert_eq!(opcodes(&practice.on_input(&SEASON_2, &frame.body, &mut table, 10_200).unwrap().unwrap()), [76]);
+        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 200).unwrap().unwrap()), [37, 24]);
+        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 201).unwrap().unwrap()), [14, 36]);
+        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 5100).unwrap().unwrap()), [14]);
+        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 10_200).unwrap().unwrap()), [76]);
         assert!(practice.barrier.is_none() && practice.barrier_resupply.is_none());
     }
 
     #[test]
     fn barrier_uses_require_ownership_and_expire_before_one_cooldown_refill() {
         let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
-        let request = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let mut practice = playing();
         let mut table = ids();
         let phantoms = factions::faction(1).unwrap();
-        practice.inventory.grant_skills(&SEASON_3, LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
+        practice.inventory.grant_skills(season3(), LOCAL_PLAYER, barrier::ITEM, phantoms.ultimate, &mut table);
         let (item, _) = practice.inventory.ability().unwrap();
         let raw_id = |id| { let mut w = Writer::default(); w.raw_id(id); w.into_bytes() };
         let (old, new) = (raw_id(request.item), raw_id(item));
@@ -763,34 +759,34 @@ mod tests {
         let at = body.windows(old.len()).position(|bytes| bytes == old).unwrap();
         body[at..at + old.len()].copy_from_slice(&new);
         let mut unarmed = playing();
-        assert_eq!(opcodes(&unarmed.on_input(&SEASON_3, &body, &mut ids(), 100).unwrap().unwrap()), [36]);
+        assert_eq!(opcodes(&unarmed.on_input(season3(), &body, &mut ids(), 100).unwrap().unwrap()), [36]);
         assert!(unarmed.barrier.is_none());
 
-        let reply = practice.on_input(&SEASON_3, &body, &mut table, 100).unwrap().unwrap();
+        let reply = practice.on_input(season3(), &body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36, 26, 17, 26, 547]);
         assert_eq!(practice.barrier_resupply, Some((item, 5100)));
         let before = practice.clone();
-        assert!(practice.on_input(&SEASON_3, &body, &mut table, 100).unwrap().is_none());
+        assert!(practice.on_input(season3(), &body, &mut table, 100).unwrap().is_none());
         assert_eq!(practice, before);
         let land = 100 + request.end.elapsed_ms as u64;
-        assert_eq!(opcodes(&practice.on_input(&SEASON_3, &body, &mut table, land).unwrap().unwrap()), [40, 27]);
-        assert_eq!(opcodes(&practice.on_input(&SEASON_3, &body, &mut table, land + 1).unwrap().unwrap()), [17, 39]);
-        assert!(practice.on_input(&SEASON_3, &body, &mut table, 5099).unwrap().is_none());
-        assert_eq!(opcodes(&practice.on_input(&SEASON_3, &body, &mut table, 5100).unwrap().unwrap()), [17]);
+        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land).unwrap().unwrap()), [40, 27]);
+        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 1).unwrap().unwrap()), [17, 39]);
+        assert!(practice.on_input(season3(), &body, &mut table, 5099).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, 5100).unwrap().unwrap()), [17]);
         assert!(practice.barrier_resupply.is_none());
-        assert!(practice.on_input(&SEASON_3, &body, &mut table, 5101).unwrap().is_none());
-        assert!(practice.on_input(&SEASON_3, &body, &mut table, land + 9999).unwrap().is_none());
-        assert_eq!(opcodes(&practice.on_input(&SEASON_3, &body, &mut table, land + 10_000).unwrap().unwrap()), [79]);
+        assert!(practice.on_input(season3(), &body, &mut table, 5101).unwrap().is_none());
+        assert!(practice.on_input(season3(), &body, &mut table, land + 9999).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 10_000).unwrap().unwrap()), [79]);
         assert!(practice.barrier.is_none());
     }
 
     #[test]
     fn invalid_fuses_do_not_consume_a_grenade() {
         let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
-        let mut request = input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let mut inventory = Inventory::default();
         let preset = inventory::preset(Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap()).unwrap();
-        inventory.grant(&SEASON_3, LOCAL_PLAYER, preset, &mut ids()).unwrap();
+        inventory.grant(season3(), LOCAL_PLAYER, preset, &mut ids()).unwrap();
         let before = inventory;
         for fuse in [-1, 3501, i64::MAX] {
             request.fuse_ms = fuse;
@@ -805,9 +801,9 @@ mod tests {
     fn captured_reload_updates_ammo_once_and_rejects_ungranted_weapon_actions() {
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
-        practice.on_loadout(&SEASON_2, assault, &mut table).unwrap();
+        practice.on_loadout(season2(), assault, &mut table).unwrap();
         // The captures come from a bare M4A1 (30 rounds) as the first granted instance.
         let preset = inventory::preset(assault).unwrap();
         let bare = inventory::Loadout {
@@ -815,18 +811,18 @@ mod tests {
             ..preset.clone()
         };
         practice.inventory = Inventory::default();
-        practice.inventory.grant(&SEASON_2, LOCAL_PLAYER, &bare, &mut table).unwrap();
+        practice.inventory.grant(season2(), LOCAL_PLAYER, &bare, &mut table).unwrap();
         for captured in [fixture!("season2-m4a1-shot-input"), fixture!("season2-m4a1-reload-start-input"),
                          fixture!("season2-m4a1-reload-complete-input")] {
             let frame = Message::parse(&captured).unwrap();
-            let reply = practice.on_input(&SEASON_2, &frame.body, &mut table, 200).unwrap().unwrap();
+            let reply = practice.on_input(season2(), &frame.body, &mut table, 200).unwrap().unwrap();
             assert!(opcodes(&reply).contains(&14), "accepted ammunition changes need a snapshot");
             assert!(!opcodes(&reply).contains(&541), "local weapon effects must not be replayed");
             let before = practice.clone();
-            assert!(practice.on_input(&SEASON_2, &frame.body, &mut table, 201).unwrap().is_none());
+            assert!(practice.on_input(season2(), &frame.body, &mut table, 201).unwrap().is_none());
             assert_eq!(practice, before);
         }
-        let snapshot = Message::parse(&practice.inventory.snapshot(&SEASON_2, LOCAL_PLAYER, &table)).unwrap();
+        let snapshot = Message::parse(&practice.inventory.snapshot(season2(), LOCAL_PLAYER, &table)).unwrap();
         let mut r = Reader::new(&snapshot.body);
         assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
         assert_eq!((r.byte().unwrap(), r.u64().unwrap()), (2, 0x400000));
@@ -841,14 +837,14 @@ mod tests {
         // An old manual diagnostic instance is not owned by this fresh session.
         let foreign = Message::parse(&fixture!("season2-weapon-input-two-projectiles")).unwrap();
         let before_inventory = practice.inventory;
-        let reply = practice.on_input(&SEASON_2, &foreign.body, &mut table, 202).unwrap().unwrap_or_default();
+        let reply = practice.on_input(season2(), &foreign.body, &mut table, 202).unwrap().unwrap_or_default();
         assert!(!opcodes(&reply).contains(&541) && !opcodes(&reply).contains(&14));
         assert_eq!(practice.inventory, before_inventory);
     }
 
     #[test]
     fn ready_initializes_vitals_before_entering_the_world() {
-        for build in BUILDS {
+        for build in all() {
             let mut practice = Practice::default();
             let reply = practice.on_player_ready(build, &ids(), 199).unwrap();
             let mut expected = vec![build.events.health_snapshot];
@@ -868,7 +864,7 @@ mod tests {
             }
             expected.extend([build.events.enter_world, build.events.game_mode_state]);
             assert_eq!(opcodes(&reply), expected);
-            let expected = if build.season == Season::Season2 { vec![1, 2, 16, 0, 200, 1, 0] }
+            let expected = if build.codec == Codec::Season2 { vec![1, 2, 16, 0, 200, 1, 0] }
                 else { vec![1, 2, 16, 142, 3, 200, 1, 0] };
             assert_eq!(body(&reply), expected);
             assert_eq!(practice.input, None);
@@ -878,7 +874,7 @@ mod tests {
 
     #[test]
     fn selection_starts_only_a_ready_practice_once() {
-        for build in BUILDS {
+        for build in all() {
             let mut practice = Practice::default();
             let selected = Id { low: 42, high: 7 };
             assert!(practice.on_loadout(build, selected, &mut ids()).is_none());
@@ -900,17 +896,17 @@ mod tests {
     fn the_chosen_loadout_replaces_the_one_confirmed_when_the_menu_opened() {
         let mut practice = Practice::default();
         let mut table = ids();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
         // Live: the client confirmed Assault when the menu opened, then the player's MP5.
-        practice.on_loadout(&SEASON_2, assault, &mut table).unwrap();
-        let reply = practice.on_loadout(&SEASON_2, smg, &mut table).unwrap();
+        practice.on_loadout(season2(), assault, &mut table).unwrap();
+        let reply = practice.on_loadout(season2(), smg, &mut table).unwrap();
         let sent = opcodes(&reply);
         assert_eq!(sent[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(sent.iter().filter(|&&opcode| opcode == 534).count(), 11);
         assert_eq!(practice.loadout, Some(smg));
-        assert!(practice.on_loadout(&SEASON_2, smg, &mut table).is_none());
+        assert!(practice.on_loadout(season2(), smg, &mut table).is_none());
     }
 
     #[test]
@@ -919,20 +915,20 @@ mod tests {
         let mut table = ids();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
-        assert!(practice.on_respawn_loadout(&SEASON_2, smg, &mut table).is_none());
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
         assert_eq!(practice.respawn_loadout, None, "only a running session can change its loadout");
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, assault, &mut table).unwrap();
-        assert!(practice.on_respawn_loadout(&SEASON_2, smg, &mut table).is_none());
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), assault, &mut table).unwrap();
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
         assert_eq!(practice.loadout, Some(assault));
-        let reply = practice.on_respawn(&SEASON_2, &mut table);
+        let reply = practice.on_respawn(season2(), &mut table);
         assert_eq!(opcodes(&reply)[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(practice.loadout, Some(smg));
-        assert!(practice.on_respawn(&SEASON_2, &mut table).is_empty());
+        assert!(practice.on_respawn(season2(), &mut table).is_empty());
         // Changing back to the granted loadout leaves nothing to apply.
-        practice.on_respawn_loadout(&SEASON_2, assault, &mut table);
-        practice.on_respawn_loadout(&SEASON_2, smg, &mut table);
-        assert!(practice.on_respawn(&SEASON_2, &mut table).is_empty());
+        practice.on_respawn_loadout(season2(), assault, &mut table);
+        practice.on_respawn_loadout(season2(), smg, &mut table);
+        assert!(practice.on_respawn(season2(), &mut table).is_empty());
     }
 
     #[test]
@@ -941,14 +937,14 @@ mod tests {
         let mut table = ids();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
-        practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        practice.on_loadout(&SEASON_2, assault, &mut table).unwrap();
-        let reply = practice.on_respawn_loadout(&SEASON_2, smg, &mut table).unwrap();
+        practice.on_player_ready(season2(), &table, 0).unwrap();
+        practice.on_loadout(season2(), assault, &mut table).unwrap();
+        let reply = practice.on_respawn_loadout(season2(), smg, &mut table).unwrap();
         let sent = opcodes(&reply);
         assert_eq!(sent[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(sent.iter().filter(|&&opcode| opcode == 534).count(), 11);
         assert_eq!((practice.loadout, practice.respawn_loadout), (Some(smg), None));
-        assert!(practice.on_respawn_loadout(&SEASON_2, smg, &mut table).is_none());
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
     }
 
     #[test]
@@ -957,13 +953,13 @@ mod tests {
         let mut practice = Practice::new(settings);
         let mut table = ids();
         let state = |frames: &[u8]| -> Vec<u8> {
-            messages(frames).into_iter().find(|message| message.opcode == SEASON_2.events.game_mode_state).unwrap().body
+            messages(frames).into_iter().find(|message| message.opcode == season2().events.game_mode_state).unwrap().body
         };
-        let ready = practice.on_player_ready(&SEASON_2, &table, 0).unwrap();
-        assert_eq!(state(&ready), Message::parse(&match_info::game_mode_state(&SEASON_2,
+        let ready = practice.on_player_ready(season2(), &table, 0).unwrap();
+        assert_eq!(state(&ready), Message::parse(&match_info::game_mode_state(season2(),
             GameModeState::FactionAndLoadoutSelection, settings.selection)).unwrap().body);
-        let start = practice.on_loadout(&SEASON_2, Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
-        assert_eq!(state(&start), Message::parse(&match_info::game_mode_state(&SEASON_2,
+        let start = practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
+        assert_eq!(state(&start), Message::parse(&match_info::game_mode_state(season2(),
             GameModeState::InGame, settings.session)).unwrap().body);
     }
 
@@ -971,18 +967,18 @@ mod tests {
     fn weapon_changes_are_confirmed_once_without_resetting_ammunition() {
         let mut practice = Practice::default();
         let mut ids = ids();
-        practice.on_player_ready(&SEASON_2, &ids, 199).unwrap();
+        practice.on_player_ready(season2(), &ids, 199).unwrap();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
-        practice.on_loadout(&SEASON_2, assault, &mut ids).unwrap();
+        practice.on_loadout(season2(), assault, &mut ids).unwrap();
         // Captured while an older server had added the M9 without equipping it, so the request
         // names slot 0. This server equips it in slot 2: acknowledged, but not confirmed.
         let stale = Message::parse(&fixture!("season2-equip-input-m9")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &stale.body, &mut ids, 200).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &stale.body, &mut ids, 200).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
         // The diagnostic M4A1 clone was never granted by this server session: its input
         // is acknowledged, but must not create or equip an unsolicited item.
         let clone = Message::parse(&fixture!("season2-equip-input-m4a1-mods")).unwrap();
-        let reply = practice.on_input(&SEASON_2, &clone.body, &mut ids, 202).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &clone.body, &mut ids, 202).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
     }
 
@@ -991,13 +987,13 @@ mod tests {
         let mut practice = Practice::default();
         // Frame 10, offset -12, trailing baseline 2000.
         let batch = [0, 1, 0, 20, 0, 23, 0, 160, 31];
-        let reply = practice.on_input(&SEASON_2, &batch, &mut ids(), 2100).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &batch, &mut ids(), 2100).unwrap().unwrap();
         assert_eq!(body(&reply), [1, 20, 136, 31, 0, 0, 0]);
         assert_eq!(practice.input, Some(Checkpoint { sequence: 10, clock: 1988 }));
         let corrected = [0, 1, 0, 22, 0, 9, 0, 208, 15];
-        practice.on_input(&SEASON_2, &corrected, &mut ids(), 2200).unwrap().unwrap();
+        practice.on_input(season2(), &corrected, &mut ids(), 2200).unwrap().unwrap();
         assert_eq!(practice.input, Some(Checkpoint { sequence: 11, clock: 995 }));
-        assert_eq!(practice.on_input(&SEASON_2, &batch, &mut ids(), 0).unwrap(), None);
+        assert_eq!(practice.on_input(season2(), &batch, &mut ids(), 0).unwrap(), None);
         assert_eq!(practice.input, Some(Checkpoint { sequence: 11, clock: 995 }));
     }
 
@@ -1022,13 +1018,13 @@ mod tests {
         batch.i64(0);
         let batch = batch.into_bytes();
         let mut practice = playing();
-        let reply = practice.on_input(&SEASON_2, &batch, &mut ids(), 200).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &batch, &mut ids(), 200).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33, 205]);
         assert_eq!(practice.action, Some(163));
-        assert!(practice.on_input(&SEASON_2, &batch, &mut ids(), 201).unwrap().is_none());
+        assert!(practice.on_input(season2(), &batch, &mut ids(), 201).unwrap().is_none());
         for length in 0..batch.len() {
             let mut truncated = playing();
-            assert!(truncated.on_input(&SEASON_2, &batch[..length], &mut ids(), 200).is_err());
+            assert!(truncated.on_input(season2(), &batch[..length], &mut ids(), 200).is_err());
             assert_eq!(truncated, playing());
         }
     }
@@ -1037,11 +1033,11 @@ mod tests {
     fn actions_are_not_echoed_before_the_session_starts() {
         let input = Message::parse(&fixture!("season2-landing-input")).unwrap();
         let mut practice = Practice::default();
-        let reply = practice.on_input(&SEASON_2, &input.body, &mut ids(), 200).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &input.body, &mut ids(), 200).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
         assert_eq!(practice.action, None);
         let mut started = playing();
-        let reply = started.on_input(&SEASON_2, &input.body, &mut ids(), 200).unwrap().unwrap();
+        let reply = started.on_input(season2(), &input.body, &mut ids(), 200).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33, 205]);
         assert_eq!(started.action, Some(163));
         assert_eq!(messages(&reply)[1].body.last(), Some(&18), "landing kind");
@@ -1056,7 +1052,7 @@ mod tests {
         let mut table = ids();
         for (index, frame) in [fixture!("season2-faction-input-0"), fixture!("season2-faction-input-1")].into_iter().enumerate() {
             let input = Message::parse(&frame).unwrap();
-            let reply = practice.on_input(&SEASON_2, &input.body, &mut table, 0).unwrap().unwrap();
+            let reply = practice.on_input(season2(), &input.body, &mut table, 0).unwrap().unwrap();
             // The first choice is applied: faction skills, then faction, character and outfit
             // actions. The repeated choice changes nothing.
             if index == 0 {
@@ -1065,10 +1061,10 @@ mod tests {
                 assert_eq!(opcodes(&reply), [33]);
             }
             assert_eq!(practice.character(), Some(character));
-            assert!(practice.on_input(&SEASON_2, &input.body, &mut ids(), 0).unwrap().is_none());
+            assert!(practice.on_input(season2(), &input.body, &mut ids(), 0).unwrap().is_none());
             for length in 0..input.body.len() {
                 let mut truncated = Practice::default();
-                assert!(truncated.on_input(&SEASON_2, &input.body[..length], &mut ids(), 0).is_err(), "length {length}");
+                assert!(truncated.on_input(season2(), &input.body[..length], &mut ids(), 0).is_err(), "length {length}");
                 assert_eq!(truncated, Practice::default());
             }
         }
@@ -1080,14 +1076,14 @@ mod tests {
         let settings = Settings { loadout_change: LoadoutChange::Respawn, ..Settings::default() };
         let mut practice = Practice { phase: Phase::Playing, ..Practice::new(settings) };
         let mut table = ids();
-        let reply = practice.on_input(&SEASON_2, &input.body, &mut table, 0).unwrap().unwrap();
+        let reply = practice.on_input(season2(), &input.body, &mut table, 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
-        let respawn = practice.on_respawn(&SEASON_2, &mut table);
+        let respawn = practice.on_respawn(season2(), &mut table);
         assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 12, 12, 23, 533, 536]);
-        assert!(practice.on_respawn(&SEASON_2, &mut table).is_empty(), "applied once");
+        assert!(practice.on_respawn(season2(), &mut table).is_empty(), "applied once");
         // The S3 action list has its own registry and inherited actor header.
-        let mut season3 = Practice { phase: Phase::Playing, faction: practice.faction, ..Practice::default() };
-        assert!(!season3.apply_faction(&SEASON_3, &mut ids()).is_empty());
+        let mut practice = Practice { phase: Phase::Playing, faction: practice.faction, ..Practice::default() };
+        assert!(!practice.apply_faction(season3(), &mut ids()).is_empty());
     }
 
     #[test]
@@ -1113,27 +1109,27 @@ mod tests {
         }
         assert_eq!(replacements, 2, "confirmed and preferred character requests");
         let mut practice = Practice::default();
-        practice.on_input(&SEASON_2, &first.body, &mut ids(), 0).unwrap();
-        practice.on_input(&SEASON_2, &newer_body, &mut ids(), 0).unwrap();
+        practice.on_input(season2(), &first.body, &mut ids(), 0).unwrap();
+        practice.on_input(season2(), &newer_body, &mut ids(), 0).unwrap();
         assert_eq!(practice.character(), Some(newer));
         let before = practice.clone();
-        assert!(practice.on_input(&SEASON_2, &first.body, &mut ids(), 0).unwrap().is_none());
+        assert!(practice.on_input(season2(), &first.body, &mut ids(), 0).unwrap().is_none());
         assert_eq!(practice, before);
     }
 
     #[test]
     fn season3_rejected_input_cannot_delay_or_repeat_the_ready_health_update() {
         let mut practice = Practice::default();
-        let reply = practice.on_input(&SEASON_3, &[200, 1, 1, 0, 21, 0, 2, 0], &mut ids(), 0).unwrap().unwrap();
+        let reply = practice.on_input(season3(), &[200, 1, 1, 0, 21, 0, 2, 0], &mut ids(), 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36]);
-        let ready = practice.on_player_ready(&SEASON_3, &ids(), 199).unwrap();
+        let ready = practice.on_player_ready(season3(), &ids(), 199).unwrap();
         assert_eq!(opcodes(&ready)[0], 17);
         let state = practice.clone();
-        assert!(practice.on_input(&SEASON_3, &[], &mut ids(), 0).is_err());
+        assert!(practice.on_input(season3(), &[], &mut ids(), 0).is_err());
         assert_eq!(practice, state);
-        let reply = practice.on_input(&SEASON_3, &[200, 1, 1, 0, 23, 0, 4, 0], &mut ids(), 0).unwrap().unwrap();
+        let reply = practice.on_input(season3(), &[200, 1, 1, 0, 23, 0, 4, 0], &mut ids(), 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36]);
-        assert!(practice.on_player_ready(&SEASON_3, &ids(), 200).is_none());
+        assert!(practice.on_player_ready(season3(), &ids(), 200).is_none());
         let ack = body(&reply);
         let mut r = Reader::new(&ack);
         assert_eq!((r.varint().unwrap(), r.int().unwrap()), (1, 11));

@@ -7,7 +7,7 @@ use crate::wire::IdTable;
 use super::{events, props};
 
 pub fn initialize(build: &Build, ids: &mut IdTable) -> Vec<u8> {
-    let targets = build.practice.range_targets;
+    let targets = &build.practice.range_targets;
     if build.events.prop_state.is_none() || targets.is_empty() {
         return Vec::new();
     }

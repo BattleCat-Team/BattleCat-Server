@@ -1,9 +1,9 @@
-//! Native skill-start containers (S2 event 37, S3 event 40).
+//! Native skill-start containers.
 //! Parsing a request does not authorize its script or execute its graph.
 
 use anyhow::ensure;
 
-use crate::build::Season;
+use crate::build::Build;
 use crate::wire::{Id, IdTable, Reader, Writer};
 
 mod frag;
@@ -31,7 +31,7 @@ pub struct StartRequest {
 
 impl StartRequest {
     /// Server starts use indexed IDs, announced before this frame.
-    pub fn message(&self, ids: &IdTable, season: Season) -> Vec<u8> {
+    pub fn message(&self, ids: &IdTable, build: &Build) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         for id in [self.actor, self.scripts[0], self.scripts[1], self.instance, self.scripts[2]] { w.id(id); }
         w.uint(self.arguments.len() as u32);
@@ -42,7 +42,7 @@ impl StartRequest {
         w.byte(self.flags);
         w.boolean(self.reused_instance);
         w.empties(3);
-        w.into_message(match season { Season::Season2 => 37, Season::Season3 => 40 })
+        w.into_message(build.events.skill_start)
     }
 
     /// Captured S3 client requests have empty graph-state collections. Nonempty state
@@ -76,6 +76,7 @@ impl StartRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build::season3;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
@@ -96,7 +97,7 @@ mod tests {
         // Original 1bf6f0 encoder output, with the typed-text boundary preserved.
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, script, instance]);
-        assert_eq!(Message::parse(&request.message(&ids, Season::Season3)).unwrap().body, fixture!("season3-frag-skill-start-indexed"));
+        assert_eq!(Message::parse(&request.message(&ids, season3())).unwrap().body, fixture!("season3-frag-skill-start-indexed"));
     }
 
     #[test]

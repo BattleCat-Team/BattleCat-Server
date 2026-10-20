@@ -200,7 +200,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     gameSession(ticket, appBuildId, create = true) {
       const { account, claims } = authenticated(ticket, create ? "revival-upc" : "revival-game");
       const build = appBuildId || claims.appBuildId;
-      if (!["main_1963", "s02_65"].includes(build) || (claims.appBuildId && claims.appBuildId !== build))
+      if (claims.appBuildId && claims.appBuildId !== build)
         throw new AuthError(400, "unsupported_build", "This game version is not supported.");
       requireBuild(build);
       const time = now();

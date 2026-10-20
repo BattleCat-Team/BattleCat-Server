@@ -45,9 +45,9 @@ test("Practice settings have working defaults, accept the documented values and 
 
 test("Season 3 uses its own port setting, overridable from the environment", t => {
   const current = directory(t, "Season3Port=23002\n");
-  assert.equal(loadServerConfig(current, {}).season3Port, 23002);
-  assert.equal(loadServerConfig(current, { XD_GAMESERVER_PORT: "24002" }).season3Port, 24002);
-  assert.equal(loadServerConfig(directory(t, ""), {}).season3Port, 20002);
+  assert.equal(loadServerConfig(current, {}).gamePorts.season3, 23002);
+  assert.equal(loadServerConfig(current, { XD_GAMESERVER_SEASON3_PORT: "24002" }).gamePorts.season3, 24002);
+  assert.equal(loadServerConfig(directory(t, ""), {}).gamePorts.season3, 20002);
 });
 
 test("build restrictions select the advertised endpoints and actual game server listeners", t => {

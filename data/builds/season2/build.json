@@ -2,6 +2,8 @@
   "appBuildId": "s02_65",
   "version": "s02_D6080757_C6080599_S6080701_65_S2_1_CM",
   "protocolVersion": 138251,
+  "codec": "season2",
+  "defaultPort": 20003,
   "events": {
     "idTable": 23,
     "worldInfo": 143,
@@ -27,7 +29,27 @@
     "inventoryEquip": 536,
     "inventoryDestroy": 534,
     "agentActions": 12,
-    "propState": 40
+    "propState": 40,
+    "throwConfirmation": 543,
+    "skillStart": 37,
+    "skillStop": 34,
+    "spawnResult": 36,
+    "createNpc": 24,
+    "removeEntity": 76
+  },
+  "actions": {
+    "navigation": 0,
+    "basic": 1,
+    "equip": 7,
+    "weapon": 12,
+    "throw": 14,
+    "impact": 15,
+    "faction": 17,
+    "weaponState": null
+  },
+  "layout": {
+    "npcStateCounters": 21,
+    "factionNone": 18
   },
   "worldInfo": {
     "intArrayLength": 29,

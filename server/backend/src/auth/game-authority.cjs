@@ -30,7 +30,6 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
           claims.sessionId !== claims.sid || claims.nameOnPlatform !== account.username ||
           account.kind !== (values.auth_mode === "open" ? "open" : "account") || account.epoch !== claims.epoch ||
           claims.iat < account.created_at || claims.exp > account.expires_at ||
-          !["main_1963", "s02_65"].includes(claims.appBuildId) ||
           claims.appId !== APP_ID || claims.platformType !== "uplay") return null;
       return claims;
     } catch { return null; }

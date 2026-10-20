@@ -19,6 +19,14 @@ impl Id {
     }
 }
 
+/// Data files write IDs as 32-digit GUIDs.
+impl<'de> serde::Deserialize<'de> for Id {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        Id::from_guid(text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Live events reference IDs by their index in this per-connection table. Announce new
 /// entries (an ID-table event) before sending an event that references them.
 #[derive(Debug, Clone, Default)]

@@ -41,8 +41,7 @@ pub struct Server {
     pub sessions: admin::Sessions,
 }
 
-const USAGE: &str = "usage: xdefiant-gameserver <log-dir> [<build>=<address> ...]";
-const DEFAULT_LISTENERS: &[&str] = &["season3=127.0.0.1:20002", "season2=127.0.0.1:20003"];
+const USAGE: &str = "usage: xdefiant-gameserver <log-dir> <build>=<address> ...";
 
 fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
     let (name, address) = arg.split_once('=').with_context(|| format!("{arg}: {USAGE}"))?;
@@ -53,12 +52,11 @@ fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
+    build::load(&config.data)?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
-    let mut listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;
-    if listeners.is_empty() {
-        listeners = DEFAULT_LISTENERS.iter().map(|arg| listener(arg)).collect::<anyhow::Result<_>>()?;
-    }
+    let listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!listeners.is_empty(), USAGE);
 
     if let Some(filter) = &config.trace {
         let trace_log = BackgroundLog::new(std::io::stderr(), "game-transport-log")?;

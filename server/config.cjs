@@ -1,7 +1,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const net = require("node:net");
-const { parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
+const { BUILDS, parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
 
 function loadServerConfig(directory = __dirname, environment = process.env) {
   const filename = path.join(directory, "server.ini");
@@ -54,6 +54,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   };
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
+  // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
+  const gamePorts = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.name,
+    port(build.name[0].toUpperCase() + build.name.slice(1) + "Port", `XD_GAMESERVER_${build.name.toUpperCase()}_PORT`, build.defaultPort)])));
   const practice = Object.freeze({
     selectionSeconds: whole("SelectionSeconds", "XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 0, 0, 3600),
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
@@ -63,26 +66,14 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
     keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
     proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
-    proxyPort,
-    season3Port: port("Season3Port", "XD_GAMESERVER_PORT", 20002),
-    season2Port: port("Season2Port", "XD_GAMESERVER_SEASON2_PORT", 20003), practice });
+    proxyPort, gamePorts, practice });
 }
 
 const settings = loadServerConfig();
 const address = process.env.XD_GAMESERVER_ADDRESS || settings.publicAddress;
 const listenAddress = settings.listenAddress;
-const gameServerBuilds = [
-  {
-    name: "season3",
-    appBuildId: "main_1963",
-    port: settings.season3Port,
-  },
-  {
-    name: "season2",
-    appBuildId: "s02_65",
-    port: settings.season2Port,
-  },
-].filter(build => settings.allowedBuilds.includes(build.appBuildId));
+const gameServerBuilds = BUILDS.filter(build => settings.allowedBuilds.includes(build.appBuildId))
+  .map(build => ({ name: build.name, appBuildId: build.appBuildId, port: settings.gamePorts[build.name] }));
 
 function sessionEnvironment(logs, environment = process.env) {
   return {

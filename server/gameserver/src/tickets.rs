@@ -52,7 +52,7 @@ impl Admission {
         let authentication = lease(&mut reader)?;
         ensure!(!authentication.is_empty() && authentication.len() <= 1023, "invalid join authentication");
         let ticket = lease(&mut reader)?;
-        let mut admission = Self::new(key, build.app_build_id, &authentication);
+        let mut admission = Self::new(key, &build.app_build_id, &authentication);
         admission.practice = ticket.starts_with("xdr.practice.");
         if admission.practice {
             ensure!(admission.verify_ticket(&ticket, "practice", now()), "invalid practice assignment");
@@ -116,7 +116,7 @@ impl MatchmakingToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{SEASON_2, SEASON_3};
+    use crate::build::{season2, season3};
     use crate::wire::Message;
 
     #[test]
@@ -126,7 +126,7 @@ mod tests {
         ids.add(&[Id::NULL]);
         // Independently decoded from the native serializers and accepted by the Season 3 client.
         let expected = b"\x16revival-practice-probe\x90\x1c\0\0\0";
-        for (build, delimiter) in [(&SEASON_3, 550), (&SEASON_2, 546)] {
+        for (build, delimiter) in [(season3(), 550), (season2(), 546)] {
             let message = Message::parse(&token.event(build, &[], &ids).unwrap()).unwrap();
             assert_eq!(message.opcode, delimiter);
             assert!(!message.control);
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn proxy_and_game_server_share_the_ticket_format() {
-        let admission = Admission::new(&[0x11; 32], SEASON_3.app_build_id, "test-authentication");
+        let admission = Admission::new(&[0x11; 32], &season3().app_build_id, "test-authentication");
         let ticket = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c.a0303d7cc954526fbaf161b1e9e3fed5679bdbac7d22ec893a89d09f1f78a200";
         assert_eq!(admission.sign("mm", 1791593600, &[0x22; 16]), ticket);
         assert!(admission.verify_ticket(ticket, "mm", 1791590000));
@@ -147,14 +147,14 @@ mod tests {
 
     #[test]
     fn tokens_are_distinct_and_bound_to_purpose_build_and_login() {
-        let admission = Admission::new(&[0x11; 32], SEASON_3.app_build_id, "test-authentication");
+        let admission = Admission::new(&[0x11; 32], &season3().app_build_id, "test-authentication");
         let first = admission.issue_matchmaking_token().unwrap();
         let second = admission.issue_matchmaking_token().unwrap();
         assert!(admission.verify_ticket(&first.0, "mm", now()));
         assert_ne!(first.0, second.0);
         assert!(!admission.verify_ticket(&first.0, "practice", now()));
-        assert!(!Admission::new(&[0x11; 32], SEASON_2.app_build_id, "test-authentication").verify_ticket(&first.0, "mm", now()));
-        assert!(!Admission::new(&[0x11; 32], SEASON_3.app_build_id, "other-authentication").verify_ticket(&first.0, "mm", now()));
+        assert!(!Admission::new(&[0x11; 32], &season2().app_build_id, "test-authentication").verify_ticket(&first.0, "mm", now()));
+        assert!(!Admission::new(&[0x11; 32], &season3().app_build_id, "other-authentication").verify_ticket(&first.0, "mm", now()));
     }
 
     fn join(authentication: &str, ticket: &str) -> Vec<u8> {
@@ -171,12 +171,12 @@ mod tests {
     #[test]
     fn joins_verify_practice_assignments_only() {
         let key = [0x11; 32];
-        let plain = Admission::verify(&SEASON_2, &join("login", "revival-local-gameserver-ticket"), &key).unwrap();
+        let plain = Admission::verify(season2(), &join("login", "revival-local-gameserver-ticket"), &key).unwrap();
         assert!(!plain.practice);
-        let practice = Admission::new(&key, SEASON_2.app_build_id, "login").sign("practice", now() + 60, &[3; 16]);
-        assert!(Admission::verify(&SEASON_2, &join("login", &practice), &key).unwrap().practice);
-        assert!(Admission::verify(&SEASON_2, &join("other-login", &practice), &key).is_err());
-        assert!(Admission::verify(&SEASON_3, &join("login", &practice), &key).is_err());
-        assert!(Admission::verify(&SEASON_2, &join("", "ticket"), &key).is_err());
+        let practice = Admission::new(&key, &season2().app_build_id, "login").sign("practice", now() + 60, &[3; 16]);
+        assert!(Admission::verify(season2(), &join("login", &practice), &key).unwrap().practice);
+        assert!(Admission::verify(season2(), &join("other-login", &practice), &key).is_err());
+        assert!(Admission::verify(season3(), &join("login", &practice), &key).is_err());
+        assert!(Admission::verify(season2(), &join("", "ticket"), &key).is_err());
     }
 }

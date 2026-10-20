@@ -4,6 +4,7 @@
 const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGrant, localGameInfo, resolveGameServer } = require("./group.cjs");
 const { issueTicket, verifyTicket } = require("../tickets.cjs");
+const { findBuild } = require("../../../backend/src/build-policy.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
 
@@ -14,8 +15,11 @@ function lease(reader) {
   return { token, remaining, flags, flags2 };
 }
 
-function parseMatchRequest(body, build = "main_1963") {
-  if (!["main_1963", "s02_65"].includes(build)) throw Error("Unsupported matchmaking build");
+function parseMatchRequest(body, build) {
+  const profile = findBuild(build);
+  if (!profile) throw Error("Unsupported matchmaking build");
+  // The Season 3 codec adds map/mode customization after the Season 2 fields.
+  const customized = profile.codec === "season3";
   const r = new Reader(body);
   const authentication = lease(r), service = lease(r);
   const participants = [];
@@ -40,11 +44,10 @@ function parseMatchRequest(body, build = "main_1963") {
   const target = r.bytes(16), timeout = r.number();
   const options = Buffer.from([r.number(255), r.number(255), r.number(255)]);
   const first = r.number(255), second = r.number(255);
-  // Season 2 serializer 842f10 ends here; Season 3 adds map/mode customization.
-  const map = build === "main_1963" ? r.bytes(16) : null;
-  const mode = build === "main_1963" ? r.bytes(16) : null;
-  const mapVariant = build === "main_1963" ? r.number() : null;
-  const modeVariant = build === "main_1963" ? r.number() : null;
+  const map = customized ? r.bytes(16) : null;
+  const mode = customized ? r.bytes(16) : null;
+  const mapVariant = customized ? r.number() : null;
+  const modeVariant = customized ? r.number() : null;
   const custom = r.number(255);
   r.done();
   return { authentication, service, participants, playlists, exclusions, groupId, sessionId,

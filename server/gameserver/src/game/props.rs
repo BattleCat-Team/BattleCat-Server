@@ -3,7 +3,7 @@
 use crate::build::Build;
 use crate::wire::{Id, IdTable, Writer};
 
-/// S2 event 40: object-state field mask 4, containing prop records. Each graph input is
+/// Persistent object state, field mask 4, containing prop records. Each graph input is
 /// a native typed value serialized as a type name and JSON text, followed by its pin ID.
 /// The client retains this state and also applies it if the prop finishes loading later.
 /// This verified subset leaves fragment state and the optional owner at their defaults.
@@ -35,18 +35,18 @@ pub fn bool_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &Id
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{SEASON_2, SEASON_3};
+    use crate::build::{season2, season3};
     use crate::wire::Message;
 
     #[test]
     fn target_updates_match_original_encoder_and_decoder_fixtures() {
-        let targets = SEASON_2.practice.range_targets;
+        let targets = &season2().practice.range_targets;
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL]);
         ids.add(targets);
         for (props, fixture) in [(&targets[..1], fixture!("season2-practice-target-state")),
                                  (targets, fixture!("season2-practice-targets-state"))] {
-            let frame = bool_inputs(&SEASON_2, props, &[(102, true), (103, true), (104, true)], &ids);
+            let frame = bool_inputs(season2(), props, &[(102, true), (103, true), (104, true)], &ids);
             let message = Message::parse(&frame).unwrap();
             assert_eq!(message.opcode, 40);
             assert_eq!(message.body, fixture);
@@ -57,7 +57,7 @@ mod tests {
     fn unverified_builds_and_empty_updates_send_nothing() {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL]);
-        assert!(bool_inputs(&SEASON_3, SEASON_2.practice.range_targets, &[(102, true)], &ids).is_empty());
-        assert!(bool_inputs(&SEASON_2, &[], &[(102, true)], &ids).is_empty());
+        assert!(bool_inputs(season3(), &season2().practice.range_targets, &[(102, true)], &ids).is_empty());
+        assert!(bool_inputs(season2(), &[], &[(102, true)], &ids).is_empty());
     }
 }
