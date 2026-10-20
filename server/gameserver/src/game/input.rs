@@ -6,7 +6,7 @@ use anyhow::{Context, bail, ensure};
 use crate::build::{Build, Season};
 use crate::wire::{Id, IdTable, Reader, Writer};
 
-use super::actions::{BasicAction, FactionRequest};
+use super::actions::{BasicAction, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction, WeaponStateAction};
 
 /// The newest acknowledged input record: frame sequence and input clock in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,14 +24,20 @@ pub struct Record {
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct Season2Batch {
+pub struct Batch {
     pub records: Vec<Record>,
     pub baseline: u64,
     pub actions: Vec<BasicAction>,
     pub faction_requests: Vec<FactionRequest>,
+    pub weapon_actions: Vec<WeaponAction>,
+    pub weapon_states: Vec<WeaponStateAction>,
+    pub navigation_actions: Vec<NavigationAction>,
+    pub equip_requests: Vec<EquipRequest>,
+    pub throws: Vec<ThrowRequest>,
+    pub impacts: Vec<ImpactRequest>,
 }
 
-impl Season2Batch {
+impl Batch {
     /// The first record with the highest sequence newer than `latest`, as a checkpoint.
     pub fn newest(&self, latest: Option<Checkpoint>) -> Option<Checkpoint> {
         let newer = self.records.iter().filter(|record| latest.is_none_or(|latest| record.sequence > latest.sequence));
@@ -44,12 +50,12 @@ impl Season2Batch {
 /// Season 2 batch (event 2, serializer 1a6a810): a native nested header, the record count,
 /// the records, then the input baseline. Booleans share one byte sequence across the
 /// whole batch, including the actions inside records.
-pub fn decode_season2(body: &[u8], player: Id) -> anyhow::Result<Season2Batch> {
+pub fn decode_season2(body: &[u8], player: Id) -> anyhow::Result<Batch> {
     let mut r = Reader::new(body);
     r.uint()?; // Native nested header, not a base clock.
     let count = r.byte()?;
     ensure!(count != 0, "empty input batch");
-    let mut batch = Season2Batch::default();
+    let mut batch = Batch::default();
     for _ in 0..count {
         let flags = r.byte()?;
         let sequence = r.int()?;
@@ -83,7 +89,12 @@ pub fn decode_season2(body: &[u8], player: Id) -> anyhow::Result<Season2Batch> {
             if flags & 64 != 0 {
                 for _ in 0..r.byte()? {
                     match r.varint()? {
+                        0 => batch.navigation_actions.push(NavigationAction::read(&mut r, player)?),
                         1 => batch.actions.push(BasicAction::read(&mut r, player)?),
+                        7 => batch.equip_requests.push(EquipRequest::read(&mut r, player)?),
+                        12 => batch.weapon_actions.push(WeaponAction::read(&mut r, player)?),
+                        14 => batch.throws.push(ThrowRequest::read(&mut r, player, i64::from(offset), Season::Season2)?),
+                        15 => batch.impacts.push(ImpactRequest::read(&mut r, player, Season::Season2)?),
                         17 => batch.faction_requests.push(FactionRequest::read(&mut r, player)?),
                         index => bail!("unsupported S2 input action registry entry {index}"),
                     }
@@ -94,6 +105,9 @@ pub fn decode_season2(body: &[u8], player: Id) -> anyhow::Result<Season2Batch> {
         batch.records.push(Record { sequence, offset });
     }
     batch.baseline = r.i64()? as u64;
+    for request in &mut batch.throws {
+        request.input_clock = batch.baseline.wrapping_add_signed(request.input_clock) as i64;
+    }
     r.finish()?;
     Ok(batch)
 }
@@ -102,11 +116,17 @@ pub fn decode_season2(body: &[u8], player: Id) -> anyhow::Result<Season2Batch> {
 /// and the records. Sequences may be compressed relative to the newest accepted record,
 /// so decoding needs the current checkpoint. Returns the new checkpoint, if any record
 /// advanced it. Input actions are not supported yet.
+#[cfg(test)]
 pub fn decode_season3(body: &[u8], latest: Option<Checkpoint>) -> anyhow::Result<Option<Checkpoint>> {
+    Ok(decode_season3_batch(body, super::world::LOCAL_PLAYER, latest)?.newest(latest))
+}
+
+pub fn decode_season3_batch(body: &[u8], player: Id, latest: Option<Checkpoint>) -> anyhow::Result<Batch> {
     let mut r = Reader::new(body);
     let base = r.i64()?;
     let count = r.byte()?;
     ensure!(count != 0, "empty input batch");
+    let mut batch = Batch { baseline: base as u64, ..Batch::default() };
     let mut newest = latest;
     for _ in 0..count {
         let flags = r.byte()?;
@@ -139,16 +159,28 @@ pub fn decode_season3(body: &[u8], latest: Option<Checkpoint>) -> anyhow::Result
             r.byte()?;
         }
         if flags & 64 != 0 {
-            // Action bodies have their own registry and cannot be skipped as opaque bytes.
-            ensure!(r.byte()? == 0, "practice input actions are not implemented");
+            for _ in 0..r.byte()? {
+                match r.u16()? {
+                    0 => batch.navigation_actions.push(NavigationAction::read_for(&mut r, player, Season::Season3)?),
+                    1 => batch.actions.push(BasicAction::read_for(&mut r, player, Season::Season3)?),
+                    7 => batch.equip_requests.push(EquipRequest::read_for(&mut r, player, Season::Season3)?),
+                    12 => batch.weapon_actions.push(WeaponAction::read_for(&mut r, player, Season::Season3)?),
+                    13 => batch.throws.push(ThrowRequest::read(&mut r, player, clock, Season::Season3)?),
+                    14 => batch.impacts.push(ImpactRequest::read(&mut r, player, Season::Season3)?),
+                    16 => batch.faction_requests.push(FactionRequest::read_for(&mut r, player, Season::Season3)?),
+                    17 => batch.weapon_states.push(WeaponStateAction::read(&mut r, player)?),
+                    index => bail!("unsupported S3 input action registry entry {index}"),
+                }
+            }
         }
         r.byte()?; // Record tag.
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             newest = Some(Checkpoint { sequence, clock });
+            batch.records.push(Record { sequence, offset: i32::try_from(clock - base)? });
         }
     }
     r.finish()?;
-    Ok(newest.filter(|_| newest != latest))
+    Ok(batch)
 }
 
 /// Odd values carry an absolute sequence; even values carry its low 12 bits, resolved
@@ -206,10 +238,50 @@ mod tests {
         ids
     }
 
+    #[test]
+    fn season3_frag_requests_match_the_original_native_decoders() {
+        let throw = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
+        let batch = decode_season3_batch(&throw.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.throws.len(), 1);
+        let request = &batch.throws[0];
+        assert_eq!((request.echo.sequence, request.started_at, request.path_points), (33, 218365, 12));
+        assert_eq!(request.item, Id { low: 0x10a, high: 0x100000000 });
+        assert_eq!(request.origin, [-751.9081, 26.625662, 304.18222]);
+        assert_eq!(request.object_ids, [Id { low: 14002553548166129458, high: 311725377528340 },
+            Id { low: 14002553548166129458, high: 311719204441351 }]);
+
+        let impact = Message::parse(&fixture!("season3-frag-impact-input")).unwrap();
+        let batch = decode_season3_batch(&impact.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.impacts.len(), 1);
+        let request = &batch.impacts[0];
+        assert_eq!((request.echo.sequence, request.started_at, request.impact_at), (36, 218365, 219593));
+        assert_eq!(request.object, Id { low: 15464968123938287926, high: 2632528928752119 });
+        assert_eq!(request.other, Id::NULL);
+        assert_eq!(request.position, [-744.53326, 25.035688, 306.0916]);
+        for frame in [&throw, &impact] {
+            for length in 0..frame.body.len() {
+                assert!(decode_season3_batch(&frame.body[..length], LOCAL_PLAYER, None).is_err(), "truncated at {length}");
+            }
+            let foreign = Id { low: 2, ..LOCAL_PLAYER };
+            assert!(decode_season3_batch(&frame.body, foreign, None).is_err());
+        }
+    }
+
     fn season3_capture() -> Vec<u8> {
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
         Message::parse(&frame).unwrap().body
+    }
+
+    #[test]
+    fn practice_target_hit_resolves_the_projectile_local_id_table() {
+        let frame = crate::wire::Message::parse(&fixture!("season2-practice-target-shot-input")).unwrap();
+        let batch = decode_season2(&frame.body, super::super::world::LOCAL_PLAYER).unwrap();
+        let shot = &batch.weapon_actions[0];
+        assert_eq!((shot.echo.sequence, shot.clip_ammo, shot.projectiles), (321, 34, 1));
+        assert_eq!(shot.hits.len(), 1);
+        assert_eq!(shot.hits[0].entity, Id { low: 0x10000, high: 0x100000000 });
+        assert_eq!(shot.hits[0].position, [0.2987671, 1.3174019, 0.08746338]);
     }
 
     #[test]
@@ -241,11 +313,11 @@ mod tests {
 
     #[test]
     fn season2_newest_record_is_the_first_with_the_highest_newer_sequence() {
-        let batch = Season2Batch {
+        let batch = Batch {
             records: vec![Record { sequence: 4, offset: 1 }, Record { sequence: 9, offset: 2 },
                           Record { sequence: 9, offset: 3 }, Record { sequence: 2, offset: 4 }],
             baseline: 1000,
-            ..Season2Batch::default()
+            ..Batch::default()
         };
         assert_eq!(batch.newest(None), Some(Checkpoint { sequence: 9, clock: 1002 }));
         assert_eq!(batch.newest(Some(Checkpoint { sequence: 9, clock: 0 })), None);
@@ -273,6 +345,53 @@ mod tests {
         trailing.push(0);
         assert!(decode_season2(&trailing, LOCAL_PLAYER).is_err());
         assert!(decode_season2(&[0, 1, 64, 0, 0, 2, 0, 1, 0, 0], LOCAL_PLAYER).is_err());
+    }
+
+    #[test]
+    fn season2_captured_equips_preserve_modifiers_and_the_switch_counter() {
+        for (fixture, slot, counter, item_type) in [
+            (fixture!("season2-equip-input-m9"), 0, 0, "694566366196C7620002DF68CCF14EE3"),
+            (fixture!("season2-equip-input-m4a1-mods"), 2, 1, "6ACD23B05EDFC6A500033109DC46488C"),
+        ] {
+            let body = Message::parse(&fixture).unwrap().body;
+            let batch = decode_season2(&body, LOCAL_PLAYER).unwrap();
+            assert_eq!(batch.equip_requests.len(), 1);
+            let equip = &batch.equip_requests[0];
+            assert_eq!((equip.slot, equip.counter), (slot, counter));
+            assert_eq!(equip.item_type, Id::from_guid(item_type).unwrap());
+            assert!(batch.newest(None).is_some());
+            let echo = equip.confirmation();
+            let mut ids = IdTable::default();
+            ids.add(&echo.ids());
+            let event = Message::parse(&echo.message(536, &ids)).unwrap();
+            assert_eq!(event.body.last(), Some(&counter));
+            for length in 0..body.len() {
+                assert!(decode_season2(&body[..length], LOCAL_PLAYER).is_err());
+            }
+            assert!(decode_season2(&body, Id::NULL).is_err());
+        }
+    }
+
+    #[test]
+    fn season2_live_weapon_actions_decode_completely() {
+        // M4A1 test shots: the first hits an entity, a later one carries two projectiles.
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let item = Id::from_guid("00000000000000020000000100000000").unwrap();
+        for (fixture, sequence, clip_ammo, projectiles) in [
+            (fixture!("season2-weapon-input-hit"), 53, 29, 1),
+            (fixture!("season2-weapon-input-two-projectiles"), 72, 10, 2),
+        ] {
+            let body = Message::parse(&fixture).unwrap().body;
+            let batch = decode_season2(&body, LOCAL_PLAYER).unwrap();
+            let shot = batch.weapon_actions.iter().find(|action| action.echo.sequence == sequence).unwrap();
+            assert_eq!((shot.item, shot.item_type), (item, m4a1));
+            assert_eq!((shot.reload_state, shot.clip_ammo, shot.projectiles), (0, clip_ammo, projectiles));
+            assert!(batch.newest(None).is_some());
+            for length in 0..body.len() {
+                assert!(decode_season2(&body[..length], LOCAL_PLAYER).is_err(), "{sequence} {length}");
+            }
+            assert!(decode_season2(&body, Id::NULL).is_err());
+        }
     }
 
     #[test]
@@ -315,4 +434,33 @@ mod tests {
         assert!(season3_sequence(4094, Some(0)).is_err());
         assert!(season3_sequence(2, None).is_err());
     }
+    #[test]
+    fn season3_captured_actions_decode_with_the_implicit_actor() {
+        let raw = Message::parse(&fixture!("season3-locomotion-input")).unwrap();
+        let batch = decode_season3_batch(&raw.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.actions.len(), 1);
+        assert_eq!(batch.actions[0].agent, LOCAL_PLAYER);
+        let raw = Message::parse(&fixture!("season3-faction-input")).unwrap();
+        let batch = decode_season3_batch(&raw.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.faction_requests.len(), 3);
+        assert!(batch.faction_requests.iter().any(|request| request.confirmed_character().is_some()));
+        for length in 0..raw.body.len() {
+            assert!(decode_season3_batch(&raw.body[..length], LOCAL_PLAYER, None).is_err(), "length {length}");
+        }
+    }
+
+    #[test]
+    fn season3_captured_shot_has_a_clip_transaction_and_compressed_hit() {
+        let raw = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap();
+        let batch = decode_season3_batch(&raw.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.weapon_actions.len(), 1);
+        let shot = &batch.weapon_actions[0];
+        assert_eq!(shot.item_type, Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap());
+        assert_eq!((shot.clip_ammo, shot.projectiles), (29, 1));
+        assert_eq!(shot.ammo_operations.as_ref().unwrap()[0].kind, 5);
+        for length in 0..raw.body.len() {
+            assert!(decode_season3_batch(&raw.body[..length], LOCAL_PLAYER, None).is_err());
+        }
+    }
+
 }

@@ -24,18 +24,30 @@ pub struct Events {
     pub game_mode_state: u16,
     pub profile_operation: u16,
     pub generic_command: u16,
-    /// Menu playlists; None until the build's entry layout is reconstructed.
-    pub playlists: Option<u16>,
+    /// Menu playlists.
+    pub playlists: u16,
     /// Client input batch (movement records and input actions).
     pub input_batch: u16,
     /// Server acknowledgement of the newest input record.
     pub input_ack: u16,
     /// Agent state snapshot (health, secondary resource, and stamina).
     pub health_snapshot: u16,
-    /// Server echo of an accepted agent input action; None until reconstructed.
-    pub agent_action: Option<u16>,
-    /// NavMesh MultiState activation; None until its event codec is verified.
-    pub navmesh_sync: Option<u16>,
+    /// Server echo of an accepted agent input action.
+    pub agent_action: u16,
+    /// NavMesh MultiState activation.
+    pub navmesh_sync: u16,
+    /// Server confirmations of navigation (mantle, vault, ladder) and weapon input actions.
+    pub navigation_action: u16,
+    pub weapon_action: u16,
+    /// Server inventory actions AddItem, EquipItem and DestroyItem.
+    pub inventory_add: u16,
+    pub inventory_equip: u16,
+    pub inventory_destroy: u16,
+    /// Agent action list (S2 event 12, serializer 177aea0): the server applies replicated actions
+    /// such as FactionUpdateAction on the owning client.
+    pub agent_actions: u16,
+    /// Persistent prop graph state; None until the build's codec is verified.
+    pub prop_state: Option<u16>,
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.
@@ -70,12 +82,14 @@ pub struct Practice {
     /// Indices in the world manager's layer-name table enabled for the Practice map.
     /// Empty until verified for the build.
     pub mutex_layers: &'static [u16],
-    /// Entry spawn of the Practice map; None until verified against the build's assets.
-    pub spawn: Option<Spawn>,
-    /// Initial stamina in native resource units; None until its snapshot codec is verified.
-    pub initial_stamina: Option<i32>,
+    /// Entry spawn of the Practice map.
+    pub spawn: Spawn,
+    /// Initial stamina in native resource units.
+    pub initial_stamina: i32,
     /// NavMesh states enabled for the Practice map; empty until verified for the build.
     pub navmesh_states: &'static [NavMeshState],
+    /// Original firing-range prop instances; empty until verified for this build.
+    pub range_targets: &'static [Id],
 }
 
 #[derive(Debug, PartialEq)]
@@ -109,12 +123,19 @@ pub const SEASON_3: Build = Build {
         game_mode_state: 272,
         profile_operation: 190,
         generic_command: 131,
-        playlists: Some(502),
+        playlists: 502,
         input_batch: 2,
         input_ack: 36,
         health_snapshot: 17,
-        agent_action: None,
-        navmesh_sync: None,
+        agent_action: 208,
+        navmesh_sync: 335,
+        navigation_action: 223,
+        weapon_action: 546,
+        inventory_add: 538,
+        inventory_equip: 541,
+        inventory_destroy: 539,
+        agent_actions: 15,
+        prop_state: None,
     },
     world_info: WorldInfoLayout {
         int_array_len: 43,
@@ -127,8 +148,15 @@ pub const SEASON_3: Build = Build {
         match_settings_extra_fields: true,
         map_5360: true,
     },
-    player_profile: Id::NULL,
-    practice: Practice { mutex_layers: &[], spawn: None, initial_stamina: None, navmesh_states: &[] },
+    player_profile: Id { low: 0x6994_C4B6_5346_99A6, high: 0x0000_0013_72FE_B686 },
+    practice: Practice {
+        // Original S3 layer table: Practice, its weather and high-quality weather.
+        mutex_layers: &[62, 63, 84],
+        spawn: Spawn { position: [-750.47955, 25.002342, 290.38483], angle: 0.0 },
+        initial_stamina: 200,
+        navmesh_states: &[NavMeshState { id: 1, stage: 16 }],
+        range_targets: &[],
+    },
 };
 
 pub const SEASON_2: Build = Build {
@@ -148,12 +176,19 @@ pub const SEASON_2: Build = Build {
         game_mode_state: 269,
         profile_operation: 187,
         generic_command: 127,
-        playlists: Some(499),
+        playlists: 499,
         input_batch: 2,
         input_ack: 33,
         health_snapshot: 14,
-        agent_action: Some(205),
-        navmesh_sync: Some(332),
+        agent_action: 205,
+        navmesh_sync: 332,
+        navigation_action: 220,
+        weapon_action: 541,
+        inventory_add: 533,
+        inventory_equip: 536,
+        inventory_destroy: 534,
+        agent_actions: 12,
+        prop_state: Some(40),
     },
     world_info: WorldInfoLayout {
         int_array_len: 29,
@@ -171,11 +206,19 @@ pub const SEASON_2: Build = Build {
     practice: Practice {
         // 64 = Practice, 65 = its weather, 96 = its high-quality weather.
         mutex_layers: &[64, 65, 96],
-        initial_stamina: Some(200),
+        initial_stamina: 200,
         navmesh_states: &[NavMeshState { id: 1, stage: 18 }],
+        // 5, 10, 15, 25 and 50 m idle props from the loaded original Practice templates.
+        range_targets: &[
+            Id { low: 0x4CC2B4481C57A93E, high: 0xA55EB082BA0AC7F5 },
+            Id { low: 0x4CC2B4481C57A93E, high: 0x336B4721B70C515C },
+            Id { low: 0x4CC2B4481C57A93E, high: 0xE84A3E2D27204DCE },
+            Id { low: 0x4CC2B4481C57A93E, high: 0xCE4A0AB83188654A },
+            Id { low: 0x4CC2B4481C57A93E, high: 0x7F249A608FA029CD },
+        ],
         // Navserver Practice MultiStateID 1, stage 18, spawn 93D8B0CA618540C7000AA4FACCEC2AD4
         // in pilot4283034180106622852, read through the original MC_Bin getter.
-        spawn: Some(Spawn { position: [-750.47955, 25.002342, 290.38483], angle: 0.0 }),
+        spawn: Spawn { position: [-750.47955, 25.002342, 290.38483], angle: 0.0 },
     },
 };
 
@@ -224,12 +267,19 @@ mod tests {
                 ("gameModeState", e.game_mode_state.into()),
                 ("profileOperation", e.profile_operation.into()),
                 ("genericCommand", e.generic_command.into()),
-                ("playlists", optional(e.playlists)),
+                ("playlists", e.playlists.into()),
                 ("inputBatch", e.input_batch.into()),
                 ("inputAck", e.input_ack.into()),
                 ("healthSnapshot", e.health_snapshot.into()),
-                ("agentAction", optional(e.agent_action)),
-                ("navmeshSync", optional(e.navmesh_sync)),
+                ("agentAction", e.agent_action.into()),
+                ("navmeshSync", e.navmesh_sync.into()),
+                ("navigationAction", e.navigation_action.into()),
+                ("weaponAction", e.weapon_action.into()),
+                ("inventoryAdd", e.inventory_add.into()),
+                ("inventoryEquip", e.inventory_equip.into()),
+                ("inventoryDestroy", e.inventory_destroy.into()),
+                ("agentActions", e.agent_actions.into()),
+                ("propState", optional(e.prop_state)),
             ] {
                 assert_eq!(events[key], value, "{} {key}", build.name);
             }
@@ -248,20 +298,18 @@ mod tests {
             assert_eq!(profile["playerProfile"].as_str(), profile_guid.as_deref(), "{}", build.name);
             let practice = &profile["practice"];
             assert_eq!(practice["mutexLayerIndices"], serde_json::json!(build.practice.mutex_layers));
-            assert_eq!(practice["initialStamina"], build.practice.initial_stamina.map_or(Value::Null, Value::from));
+            assert_eq!(practice["initialStamina"], Value::from(build.practice.initial_stamina));
             let navmesh: Vec<_> = build.practice.navmesh_states.iter()
                 .map(|state| serde_json::json!({"id": state.id, "stage": state.stage})).collect();
             assert_eq!(practice["navmeshStates"], serde_json::json!(navmesh));
+            let targets: Vec<_> = build.practice.range_targets.iter().map(|id| id.to_guid()).collect();
+            assert_eq!(practice["rangeTargetProps"], serde_json::json!(targets));
             let spawn = &practice["spawn"];
-            match build.practice.spawn {
-                Some(expected) => {
-                    let position: Vec<f32> = spawn["position"].as_array().unwrap().iter()
-                        .map(|value| value.as_f64().unwrap() as f32).collect();
-                    assert_eq!(position, expected.position, "{} spawn", build.name);
-                    assert_eq!(spawn["angle"].as_f64().unwrap() as f32, expected.angle, "{} spawn", build.name);
-                }
-                None => assert!(spawn.is_null(), "{} spawn", build.name),
-            }
+            let expected = build.practice.spawn;
+            let position: Vec<f32> = spawn["position"].as_array().unwrap().iter()
+                .map(|value| value.as_f64().unwrap() as f32).collect();
+            assert_eq!(position, expected.position, "{} spawn", build.name);
+            assert_eq!(spawn["angle"].as_f64().unwrap() as f32, expected.angle, "{} spawn", build.name);
         }
     }
 

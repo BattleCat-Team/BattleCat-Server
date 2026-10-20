@@ -1,6 +1,6 @@
 //! The world a connection joins and its bootstrap, sent first on runtime stream 2.
 
-use crate::build::Build;
+use crate::build::{Build, Season, Spawn};
 use crate::config::Config;
 use crate::tickets::MatchmakingToken;
 use crate::wire::{Id, IdTable};
@@ -19,6 +19,8 @@ pub struct LocalPlayer {
     /// Applied during player construction. The frontend constructs a player too: zero
     /// health starts a Dead camera beneath the menu camera that survives the next world switch.
     pub initial_health: i32,
+    /// Initial transform used by S3 when constructing the local player.
+    pub initial_spawn: Option<Spawn>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,23 +48,28 @@ impl World {
         }
     }
 
-    pub fn player(&self) -> LocalPlayer {
+    pub fn player(&self, build: &Build) -> LocalPlayer {
         LocalPlayer {
             entity: LOCAL_PLAYER,
             archetype: "soldier",
             predict_health: self.kind != WorldKind::Practice,
             initial_health: 100,
+            initial_spawn: if self.kind == WorldKind::Practice && build.season == Season::Season3 {
+                Some(build.practice.spawn)
+            } else {
+                None
+            },
         }
     }
 
     /// The ID table announcement, WorldInfo, the menu's playlists and a matchmaking token.
     /// Returns the session's ID table and the bootstrap frames.
     pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken) -> anyhow::Result<(IdTable, Vec<u8>)> {
-        let player = self.player();
+        let player = self.player(build);
         let menu = self.kind == WorldKind::Menu;
-        let playlists = build.events.playlists.filter(|_| menu).map(|delimiter| (delimiter, playlists::local(build)));
+        let playlists = menu.then(|| playlists::local(build));
         let mut wanted = world_info::ids(build, self.map, &player);
-        if let Some((_, lists)) = &playlists {
+        if let Some(lists) = &playlists {
             wanted.extend(playlists::ids(lists));
         }
         if self.kind == WorldKind::Practice {
@@ -70,10 +77,10 @@ impl World {
         }
         let mut ids = IdTable::default();
         let added = ids.add(&wanted);
-        let mut frames = events::id_table(build, &added);
+        let mut frames = events::id_table(build, 0, &added);
         frames.extend(world_info::event(build, self.map, &player, menu, &ids));
-        if let Some((delimiter, lists)) = &playlists {
-            frames.extend(playlists::event(*delimiter, build.season, lists, &ids));
+        if let Some(lists) = &playlists {
+            frames.extend(playlists::event(build.events.playlists, build.season, lists, &ids));
         }
         frames.extend(token.event(build, &[], &ids)?);
         Ok((ids, frames))

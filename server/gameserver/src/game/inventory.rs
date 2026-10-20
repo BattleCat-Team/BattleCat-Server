@@ -1,0 +1,1189 @@
+//! Server-granted inventory for both seasons. Items reach the player through the native
+//! inventory actions: AddItem (main event 533, action serializer 168a5f0, payload 1688950)
+//! and EquipItem (536, 168a950 / payload 168d860); both carry an item (168da40). The client
+//! requests weapon changes, while the server grants and confirms inventory items. Their ammunition is server state too: the
+//! agent snapshot's mask 0x400000 sets the clip and reserve of each weapon instance.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+use anyhow::Context;
+use serde_json::Value;
+
+use crate::build::{Build, Season};
+use crate::wire::{Id, IdTable, Writer};
+
+use super::actions::{EquipRequest, ThrowRequest, WeaponAction};
+use super::events;
+
+/// Native inventory action kinds (outer action +64).
+const ADD_ITEM: i32 = 4;
+const EQUIP: i32 = 1;
+const DESTROY: i32 = 3;
+/// Equipped item slots (+92), enum "Invalid, PrimaryWeaponSlot, SecondaryWeaponSlot,
+/// SidearmSlot, ..." from -1. The local client draws a weapon equipped into slot 0 or 2
+/// (2acd870 tests `(slot & ~2) == 0`); slot 1 is gated (2b6f780) and its weapon is neither
+/// selectable nor shown in the ammo HUD. Live, the client switched between an M9 in slot 0
+/// and an M4A1 in slot 2, requesting each weapon with its slot.
+const PRIMARY_SLOT: i32 = 0;
+const SECONDARY_SLOT: i32 = 2;
+/// Equip action flags (payload +184) as the client's own equip request (2b9d8c0) sets them.
+const EQUIP_FLAGS: u32 = 2;
+/// EquipItem action types (payload +188, receiver 2acfb30). 0 equips a weapon and draws it
+/// (2acd870). For armor items (kind 2), 0 uses the normal equipment-slot path
+/// (2a143b0) without drawing a weapon; 8 equips a skill item into slot 3 or 4 without drawing it and registers it with
+/// the skill component (1c4a2e0). Live: an ability equipped with 0 was drawn as a weapon and
+/// locked firing, switching and reloading until the client restarted.
+const EQUIP_ITEM: i32 = 0;
+const EQUIP_SKILL: i32 = 8;
+/// Skill slots: SkillWeaponSlotLeft holds the chosen ability (skill index 1),
+/// SkillWeaponSlotRight the faction's ultimate (index 0).
+const ABILITY_SLOT: i32 = 3;
+const ULTIMATE_SLOT: i32 = 4;
+/// InventoryItemPouchType for skill weapons; pouch 0 rejects these items.
+pub(super) const SKILL_POUCH: i32 = 5;
+/// GrenadeWeaponSlot. Only weapon equips (0..2) fill it, and each of them may draw the item;
+/// the gadget is equipped before the weapons so that the primary ends up in hand. Live: a
+/// gadget equipped last stayed drawn and locked firing, switching and reloading.
+const GADGET_SLOT: i32 = 5;
+
+/// A loadout weapon: its item type and the item types of its attachments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadoutWeapon {
+    pub item_type: Id,
+    pub modifiers: Vec<Id>,
+}
+
+/// A preset loadout's weapons and gadget, as the client lists them
+/// (sdk/data/season2/practice-loadouts.json).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loadout {
+    pub id: Id,
+    pub primary: LoadoutWeapon,
+    pub secondary: LoadoutWeapon,
+    pub gadget: Option<Id>,
+}
+
+static PRESETS: LazyLock<Vec<Loadout>> = LazyLock::new(|| {
+    parse_presets(include_str!("../../../../sdk/data/season2/practice-loadouts.json"))
+        .expect("Season 2 practice loadout data")
+});
+
+fn guid(value: &Value) -> anyhow::Result<Id> {
+    Id::from_guid(value.as_str().context("GUID text")?)
+}
+
+fn parse_presets(text: &str) -> anyhow::Result<Vec<Loadout>> {
+    let data: Value = serde_json::from_str(text)?;
+    let weapon = |loadout: &Value, slot: &str| -> anyhow::Result<LoadoutWeapon> {
+        Ok(LoadoutWeapon {
+            item_type: guid(&loadout[slot]["id"])?,
+            modifiers: loadout[format!("{slot}Modifiers")].as_array().context("modifier list")?
+                .iter().map(|modifier| guid(&modifier["id"])).collect::<anyhow::Result<_>>()?,
+        })
+    };
+    data["loadouts"].as_array().context("loadouts")?.iter().map(|loadout| Ok(Loadout {
+        id: guid(&loadout["id"])?,
+        primary: weapon(loadout, "primary")?,
+        secondary: weapon(loadout, "secondary")?,
+        gadget: if loadout["gadget"].is_null() { None } else { Some(guid(&loadout["gadget"]["id"])?) },
+    })).collect()
+}
+
+pub fn preset(id: Id) -> Option<&'static Loadout> {
+    PRESETS.iter().find(|loadout| loadout.id == id)
+}
+
+/// Rounds per clip and starting reserve of a weapon item type, as the client derives them
+/// from the item's stats (sdk/data/season2/weapon-ammo.json).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ammo {
+    pub clip: i32,
+    pub reserve: i32,
+}
+
+impl Ammo {
+    /// Ammunition with attachments: the magazine bonus changes the clip, and the reserve keeps
+    /// its number of clips. Live: an M4A1 with Quick Mag (+5) reloads to 35 rounds, and the
+    /// client's own preview of that weapon holds 35 / 140 instead of 30 / 120.
+    fn with_magazine(self, bonus: i32) -> Option<Self> {
+        let clip = self.clip.checked_add(bonus).filter(|clip| *clip > 0)?;
+        (self.clip > 0 && self.reserve % self.clip == 0)
+            .then(|| Self { clip, reserve: self.reserve / self.clip * clip })
+    }
+}
+
+static AMMO: LazyLock<HashMap<Id, Ammo>> = LazyLock::new(|| {
+    parse_ammo(include_str!("../../../../sdk/data/season2/weapon-ammo.json")).expect("Season 2 weapon ammo data")
+});
+
+fn parse_ammo(text: &str) -> anyhow::Result<HashMap<Id, Ammo>> {
+    let data: Value = serde_json::from_str(text)?;
+    let number = |value: &Value| -> anyhow::Result<i32> { Ok(i32::try_from(value.as_i64().context("ammo count")?)?) };
+    data["weapons"].as_object().context("weapons")?.iter().map(|(guid, weapon)| Ok((Id::from_guid(guid)?,
+        Ammo { clip: number(&weapon["clipSize"])?, reserve: number(&weapon["reserve"])? }))).collect()
+}
+
+pub fn ammo(item_type: Id) -> Option<Ammo> {
+    AMMO.get(&item_type).copied()
+}
+
+/// Weapon sockets and attachments (sdk/data/season2/weapon-mods.json). An attachment fits the
+/// socket whose tag it lists; the client drops an attachment sent for any other socket.
+#[derive(Debug, Default)]
+struct Attachments {
+    /// Socket tag per socket index; None for an untyped socket.
+    sockets: HashMap<Id, Vec<Option<u32>>>,
+    mods: HashMap<Id, Attachment>,
+}
+
+#[derive(Debug)]
+struct Attachment {
+    tags: HashSet<u32>,
+    /// Flat magazine-capacity bonus.
+    magazine: i32,
+}
+
+impl Attachments {
+    /// The attachment's socket index on the weapon, if exactly one socket fits.
+    fn socket(&self, weapon: Id, modifier: Id) -> Option<(i32, &Attachment)> {
+        let attachment = self.mods.get(&modifier)?;
+        let mut fitting = self.sockets.get(&weapon)?.iter().enumerate()
+            .filter(|(_, tag)| tag.is_some_and(|tag| attachment.tags.contains(&tag)));
+        let (socket, _) = fitting.next()?;
+        if fitting.next().is_some() {
+            return None;
+        }
+        Some((i32::try_from(socket).ok()?, attachment))
+    }
+}
+
+static ATTACHMENTS: LazyLock<Attachments> = LazyLock::new(|| {
+    parse_attachments(include_str!("../../../../sdk/data/season2/weapon-mods.json"))
+        .expect("Season 2 weapon attachment data")
+});
+
+fn parse_attachments(text: &str) -> anyhow::Result<Attachments> {
+    let data: Value = serde_json::from_str(text)?;
+    let tag = |value: &Value| -> anyhow::Result<u32> { Ok(u32::try_from(value.as_u64().context("socket tag")?)?) };
+    let sockets = data["weapons"].as_object().context("weapons")?.iter().map(|(guid, weapon)| {
+        let tags = weapon["sockets"].as_array().context("sockets")?.iter()
+            .map(|value| if value.is_null() { Ok(None) } else { tag(value).map(Some) })
+            .collect::<anyhow::Result<_>>()?;
+        Ok((Id::from_guid(guid)?, tags))
+    }).collect::<anyhow::Result<_>>()?;
+    let mods = data["mods"].as_object().context("mods")?.iter().map(|(guid, attachment)| Ok((Id::from_guid(guid)?,
+        Attachment {
+            tags: attachment["tags"].as_array().context("tags")?.iter().map(tag).collect::<anyhow::Result<_>>()?,
+            magazine: match attachment.get("magazine") {
+                Some(value) => i32::try_from(value.as_i64().context("magazine bonus")?)?,
+                None => 0,
+            },
+        }))).collect::<anyhow::Result<_>>()?;
+    Ok(Attachments { sockets, mods })
+}
+
+/// A loadout weapon with its attachment sockets and ammunition, before item instances exist.
+#[derive(Debug)]
+struct Fitted {
+    item_type: Id,
+    slot: i32,
+    /// Attachment item type and socket index.
+    modifiers: Vec<(Id, i32)>,
+    ammo: Ammo,
+}
+
+impl Fitted {
+    /// None when the weapon's ammunition is unmeasured or an attachment has no unique free socket.
+    fn new(weapon: &LoadoutWeapon, slot: i32) -> Option<Self> {
+        let mut used = HashSet::new();
+        let mut magazine = 0i32;
+        let mut modifiers = Vec::with_capacity(weapon.modifiers.len());
+        for &modifier in &weapon.modifiers {
+            let (socket, attachment) = ATTACHMENTS.socket(weapon.item_type, modifier)?;
+            if !used.insert(socket) {
+                return None;
+            }
+            magazine = magazine.checked_add(attachment.magazine)?;
+            modifiers.push((modifier, socket));
+        }
+        let ammo = ammo(weapon.item_type)?.with_magazine(magazine)?;
+        Some(Self { item_type: weapon.item_type, slot, modifiers, ammo })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SkillModule {
+    item_type: Id,
+    socket: i32,
+}
+
+static SKILL_MODULES: LazyLock<HashMap<Id, SkillModule>> = LazyLock::new(|| {
+    let data: Value = serde_json::from_str(include_str!("../../../../sdk/data/season2/skill-modules.json"))
+        .expect("skill module data");
+    data["modules"].as_object().expect("skill modules").iter().map(|(weapon, module)| {
+        (Id::from_guid(weapon).expect("skill weapon ID"), SkillModule {
+            item_type: guid(&module["id"]).expect("skill module ID"),
+            socket: i32::try_from(module["socket"].as_i64().expect("skill module socket")).expect("socket index"),
+        })
+    }).collect()
+});
+
+/// Allocates item instances and server action sequences for one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inventory {
+    next_instance: u64,
+    next_sequence: u32,
+    weapons: [Option<Weapon>; 2],
+    /// The loadout's gadget (GrenadeWeaponSlot).
+    gadget: Option<Item>,
+    gadget_ammo: Option<Ammo>,
+    /// The granted ability and ultimate.
+    skills: Option<[Item; 2]>,
+    skill_modules: [Option<Modifier>; 2],
+    /// The worn character outfit, separate from its faction-selection ID.
+    outfit: Option<Item>,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        // Server actions use their own sequence range, clear of the client's action counter.
+        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None; 2], gadget: None, gadget_ammo: None,
+            skills: None, skill_modules: [None; 2], outfit: None }
+    }
+}
+
+impl Inventory {
+    pub(super) fn instance(&mut self) -> Id {
+        let id = Id { low: self.next_instance, high: 0x0000_0001_0000_0000 };
+        self.next_instance += 1;
+        id
+    }
+
+    pub fn sequence(&mut self) -> u32 {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        sequence
+    }
+
+    /// Adds the loadout's weapons with their attachments, equips the sidearm and then the
+    /// primary, which the client draws, destroys the weapons of a previous grant and sets the
+    /// new ammunition: the ID announcement, then the actions.
+    /// Returns None when a weapon or attachment cannot be resolved.
+    pub fn grant(&mut self, build: &Build, agent: Id, loadout: &Loadout, ids: &mut IdTable) -> Option<Vec<u8>> {
+        let events = &build.events;
+        let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
+        let add = Route { season: build.season, delimiter: add, agent };
+        let equip = Route { season: build.season, delimiter: equip, agent };
+        // Never grant a partial loadout: an unmeasured weapon would have zero reserve and an
+        // unplaced attachment would silently be missing.
+        let fitted = [Fitted::new(&loadout.primary, PRIMARY_SLOT)?, Fitted::new(&loadout.secondary, SECONDARY_SLOT)?];
+        let [primary, secondary] = fitted.map(|fitted| (Item {
+            instance: self.instance(), item_type: fitted.item_type, slot: fitted.slot }, fitted));
+        let attach = |inventory: &mut Self, fitted: &Fitted| -> Vec<Modifier> {
+            fitted.modifiers.iter().map(|&(item_type, socket)|
+                Modifier { instance: inventory.instance(), item_type, socket, pouch: 0 }).collect()
+        };
+        let primary_mods = attach(self, &primary.1);
+        let secondary_mods = attach(self, &secondary.1);
+        let gadget = loadout.gadget.map(|item_type| Item { instance: self.instance(), item_type, slot: GADGET_SLOT });
+        let mut wanted = vec![agent];
+        for (item, mods) in [(&primary.0, &primary_mods), (&secondary.0, &secondary_mods)] {
+            wanted.extend([item.item_type, item.instance]);
+            wanted.extend(mods.iter().flat_map(|modifier| [modifier.item_type, modifier.instance]));
+        }
+        wanted.extend(gadget.iter().flat_map(|item| [item.item_type, item.instance]));
+        let mut frames = events::announce(build, ids, &wanted);
+        frames.extend(add_item(add, self.sequence(), &primary.0, &primary_mods, 1, ids));
+        frames.extend(add_item(add, self.sequence(), &secondary.0, &secondary_mods, 2, ids));
+        if let Some(gadget) = &gadget {
+            let add_value = u16::try_from(GADGET_SLOT).expect("gadget slot");
+            frames.extend(add_item(add, self.sequence(), gadget, &[], add_value, ids));
+            frames.extend(equip_item(equip, self.sequence(), gadget, &[], EQUIP_ITEM, ids));
+        }
+        frames.extend(equip_item(equip, self.sequence(), &secondary.0, &secondary_mods, EQUIP_ITEM, ids));
+        frames.extend(equip_item(equip, self.sequence(), &primary.0, &primary_mods, EQUIP_ITEM, ids));
+        // The replaced weapons and gadget leave the inventory once the new ones hold their slots.
+        let replaced = self.weapons;
+        for weapon in replaced.iter().flatten() {
+            for item in weapon.attachments().chain([weapon.item.instance]) {
+                frames.extend(destroy_item(build.season, destroy, agent, self.sequence(), item, ids));
+            }
+        }
+        if let Some(old) = std::mem::replace(&mut self.gadget, gadget) {
+            frames.extend(destroy_item(build.season, destroy, agent, self.sequence(), old.instance, ids));
+        }
+        self.gadget_ammo = gadget.and_then(|item| ammo(item.item_type));
+        let mut initial_ammo = vec![(primary.0.instance, primary.1.ammo), (secondary.0.instance, secondary.1.ammo)];
+        initial_ammo.extend(gadget.into_iter().filter_map(|item| ammo(item.item_type).map(|ammo| (item.instance, ammo))));
+        frames.extend(ammo_snapshot(build, agent, &initial_ammo, ids));
+        self.weapons = [Some(Weapon::new(primary.0, primary.1.ammo, &primary_mods)),
+            Some(Weapon::new(secondary.0, secondary.1.ammo, &secondary_mods))];
+        Some(frames)
+    }
+
+    /// Grants a faction's ability and ultimate: AddItem with the slot as add value, then
+    /// EquipItem with the skill action. Previously granted skills leave the inventory last.
+    /// Live: both appeared in the HUD and weapons kept working.
+    pub fn grant_skills(&mut self, build: &Build, agent: Id, ability: Id, ultimate: Id, ids: &mut IdTable)
+        -> Vec<u8> {
+        let events = &build.events;
+        let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
+        let add = Route { season: build.season, delimiter: add, agent };
+        let equip = Route { season: build.season, delimiter: equip, agent };
+        let skills = [Item { instance: self.instance(), item_type: ability, slot: ABILITY_SLOT },
+                      Item { instance: self.instance(), item_type: ultimate, slot: ULTIMATE_SLOT }];
+        let modules = skills.map(|item| SKILL_MODULES.get(&item.item_type).map(|module| Modifier {
+            instance: self.instance(), item_type: module.item_type, socket: module.socket, pouch: 4,
+        }));
+        let wanted: Vec<Id> = skills.iter().flat_map(|item| [item.item_type, item.instance])
+            .chain(modules.iter().flatten().flat_map(|module| [module.item_type, module.instance])).collect();
+        let mut frames = events::announce(build, ids, &wanted);
+        for (item, module) in skills.iter().zip(&modules) {
+            let add_value = u16::try_from(item.slot).expect("skill slot");
+            frames.extend(add_item(add, self.sequence(), item, module.as_slice(), add_value, ids));
+        }
+        for (item, module) in skills.iter().zip(&modules) {
+            frames.extend(equip_item(equip, self.sequence(), item, module.as_slice(), EQUIP_SKILL, ids));
+        }
+        self.skill_modules = modules;
+        for item in self.skills.replace(skills).into_iter().flatten() {
+            frames.extend(destroy_item(build.season, destroy, agent, self.sequence(), item.instance, ids));
+        }
+        frames
+    }
+
+    /// Grants and equips the selected outfit; faction selection alone does not create its model.
+    /// The ArmorItem definition selects its Outfit equipment slot; -1 here is not a weapon slot.
+    pub fn grant_outfit(&mut self, build: &Build, agent: Id, item_type: Id, ids: &mut IdTable) -> Vec<u8> {
+        if self.outfit.is_some_and(|item| item.item_type == item_type) {
+            return Vec::new();
+        }
+        let events = &build.events;
+        let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
+        let item = Item { instance: self.instance(), item_type, slot: -1 };
+        let mut frames = events::announce(build, ids, &[agent, item.item_type, item.instance]);
+        frames.extend(add_item(Route { season: build.season, delimiter: add, agent }, self.sequence(), &item, &[], 1, ids));
+        frames.extend(equip_item(Route { season: build.season, delimiter: equip, agent }, self.sequence(), &item, &[], EQUIP_ITEM, ids));
+        // Replace the old outfit only after the new one holds its native equipment slot.
+        if let Some(old) = self.outfit.replace(item) {
+            frames.extend(destroy_item(build.season, destroy, agent, self.sequence(), old.instance, ids));
+        }
+        frames
+    }
+
+    /// The granted skill items as (instance, item type): the ultimate, then the ability.
+    pub fn skill_items(&self) -> Option<[(Id, Id); 2]> {
+        self.skills.map(|[ability, ultimate]| [(ultimate.instance, ultimate.item_type), (ability.instance, ability.item_type)])
+    }
+
+    pub fn ability(&self) -> Option<(Id, Id)> {
+        self.skills.map(|[ability, _]| (ability.instance, ability.item_type))
+    }
+
+    pub fn skill_modules(&self) -> [Option<Modifier>; 2] {
+        let [ability, ultimate] = self.skill_modules;
+        [ultimate, ability]
+    }
+
+    /// Only select a weapon, gadget or skill in its server-granted slot.
+    pub fn accepts(&self, request: &EquipRequest) -> bool {
+        self.weapons.iter().flatten().map(|weapon| weapon.item).chain(self.gadget)
+            .chain(self.skills.into_iter().flatten()).any(|item| item.instance == request.item
+                && item.item_type == request.item_type && item.slot == request.slot)
+    }
+
+    pub fn owns(&self, item: Id, item_type: Id) -> bool {
+        self.weapons.iter().flatten().any(|weapon| weapon.item.instance == item && weapon.item.item_type == item_type)
+    }
+
+    /// Only a granted supported gadget with remaining ammunition
+    /// may create a thrown item. Practice deduplicates the request before calling this.
+    pub fn consume_throw(&mut self, request: &ThrowRequest) -> bool {
+        let Some(item) = self.gadget else { return false };
+        if item.instance != request.item || !request.matches_frag(item.item_type) { return false; }
+        let Some(ammo) = &mut self.gadget_ammo else { return false };
+        if ammo.clip + ammo.reserve == 0 { return false; }
+        if ammo.clip != 0 { ammo.clip -= 1; } else { ammo.reserve -= 1; }
+        true
+    }
+
+    pub fn replenish_gadget(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let Some(item) = self.gadget else { return Vec::new() };
+        let Some(ammo) = ammo(item.item_type) else { return Vec::new() };
+        self.gadget_ammo = Some(ammo);
+        ammo_snapshot(build, agent, &[(item.instance, ammo)], ids)
+    }
+
+    /// Applies one new weapon action. The caller deduplicates action sequences before this
+    /// method: reload completion must transfer reserve rounds only once.
+    /// Some(true) means the client must receive the authoritative ammunition: after any change
+    /// and after every reload end. After a reload the client blocks firing until that snapshot
+    /// arrives; an interrupted reload (live: firing 0.4 s before the end) changes nothing, and
+    /// without it the client waited for a ~10 s timeout.
+    /// None rejects a foreign weapon or an impossible ammunition transition.
+    pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
+        let weapon = self.weapons.iter_mut().flatten().find(|weapon|
+            weapon.item.instance == action.item && weapon.item.item_type == action.item_type)?;
+        let mut next = *weapon;
+        if let Some(operations) = &action.ammo_operations {
+            // S3 reports the resulting clip/reserve in ammo transactions (281e950).
+            // Apply the whole operation list before checking conservation: a reload may
+            // report its increased clip before its decreased reserve.
+            for operation in operations {
+                if operation.channel != 0 { return None; }
+                if let Some(clip) = operation.clip { next.ammo.clip = clip; }
+                if let Some(reserve) = operation.reserve { next.ammo.reserve = reserve; }
+            }
+            if !(0..=weapon.capacity).contains(&next.ammo.clip) || next.ammo.reserve < 0
+                || i64::from(next.ammo.clip) + i64::from(next.ammo.reserve)
+                    > i64::from(weapon.ammo.clip) + i64::from(weapon.ammo.reserve)
+            {
+                return None;
+            }
+            *weapon = next;
+            // Even unchanged final transactions release the client's confirmation gate.
+            return Some(!operations.is_empty());
+        }
+        if !(0..=weapon.capacity).contains(&action.clip_ammo) {
+            return None;
+        }
+        match action.reload_state {
+            0 | 1 | 3 => {
+                // Firing and non-final reload steps cannot create rounds.
+                if action.clip_ammo > weapon.ammo.clip { return None; }
+                next.ammo.clip = action.clip_ammo;
+                if action.reload_state == 1 { next.reloading = true; }
+                if action.reload_state == 3 { next.reloading = false; }
+            }
+            4 => {
+                if !weapon.reloading { return None; }
+                let transferred = (weapon.capacity - weapon.ammo.clip).min(weapon.ammo.reserve);
+                next.ammo.clip += transferred;
+                next.ammo.reserve -= transferred;
+                if action.clip_ammo != next.ammo.clip { return None; }
+                next.reloading = false;
+            }
+            _ => return None,
+        }
+        let confirm = next.ammo != weapon.ammo || matches!(action.reload_state, 3 | 4);
+        *weapon = next;
+        Some(confirm)
+    }
+
+    /// Current authoritative counts, after all accepted actions in the batch.
+    pub fn snapshot(&self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let weapons: Vec<_> = self.weapons.iter().flatten()
+            .map(|weapon| (weapon.item.instance, weapon.ammo)).collect();
+        ammo_snapshot(build, agent, &weapons, ids)
+    }
+
+    /// Practice replenishes reserve rounds without changing the magazine or reload state.
+    pub fn replenish_reserves(&mut self) {
+        for weapon in self.weapons.iter_mut().flatten() {
+            weapon.ammo.reserve = weapon.starting_reserve;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Weapon {
+    item: Item,
+    capacity: i32,
+    starting_reserve: i32,
+    ammo: Ammo,
+    reloading: bool,
+    /// Instance numbers of its attachments, allocated consecutively.
+    attachments: (u64, u64),
+}
+
+impl Weapon {
+    fn new(item: Item, ammo: Ammo, modifiers: &[Modifier]) -> Self {
+        let first = modifiers.first().map_or(0, |modifier| modifier.instance.low);
+        Self { item, capacity: ammo.clip, starting_reserve: ammo.reserve, ammo, reloading: false,
+            attachments: (first, first + modifiers.len() as u64) }
+    }
+
+    fn attachments(&self) -> impl Iterator<Item = Id> + use<> {
+        let high = self.item.instance.high;
+        (self.attachments.0..self.attachments.1).map(move |low| Id { low, high })
+    }
+}
+
+/// Agent snapshot (event 14, flag 2) with mask 0x400000: maps of clip and reserve rounds per
+/// weapon instance (16af440 at +1912 and +1928, applied through the ammo component's virtual
+/// +104 and +112), then the per-item list at +1944, left empty.
+pub fn ammo_snapshot(build: &Build, agent: Id, weapons: &[(Id, Ammo)], ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(2); // Snapshot flag.
+    w.u64(0x40_0000); // Field mask.
+    for reserve in [false, true] {
+        w.uint(u32::try_from(weapons.len()).expect("weapon count"));
+        for (instance, ammo) in weapons {
+            w.id(*instance);
+            w.int(if reserve { ammo.reserve } else { ammo.clip });
+        }
+    }
+    w.uint(0);
+    w.into_message(build.events.health_snapshot)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Item {
+    instance: Id,
+    item_type: Id,
+    slot: i32,
+}
+
+/// An attachment item in a weapon socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Modifier {
+    instance: Id,
+    item_type: Id,
+    socket: i32,
+    pouch: i32,
+}
+
+/// Item base: IDs, native default properties (17deff0), then the signed inventory pouch.
+fn write_item_base(w: &mut Writer, instance: Id, item_type: Id, pouch: i32) {
+    w.id(instance);
+    w.id(item_type);
+    // Properties 18ba460: four raw bytes, +16 = 1, +20, +24 = -1, two bytes, +28 = 17, two flags.
+    w.raw(&[0; 4]);
+    w.uint(1);
+    w.int(0);
+    w.int(-1);
+    w.byte(0);
+    w.byte(0);
+    w.int(17);
+    w.boolean(false);
+    w.boolean(false);
+    w.int(pouch); // +40 InventoryItemPouchType.
+}
+
+/// Item 168da40 with its attachments (modifier items 168d960: base, socket +88, nested list).
+fn write_item(w: &mut Writer, item: &Item, modifiers: &[Modifier], season: Season) {
+    let pouch = if matches!(item.slot, ABILITY_SLOT | ULTIMATE_SLOT) { SKILL_POUCH } else { 0 };
+    write_item_in_pouch(w, item, modifiers, season, pouch);
+}
+
+pub(super) fn write_skill_selection(w: &mut Writer, instance: Id, item_type: Id, module: Option<Modifier>, season: Season) {
+    let item = Item { instance, item_type, slot: -1 };
+    let pouch = if instance == Id::NULL { 0 } else { SKILL_POUCH };
+    write_item_in_pouch(w, &item, module.as_slice(), season, pouch);
+}
+
+fn write_item_in_pouch(w: &mut Writer, item: &Item, modifiers: &[Modifier], season: Season, pouch: i32) {
+    write_item_base(w, item.instance, item.item_type, pouch);
+    w.int(0); // +88 category flags
+    w.int(item.slot); // +92
+    w.uint(u32::try_from(modifiers.len()).expect("modifier count")); // +96
+    for modifier in modifiers {
+        write_item_base(w, modifier.instance, modifier.item_type, modifier.pouch);
+        w.int(modifier.socket);
+        w.uint(0); // Nested modifiers.
+    }
+    w.uint(0); // +112 ID list
+    if season == Season::Season2 {
+        w.uint(0); // +128 customization: value,
+        w.uint(0); //   entries
+    }
+}
+
+/// Outer inventory action: agent, clock, sequence, kind.
+fn action(w: &mut Writer, agent: Id, sequence: u32, kind: i32, season: Season) {
+    w.id(agent);
+    if season == Season::Season2 { w.i64(0); }
+    w.uint(sequence);
+    w.int(kind);
+}
+
+/// Where an inventory action goes: the build's codecs, its event and the acting agent.
+#[derive(Debug, Clone, Copy)]
+struct Route {
+    season: Season,
+    delimiter: u16,
+    agent: Id,
+}
+
+fn add_item(route: Route, sequence: u32, item: &Item, modifiers: &[Modifier], add_value: u16, ids: &IdTable) -> Vec<u8> {
+    let Route { season, delimiter, agent } = route;
+    let mut w = Writer::with_ids(ids);
+    action(&mut w, agent, sequence, ADD_ITEM, season);
+    w.id(agent); // Recipient.
+    w.id(Id::NULL); // Second recipient.
+    w.byte(0); // Destination.
+    w.u16(add_value); // Preserve the successful Add values; this field is not item +92.
+    write_item(&mut w, item, modifiers, season);
+    w.into_message(delimiter)
+}
+
+/// DestroyItem payload 168d7d0: owner, item, then two flags. The client (2acfa70) removes the
+/// item from the inventory and, for the flags (true, false), deletes it with its attachments
+/// (183ecb0). It reads only the item and the flags.
+fn destroy_item(season: Season, delimiter: u16, agent: Id, sequence: u32, item: Id, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    action(&mut w, agent, sequence, DESTROY, season);
+    w.id(agent);
+    w.id(item);
+    w.boolean(true);
+    w.boolean(false);
+    w.into_message(delimiter)
+}
+
+fn equip_item(route: Route, sequence: u32, item: &Item, modifiers: &[Modifier], equip_action: i32, ids: &IdTable)
+    -> Vec<u8> {
+    let Route { season, delimiter, agent } = route;
+    let mut w = Writer::with_ids(ids);
+    action(&mut w, agent, sequence, EQUIP, season);
+    w.int(equip_action);
+    w.id(agent);
+    write_item(&mut w, item, modifiers, season);
+    if season == Season::Season2 { w.uint(EQUIP_FLAGS); } else { w.byte(EQUIP_FLAGS as u8); }
+    w.uint(0); // ID list.
+    w.byte(0xff); // +208, native default -1.
+    w.into_message(delimiter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{SEASON_2, SEASON_3};
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::{Message, hex};
+
+    const ASSAULT: &str = "EC556D615F737E2800030008DA78AECE";
+
+    fn table() -> IdTable {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER, Id { low: 3, high: 0 }, Id { low: 4, high: 0 },
+            Id { low: 5, high: 0 }]);
+        ids
+    }
+
+    fn preset(guid: &str) -> &'static Loadout {
+        super::preset(Id::from_guid(guid).unwrap()).unwrap()
+    }
+
+    fn instance(low: u64) -> Id {
+        Id { low, high: 0x1_0000_0000 }
+    }
+
+    #[test]
+    fn actions_match_the_native_verified_m4a1_test() {
+        // Bodies that the original S2 codecs (168a5f0 / 168a950) round-tripped and that the
+        // client applied live: agent index 2, M4A1 type index 6, instance index 7.
+        let mut ids = table();
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let instance = Id::from_guid("00000000000000020000000100000000").unwrap();
+        ids.add(&[m4a1, instance]);
+        let item = Item { instance, item_type: m4a1, slot: 1 }; // Original one-shot fixture, before the HUD correction.
+        let add = Message::parse(&add_item(Route { season: Season::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_000, &item, &[], 1, &ids)).unwrap();
+        assert_eq!(hex::encode(&add.body), "0200a08d0608020000010706000000000100010000220000000200000000");
+        let equip = Message::parse(&equip_item(Route { season: Season::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_001, &item, &[], EQUIP_ITEM, &ids)).unwrap();
+        assert_eq!(hex::encode(&equip.body), "0200a18d0602000207060000000001000100002200000002000000000200ff");
+    }
+
+    #[test]
+    fn outfit_grant_matches_both_original_codecs() {
+        let outfit = Id::from_guid("75CD3A246164C60A0002FE07D651E680").unwrap();
+        for (build, expected) in [
+            (&SEASON_2, fixture!("season2-outfit-inventory")),
+            (&SEASON_3, fixture!("season3-outfit-inventory")),
+        ] {
+            let mut ids = table();
+            ids.add(&[outfit, instance(0x100)]);
+            let frames = Inventory::default().grant_outfit(build, LOCAL_PLAYER, outfit, &mut ids);
+            assert_eq!(frames, expected);
+        }
+    }
+
+    #[test]
+    fn outfit_replacement_preserves_weapons_skills_and_ammunition() {
+        for build in [&SEASON_2, &SEASON_3] {
+            let mut inventory = Inventory::default();
+            let mut ids = table();
+            inventory.grant(build, LOCAL_PLAYER, preset(ASSAULT), &mut ids).unwrap();
+            let drone = Id::from_guid("2736EF8C5DA75D6200032CAD1A5EE460").unwrap();
+            let ultimate = Id::from_guid("EBE060C25ED6282300033CB8C360A908").unwrap();
+            inventory.grant_skills(build, LOCAL_PLAYER, drone, ultimate, &mut ids);
+            let original = inventory;
+            let first = Id::from_guid("75CD3A246164C60A0002FE07D651E680").unwrap();
+            let second = Id::from_guid("C520FEC0621CE69D000351367CDF8F8D").unwrap();
+            inventory.grant_outfit(build, LOCAL_PLAYER, first, &mut ids);
+            let old = inventory.outfit.unwrap();
+            let before = inventory;
+            let before_ids = ids.next_index();
+            assert!(inventory.grant_outfit(build, LOCAL_PLAYER, first, &mut ids).is_empty());
+            assert_eq!(inventory, before, "repeated confirmation must not allocate another item");
+            assert_eq!(ids.next_index(), before_ids);
+            let frames = inventory.grant_outfit(build, LOCAL_PLAYER, second, &mut ids);
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let mut messages = Vec::new();
+            while let Some(frame) = reader.next_frame().unwrap() {
+                messages.push(Message::parse(&frame).unwrap());
+            }
+            assert_eq!(messages.iter().map(|message| message.opcode).collect::<Vec<_>>(), [build.events.id_table, build.events.inventory_add, build.events.inventory_equip, build.events.inventory_destroy]);
+            let mut destroyed = crate::wire::Reader::new(&messages[3].body);
+            for _ in 0..4 + usize::from(build.season == Season::Season2) { destroyed.varint().unwrap(); } // header and owner
+            assert_eq!(destroyed.varint().unwrap(), u64::from(ids.index(old.instance).unwrap()));
+            assert_eq!(inventory.outfit.unwrap().item_type, second);
+            assert_ne!(inventory.outfit.unwrap().instance, old.instance);
+            assert_eq!((inventory.weapons, inventory.gadget, inventory.skills),
+                       (original.weapons, original.gadget, original.skills));
+        }
+    }
+
+    #[test]
+    fn attachments_match_the_live_applied_equip() {
+        // The diagnostic equip whose five attachments the client showed: agent index 2, M4A1
+        // type index 6, instance 10, attachment types 11..15 with instances 16..20 in sockets
+        // 0..4. Their bools share the item's bool byte.
+        let mut ids = table();
+        ids.add(&(6..21).map(|low| Id { low, high: 0x77 }).collect::<Vec<_>>());
+        let at = |index: u64| Id { low: index, high: 0x77 };
+        let item = Item { instance: at(10), item_type: at(6), slot: 2 };
+        let modifiers: Vec<_> = (0..5).map(|socket| Modifier {
+            instance: at(16 + socket as u64), item_type: at(11 + socket as u64), socket, pouch: 0 }).collect();
+        let equip = Message::parse(&equip_item(Route { season: Season::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_014, &item, &modifiers, EQUIP_ITEM, &ids)).unwrap();
+        assert_eq!(hex::encode(&equip.body), concat!("0200ae8d060200020a06000000000100010000220000000405100b0000",
+            "0000010001000022000000110c00000000010001000022000200120d00000000010001000022000400130e000000000100",
+            "0100002200000600140f000000000100010000220008000000000200ff"));
+    }
+
+    #[test]
+    fn skill_grants_use_the_native_skill_pouch() {
+        let mut ids = table();
+        ids.add(&(6..26).map(|low| Id { low, high: 0x77 }).collect::<Vec<_>>());
+        let [ability, ultimate] = ["2736EF8C5DA75D6200032CAD1A5EE460", "EBE060C25ED6282300033CB8C360A908"]
+            .map(|guid| Id::from_guid(guid).unwrap());
+        ids.add(&[ability, ultimate, instance(0xA100), instance(0xA101)]);
+        let skills = [Item { instance: instance(0xA100), item_type: ability, slot: ABILITY_SLOT },
+                      Item { instance: instance(0xA101), item_type: ultimate, slot: ULTIMATE_SLOT }];
+        // Independently encoded and decoded by both original clients: pouch 5 is ZigZag 0x0a.
+        for (build, expected) in [(&SEASON_2, fixture!("season2-skill-inventory")),
+                                  (&SEASON_3, fixture!("season3-skill-inventory"))] {
+            let add = Route { season: build.season, delimiter: build.events.inventory_add, agent: LOCAL_PLAYER };
+            let equip = Route { season: build.season, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
+            let mut frames = add_item(add, 400_300, &skills[0], &[], 3, &ids);
+            frames.extend(add_item(add, 400_301, &skills[1], &[], 4, &ids));
+            frames.extend(equip_item(equip, 400_302, &skills[0], &[], EQUIP_SKILL, &ids));
+            frames.extend(equip_item(equip, 400_303, &skills[1], &[], EQUIP_SKILL, &ids));
+            assert_eq!(frames, expected, "{}", build.name);
+        }
+    }
+
+    #[test]
+    fn skill_modules_match_both_native_codecs_and_selection() {
+        let ability = Id::from_guid("2736EF8C5E72F0C50003224BF99271FD").unwrap();
+        let module_type = Id::from_guid("2736EF8C5E72F0EF00032251AC422885").unwrap();
+        let mut ids = table();
+        ids.add(&[ability, instance(0x10e), module_type, instance(0x10f)]);
+        let item = Item { instance: instance(0x10e), item_type: ability, slot: ABILITY_SLOT };
+        let module = Modifier { instance: instance(0x10f), item_type: module_type, socket: 0, pouch: 4 };
+        let definition = SKILL_MODULES.get(&ability).unwrap();
+        assert_eq!((definition.item_type, definition.socket), (module_type, 0));
+        for (build, inventory, selection) in [
+            (&SEASON_2, fixture!("season2-skill-module-inventory"), fixture!("season2-skill-module-selection")),
+            (&SEASON_3, fixture!("season3-skill-module-inventory"), fixture!("season3-skill-module-selection")),
+        ] {
+            let add = Route { season: build.season, delimiter: build.events.inventory_add, agent: LOCAL_PLAYER };
+            let equip = Route { season: build.season, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
+            let mut frames = add_item(add, 100_018, &item, &[module], 3, &ids);
+            frames.extend(equip_item(equip, 100_019, &item, &[module], EQUIP_SKILL, &ids));
+            assert_eq!(frames, inventory, "{} inventory", build.name);
+            let mut writer = Writer::with_ids(&ids);
+            write_skill_selection(&mut writer, item.instance, ability, Some(module), build.season);
+            assert_eq!(writer.into_bytes(), selection, "{} selection", build.name);
+        }
+    }
+
+    #[test]
+    fn changed_skills_replace_the_granted_ones() {
+        let mut ids = table();
+        let mut inventory = Inventory::default();
+        let [drone, flamethrower, barrier, tankshield] = ["2736EF8C5DA75D6200032CAD1A5EE460",
+            "EBE060C25ED6282300033CB8C360A908", "2736EF8C5E72F0C50003224BF99271FD", "D68B02A45F6B22DD0002F702AE7FDD86"]
+            .map(|guid| Id::from_guid(guid).unwrap());
+        let first = inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, drone, flamethrower, &mut ids);
+        let messages = |frames: &[u8]| {
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(frames);
+            let mut result = Vec::new();
+            while let Some(frame) = reader.next_frame().unwrap() {
+                result.push(Message::parse(&frame).unwrap());
+            }
+            result
+        };
+        let opcodes = |frames: &[u8]| messages(frames).iter().map(|m| m.opcode).collect::<Vec<_>>();
+        assert_eq!(opcodes(&first), [23, 533, 533, 536, 536]);
+        let [(ultimate_item, ultimate_type), (ability_item, ability_type)] = inventory.skill_items().unwrap();
+        assert_eq!((ultimate_type, ability_type), (flamethrower, drone));
+        let second = inventory.grant_skills(&SEASON_2, LOCAL_PLAYER, barrier, tankshield, &mut ids);
+        assert_eq!(opcodes(&second), [23, 533, 533, 536, 536, 534, 534]);
+        let destroyed: Vec<u64> = messages(&second).iter().filter(|m| m.opcode == 534).map(|m| {
+            let mut r = crate::wire::Reader::new(&m.body);
+            for _ in 0..4 { r.varint().unwrap(); } // agent, clock, sequence, kind
+            r.varint().unwrap(); // owner
+            r.varint().unwrap()
+        }).collect();
+        assert_eq!(destroyed, [ability_item, ultimate_item].map(|item| u64::from(ids.index(item).unwrap())));
+        assert!(!inventory.grant_skills(&SEASON_3, LOCAL_PLAYER, drone, flamethrower, &mut ids).is_empty());
+    }
+
+    #[test]
+    fn ammo_snapshot_matches_the_live_applied_reserve() {
+        // Applied live: M4A1 instance (index 7) clip 30 / reserve 120, M9 (index 9) 15 / 60.
+        let mut ids = table();
+        let ammo = [(instance(0x10), Ammo { clip: 30, reserve: 120 }), (instance(0x11), Ammo { clip: 15, reserve: 60 })];
+        ids.add(&[Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap(), ammo[0].0,
+                  Id::from_guid("694566366196C7620002DF68CCF14EE3").unwrap(), ammo[1].0]);
+        let event = Message::parse(&ammo_snapshot(&SEASON_2, LOCAL_PLAYER, &ammo, &ids)).unwrap();
+        assert_eq!(event.opcode, 14);
+        assert_eq!(hex::encode(&event.body), "02028080800202073c091e0207f001097800");
+    }
+
+    #[test]
+    fn presets_resolve_their_weapons() {
+        let loadout = preset(ASSAULT);
+        assert_eq!(loadout.primary.item_type, Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap());
+        assert_eq!(loadout.secondary.item_type, Id::from_guid("694566366196C7620002DF68CCF14EE3").unwrap());
+        assert_eq!((loadout.primary.modifiers.len(), loadout.secondary.modifiers.len()), (5, 3));
+        assert_eq!(PRESETS.len(), 6);
+        assert_eq!(ammo(loadout.primary.item_type), Some(Ammo { clip: 30, reserve: 120 }));
+        assert_eq!(ammo(loadout.secondary.item_type), Some(Ammo { clip: 15, reserve: 60 }));
+        assert!(super::preset(Id::NULL).is_none());
+    }
+
+    #[test]
+    fn every_preset_fits_its_attachments_into_the_live_sockets() {
+        for loadout in PRESETS.iter() {
+            for weapon in [&loadout.primary, &loadout.secondary] {
+                let fitted = Fitted::new(weapon, PRIMARY_SLOT).unwrap_or_else(|| panic!("{:?}", weapon.item_type));
+                assert_eq!(fitted.modifiers.len(), weapon.modifiers.len());
+            }
+        }
+        // Live: reflex, Quick Mag, barrel, forward rail and stock in M4A1 sockets 0, 1, 4, 2, 5;
+        // the client dropped the last three when they were sent for sockets 2, 3, 4.
+        let assault = preset(ASSAULT);
+        let sockets = |weapon| -> Vec<i32> {
+            Fitted::new(weapon, PRIMARY_SLOT).unwrap().modifiers.iter().map(|(_, socket)| *socket).collect()
+        };
+        assert_eq!(sockets(&assault.primary), [0, 1, 4, 2, 5]);
+        assert_eq!(sockets(&assault.secondary), [6, 3, 1]);
+    }
+
+    #[test]
+    fn magazine_attachments_change_clip_and_reserve() {
+        let assault = preset(ASSAULT);
+        // Quick Mag: +5 rounds, as the client reloads; the reserve keeps four clips.
+        assert_eq!(Fitted::new(&assault.primary, PRIMARY_SLOT).unwrap().ammo, Ammo { clip: 35, reserve: 140 });
+        assert_eq!(Fitted::new(&assault.secondary, SECONDARY_SLOT).unwrap().ammo, Ammo { clip: 15, reserve: 60 });
+        // M249 Quick Mag (-40) and the M9 Extended Mag (+15).
+        let lmg = preset("EC556D615F737E3C00030057331C07C1");
+        assert_eq!(Fitted::new(&lmg.primary, PRIMARY_SLOT).unwrap().ammo, Ammo { clip: 60, reserve: 120 });
+        assert_eq!(Fitted::new(&lmg.secondary, SECONDARY_SLOT).unwrap().ammo, Ammo { clip: 30, reserve: 120 });
+        assert_eq!(Ammo { clip: 30, reserve: 120 }.with_magazine(-30), None);
+        assert_eq!(Ammo { clip: 30, reserve: 100 }.with_magazine(5), None, "no whole number of reserve clips");
+    }
+
+    #[test]
+    fn attachments_need_one_free_fitting_socket() {
+        let assault = preset(ASSAULT);
+        let reflex = assault.primary.modifiers[0];
+        let pistol_optic = Id::from_guid("6ACD23B05ED6C69A0005AB816708A5BF").unwrap();
+        for modifiers in [vec![Id::NULL], vec![pistol_optic], vec![reflex, reflex]] {
+            let weapon = LoadoutWeapon { modifiers, ..assault.primary.clone() };
+            assert!(Fitted::new(&weapon, PRIMARY_SLOT).is_none());
+        }
+    }
+
+    #[test]
+    fn unresolved_weapons_cannot_partially_grant_a_loadout() {
+        let assault = preset(ASSAULT);
+        let pistol_optic = Id::from_guid("6ACD23B05ED6C69A0005AB816708A5BF").unwrap();
+        let unmapped = Loadout { primary: LoadoutWeapon { item_type: Id::NULL, modifiers: Vec::new() }, ..assault.clone() };
+        let mut misfit = assault.clone();
+        misfit.secondary.modifiers.push(pistol_optic);
+        misfit.secondary.modifiers.push(pistol_optic);
+        for loadout in [unmapped, misfit] {
+            let mut inventory = Inventory::default();
+            let before = inventory;
+            let mut ids = table();
+            let previous = ids.clone();
+            assert!(inventory.grant(&SEASON_2, LOCAL_PLAYER, &loadout, &mut ids).is_none());
+            assert_eq!(inventory, before);
+            assert_eq!(ids.next_index(), previous.next_index());
+        }
+    }
+
+    #[test]
+    fn equip_confirmations_are_bound_to_granted_weapons_and_slots() {
+        use crate::game::input;
+        let assault = preset(ASSAULT);
+        let mut inventory = Inventory::default();
+        inventory.grant(&SEASON_2, LOCAL_PLAYER, assault, &mut table()).unwrap();
+        let frame = Message::parse(&fixture!("season2-equip-input-m9")).unwrap();
+        let mut request = input::decode_season2(&frame.body, LOCAL_PLAYER).unwrap().equip_requests.remove(0);
+        // Captured from an older server's session, whose M9 request names slot 0.
+        assert_eq!((request.item, request.item_type, request.slot), (instance(0x101), assault.secondary.item_type, 0));
+        assert!(!inventory.accepts(&request));
+        request.slot = SECONDARY_SLOT;
+        assert!(inventory.accepts(&request));
+        request.item_type = assault.primary.item_type;
+        assert!(!inventory.accepts(&request));
+        request.item_type = assault.secondary.item_type;
+        request.item = Id::NULL;
+        assert!(!inventory.accepts(&request));
+    }
+
+    fn armed() -> Inventory {
+        let mut inventory = Inventory::default();
+        inventory.grant(&SEASON_2, LOCAL_PLAYER, preset(ASSAULT), &mut table()).unwrap();
+        inventory
+    }
+
+    fn shot() -> WeaponAction {
+        let frame = Message::parse(&fixture!("season2-m4a1-shot-input")).unwrap();
+        crate::game::input::decode_season2(&frame.body, LOCAL_PLAYER).unwrap().weapon_actions.remove(0)
+    }
+
+    #[test]
+    fn practice_resupply_keeps_reload_and_magazine_state_for_both_seasons() {
+        for build in [&SEASON_2, &SEASON_3] {
+            let mut inventory = Inventory::default();
+            inventory.grant(build, LOCAL_PLAYER, preset(ASSAULT), &mut table()).unwrap();
+            let mut action = shot();
+            for _ in 0..12 {
+                action.reload_state = 0;
+                action.clip_ammo = 7;
+                action.ammo_operations = (build.season == Season::Season3).then(|| vec![
+                    super::super::actions::AmmoOperation { kind: 5, channel: 0, clip: Some(7), reserve: None },
+                ]);
+                assert_eq!(inventory.on_weapon(&action), Some(true));
+                action.reload_state = 1;
+                action.ammo_operations = (build.season == Season::Season3).then(Vec::new);
+                assert_eq!(inventory.on_weapon(&action), Some(false));
+                let before = inventory.weapons[0].unwrap();
+                inventory.replenish_reserves();
+                let after = inventory.weapons[0].unwrap();
+                assert_eq!((after.ammo.clip, after.reloading), (7, before.reloading));
+                action.reload_state = 4;
+                action.clip_ammo = 35;
+                action.ammo_operations = (build.season == Season::Season3).then(|| vec![
+                    super::super::actions::AmmoOperation { kind: 7, channel: 0, clip: Some(35), reserve: Some(112) },
+                ]);
+                assert_eq!(inventory.on_weapon(&action), Some(true));
+                inventory.replenish_reserves();
+                assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 35, reserve: 140 });
+                assert_eq!(inventory.weapons[1].unwrap().ammo, Ammo { clip: 15, reserve: 60 });
+            }
+        }
+    }
+
+    #[test]
+    fn thrown_items_need_owned_supported_gadgets_and_remaining_uses() {
+        let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
+        let mut request = crate::game::input::decode_season3_batch(&frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let mut inventory = armed();
+        request.item = inventory.gadget.unwrap().instance;
+        let original = request.clone();
+        for changed in [0, 1] {
+            request = original.clone();
+            match changed {
+                0 => request.item = Id::NULL,
+                1 => request.variant = 1,
+                _ => unreachable!(),
+            }
+            let before = inventory;
+            assert!(!inventory.consume_throw(&request));
+            assert_eq!(inventory, before);
+        }
+        assert!(inventory.consume_throw(&original));
+        assert!(inventory.consume_throw(&original));
+        assert!(!inventory.consume_throw(&original), "the initial Frag grant has two uses");
+        let mut ids = table();
+        ids.add(&[original.item]);
+        inventory.replenish_gadget(&SEASON_3, LOCAL_PLAYER, &ids);
+        assert!(inventory.consume_throw(&original));
+    }
+
+    #[test]
+    fn firing_then_reload_transfers_only_the_missing_rounds() {
+        let mut inventory = armed();
+        let mut action = shot();
+        action.clip_ammo = 15;
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        let primary = inventory.weapons[0].unwrap();
+        assert_eq!(primary.ammo, Ammo { clip: 15, reserve: 140 });
+        action.reload_state = 1;
+        assert_eq!(inventory.on_weapon(&action), Some(false));
+        // Native 32a22d0: state 3 interrupts, state 4 completes a reload. Both end the reload
+        // and need the authoritative ammunition, even when nothing changed.
+        action.reload_state = 3;
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapons[0].unwrap().ammo, primary.ammo);
+        // A cancelled start cannot authorize a later completion.
+        action.reload_state = 4;
+        action.clip_ammo = 35;
+        let cancelled = inventory;
+        assert_eq!(inventory.on_weapon(&action), None);
+        assert_eq!(inventory, cancelled);
+        action.reload_state = 1;
+        action.clip_ammo = 15;
+        inventory.on_weapon(&action).unwrap();
+        action.reload_state = 4;
+        // The Quick Mag clip is 35: a completion at the bare M4A1's 30 is impossible.
+        action.clip_ammo = 30;
+        assert_eq!(inventory.on_weapon(&action), None);
+        action.clip_ammo = 35;
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 35, reserve: 120 });
+        // Completion cannot transfer reserve again without a new reload start.
+        let before = inventory;
+        assert_eq!(inventory.on_weapon(&action), None);
+        assert_eq!(inventory, before);
+        assert_eq!(inventory.weapons[1].unwrap().ammo, Ammo { clip: 15, reserve: 60 });
+    }
+
+    #[test]
+    fn reload_is_limited_by_reserve_and_depletion_cannot_create_rounds() {
+        let mut inventory = armed();
+        let weapon = inventory.weapons[0].as_mut().unwrap();
+        weapon.ammo = Ammo { clip: 3, reserve: 5 };
+        let mut action = shot();
+        action.reload_state = 1;
+        action.clip_ammo = 3;
+        inventory.on_weapon(&action).unwrap();
+        action.reload_state = 4;
+        action.clip_ammo = 8;
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 8, reserve: 0 });
+        action.reload_state = 1;
+        assert_eq!(inventory.on_weapon(&action), Some(false));
+        action.reload_state = 4;
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 8, reserve: 0 });
+    }
+
+    #[test]
+    fn projectile_count_is_not_a_round_count() {
+        let mut inventory = armed();
+        let mut action = shot();
+        action.clip_ammo = 10;
+        action.projectiles = 2;
+        inventory.on_weapon(&action).unwrap();
+        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 10, reserve: 140 });
+    }
+
+    #[test]
+    fn invalid_weapon_and_ammo_requests_do_not_change_inventory() {
+        let mut inventory = armed();
+        let original = shot();
+        for (id, item_type, clip, state) in [
+            (Id::NULL, original.item_type, 29, 0),
+            (original.item, Id::NULL, 29, 0),
+            (original.item, original.item_type, -1, 0),
+            (original.item, original.item_type, 36, 0),
+            (original.item, original.item_type, 35, 4),
+            (original.item, original.item_type, 29, 255),
+        ] {
+            let action = WeaponAction { item: id, item_type, clip_ammo: clip, reload_state: state, ..original.clone() };
+            let before = inventory;
+            assert_eq!(inventory.on_weapon(&action), None);
+            assert_eq!(inventory, before);
+        }
+        let mut action = original;
+        action.clip_ammo = 5;
+        inventory.on_weapon(&action).unwrap();
+        action.clip_ammo = 29;
+        let before = inventory;
+        assert_eq!(inventory.on_weapon(&action), None);
+        assert_eq!(inventory, before);
+    }
+
+    #[test]
+    fn grants_add_both_armed_weapons_and_hold_the_primary() {
+        let assault = preset(ASSAULT);
+        let mut ids = table();
+        let mut inventory = Inventory::default();
+        let frames = inventory.grant(&SEASON_2, LOCAL_PLAYER, assault, &mut ids).unwrap();
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let mut opcodes = Vec::new();
+        while let Some(frame) = reader.next_frame().unwrap() {
+            opcodes.push(Message::parse(&frame).unwrap().opcode);
+        }
+        assert_eq!(opcodes, [23, 533, 533, 533, 536, 536, 536, 14]);
+        // Weapon instances first, then the attachments and the gadget; the gadget and the
+        // sidearm are equipped before the primary, so the client draws the primary last.
+        let primary = Item { instance: instance(0x100), item_type: assault.primary.item_type, slot: 0 };
+        let secondary = Item { instance: instance(0x101), item_type: assault.secondary.item_type, slot: 2 };
+        let attached = |weapon: &LoadoutWeapon, first: u64, sockets: &[i32]| -> Vec<Modifier> {
+            weapon.modifiers.iter().zip(sockets).zip(first..)
+                .map(|((&item_type, &socket), low)| Modifier { instance: instance(low), item_type, socket, pouch: 0 }).collect()
+        };
+        let primary_mods = attached(&assault.primary, 0x102, &[0, 1, 4, 2, 5]);
+        let secondary_mods = attached(&assault.secondary, 0x107, &[6, 3, 1]);
+        let gadget = Item { instance: instance(0x10a), item_type: assault.gadget.unwrap(), slot: GADGET_SLOT };
+        let mut expected = add_item(Route { season: Season::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_000, &primary, &primary_mods, 1, &ids);
+        expected.extend(add_item(Route { season: Season::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_001, &secondary, &secondary_mods, 2, &ids));
+        expected.extend(add_item(Route { season: Season::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_002, &gadget, &[], 5, &ids));
+        expected.extend(equip_item(Route { season: Season::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_003, &gadget, &[], EQUIP_ITEM, &ids));
+        expected.extend(equip_item(Route { season: Season::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_004, &secondary, &secondary_mods, EQUIP_ITEM, &ids));
+        expected.extend(equip_item(Route { season: Season::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_005, &primary, &primary_mods, EQUIP_ITEM, &ids));
+        expected.extend(ammo_snapshot(&SEASON_2, LOCAL_PLAYER, &[(primary.instance, Ammo { clip: 35, reserve: 140 }),
+            (secondary.instance, Ammo { clip: 15, reserve: 60 }), (gadget.instance, Ammo { clip: 1, reserve: 1 })], &ids));
+        assert!(frames.ends_with(&expected));
+        // A second grant allocates fresh instances.
+        let before = ids.clone();
+        inventory.grant(&SEASON_2, LOCAL_PLAYER, assault, &mut ids).unwrap();
+        assert_ne!(format!("{before:?}"), format!("{ids:?}"));
+        assert!(inventory.grant(&SEASON_3, LOCAL_PLAYER, assault, &mut ids).is_some());
+    }
+
+    #[test]
+    fn a_new_grant_destroys_the_replaced_weapons_and_their_attachments() {
+        let mut ids = table();
+        let mut inventory = Inventory::default();
+        inventory.grant(&SEASON_2, LOCAL_PLAYER, preset(ASSAULT), &mut ids).unwrap();
+        let smg = preset("EC556D615F737E320003002F9517F25E");
+        let frames = inventory.grant(&SEASON_2, LOCAL_PLAYER, smg, &mut ids).unwrap();
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let mut messages = Vec::new();
+        while let Some(frame) = reader.next_frame().unwrap() {
+            messages.push(Message::parse(&frame).unwrap());
+        }
+        let opcodes: Vec<u16> = messages.iter().map(|message| message.opcode).collect();
+        assert_eq!(opcodes, [[23, 533, 533, 533, 536, 536, 536].as_slice(), &[534; 11], &[14]].concat());
+        // The Assault weapons and their attachments, children first, then its gadget;
+        // sequences continue after the new grant's six actions.
+        let replaced = (0x102..=0x106).chain([0x100]).chain(0x107..=0x109).chain([0x101, 0x10a]);
+        for ((message, low), sequence) in messages[7..18].iter().zip(replaced).zip(100_012..) {
+            let expected = Message::parse(&destroy_item(Season::Season2, 534, LOCAL_PLAYER, sequence, instance(low), &ids)).unwrap();
+            assert_eq!(message.body, expected.body);
+        }
+        // Agent index 2, clock 0, sequence 100012, kind 3; owner, the reflex sight (index 9),
+        // then the delete flag and a clear second flag in one bool byte (layout applied live).
+        assert_eq!(hex::encode(&messages[7].body), "0200ac8d0606020901");
+        assert!(inventory.weapons.iter().flatten().all(|weapon| weapon.item.instance.low >= 0x10a));
+    }
+    #[test]
+    fn season3_inventory_matches_the_original_encoder_and_decoder() {
+        // Original S3 2247210/22472d0, 2177510/1457a40, 1bf550 and 25c5e20:
+        // implicit clock and no S2 customization; flags are a single byte.
+        let mut ids = table();
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let instance = Id::from_guid("00000000000000020000000100000000").unwrap();
+        ids.add(&[m4a1, instance]);
+        let item = Item { instance, item_type: m4a1, slot: 2 };
+        let add = Message::parse(&add_item(Route { season: Season::Season3, delimiter: 538, agent: LOCAL_PLAYER }, 100_001, &item, &[], 1, &ids)).unwrap();
+        assert_eq!(hex::encode(&add.body), "02a18d060802000001070600000000010001000022000000040000");
+        let equip = Message::parse(&equip_item(Route { season: Season::Season3, delimiter: 541, agent: LOCAL_PLAYER }, 100_001, &item, &[], EQUIP_ITEM, &ids)).unwrap();
+        assert_eq!(hex::encode(&equip.body), "02a18d060200020706000000000100010000220000000400000200ff");
+    }
+
+}

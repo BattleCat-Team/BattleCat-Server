@@ -53,7 +53,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     let (outgoing, outgoing_queue) = unbounded_channel::<Outgoing>();
     server.sessions.register(conn, outgoing.clone());
     let (events, event_queue) = unbounded_channel::<ClientEvent>();
-    let game = Game::new(build, world, ids, admission, log.clone(), conn);
+    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice);
     tokio::spawn(run_game(game, event_queue, outgoing));
 
     let mut outgoing_queue = Some(outgoing_queue);

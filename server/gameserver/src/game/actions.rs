@@ -1,8 +1,12 @@
-//! Season 2 input actions (input registry entries carried inside input records).
+//! Input actions carried inside input records; season-specific bases and payloads.
 
 use anyhow::ensure;
 
+use crate::build::Season;
 use crate::wire::{Id, IdTable, Reader, Writer};
+
+mod thrown;
+pub use thrown::{ImpactRequest, ThrowRequest, TrajectoryEnd};
 
 /// Registry entry 1: basic locomotion (body codec 1a6cd10, base 177ae60). Main event 205
 /// (wrapper 1a6cbd0) routes accepted actions back to the native agent controller (2adf790).
@@ -19,57 +23,79 @@ const VERIFIED_LOCOMOTION: [i32; 11] = [1, 2, 7, 8, 9, 10, 16, 18, 19, 20, 21];
 
 impl BasicAction {
     pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        let agent = r.raw_id()?;
+        Self::read_for(r, player, Season::Season2)
+    }
+
+    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
+        let agent = if season == Season::Season2 { r.raw_id()? } else { player };
         ensure!(agent == player, "input action belongs to a different player");
-        let clock = r.i64()?;
+        let clock = if season == Season::Season2 { r.i64()? } else { 0 };
         let sequence = r.uint()?;
         let kind = r.int()?;
-        ensure!(VERIFIED_LOCOMOTION.contains(&kind), "unsupported S2 locomotion action {kind}");
+        ensure!(VERIFIED_LOCOMOTION.contains(&kind), "unsupported locomotion action {kind}");
         Ok(Self { agent, clock, sequence, kind })
     }
 
+    #[cfg(test)]
     pub fn message(&self, delimiter: u16, ids: &IdTable) -> Vec<u8> {
+        self.message_for(delimiter, ids, Season::Season2)
+    }
+
+    pub fn message_for(&self, delimiter: u16, ids: &IdTable, season: Season) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         w.id(self.agent);
-        w.i64(self.clock);
+        if season == Season::Season2 { w.i64(self.clock); }
         w.uint(self.sequence);
         w.int(self.kind);
         w.into_message(delimiter)
     }
 }
 
-/// Registry entry 17: FactionUpdateAction (160c1b0 / 168a100 / 16889b0). These are server
-/// requests; main event 461 has no client handler and must not be echoed. They are parsed
-/// so a selection does not discard the movement records bundled in the same batch.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Registry entry 17: FactionUpdateAction (faction, character, outfit and ability requests).
+/// The client never applies them itself; the server applies them with the immediate kinds
+/// (see FactionUpdate). Its own event 461 has no client handler; echoed live, it was ignored.
+#[derive(Debug, Clone, PartialEq)]
 pub struct FactionRequest {
     pub sequence: u32,
-    /// Native enum 73d50; 4 and 5 confirm a character change.
+    /// Native enum 73d50. During play the client sends 1 (faction and ability on respawn),
+    /// 5 (character on respawn) and 8 (preferred character); 4 and 5 confirm a character.
     pub kind: i32,
     pub character: Id,
+    /// Native faction enum at +412; 18 is none, as the client's own faction state starts.
+    pub faction: i32,
+    /// +416: the ability chosen for the faction (kind 1), a skill weapon item type.
+    pub ability: Id,
+    pub echo: Echo,
 }
+
+/// Kind 1: faction and ability, applied on respawn by the original server.
+pub const FACTION_ON_RESPAWN: i32 = 1;
 
 impl FactionRequest {
     pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
-        ensure!(r.raw_id()? == player, "faction action belongs to a different player");
-        r.varint()?; // Base action clock; some captured requests leave it uninitialized.
-        let sequence = r.uint()?; // Base action sequence.
-        ensure!(r.raw_id()? == player, "faction request targets a different player"); // +328
-        let kind = r.int()?; // +408
-        ensure!((0..13).contains(&kind), "unsupported S2 faction request {kind}");
-        let character = r.raw_id()?; // +344; character change requests 4/5/8.
-        r.raw_id()?; // +360
-        let faction = r.int()?; // +412: native 18-value faction enum.
-        ensure!((0..=18).contains(&faction), "invalid S2 faction enum");
-        r.boolean()?; // +436
-        r.raw_id()?; // +416
-        r.raw_id()?; // +376
-        r.raw_id()?; // +392
-        r.int()?; // +432
-        read_selection_item(r)?; // +168
-        read_selection_item(r)?; // +8
-        r.boolean()?; // +437
-        Ok(Self { sequence, kind, character })
+        Self::read_for(r, player, Season::Season2)
+    }
+
+    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, season);
+        let sequence = f.base(player)?; // Some captured requests leave the clock uninitialized.
+        ensure!(f.id()? == player, "faction request targets a different player"); // +328
+        let kind = f.int()?; // +408
+        ensure!((0..13).contains(&kind), "unsupported faction request {kind}");
+        let character = f.id()?; // +344; character change requests 4/5/8.
+        f.id()?; // +360
+        let faction = f.int()?; // +412: native 18-value faction enum.
+        let none = if season == Season::Season2 { 18 } else { 31 };
+        ensure!((0..=none).contains(&faction), "invalid faction enum");
+        f.boolean()?; // +436
+        let ability = f.id()?; // +416
+        f.id()?; // +376
+        f.id()?; // +392
+        f.int()?; // +432
+        read_selection_item(&mut f)?; // +168
+        read_selection_item(&mut f)?; // +8
+        f.boolean()?; // +437
+        Ok(Self { sequence, kind, character, faction, ability, echo: Echo { sequence, fields: f.fields } })
     }
 
     /// A confirmed character change, as distinct from preferred-character updates and
@@ -79,31 +105,586 @@ impl FactionRequest {
     }
 }
 
-/// Item codecs 168da40 -> 168d9a0 / 18ba460 / 168db80. Only the empty modifier and
-/// customization collections seen in captures are accepted; richer variants are rejected
-/// instead of being skipped blindly.
-fn read_selection_item(r: &mut Reader) -> anyhow::Result<()> {
-    r.raw_id()?;
-    r.raw_id()?;
-    r.bytes(4)?; // Fixed four-byte field 18ba460 +8.
-    r.uint()?;
-    r.int()?;
-    r.int()?;
-    r.bytes(2)?;
-    r.int()?;
-    r.boolean()?;
-    r.boolean()?;
-    r.int()?;
-    r.int()?;
-    r.int()?;
-    ensure!(r.varint()? == 0, "unsupported S2 selection item modifiers");
-    let count = r.varint()?;
-    ensure!(count <= 0x2000, "S2 selection item ID collection too large");
-    for _ in 0..count {
-        r.raw_id()?;
+/// Agent action list registry entry of FactionUpdateAction (action registry 17, handler 174a150).
+const FACTION_UPDATE: u16 = 17;
+
+/// A FactionUpdateAction the server applies on the owning client, one per agent action list
+/// (event 12, serializer 177aea0). The client executes it through component slot 12 (21d8920).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactionUpdate {
+    pub kind: i32,
+    pub faction: i32,
+    pub character: Id,
+    pub ability: Id,
+    pub outfit: Id,
+    /// Skill items as (instance, item type): the ultimate (skill index 0), then the ability
+    /// (index 1), in the action's wire order (+168, +8).
+    pub skills: [(Id, Id); 2],
+    pub skill_modules: [Option<super::inventory::Modifier>; 2],
+}
+
+impl FactionUpdate {
+    /// RequestChangeImmediate: SetFaction 1643af0 sets the faction and stores the ability
+    /// only if the ability's item resolves (1643d70); both items enter the skill presets.
+    pub const FACTION: i32 = 0;
+    /// The character (component slot +64, 2210bf0).
+    pub const CHARACTER: i32 = 4;
+    /// The worn outfit (component +56).
+    pub const OUTFIT: i32 = 7;
+
+    pub fn new(kind: i32, faction: i32) -> Self {
+        Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
     }
-    r.uint()?;
-    ensure!(r.varint()? == 0, "unsupported S2 selection item customization");
+
+    /// The action list's IsValid (17b4570) needs a non-zero uint and at least one action; an
+    /// invalid list disconnected the client with DELTA-08. Booleans share one byte across the
+    /// list, so each list carries a single action.
+    #[cfg(test)]
+    pub fn message(&self, delimiter: u16, agent: Id, sequence: u32, ids: &IdTable) -> Vec<u8> {
+        self.message_for(delimiter, agent, sequence, ids, Season::Season2)
+    }
+
+    pub fn message_for(&self, delimiter: u16, agent: Id, sequence: u32, ids: &IdTable, season: Season) -> Vec<u8> {
+        let mut w = Writer::with_ids(ids);
+        w.id(agent);
+        if season == Season::Season2 { w.uint(1); }
+        w.u64(0);
+        w.byte(1); // Action count.
+        w.u16(if season == Season::Season2 { FACTION_UPDATE } else { 16 });
+        if season == Season::Season2 {
+            w.id(agent);
+            w.i64(0);
+        }
+        w.uint(sequence);
+        w.id(agent); // +328 target
+        w.int(self.kind); // +408
+        w.id(self.character); // +344
+        w.id(Id::NULL); // +360 announcer
+        w.int(self.faction); // +412
+        w.boolean(false); // +436
+        w.id(self.ability); // +416
+        w.id(self.outfit); // +376
+        w.id(Id::NULL); // +392
+        w.int(-1); // +432
+        for ((instance, item_type), module) in self.skills.into_iter().zip(self.skill_modules) {
+            super::inventory::write_skill_selection(&mut w, instance, item_type, module, season);
+        }
+        w.boolean(false); // +437
+        w.into_message(delimiter)
+    }
+}
+
+/// A decoded action field in wire order, so an accepted action can be echoed losslessly.
+/// Client batches carry raw IDs; server events carry the same IDs as table indices.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Field {
+    Uint(u64),
+    Int(i32),
+    Long(i64),
+    Byte(u8),
+    Float(f32),
+    Bool(bool),
+    Id(Id),
+}
+
+/// Native collections are capped at 0x2000 entries.
+const MAX_COLLECTION: u64 = 0x2000;
+
+/// Reads fields while recording them.
+struct Recorder<'r, 'a> {
+    r: &'r mut Reader<'a>,
+    fields: Vec<Field>,
+    season: Season,
+}
+
+impl<'r, 'a> Recorder<'r, 'a> {
+    fn new(r: &'r mut Reader<'a>, season: Season) -> Self {
+        Self { r, fields: Vec::new(), season }
+    }
+
+    fn uint(&mut self) -> anyhow::Result<u64> {
+        let value = self.r.varint()?;
+        self.fields.push(Field::Uint(value));
+        Ok(value)
+    }
+
+
+    fn count(&mut self) -> anyhow::Result<u64> {
+        let count = self.uint()?;
+        ensure!(count <= MAX_COLLECTION, "action collection too large");
+        Ok(count)
+    }
+
+    fn int(&mut self) -> anyhow::Result<i32> {
+        let value = self.r.int()?;
+        self.fields.push(Field::Int(value));
+        Ok(value)
+    }
+
+    /// A ZigZag int that the native codec stores in 16 bits.
+    fn short(&mut self) -> anyhow::Result<()> {
+        let value = self.r.i16()?;
+        self.fields.push(Field::Int(value.into()));
+        Ok(())
+    }
+
+    fn long(&mut self) -> anyhow::Result<i64> {
+        let value = self.r.i64()?;
+        self.fields.push(Field::Long(value));
+        Ok(value)
+    }
+
+    fn byte(&mut self) -> anyhow::Result<u8> {
+        let value = self.r.byte()?;
+        self.fields.push(Field::Byte(value));
+        Ok(value)
+    }
+
+    fn float(&mut self) -> anyhow::Result<f32> {
+        let value = self.r.f32()?;
+        ensure!(value.is_finite(), "non-finite action value");
+        self.fields.push(Field::Float(value));
+        Ok(value)
+    }
+
+    fn vec3(&mut self) -> anyhow::Result<[f32; 3]> {
+        Ok([self.float()?, self.float()?, self.float()?])
+    }
+
+    fn boolean(&mut self) -> anyhow::Result<bool> {
+        let value = self.r.boolean()?;
+        self.fields.push(Field::Bool(value));
+        Ok(value)
+    }
+
+    fn id(&mut self) -> anyhow::Result<Id> {
+        let id = self.r.raw_id()?;
+        self.fields.push(Field::Id(id));
+        Ok(id)
+    }
+
+    fn ids(&mut self) -> anyhow::Result<()> {
+        for _ in 0..self.count()? {
+            self.id()?;
+        }
+        Ok(())
+    }
+
+    /// Base action (177ae60): agent, clock, sequence.
+    fn base(&mut self, player: Id) -> anyhow::Result<u32> {
+        if self.season == Season::Season2 {
+            ensure!(self.id()? == player, "input action belongs to a different player");
+            self.long()?;
+        } else {
+            // S3 inherits the actor from the input/action-list context and omits the clock.
+            self.fields.extend([Field::Id(player), Field::Long(0)]);
+        }
+        // S2 leaves the clock uninitialized for some actions.
+        Ok(u32::try_from(self.uint()?)?)
+    }
+}
+
+/// An accepted action that the server confirms through its main event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Echo {
+    pub sequence: u32,
+    fields: Vec<Field>,
+}
+
+impl Echo {
+    /// Requests may carry an uninitialized base clock. The server stamps accepted
+    /// actions with simulation time instead of replaying those arbitrary memory bits.
+    pub fn at_clock(mut self, clock: u64) -> Self {
+        debug_assert!(matches!(self.fields[1], Field::Long(_)));
+        self.fields[1] = Field::Long(clock as i64);
+        self
+    }
+
+    /// IDs the event references; they must be in the session table before it is sent.
+    pub fn ids(&self) -> Vec<Id> {
+        self.fields.iter().filter_map(|field| match field {
+            Field::Id(id) => Some(*id),
+            _ => None,
+        }).collect()
+    }
+
+    #[cfg(test)]
+    pub fn message(&self, delimiter: u16, ids: &IdTable) -> Vec<u8> {
+        self.message_for(delimiter, ids, Season::Season2)
+    }
+
+    pub fn message_for(&self, delimiter: u16, ids: &IdTable, season: Season) -> Vec<u8> {
+        let mut w = Writer::with_ids(ids);
+        for (index, field) in self.fields.iter().enumerate() {
+            if season == Season::Season3 && index == 1 { continue; }
+            match *field {
+                Field::Uint(value) => w.u64(value),
+                Field::Int(value) => w.int(value),
+                Field::Long(value) => w.i64(value),
+                Field::Byte(value) => w.byte(value),
+                Field::Float(value) => w.float(value),
+                Field::Bool(value) => w.boolean(value),
+                Field::Id(id) => w.id(id),
+            }
+        }
+        w.into_message(delimiter)
+    }
+}
+
+/// Registry entry 7, kind 1: an EquipItem request (168a950 / 168d860).
+/// The item is the client's current description, including modifier socket indices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EquipRequest {
+    pub item: Id,
+    pub item_type: Id,
+    pub slot: i32,
+    pub counter: u8,
+    pub echo: Echo,
+    flags_field: usize,
+}
+
+impl EquipRequest {
+    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
+        Self::read_for(r, player, Season::Season2)
+    }
+
+    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, season);
+        let sequence = f.base(player)?;
+        ensure!(f.int()? == 1, "unsupported S2 inventory action kind");
+        ensure!(f.int()? == 0, "unsupported S2 equip action type");
+        ensure!(f.id()? == player, "equip action targets a different player");
+        let (item, item_type) = read_item_base(&mut f)?;
+        f.int()?; // Item category flags, computed by the client's inventory.
+        let slot = f.int()?;
+        read_modifiers(&mut f, 0)?;
+        f.ids()?;
+        if season == Season::Season2 {
+            read_customization(&mut f)?;
+        }
+        let flags_field = f.fields.len();
+        ensure!(f.uint()? == 1, "unsupported S2 equip request flags");
+        f.ids()?;
+        let counter = f.byte()?;
+        Ok(Self { item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
+    }
+
+    /// Server confirmation uses flags 2 and preserves the counter. The native receiver
+    /// (2acfb30) ignores a confirmation whose counter is older than the local selection.
+    pub fn confirmation(&self) -> Echo {
+        let mut echo = self.echo.clone();
+        echo.fields[self.flags_field] = Field::Uint(2);
+        echo
+    }
+}
+
+fn read_item_base(f: &mut Recorder) -> anyhow::Result<(Id, Id)> {
+    let instance = f.id()?;
+    let item_type = f.id()?;
+    for _ in 0..4 { f.byte()?; } // Properties: four raw bytes.
+    f.uint()?;
+    f.int()?;
+    f.int()?;
+    f.byte()?;
+    f.byte()?;
+    f.int()?;
+    f.boolean()?;
+    f.boolean()?;
+    f.int()?; // InventoryItemPouchType at +40.
+    Ok((instance, item_type))
+}
+
+fn read_modifiers(f: &mut Recorder, depth: u8) -> anyhow::Result<()> {
+    let count = f.count()?;
+    ensure!(count == 0 || depth < 8, "S2 item modifier nesting too deep");
+    for _ in 0..count {
+        read_item_base(f)?;
+        f.int()?; // Socket index, not the modifier's order in the preset list.
+        read_modifiers(f, depth + 1)?;
+    }
+    Ok(())
+}
+
+/// Registry entry 12: WeaponAction (16c7ac0; body 1779e00, payload 177a900, projectile
+/// records 177a2b0), one per shot or reload step. The client predicts its clip and sends the
+/// rounds left after the action; main event 541 confirms it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeaponAction {
+    /// Weapon item instance and its item type (.mitem).
+    pub item: Id,
+    pub item_type: Id,
+    /// 0 fires, 1 starts and 4 completes a reload.
+    pub reload_state: u8,
+    pub clip_ammo: i32,
+    pub projectiles: usize,
+    /// S2 entity hits, resolved through each projectile's own ID table when flag 11 is set.
+    /// S3 hit retention is not implemented yet.
+    pub hits: Vec<ProjectileHit>,
+    /// S3 reports ammo transactions separately from its animation/reload requests.
+    pub ammo_operations: Option<Vec<AmmoOperation>>,
+    pub echo: Echo,
+}
+
+impl WeaponAction {
+    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
+        Self::read_for(r, player, Season::Season2)
+    }
+
+    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, season);
+        let sequence = f.base(player)?;
+        ensure!(f.id()? == player, "weapon action targets a different player"); // +8
+        let item = f.id()?; // +24
+        let item_type = f.id()?; // +40
+        f.int()?; // +56
+        if season == Season::Season3 {
+            let mut ammo_operations = Vec::new();
+            for _ in 0..f.count()? {
+                ammo_operations.push(AmmoOperation::read(&mut f)?);
+            }
+            let projectiles = f.count()?;
+            for _ in 0..projectiles { read_projectile_season3(&mut f)?; }
+            if f.boolean()? { f.int()?; f.int()?; }
+            if f.boolean()? { f.int()?; f.float()?; }
+            f.int()?;
+            let clip_ammo = ammo_operations.iter().rev().find_map(|operation| operation.clip).unwrap_or(0);
+            return Ok(Self { item, item_type, reload_state: 0, clip_ammo, projectiles: projectiles as usize,
+                hits: Vec::new(), ammo_operations: Some(ammo_operations), echo: Echo { sequence, fields: f.fields } });
+        }
+        let reload_state = f.byte()?; // +88
+        if reload_state == 3 {
+            f.int()?; // +60
+        }
+        let clip_ammo = f.int()?; // +64
+        let projectiles = f.count()?;
+        let mut hits = Vec::new();
+        for _ in 0..projectiles {
+            if let Some(hit) = read_projectile(&mut f)? {
+                hits.push(hit);
+            }
+        }
+        if f.boolean()? {
+            f.int()?; // +90
+            f.int()?; // +91
+        }
+        if f.boolean()? {
+            f.int()?; // +96
+            f.float()?; // +100
+        }
+        f.int()?; // +104
+        Ok(Self { item, item_type, reload_state, clip_ammo, projectiles: projectiles as usize, hits,
+            ammo_operations: None, echo: Echo { sequence, fields: f.fields } })
+    }
+}
+
+/// S3 ammo transaction (281e950): operation, channel and operation-dependent counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmmoOperation {
+    pub kind: i32,
+    pub channel: u8,
+    pub clip: Option<i32>,
+    pub reserve: Option<i32>,
+}
+
+impl AmmoOperation {
+    fn read(f: &mut Recorder) -> anyhow::Result<Self> {
+        let kind = f.int()?;
+        ensure!((0..=7).contains(&kind), "unsupported S3 ammo operation {kind}");
+        let channel = f.byte()?;
+        let clip = if matches!(kind, 3..=5 | 7) { Some(f.int()?) } else { None };
+        let reserve = if matches!(kind, 3 | 4 | 6 | 7) { Some(f.int()?) } else { None };
+        Ok(Self { kind, channel, clip, reserve })
+    }
+}
+
+/// S3 registry 17 (232a270 / 232a100), separate from shot/ammo actions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeaponStateAction {
+    pub item: Id,
+    pub item_type: Id,
+    pub kind: i32,
+    pub echo: Echo,
+}
+
+impl WeaponStateAction {
+    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, Season::Season3);
+        let sequence = f.base(player)?;
+        ensure!(f.id()? == player, "weapon state targets a different player");
+        let item = f.id()?;
+        let item_type = f.id()?;
+        f.float()?;
+        let kind = f.int()?;
+        ensure!((0..=5).contains(&kind), "unsupported S3 weapon state");
+        f.boolean()?;
+        Ok(Self { item, item_type, kind, echo: Echo { sequence, fields: f.fields } })
+    }
+}
+
+/// S3 projectile 2179c80: compressed hit position/normal and no S2 angle tail.
+fn read_projectile_season3(f: &mut Recorder) -> anyhow::Result<()> {
+    let flags = f.uint()?;
+    ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
+    let set = |bit: u32| flags >> bit & 1 != 0;
+    let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
+        if set(11) { f.int().map(drop) } else { f.id().map(drop) }
+    };
+    if !set(10) { f.vec3()?; f.uint()?; }
+    f.vec3()?;
+    f.ids()?;
+    f.byte()?;
+    if !set(12) { f.id()?; f.int()?; f.int()?; }
+    if set(6) { f.uint()?; }
+    if set(0) {
+        for _ in 0..3 { f.short()?; }
+        id_or_int(f)?;
+        for _ in 0..2 { f.short()?; }
+        id_or_int(f)?;
+        if set(9) { id_or_int(f)?; }
+    }
+    f.byte()?;
+    f.short()?;
+    if set(1) {
+        if set(11) { for _ in 0..f.count()? { f.int()?; } } else { f.ids()?; }
+    }
+    f.int()?;
+    Ok(())
+}
+
+fn read_customization(f: &mut Recorder) -> anyhow::Result<()> {
+    f.uint()?;
+    for _ in 0..f.count()? {
+        f.id()?;
+        f.byte()?;
+        f.float()?;
+    }
+    Ok(())
+}
+
+/// A reported entity hit. A hit is evidence to validate, not damage applied by the server.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectileHit {
+    pub entity: Id,
+    pub position: [f32; 3],
+}
+
+/// Projectile record 177a2b0: a u16 of flag bits selects the optional fields. Bit 11 swaps
+/// the hit IDs for plain integers.
+fn read_projectile(f: &mut Recorder) -> anyhow::Result<Option<ProjectileHit>> {
+    let flags = f.uint()?;
+    ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
+    let set = |bit: u32| flags >> bit & 1 != 0;
+    let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
+        if set(11) { f.int().map(drop) } else { f.id().map(drop) }
+    };
+    if !set(10) {
+        f.vec3()?; // +8 origin
+        f.uint()?; // +184
+        f.uint()?; // +192
+    }
+    f.vec3()?; // +32 direction
+    let mut references = Vec::new();
+    for _ in 0..f.count()? { references.push(f.id()?); } // +64: projectile-local ID table.
+    f.byte()?; // +80
+    if !set(12) {
+        f.id()?; // +216
+        f.int()?; // +232
+        f.int()?; // +236
+    }
+    if set(6) {
+        f.uint()?; // +200
+    }
+    let mut hit = None;
+    if set(0) {
+        let position = f.vec3()?; // +20: position as reported, without interpreting its space.
+        let entity = if set(11) {
+            let index = f.int()?; // +264, index into +64, not the session ID table.
+            usize::try_from(index).ok().and_then(|index| references.get(index)).copied()
+        } else {
+            Some(f.id()?) // +88.
+        };
+        hit = entity.filter(|&id| id != Id::NULL).map(|entity| ProjectileHit { entity, position });
+        f.vec3()?; // +104
+        id_or_int(f)?; // +152 / +288
+        if set(9) {
+            id_or_int(f)?; // +168 / +292
+        }
+    }
+    f.byte()?; // +256
+    f.short()?; // +252, scaled by 1024
+    f.short()?; // +240 angle
+    f.short()?; // +244 angle
+    if set(1) {
+        if set(11) {
+            for _ in 0..f.count()? {
+                f.int()?;
+            }
+        } else {
+            f.ids()?;
+        }
+    }
+    f.int()?; // +208
+    Ok(hit)
+}
+
+/// Registry entry 0: NavigationAction (196a640; body 1a6f1e0, path 1a62460, path points
+/// 177a230): mantling, vaulting and ladders. Main event 220 confirms it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavigationAction {
+    /// Native navigation type at +84.
+    pub kind: i32,
+    pub echo: Echo,
+}
+
+impl NavigationAction {
+    pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
+        Self::read_for(r, player, Season::Season2)
+    }
+
+    pub fn read_for(r: &mut Reader, player: Id, season: Season) -> anyhow::Result<Self> {
+        let mut f = Recorder::new(r, season);
+        let sequence = f.base(player)?;
+        let kind = f.int()?; // +84
+        f.vec3()?; // +48
+        f.int()?; // +352
+        if f.boolean()? {
+            // +376: the path and the remaining fields follow only when set.
+            f.byte()?; // path +104
+            f.id()?; // path +8: the navigated object, if any
+            f.uint()?; // path +24
+            for _ in 0..4 {
+                f.vec3()?; // path +28, +40, +52, +64
+            }
+            for _ in 0..f.count()? {
+                for _ in 0..3 {
+                    f.vec3()?; // point +8, +20, +32
+                }
+            }
+            f.float()?; // path +96
+            f.float()?; // path +100
+            f.byte()?; // path +105
+            for _ in 0..3 {
+                f.float()?; // +360, +364, +368
+            }
+            f.vec3()?; // +60
+            f.vec3()?; // +72
+            f.float()?; // +372
+            f.int()?; // +356
+        }
+        Ok(Self { kind, echo: Echo { sequence, fields: f.fields } })
+    }
+}
+
+/// A loadout item inside a faction request: the item codec 168da40, as in equip requests.
+fn read_selection_item(f: &mut Recorder) -> anyhow::Result<()> {
+    read_item_base(f)?;
+    f.int()?; // +88
+    f.int()?; // +92
+    read_modifiers(f, 0)?;
+    f.ids()?;
+    if f.season == Season::Season2 {
+        read_customization(f)?;
+    }
     Ok(())
 }
 
@@ -112,6 +693,39 @@ mod tests {
     use super::*;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    /// A session table with `id` at `index`, as in the live tests (agent at index 2).
+    fn table_with(entries: &[(u32, Id)]) -> IdTable {
+        let size = entries.iter().map(|&(index, _)| index).max().unwrap() + 1;
+        let mut ids = IdTable::default();
+        let filler: Vec<Id> = (0..u64::from(size)).map(|i| match i {
+            0 => Id::NULL,
+            2 => LOCAL_PLAYER,
+            _ => entries.iter().find(|&&(index, _)| u64::from(index) == i).map_or(Id { low: i, high: 0xdead_0000 }, |&(_, id)| id),
+        }).collect();
+        ids.add(&filler);
+        ids
+    }
+
+    #[test]
+    fn faction_updates_match_the_live_applied_actions() {
+        // Live 2026-10-15: the character action applied the character (+24) and kept the
+        // connection; the faction action stored the ability (+40) with both skill items.
+        let character = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        let ids = table_with(&[(27, character)]);
+        let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, 0) };
+        let packet = Message::parse(&update.message(12, LOCAL_PLAYER, 7, &ids)).unwrap();
+        assert_eq!(packet.opcode, 12);
+        assert_eq!(crate::wire::hex::encode(&packet.body), "020100011102000702081b000000000000010000000000000100010000220000010000000000000000000001000100002200000100000000");
+        let [ability, ultimate, ultimate_item, ability_item] = [
+            "2736EF8C5DA75D6200032CAD1A5EE460", "EBE060C25ED6282300033CB8C360A908",
+            "000000000000A0000000000100000000", "000000000000A0010000000100000000"].map(|g| Id::from_guid(g).unwrap());
+        let ids = table_with(&[(28, ability), (29, ultimate), (30, ultimate_item), (31, ability_item)]);
+        let update = FactionUpdate { ability, skills: [(ultimate_item, ultimate), (ability_item, ability)],
+            ..FactionUpdate::new(FactionUpdate::FACTION, 0) };
+        let packet = Message::parse(&update.message(12, LOCAL_PLAYER, 0x40, &ids)).unwrap();
+        assert_eq!(crate::wire::hex::encode(&packet.body), "02010001110200400200000000001c0000011e1d000000000100010000220a0001000000001f1c000000000100010000220a000100000000");
+    }
 
     #[test]
     fn landing_echo_matches_the_native_codec() {

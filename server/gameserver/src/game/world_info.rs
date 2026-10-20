@@ -39,10 +39,12 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     // Applied during player construction, before PlayerReady and subsequent health snapshots.
     w.int(player.initial_health); // S3 +512, S2 +400: current health
     w.int(0); // +516
-    for _ in 0..3 {
-        w.float(0.0); // +536 vector, must be finite
+    let spawn = player.initial_spawn.unwrap_or(crate::build::Spawn { position: [0.0; 3], angle: 0.0 });
+    // S3 fa2180 copies event +552/+564 into the initial player transform.
+    for coordinate in spawn.position {
+        w.float(coordinate); // +536 vector, must be finite
     }
-    w.float(0.0); // +548, must be finite
+    w.float(spawn.angle); // +548 heading, must be finite
     w.id(Id::NULL); // +552
     w.string(""); // +568
     w.int(0); // +824
@@ -132,8 +134,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.empty(); // +3960
     w.empty(); // +3976
     w.empty(); // +3992
-    w.string(""); // +4008 (2247450): name,
-    w.empties(layout.collections_4008); //   collections
+    feature_rollout(w, layout.collections_4008, menu); // S3 +4008 / S2 +3240
     w.empty(); // +4480
     w.boolean(false); // +4496
     for _ in 0..3 {
@@ -161,6 +162,17 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     if layout.map_5360 {
         w.empty(); // +5360
     }
+}
+
+/// The frontend reads current switches from WorldInfo, separately from UbiServices.
+fn feature_rollout(w: &mut Writer, collection_count: usize, menu: bool) {
+    w.string(""); // Configuration name.
+    w.uint(u32::from(menu)); // First collection: switch name -> KillSwitchState.
+    if menu {
+        w.string("homeScreenTakeoverTexture");
+        w.int(1); // Enabled; this enum uses ZigZag in both native codecs.
+    }
+    w.empties(collection_count - 1);
 }
 
 fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
@@ -242,17 +254,19 @@ mod tests {
 
     fn table(build: &Build, world: &World) -> IdTable {
         let mut ids = IdTable::default();
-        ids.add(&super::ids(build, world.map, &world.player()));
+        ids.add(&super::ids(build, world.map, &world.player(build)));
         ids
     }
 
     #[test]
-    fn practice_disables_only_health_prediction() {
+    fn practice_disables_health_prediction_independently_of_the_spawn() {
         for build in BUILDS {
             let (normal, training) = (world(WorldKind::Match), world(WorldKind::Practice));
             let ids = table(build, &normal);
-            let normal = event(build, normal.map, &normal.player(), false, &ids);
-            let training = event(build, training.map, &training.player(), false, &ids);
+            let normal = event(build, normal.map, &normal.player(build), false, &ids);
+            let mut player = training.player(build);
+            player.initial_spawn = None;
+            let training = event(build, training.map, &player, false, &ids);
             assert_eq!(normal.len(), training.len());
             let changes: Vec<_> = normal.iter().zip(&training).filter(|(before, after)| before != after).collect();
             assert_eq!(changes.len(), 1);
@@ -263,11 +277,11 @@ mod tests {
     }
 
     #[test]
-    fn menu_and_practice_create_a_living_player_before_ready() {
+    fn worlds_initialize_health_and_the_build_specific_start_transform() {
         for build in BUILDS {
-            for (kind, menu) in [(WorldKind::Menu, true), (WorldKind::Practice, false)] {
+            for (kind, menu) in [(WorldKind::Menu, true), (WorldKind::Match, false), (WorldKind::Practice, false)] {
                 let world = world(kind);
-                let packet = Message::parse(&event(build, world.map, &world.player(), menu, &table(build, &world))).unwrap();
+                let packet = Message::parse(&event(build, world.map, &world.player(build), menu, &table(build, &world))).unwrap();
                 let mut r = Reader::new(&packet.body);
                 // Decode the native prefix through S3 event+528 / S2 event+416.
                 for _ in 0..4 + 2 * build.world_info.int_array_len {
@@ -283,7 +297,13 @@ mod tests {
                 }
                 assert_eq!(r.int().unwrap(), 100);
                 assert_eq!(r.varint().unwrap(), 0); // Independent secondary resource.
-                assert_eq!([r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()], [0.0; 3]);
+                let spawn = if kind == WorldKind::Practice && build.season == crate::build::Season::Season3 {
+                    build.practice.spawn
+                } else {
+                    crate::build::Spawn { position: [0.0; 3], angle: 0.0 }
+                };
+                assert_eq!([r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()], spawn.position);
+                assert_eq!(r.f32().unwrap(), spawn.angle);
             }
         }
     }
@@ -293,9 +313,9 @@ mod tests {
         for build in BUILDS {
             let world = world(WorldKind::Practice);
             let ids = table(build, &world);
-            let announced = super::ids(build, world.map, &world.player());
+            let announced = super::ids(build, world.map, &world.player(build));
             assert_eq!(announced.contains(&crate::build::SEASON_2.player_profile), build.player_profile != Id::NULL);
-            let packet = Message::parse(&event(build, world.map, &world.player(), false, &ids)).unwrap();
+            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &ids)).unwrap();
             let mut r = Reader::new(&packet.body);
             for _ in 0..4 + 2 * build.world_info.int_array_len {
                 r.varint().unwrap();
@@ -315,10 +335,22 @@ mod tests {
     }
 
     #[test]
+    fn menu_feature_rollout_matches_both_native_codecs() {
+        for (build, expected) in [
+            (&crate::build::SEASON_2, fixture!("season2-menu-feature-rollout")),
+            (&crate::build::SEASON_3, fixture!("season3-menu-feature-rollout")),
+        ] {
+            let mut w = Writer::default();
+            feature_rollout(&mut w, build.world_info.collections_4008, true);
+            assert_eq!(w.into_bytes(), expected);
+        }
+    }
+
+    #[test]
     fn world_info_is_one_frame_using_table_indices() {
         for build in BUILDS {
             let world = world(WorldKind::Match);
-            let packet = Message::parse(&event(build, world.map, &world.player(), false, &table(build, &world))).unwrap();
+            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &table(build, &world))).unwrap();
             assert_eq!(packet.opcode, build.events.world_info);
             assert!(!packet.control);
             assert_eq!(packet.body[0], 1, "map index");

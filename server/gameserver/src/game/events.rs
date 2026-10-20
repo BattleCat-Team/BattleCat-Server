@@ -3,15 +3,24 @@
 use crate::build::{Build, Spawn};
 use crate::wire::{Id, IdTable, Reader, Writer, message};
 
-/// Raw IDs for the session table; must precede any event using their indices.
-pub fn id_table(build: &Build, ids: &[Id]) -> Vec<u8> {
+/// Raw IDs for the session table; must precede any event using their indices. The first
+/// field is the table index of the first ID: the client appended correctly whenever it
+/// matched the current table length, so announcements always start there.
+pub fn id_table(build: &Build, first_index: u32, ids: &[Id]) -> Vec<u8> {
     let mut w = Writer::default();
-    w.uint(0);
+    w.uint(first_index);
     w.uint(u32::try_from(ids.len()).expect("ID count"));
     for &id in ids {
         w.raw_id(id);
     }
     w.into_message(build.events.id_table)
+}
+
+/// Adds the IDs a following event references and announces the new ones, if any.
+pub fn announce(build: &Build, table: &mut IdTable, ids: &[Id]) -> Vec<u8> {
+    let first_index = table.next_index();
+    let added = table.add(ids);
+    if added.is_empty() { Vec::new() } else { id_table(build, first_index, &added) }
 }
 
 /// Lets BC_InGameStage finish its world step.
@@ -40,6 +49,16 @@ pub fn stamina_snapshot(build: &Build, agent: Id, stamina: i32, ids: &IdTable) -
     w.byte(2);
     w.u64(0x20);
     w.int(stamina);
+    w.into_message(build.events.health_snapshot)
+}
+
+/// Current Ultra charge (mask 0x4000000000), on the resource component's native scale.
+pub fn ultimate_snapshot(build: &Build, agent: Id, charge: i32, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(2);
+    w.u64(0x4000000000);
+    w.int(charge);
     w.into_message(build.events.health_snapshot)
 }
 
@@ -112,9 +131,20 @@ mod tests {
     #[test]
     fn empty_id_table_is_a_complete_frame() {
         for build in BUILDS {
-            let event = Message::parse(&id_table(build, &[])).unwrap();
+            let event = Message::parse(&id_table(build, 0, &[])).unwrap();
             assert_eq!((event.opcode, event.body), (build.events.id_table, vec![0, 0]));
         }
+    }
+
+    #[test]
+    fn announcements_append_at_the_current_table_length() {
+        let mut ids = table();
+        let fresh = Id { low: 7, high: 9 };
+        let event = Message::parse(&announce(&SEASON_2, &mut ids, &[LOCAL_PLAYER, fresh])).unwrap();
+        // Index 3 follows the three known IDs; only the new ID is sent.
+        assert_eq!(event.body[..2], [3, 1]);
+        assert_eq!(ids.index(fresh), Some(3));
+        assert!(announce(&SEASON_2, &mut ids, &[fresh]).is_empty());
     }
 
     #[test]
@@ -135,6 +165,17 @@ mod tests {
         let event = Message::parse(&stamina_snapshot(&SEASON_2, LOCAL_PLAYER, 200, &table())).unwrap();
         assert_eq!(event.opcode, 14);
         assert_eq!(event.body, fixture!("season2-initial-stamina"));
+    }
+
+    #[test]
+    fn ultimate_charge_snapshot_matches_both_original_codecs() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        for build in [&SEASON_2, &SEASON_3] {
+            let event = Message::parse(&ultimate_snapshot(build, LOCAL_PLAYER, 1000, &ids)).unwrap();
+            assert_eq!(event.opcode, build.events.health_snapshot);
+            assert_eq!(event.body, fixture!("season2-ultimate-charge"));
+        }
     }
 
     #[test]
@@ -185,7 +226,7 @@ mod tests {
     fn practice_spawn_matches_the_original_season2_codec() {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
-        let spawn = SEASON_2.practice.spawn.unwrap();
+        let spawn = SEASON_2.practice.spawn;
         let event = Message::parse(&ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(&SEASON_2, &ids)).unwrap();
         assert_eq!(event.opcode, SEASON_2.events.exit_afterlife);
         assert_eq!(event.body, fixture!("season2-practice-spawn"));

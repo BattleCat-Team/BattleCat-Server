@@ -124,6 +124,9 @@ export function openAccountStore(directory) {
         });
       },
       findSession: (id, now) => activeSession.get(id, now),
+      /// Moves an active session's end forward; it never shortens a session.
+      extendSession: (id, now, expiresAt) => db.prepare(`UPDATE sessions SET expires_at = MAX(expires_at, ?)
+        WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`).run(expiresAt, id, now).changes === 1,
       revokeSession: (id, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id),
       revokeAll: (accountId, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ?").run(now, accountId),
       changePassword(accountId, expectedHash, newHash, sessionId, now) {

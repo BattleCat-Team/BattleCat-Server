@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 
 use crate::game::maps;
+use crate::game::practice::{LoadoutChange, Settings};
 use crate::wire::Id;
 
 pub struct Config {
@@ -24,6 +25,8 @@ pub struct Config {
     pub admin: Option<String>,
     /// tracing filter for transport diagnostics on stderr (XD_GAMESERVER_TRACE).
     pub trace: Option<String>,
+    /// Practice sessions (XD_GAMESERVER_PRACTICE_SELECTION_SECONDS, _SESSION_MINUTES, _LOADOUT_CHANGE; server.ini [Practice]).
+    pub practice: Settings,
 }
 
 impl Config {
@@ -47,8 +50,32 @@ impl Config {
             matchmaking_key: matchmaking_key(text("XD_MATCHMAKING_KEY").as_deref())?,
             admin: text("XD_GAMESERVER_ADMIN"),
             trace: text("XD_GAMESERVER_TRACE"),
+            practice: practice_settings(&text)?,
         })
     }
+}
+
+fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
+    let defaults = Settings::default();
+    let number = |name: &str, max: u64| -> anyhow::Result<Option<u64>> {
+        let Some(value) = text(name) else { return Ok(None) };
+        let number = value.parse::<u64>().ok().filter(|number| *number <= max)
+            .with_context(|| format!("{name} must be a whole number from 0 to {max}"))?;
+        Ok(Some(number))
+    };
+    let selection = number("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 3600)?
+        .map_or(defaults.selection, Duration::from_secs);
+    let session = match number("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 1440)? {
+        Some(0) => anyhow::bail!("XD_GAMESERVER_PRACTICE_SESSION_MINUTES must be at least 1"),
+        Some(minutes) => Duration::from_secs(minutes * 60),
+        None => defaults.session,
+    };
+    let loadout_change = match text("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE").map(|value| value.to_ascii_lowercase()).as_deref() {
+        None | Some("immediate") => LoadoutChange::Immediate,
+        Some("respawn") => LoadoutChange::Respawn,
+        Some(_) => anyhow::bail!("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE must be Immediate or Respawn"),
+    };
+    Ok(Settings { selection, session, loadout_change })
 }
 
 fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
@@ -60,6 +87,29 @@ fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use crate::game::practice::{LoadoutChange, Settings};
+
+    fn practice(values: &[(&str, &str)]) -> anyhow::Result<Settings> {
+        let values: HashMap<String, String> = values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        super::practice_settings(&|name: &str| values.get(name).cloned())
+    }
+
+    #[test]
+    fn practice_settings_default_to_untimed_selection_and_an_hour() {
+        assert_eq!(practice(&[]).unwrap(), Settings::default());
+        let settings = practice(&[("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", "30"),
+            ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"), ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn")]).unwrap();
+        assert_eq!(settings, Settings { selection: Duration::from_secs(30), session: Duration::from_secs(900),
+            loadout_change: LoadoutChange::Respawn });
+        for (name, value) in [("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "0"), ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "1441"),
+            ("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", "-1"), ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later")] {
+            assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
+        }
+    }
+
     #[test]
     fn matchmaking_key_is_32_hex_bytes() {
         assert_eq!(super::matchmaking_key(Some(&"11".repeat(32))).unwrap(), [0x11; 32]);

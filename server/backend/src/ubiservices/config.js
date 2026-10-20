@@ -128,6 +128,8 @@ const SPACE_GROUPS = {
     "pickUpsUltra", "customizablePlayerCard", "customizableEmojis", "customizableMVPAnimations",
     "weaponMasteryV2", "weaponMasteryChallenges", "weaponMasteryUIParade", "weaponReticleCustomization",
     "prestigeSystem", "privateCustomLoadouts", "customLoadoutRules", "playScreenWithNewModeShortcut",
+    // The home graph uses the build's seasonal video when this switch is enabled.
+    "homeScreenTakeoverTexture",
   ].map((name) => [name, true])),
   "us-sdkClientUrls": SDK_CLIENT_URLS,
   "battlecat-keelSettings": {

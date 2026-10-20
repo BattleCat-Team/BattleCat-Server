@@ -1,5 +1,7 @@
 //! MatchInfo and the PvP game-mode state of a Practice instance.
 
+use std::time::Duration;
+
 use crate::build::{Build, Season};
 use crate::wire::{Id, IdTable, Writer};
 
@@ -59,12 +61,19 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.match_info)
 }
 
-pub fn game_mode_state(build: &Build, state: GameModeState) -> Vec<u8> {
+/// GameModeState (S2 serializer 1b20c40, applied by 2f811a0): the state, then unsigned (1a713d0)
+/// milliseconds of duration, time left and a time the client accumulates while paused
+/// (state +56), and a pause flag. The client counts the time left down from arrival (3b1630);
+/// a zero duration disables the state's timer (1b09e30). With no time left the state is
+/// already over: the Practice HUD showed "SESSION ENDS IN 00:00", and the full time made it
+/// disappear live.
+pub fn game_mode_state(build: &Build, state: GameModeState, limit: Duration) -> Vec<u8> {
+    let milliseconds = u64::try_from(limit.as_millis()).expect("state time limit");
     let mut w = Writer::default();
     w.int(state as i32);
-    w.i64(3_600_000);
-    w.i64(0);
-    w.i64(0);
+    w.u64(milliseconds);
+    w.u64(milliseconds);
+    w.u64(0);
     w.boolean(false);
     w.into_message(build.events.game_mode_state)
 }
@@ -92,10 +101,13 @@ mod tests {
 
     #[test]
     fn game_mode_states_match_both_native_serializers_and_decoders() {
+        // The layout both native codecs round-tripped: state, duration, time left, accumulated
+        // pause time, pause flag. A full InGame time left was applied live.
+        let hour = Duration::from_secs(3600);
         for build in BUILDS {
-            for (state, expected) in [(GameModeState::FactionAndLoadoutSelection, "1080bab703000000"),
-                                      (GameModeState::InGame, "1680bab703000000")] {
-                let packet = Message::parse(&game_mode_state(build, state)).unwrap();
+            for (state, limit, expected) in [(GameModeState::FactionAndLoadoutSelection, Duration::ZERO, "1000000000"),
+                                             (GameModeState::InGame, hour, "1680dddb0180dddb010000")] {
+                let packet = Message::parse(&game_mode_state(build, state, limit)).unwrap();
                 assert_eq!(packet.opcode, build.events.game_mode_state);
                 assert_eq!(hex::encode(&packet.body), expected);
             }

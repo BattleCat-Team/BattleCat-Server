@@ -79,6 +79,30 @@ test("a launcher profile supplies both client builds with verified SDK and nativ
   }
 });
 
+test("PUT extends a game session that would otherwise end with its launcher session", t => {
+  const f = fixture(t);
+  const connected = f.auth.connect("Friend", "test");
+  const bootstrap = f.auth.issueBootstrapTicket(connected.accessToken).ticket;
+  const login = gameSessionResponse(f.auth, "POST", { authorization: `UplayPc_v1 t=${bootstrap}`, "ubi-appbuildid": "s02_65" }, "127.0.0.1");
+  const headers = { authorization: `Ubi_v1 t=${login.body.ticket}`, "ubi-appbuildid": "s02_65" };
+  // Live: the SDK refreshed with PUT shortly before the day-long session ended.
+  f.advance(86400 - 60);
+  const refreshed = gameSessionResponse(f.auth, "PUT", headers, "127.0.0.1");
+  assert.equal(refreshed.status, 200);
+  assert.equal(refreshed.body.sessionId, connected.sessionId);
+  assert.ok(Date.parse(refreshed.body.expiration) > Date.parse(login.body.expiration));
+  f.advance(120);
+  // The old ticket ended with the old session end; the refreshed one keeps working.
+  assert.throws(() => gameSessionResponse(f.auth, "GET", headers, "127.0.0.1"), error => error.status === 401);
+  const next = { authorization: `Ubi_v1 t=${refreshed.body.ticket}`, "ubi-appbuildid": "s02_65" };
+  assert.equal(gameSessionResponse(f.auth, "GET", next, "127.0.0.1").status, 200);
+  // A bootstrap ticket cannot extend a session, and nothing extends a session that ended.
+  assert.throws(() => gameSessionResponse(f.auth, "PUT", { authorization: `UplayPc_v1 t=${bootstrap}` }, "127.0.0.1"),
+    error => error.status === 401);
+  f.advance(86400);
+  assert.throws(() => gameSessionResponse(f.auth, "PUT", next, "127.0.0.1"), error => error.status === 401);
+});
+
 test("proxy rejects unsigned, tampered, cross-server and wrong-audience tickets", async t => {
   const f = fixture(t), other = fixture(t);
   const session = f.auth.connect("Friend", "test");

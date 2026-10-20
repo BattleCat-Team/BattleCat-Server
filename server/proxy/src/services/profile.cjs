@@ -48,13 +48,14 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     const session = issuedTokens.get(token);
     if (!session || session.expires <= Date.now() || !remaining)
       throw Error("Invalid profile session");
-    channel.profileSession = session;
     // Startup List and later Create must return the same local profile.
     const user = session.claims.userId;
     if (!profiles.has(user)) {
       if (profiles.size >= 64) throw Error("Local profile count limit");
       profiles.set(user, { id: nativeUuid(session.claims.profileId), male: 1 });
     }
+    channel.profileSession = session;
+    channel.profile = profiles.get(user);
     return {
       event: "profile-hello-accepted",
       fields: { remaining, flags, flags2, extra },
@@ -62,6 +63,7 @@ function handleProfile(opcode, body, channel, issuedTokens) {
   }
   if (!channel.profileSession || channel.profileSession.expires <= Date.now())
     throw Error("Profile channel is unauthenticated");
+  const profile = channel.profile;
   if (opcode === 1) {
     const requestId = r.number(),
       count = r.number(64),
@@ -69,9 +71,8 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     for (let i = 0; i < count; i++) requested.push(r.bytes(16));
     r.done();
     // Both state flags and the short string are mandatory even for an empty profile.
-    const profile = profiles.get(channel.profileSession.claims.userId);
     const entries =
-      profile && (!count || requested.some((id) => id.equals(profile.id)))
+      !count || requested.some((id) => id.equals(profile.id))
         ? [descriptor(profile)]
         : [];
     const response = packet(
@@ -100,15 +101,6 @@ function handleProfile(opcode, body, channel, issuedTokens) {
       option = r.number(1),
       male = r.number(1);
     r.done();
-    const user = channel.profileSession.claims.userId;
-    if (!profiles.has(user)) {
-      if (profiles.size >= 64) throw Error("Local profile count limit");
-      profiles.set(user, {
-        id: nativeUuid(channel.profileSession.claims.profileId),
-        male,
-      });
-    }
-    const profile = profiles.get(user);
     const response = packet(
       6,
       Buffer.concat([

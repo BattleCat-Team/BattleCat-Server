@@ -1,27 +1,34 @@
 //! Game layer: the world a connection joins and the handling of its client events.
 
 mod actions;
+mod clock;
 mod events;
+mod factions;
 mod input;
+mod inventory;
 mod loadout;
 pub mod maps;
 mod match_info;
 mod navmesh;
 mod playlists;
 pub mod practice;
+mod practice_stations;
+mod props;
+mod skills;
 pub mod world;
 mod world_info;
 mod world_layers;
 
 use serde_json::json;
 
-use crate::build::Build;
+use crate::build::{Build, Season};
 use crate::eventlog::EventLog;
 use crate::session::Outgoing;
 use crate::tickets::Admission;
 use crate::wire::{IdTable, Message, hex};
 
 use events::ExitAfterlife;
+use loadout::Selection;
 use practice::Practice;
 use world::{World, WorldKind};
 
@@ -43,8 +50,9 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize) -> Self {
-        let practice = (world.kind == WorldKind::Practice).then(Practice::default);
+    pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
+        settings: practice::Settings) -> Self {
+        let practice = (world.kind == WorldKind::Practice).then(|| Practice::new(settings));
         Self { build, ids, admission, practice, log, conn }
     }
 
@@ -66,16 +74,38 @@ impl Game {
             self.on_profile_operation(event)
         } else if opcode == events.exit_afterlife {
             self.on_exit_afterlife(event)
+        } else if opcode == match self.build.season { Season::Season2 => 37, Season::Season3 => 40 }
+            && self.practice.is_some() {
+            self.on_skill_start(event, server_clock)
         } else {
             None
+        }
+    }
+
+    fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+        match skills::StartRequest::parse(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(request) => {
+                let reply = self.practice.as_mut()?.on_skill_start(self.build, &request, &mut self.ids, server_clock);
+                self.log.event(if reply.is_some() { "practice-skill-start-replied" } else { "practice-skill-start-unimplemented" }, json!({"conn": self.conn,
+                    "script": request.scripts[0].to_guid(), "instance": request.instance.to_guid(),
+                    "argumentTypes": request.arguments.iter().map(|argument| &argument.type_name).collect::<Vec<_>>(),
+                    "flags": request.flags, "reusedInstance": request.reused_instance}));
+                reply.map(|reply| ("practice-skill-instance", reply))
+            }
+            Err(error) => self.rejected(event, error),
         }
     }
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let practice = self.practice.as_mut()?;
         let before = practice.character();
-        match practice.on_input(self.build, &event.message.body, &self.ids, server_clock) {
+        let previous_origin = practice.clock_origin();
+        match practice.on_input(self.build, &event.message.body, &mut self.ids, server_clock) {
             Ok(reply) => {
+                if let Some((input, elapsed)) = practice.clock_origin().filter(|origin| Some(*origin) != previous_origin) {
+                    self.log.event("practice-clock-origin", json!({"conn": self.conn,
+                        "inputClock": input as i64, "connectionElapsed": elapsed}));
+                }
                 if let Some(character) = practice.character().filter(|_| practice.character() != before) {
                     self.log.event("practice-character-request", json!({"conn": self.conn, "type": event.stream_type,
                         "character": character.to_guid(), "applied": false}));
@@ -100,11 +130,17 @@ impl Game {
 
     fn on_profile_operation(&mut self, event: &ClientEvent) -> Option<Outgoing> {
         match loadout::selected(&event.message.body) {
-            Ok(Some(loadout)) => {
+            Ok(Some(Selection::Now(loadout))) => {
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
-                self.practice.as_mut()?.on_loadout(self.build, loadout, &self.ids)
+                self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids)
                     .map(|reply| ("practice-match-start", reply))
+            }
+            Ok(Some(Selection::OnRespawn(loadout))) => {
+                self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
+                    "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
+                self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids)
+                    .map(|reply| ("practice-loadout-change", reply))
             }
             Ok(None) => None,
             Err(error) => self.rejected(event, error),
@@ -114,8 +150,15 @@ impl Game {
     /// Respawn requests are echoed as the spawn, as the original server confirmed them.
     fn on_exit_afterlife(&mut self, event: &ClientEvent) -> Option<Outgoing> {
         match ExitAfterlife::parse(&event.message.body) {
-            Ok(request) if self.ids.index(request.agent).is_some() && self.ids.index(request.other).is_some() =>
-                Some(("exit-afterlife", request.message(self.build, &self.ids))),
+            Ok(request) if self.ids.index(request.agent).is_some() && self.ids.index(request.other).is_some() => {
+                // A loadout changed during play is granted before the spawn, like the first one.
+                let mut reply = match &mut self.practice {
+                    Some(practice) => practice.on_respawn(self.build, &mut self.ids),
+                    None => Vec::new(),
+                };
+                reply.extend(request.message(self.build, &self.ids));
+                Some(("exit-afterlife", reply))
+            }
             Ok(request) => {
                 self.log.event("exit-afterlife-unknown-ids", json!({"conn": self.conn, "request": format!("{request:?}")}));
                 None

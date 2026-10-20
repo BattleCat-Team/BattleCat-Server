@@ -213,6 +213,15 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
+    /// UbiServices extends a game session with PUT before its ticket expires: the session
+    /// slides forward by its lifetime and a new game ticket is issued. Without it a session
+    /// ended after a day of play, and the SDK's fallback sign-in was rejected.
+    refreshGameSession(ticket, appBuildId) {
+      const { claims } = authenticated(ticket, "revival-game");
+      const time = now();
+      store.extendSession(claims.sid, time, time + sessionSeconds);
+      return service.gameSession(ticket, appBuildId, false);
+    },
     gameIdentity(ticket) {
       const { account, claims } = authenticated(ticket, "revival-game");
       return { userId: account.id, name: account.username, sessionId: claims.sid };

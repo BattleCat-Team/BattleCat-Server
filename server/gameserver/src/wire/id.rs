@@ -27,6 +27,11 @@ pub struct IdTable {
 }
 
 impl IdTable {
+    /// The index the next added ID receives.
+    pub fn next_index(&self) -> u32 {
+        u32::try_from(self.ids.len()).expect("ID table length")
+    }
+
     pub fn index(&self, id: Id) -> Option<u32> {
         self.ids.iter().position(|&known| known == id).map(|index| index as u32)
     }

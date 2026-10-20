@@ -32,6 +32,17 @@ test("operator URLs allow independent backends and malformed settings fail at st
     assert.throws(() => loadServerConfig(root, overrides));
 });
 
+test("Practice settings have working defaults, accept the documented values and reject the rest", t => {
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice,
+    { selectionSeconds: 0, sessionMinutes: 60, loadoutChange: "immediate" });
+  const root = directory(t, "[Practice]\nSelectionSeconds=30\nSessionMinutes=15\nLoadoutChange=Respawn\n");
+  assert.deepEqual(loadServerConfig(root, {}).practice, { selectionSeconds: 30, sessionMinutes: 15, loadoutChange: "respawn" });
+  assert.equal(loadServerConfig(root, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "90" }).practice.sessionMinutes, 90);
+  for (const overrides of [{ XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "0" }, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "1441" },
+    { XD_GAMESERVER_PRACTICE_SELECTION_SECONDS: "-5" }, { XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: "later" }])
+    assert.throws(() => loadServerConfig(root, overrides));
+});
+
 test("Season 3 uses its own port setting, overridable from the environment", t => {
   const current = directory(t, "Season3Port=23002\n");
   assert.equal(loadServerConfig(current, {}).season3Port, 23002);

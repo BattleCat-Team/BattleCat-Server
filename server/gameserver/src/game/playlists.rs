@@ -261,8 +261,8 @@ mod tests {
             let mut table = IdTable::default();
             table.add(&[Id::NULL]);
             table.add(&ids(&lists));
-            let message = Message::parse(&event(build.events.playlists.unwrap(), build.season, &lists, &table)).unwrap();
-            assert_eq!(Some(message.opcode), build.events.playlists);
+            let message = Message::parse(&event(build.events.playlists, build.season, &lists, &table)).unwrap();
+            assert_eq!(message.opcode, build.events.playlists);
             let mut r = Reader::new(&message.body);
             assert_eq!(r.varint().unwrap(), 1);
             assert_eq!(r.varint().unwrap(), u64::from(table.index(lists[0].uid).unwrap()));

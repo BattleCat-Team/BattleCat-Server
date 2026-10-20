@@ -6,7 +6,6 @@ use crate::wire::Writer;
 /// Enable the Practice navigation tiles before entering the world. The native manager
 /// excludes state-dependent tiles until it receives their numeric state ID and stage.
 pub fn practice(build: &Build) -> Vec<u8> {
-    let Some(opcode) = build.events.navmesh_sync else { return Vec::new() };
     let states = build.practice.navmesh_states;
     if states.is_empty() {
         return Vec::new();
@@ -17,7 +16,7 @@ pub fn practice(build: &Build) -> Vec<u8> {
         w.u64(state.id); // Numeric MultiState ID, not a session ID-table reference.
         w.u16(state.stage);
     }
-    w.into_message(opcode)
+    w.into_message(build.events.navmesh_sync)
 }
 
 #[cfg(test)]
@@ -36,7 +35,9 @@ mod tests {
     }
 
     #[test]
-    fn unverified_season3_navigation_is_not_switched() {
-        assert!(practice(&SEASON_3).is_empty());
+    fn season3_uses_its_original_practice_stage() {
+        let event = Message::parse(&practice(&SEASON_3)).unwrap();
+        assert_eq!(event.opcode, 335);
+        assert_eq!(event.body, [1, 1, 16]);
     }
 }

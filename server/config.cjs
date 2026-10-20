@@ -46,13 +46,26 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const proxyPort = port("ProxyPort", "XD_PROXY_PORT", 11005);
   if (proxyPort === 65535) throw new Error("ProxyPort must leave room for its ping port");
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
+  const whole = (name, env, fallback, min, max) => {
+    const text = String(value(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
+  if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
+  const practice = Object.freeze({
+    selectionSeconds: whole("SelectionSeconds", "XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 0, 0, 3600),
+    sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
+    loadoutChange,
+  });
   return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections,
     publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
     keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
     proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
     proxyPort,
     season3Port: port("Season3Port", "XD_GAMESERVER_PORT", 20002),
-    season2Port: port("Season2Port", "XD_GAMESERVER_SEASON2_PORT", 20003) });
+    season2Port: port("Season2Port", "XD_GAMESERVER_SEASON2_PORT", 20003), practice });
 }
 
 const settings = loadServerConfig();
@@ -103,6 +116,9 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_GAMESERVER_RUNTIME_DELAY_MS:
       environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
+    XD_GAMESERVER_PRACTICE_SELECTION_SECONDS: String(settings.practice.selectionSeconds),
+    XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
+    XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_REQUEST_BODIES: "true",
     LOG_RESPONSE_BODIES: "true",

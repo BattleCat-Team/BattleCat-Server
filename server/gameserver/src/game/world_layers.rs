@@ -32,8 +32,12 @@ mod tests {
     use crate::wire::Message;
 
     #[test]
-    fn unverified_season3_layers_are_not_switched() {
-        assert!(practice(&SEASON_3, &IdTable::default()).is_empty());
+    fn season3_uses_its_own_layer_name_indices() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL]);
+        let event = Message::parse(&practice(&SEASON_3, &ids)).unwrap();
+        assert_eq!(event.opcode, 131);
+        assert!(event.body.windows(8).any(|bytes| bytes == b"62 63 84"));
     }
 
     #[test]

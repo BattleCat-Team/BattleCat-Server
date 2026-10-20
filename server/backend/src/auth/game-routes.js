@@ -11,8 +11,8 @@ export function gameToken(headers) {
 }
 
 export function gameSessionResponse(auth, method, headers, clientIp) {
-  if (!["POST", "GET", "DELETE"].includes(method))
-    return { status: 405, headers: { allow: "POST, GET, DELETE" }, body: { error: "method_not_allowed" } };
+  if (!["POST", "GET", "PUT", "DELETE"].includes(method))
+    return { status: 405, headers: { allow: "POST, GET, PUT, DELETE" }, body: { error: "method_not_allowed" } };
   const token = gameToken(headers);
   if (headers["ubi-appid"] && headers["ubi-appid"] !== ubi.APP_ID)
     throw new AuthError(400, "unsupported_application", "This application is not supported.");
@@ -21,7 +21,8 @@ export function gameSessionResponse(auth, method, headers, clientIp) {
     auth.gameIdentity(token);
     return { status: 204, body: null };
   }
-  const session = auth.gameSession(token, headers["ubi-appbuildid"], method === "POST");
+  const session = method === "PUT" ? auth.refreshGameSession(token, headers["ubi-appbuildid"])
+    : auth.gameSession(token, headers["ubi-appbuildid"], method === "POST");
   const timestamp = seconds => ubi.ubiTime(seconds * 1000);
   return { status: 200, headers: { "Ubi-SessionId": session.sessionId, "cache-control": "no-store" }, body: {
     platformType: "uplay", ticket: session.ticket, twoFactorAuthenticationTicket: null,
