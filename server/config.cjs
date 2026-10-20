@@ -100,7 +100,7 @@ function sessionEnvironment(logs, environment = process.env) {
     // Wait for the initial group channels before assigning; later channels must not replay it.
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS:
       environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "250",
-    // level_frontend is a rejected sentinel; bc_frontend is the menu map.
+    // A map name from data/content/maps.json; bc_frontend is the menu map.
     XD_GAMESERVER_MAP: environment.XD_GAMESERVER_MAP ?? "bc_frontend",
     XD_GAMESERVER_WORLD: environment.XD_GAMESERVER_WORLD ?? "menu",
     // The frontend must stay loaded briefly after join before world info arrives.

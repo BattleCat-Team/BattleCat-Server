@@ -93,6 +93,9 @@
     <None Include="..\..\data\content\gadgets\frag.json">
       <Filter>data\content\gadgets</Filter>
     </None>
+    <None Include="..\..\data\content\maps.json">
+      <Filter>data\content</Filter>
+    </None>
     <None Include="..\..\data\content\practice-loadouts.json">
       <Filter>data\content</Filter>
     </None>
@@ -144,9 +147,6 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\loadout.rs">
-      <Filter>src\game</Filter>
-    </None>
-    <None Include="src\game\maps.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\match_info.rs">

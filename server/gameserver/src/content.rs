@@ -124,6 +124,19 @@ pub struct EquippedTimed {
     pub charge: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Spawn {
+    pub position: [f32; 3],
+    pub angle: f32,
+}
+
+/// The map that hosts the Practice Zone and its entry spawn after the loadout menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PracticeZone {
+    pub map: Id,
+    pub spawn: Spawn,
+}
+
 /// An ability, ultimate or gadget. Unknown modules and unreconstructed mechanics are absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Ability {
@@ -134,6 +147,8 @@ pub struct Ability {
 
 #[derive(Debug)]
 pub struct Content {
+    maps: HashMap<String, Id>,
+    pub practice_zone: PracticeZone,
     pub factions: HashMap<i32, Faction>,
     pub characters: HashMap<Id, Character>,
     pub loadouts: Vec<Loadout>,
@@ -145,6 +160,14 @@ pub struct Content {
 }
 
 impl Content {
+    /// A map by name, or any map by its 32-digit GUID.
+    pub fn map(&self, name_or_guid: &str) -> anyhow::Result<Id> {
+        match self.maps.get(name_or_guid) {
+            Some(&id) => Ok(id),
+            None => Id::from_guid(name_or_guid).context("unknown map; use a name from maps.json or a 32-digit GUID"),
+        }
+    }
+
     pub fn faction(&self, faction: i32) -> Option<&Faction> {
         self.factions.get(&faction)
     }
@@ -182,6 +205,19 @@ impl Content {
 #[derive(Deserialize)]
 struct Named {
     id: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MapFile {
+    maps: HashMap<String, Id>,
+    practice_zone: PracticeZoneEntry,
+}
+
+#[derive(Deserialize)]
+struct PracticeZoneEntry {
+    map: String,
+    spawn: Spawn,
 }
 
 #[derive(Deserialize)]
@@ -265,7 +301,10 @@ fn read_folder<T: DeserializeOwned>(folder: &Path) -> anyhow::Result<Vec<T>> {
 
 fn read_all(data: &Path) -> anyhow::Result<Content> {
     let folder = data.join("content");
-    let factions = read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
+    let maps: MapFile = read(&folder.join("maps.json"))?;
+    let practice_map = *maps.maps.get(&maps.practice_zone.map).context("the Practice Zone map is not listed in maps.json")?;
+    let practice_zone = PracticeZone { map: practice_map, spawn: maps.practice_zone.spawn };
+    let factions =read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,
     })).collect();
@@ -291,6 +330,8 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         anyhow::ensure!(abilities.insert(ability.item, ability).is_none(), "{} is described twice", ability.item.to_guid());
     }
     Ok(Content {
+        maps: maps.maps,
+        practice_zone,
         factions,
         characters,
         loadouts,
@@ -347,6 +388,14 @@ mod tests {
 
     fn guid(text: &str) -> Id {
         Id::from_guid(text).unwrap()
+    }
+
+    #[test]
+    fn maps_resolve_by_name_or_guid_and_host_the_practice_zone() {
+        assert_eq!(get().map("bc_frontend").unwrap(), guid("4F163D6C5F4EF4320002F198D055DBDC"));
+        assert_eq!(get().map("3668D4135E956C9F00031B698F4DFE2F").unwrap(), get().map("ubermap_alpha").unwrap());
+        assert!(get().map("no_such_map").is_err());
+        assert_eq!(get().practice_zone.map, get().map("ubermap_alpha").unwrap());
     }
 
     #[test]

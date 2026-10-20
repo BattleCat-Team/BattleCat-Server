@@ -1,6 +1,7 @@
 //! Small server events shared by all worlds.
 
-use crate::build::{Build, Spawn};
+use crate::build::Build;
+use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Reader, Writer, message};
 
 /// Raw IDs for the session table; must precede any event using their indices. The first
@@ -225,7 +226,7 @@ mod tests {
     fn practice_spawn_matches_the_original_season2_codec() {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
-        let spawn = season2().practice.spawn;
+        let spawn = crate::content::get().practice_zone.spawn;
         let event = Message::parse(&ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(season2(), &ids)).unwrap();
         assert_eq!(event.opcode, season2().events.exit_afterlife);
         assert_eq!(event.body, fixture!("season2-practice-spawn"));

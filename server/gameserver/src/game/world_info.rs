@@ -39,7 +39,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     // Applied during player construction, before PlayerReady and subsequent health snapshots.
     w.int(player.initial_health); // S3 +512, S2 +400: current health
     w.int(0); // +516
-    let spawn = player.initial_spawn.unwrap_or(crate::build::Spawn { position: [0.0; 3], angle: 0.0 });
+    let spawn = player.initial_spawn.unwrap_or(crate::content::Spawn { position: [0.0; 3], angle: 0.0 });
     // S3 fa2180 copies event +552/+564 into the initial player transform.
     for coordinate in spawn.position {
         w.float(coordinate); // +536 vector, must be finite
@@ -244,12 +244,11 @@ fn curve(w: &mut Writer, points: &[(i32, f32)]) {
 mod tests {
     use super::*;
     use crate::build::all;
-    use crate::game::maps;
     use crate::game::world::{World, WorldKind};
     use crate::wire::{Message, Reader};
 
     fn world(kind: WorldKind) -> World {
-        World { kind, map: maps::id("ubermap_alpha") }
+        World { kind, map: crate::content::get().map("ubermap_alpha").unwrap() }
     }
 
     fn table(build: &Build, world: &World) -> IdTable {
@@ -298,9 +297,9 @@ mod tests {
                 assert_eq!(r.int().unwrap(), 100);
                 assert_eq!(r.varint().unwrap(), 0); // Independent secondary resource.
                 let spawn = if kind == WorldKind::Practice && build.codec == crate::build::Codec::Season3 {
-                    build.practice.spawn
+                    crate::content::get().practice_zone.spawn
                 } else {
-                    crate::build::Spawn { position: [0.0; 3], angle: 0.0 }
+                    crate::content::Spawn { position: [0.0; 3], angle: 0.0 }
                 };
                 assert_eq!([r.f32().unwrap(), r.f32().unwrap(), r.f32().unwrap()], spawn.position);
                 assert_eq!(r.f32().unwrap(), spawn.angle);

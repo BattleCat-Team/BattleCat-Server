@@ -82,7 +82,7 @@ pub fn game_mode_state(build: &Build, state: GameModeState, limit: Duration) -> 
 mod tests {
     use super::*;
     use crate::build::{all, season2, season3};
-    use crate::game::{maps, world::LOCAL_PLAYER};
+    use crate::game::world::LOCAL_PLAYER;
     use crate::wire::{Message, hex};
 
     #[test]
@@ -91,7 +91,7 @@ mod tests {
                                   (season2(), fixture!("season2-practice-match"))] {
             // The frozen native captures used this ID table.
             let mut ids = IdTable::default();
-            ids.add(&[Id::NULL, maps::id("ubermap_alpha"), LOCAL_PLAYER]);
+            ids.add(&[Id::NULL, crate::content::get().map("ubermap_alpha").unwrap(), LOCAL_PLAYER]);
             ids.add(&practice_ids());
             let packet = Message::parse(&practice(build, &ids)).unwrap();
             assert_eq!(packet.opcode, build.events.match_info);

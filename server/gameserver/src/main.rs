@@ -52,9 +52,11 @@ fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Map names in the settings refer to the game content, so it is read first.
+    let data = PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?);
+    build::load(&data)?;
+    content::load(&data)?;
     let config = Config::from_env()?;
-    build::load(&config.data)?;
-    content::load(&config.data)?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
     let listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;

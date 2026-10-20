@@ -1,0 +1,20 @@
+{
+  "comment": "World maps by name, and the map and entry spawn of the Practice Zone.",
+  "maps": {
+    "bc_frontend": "4F163D6C5F4EF4320002F198D055DBDC",
+    "ubermap_alpha": "3668D4135E956C9F00031B698F4DFE2F",
+    "ubermap_beta": "1246CAC96373D7F60004B07352021EB0",
+    "ubermap_dev": "71D852A85FB2F6030004321A380434F7"
+  },
+  "practiceZone": {
+    "map": "ubermap_alpha",
+    "spawn": {
+      "position": [
+        -750.47955,
+        25.002342,
+        290.38483
+      ],
+      "angle": 0.0
+    }
+  }
+}

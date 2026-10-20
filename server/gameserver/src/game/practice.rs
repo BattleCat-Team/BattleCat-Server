@@ -159,7 +159,7 @@ impl Practice {
         reply.extend(match_info::game_mode_state(build, GameModeState::InGame, self.settings.session));
         // The loadout's weapons enter the inventory before the spawn, with their initial ammo.
         reply.extend(self.grant(build, loadout, ids).unwrap_or_default());
-        reply.extend(ExitAfterlife::spawn(LOCAL_PLAYER, build.practice.spawn).message(build, ids));
+        reply.extend(ExitAfterlife::spawn(LOCAL_PLAYER, content::get().practice_zone.spawn).message(build, ids));
         reply.extend(practice_stations::initialize(build, ids));
         Some(reply)
     }

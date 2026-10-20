@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use crate::build::{all, Codec};
-use crate::game::maps;
 use crate::game::world::{World, WorldKind};
 use crate::tickets::MatchmakingToken;
 use crate::wire::{FrameReader, Id, hex};
@@ -31,7 +30,7 @@ fn lines(label: &str, frames: &[u8], out: &mut String) {
 }
 
 fn world(kind: WorldKind) -> World {
-    World { kind, map: maps::id(if kind == WorldKind::Menu { "bc_frontend" } else { "ubermap_alpha" }) }
+    World { kind, map: crate::content::get().map(if kind == WorldKind::Menu { "bc_frontend" } else { "ubermap_alpha" }).unwrap() }
 }
 
 fn token() -> MatchmakingToken {

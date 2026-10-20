@@ -7,7 +7,6 @@ mod events;
 mod input;
 mod inventory;
 mod loadout;
-pub mod maps;
 mod match_info;
 mod navmesh;
 mod playlists;

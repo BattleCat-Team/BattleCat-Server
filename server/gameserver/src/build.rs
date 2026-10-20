@@ -113,12 +113,6 @@ pub struct WorldInfoLayout {
     pub map_5360: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct Spawn {
-    pub position: [f32; 3],
-    pub angle: f32,
-}
-
 /// Numeric NavMesh state ID and stage; independent of the visual mutex-layer indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct NavMeshState {
@@ -132,8 +126,6 @@ pub struct Practice {
     /// Indices in the world manager's layer-name table enabled for the Practice map.
     #[serde(rename = "mutexLayerIndices")]
     pub mutex_layers: Vec<u16>,
-    /// Entry spawn of the Practice map.
-    pub spawn: Spawn,
     /// Initial stamina in native resource units.
     pub initial_stamina: i32,
     pub navmesh_states: Vec<NavMeshState>,

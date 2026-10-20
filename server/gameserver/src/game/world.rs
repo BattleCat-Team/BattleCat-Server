@@ -1,6 +1,7 @@
 //! The world a connection joins and its bootstrap, sent first on runtime stream 2.
 
-use crate::build::{Build, Codec, Spawn};
+use crate::build::{Build, Codec};
+use crate::content::{self, Spawn};
 use crate::config::Config;
 use crate::tickets::MatchmakingToken;
 use crate::wire::{Id, IdTable};
@@ -42,7 +43,7 @@ pub struct World {
 impl World {
     pub fn for_join(practice: bool, config: &Config) -> Self {
         match (practice, config.menu_world) {
-            (true, _) => Self { kind: WorldKind::Practice, map: config.practice_map },
+            (true, _) => Self { kind: WorldKind::Practice, map: content::get().practice_zone.map },
             (false, true) => Self { kind: WorldKind::Menu, map: config.world_map },
             (false, false) => Self { kind: WorldKind::Match, map: config.world_map },
         }
@@ -55,7 +56,7 @@ impl World {
             predict_health: self.kind != WorldKind::Practice,
             initial_health: 100,
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
-                Some(build.practice.spawn)
+                Some(content::get().practice_zone.spawn)
             } else {
                 None
             },

@@ -142,14 +142,6 @@
       63,
       84
     ],
-    "spawn": {
-      "position": [
-        -750.47955,
-        25.002342,
-        290.38483
-      ],
-      "angle": 0.0
-    },
     "initialStamina": 200,
     "navmeshStates": [
       {
