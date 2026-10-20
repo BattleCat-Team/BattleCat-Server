@@ -1,0 +1,408 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="src">
+      <UniqueIdentifier>{5E21DDC3-2E52-52A0-BB42-C5B2A53C33AB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\eventlog">
+      <UniqueIdentifier>{E2C35BC6-16E7-5894-9CD8-88D1B5061FEB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\game">
+      <UniqueIdentifier>{26265DB1-D5A9-5DB0-9AEF-9B1AE4FD58BF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\game\actions">
+      <UniqueIdentifier>{9502FBD8-6D81-5DB2-9781-A5F7BB120C40}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\game\skills">
+      <UniqueIdentifier>{EE7B89D0-58E2-5B9B-BC04-3B631807FAEC}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\keel">
+      <UniqueIdentifier>{A63D85E3-44EB-5DFF-8460-3C8BF7D9CB09}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\wire">
+      <UniqueIdentifier>{342D9834-F61E-5B67-8952-A4EDC7221946}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test">
+      <UniqueIdentifier>{3FC3D9A0-AC9F-5777-9550-E45A6C9820C4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test\fixtures">
+      <UniqueIdentifier>{338B111A-0F82-5291-BA79-0D9DA15270CF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test\golden">
+      <UniqueIdentifier>{B64F71AE-42A9-5EF6-9472-B340C625D340}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Cargo.lock" />
+    <None Include="Cargo.toml" />
+    <None Include="src\admin.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\build.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\config.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\eventlog\background.rs">
+      <Filter>src\eventlog</Filter>
+    </None>
+    <None Include="src\eventlog\mod.rs">
+      <Filter>src\eventlog</Filter>
+    </None>
+    <None Include="src\game\actions.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\actions\thrown.rs">
+      <Filter>src\game\actions</Filter>
+    </None>
+    <None Include="src\game\clock.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\events.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\factions.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\input.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\inventory.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\loadout.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\maps.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\match_info.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\mod.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\navmesh.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\playlists.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\practice.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\practice_stations.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\props.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\skills.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\skills\barrier.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\equipped.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\frag.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\world.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\world_info.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\world_layers.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\golden_tests.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\keel\endpoint.rs">
+      <Filter>src\keel</Filter>
+    </None>
+    <None Include="src\keel\handshake.rs">
+      <Filter>src\keel</Filter>
+    </None>
+    <None Include="src\keel\mod.rs">
+      <Filter>src\keel</Filter>
+    </None>
+    <None Include="src\keel\streams.rs">
+      <Filter>src\keel</Filter>
+    </None>
+    <None Include="src\keel\x448.rs">
+      <Filter>src\keel</Filter>
+    </None>
+    <None Include="src\main.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\session.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\tickets.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\wire\codec.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\frame.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\hex.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\id.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\mod.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="test\fixtures\season2-aegis-equip-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-aegis-return-weapon-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-aegis-skill-start.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-impact-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-npc-create.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-npc-remove.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-spawn-result.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-throw-confirmation.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-checkpoint.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-distinct-clock-checkpoint.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-equip-input-m4a1-mods.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-equip-input-m9.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-faction-input-0.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-faction-input-1.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-frag-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-frag-throw-retransmit-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-initial-health.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-initial-stamina.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-landing-action.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-landing-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-m4a1-reload-complete-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-m4a1-reload-start-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-m4a1-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-menu-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-player-profile.json">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-layer.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-match.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-navmesh.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-spawn.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-target-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-target-state.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-targets-state.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-respawn-loadout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-selected-loadout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-skill-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-skill-module-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-skill-module-selection.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-ultimate-charge.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-weapon-input-hit.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-weapon-input-two-projectiles.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-barrier-npc-create.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-barrier-npc-remove.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-barrier-spawn-result.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-barrier-throw-confirmation.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-barrier-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-faction-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-explosion.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-held-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-impact-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-impact-pending.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-overcooked-explosion.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-skill-start-indexed.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-skill-start.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-throw-confirmation.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-throw-counter-1.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-throw-counter-3.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-frag-throw-menu-epoch.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-initial-health.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-locomotion-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-m4a1-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-menu-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-mutex-layer-format.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-match.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-skill-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-skill-module-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-skill-module-selection.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\golden\season2-bootstrap-match.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season2-bootstrap-menu.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season2-bootstrap-practice.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season2-practice-flow.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season3-bootstrap-match.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season3-bootstrap-menu.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season3-bootstrap-practice.txt">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\golden\season3-practice-flow.txt">
+      <Filter>test\golden</Filter>
+    </None>
+  </ItemGroup>
+</Project>

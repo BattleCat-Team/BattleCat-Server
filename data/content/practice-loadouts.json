@@ -1,0 +1,353 @@
+{
+  "comment": "Practice preset loadouts as the client lists them: weapons with attachments, skill and gadget.",
+  "loadouts": [
+    {
+      "id": "EC556D615F737E2800030008DA78AECE",
+      "name": "M4A1 / M9 / Frag Grenade",
+      "primary": {
+        "id": "6ACD23B05EDFC6A500033109DC46488C",
+        "name": "player_weapon_bc_assaultrifle_m4a1_02"
+      },
+      "primaryModifiers": [
+        {
+          "id": "6ACD23B05FCE7DD10003210DA8CCB4BE",
+          "name": "w_mod_optic_reflex_bc_01"
+        },
+        {
+          "id": "6ACD23B05ECD8EBA000331A497962FB7",
+          "name": "w_mod_magazine_m4a1_quick_bc_01"
+        },
+        {
+          "id": "6ACD23B05FB81BB900031F79BC1836B4",
+          "name": "w_mod_barrel_ar_lightweight_bc_01"
+        },
+        {
+          "id": "69456636624239440004768DEAE9D927",
+          "name": "w_mod_fwdrail_008_ar_bc"
+        },
+        {
+          "id": "69456636611D91B10004ADD0CDBFC35E",
+          "name": "w_mod_stock_m4a1_reinforced_bc_01"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6945663661F9ABBC000478B0490AE930",
+          "name": "w_mod_grip_p006_quick_draw_bc"
+        },
+        {
+          "id": "6ACD23B05FB814AD00031ECF77EBB332",
+          "name": "w_mod_muzzle_pistol_suppressor_bc_01"
+        },
+        {
+          "id": "6945663662F2CE0A0002D3A52A5E63DD",
+          "name": "w_mod_magazine_004_pistol006_bc"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF4600002D876115C6466",
+        "name": "player_weapon_gadget_frag_grenade"
+      }
+    },
+    {
+      "id": "EC556D615F737E320003002F9517F25E",
+      "name": "MP5A2 / M9 / Flash Grenade",
+      "primary": {
+        "id": "6ACD23B05EDFD209000331287BAEF969",
+        "name": "player_weapon_bc_smg_mp5_02"
+      },
+      "primaryModifiers": [
+        {
+          "id": "694566366193FE220002DF6FF7B42295",
+          "name": "w_mod_grip_mp5_quick_draw_bc_01"
+        },
+        {
+          "id": "69456636618C4E08001109440B3D2587",
+          "name": "w_mod_barrel_smg_chrome_bc_01"
+        },
+        {
+          "id": "1C72762162391F900002BB8503B4A2D1",
+          "name": "w_mod_stock_005_smg001_bc"
+        },
+        {
+          "id": "6945663662423C940006009B5B698AA2",
+          "name": "w_mod_fwdrail_009_smg_bc"
+        },
+        {
+          "id": "1C727621623BA51500047743F38108CD",
+          "name": "w_mod_muzzle_004_bc"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6ACD23B05ED6C69A0005AB816708A5BF",
+          "name": "w_mod_optic_short_pistolreflex_bc_01"
+        },
+        {
+          "id": "6945663661F9ABBC000478B0490AE930",
+          "name": "w_mod_grip_p006_quick_draw_bc"
+        },
+        {
+          "id": "6945663661F84EF7000935FB540FBDA6",
+          "name": "w_mod_magazine_p006_quick_bc"
+        },
+        {
+          "id": "694566366488CE5400086A3CDEEC1488",
+          "name": "w_mod_muzzle_006_pistol_bc"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF9F80002D8BA5BA75C52",
+        "name": "player_weapon_gadget_sticky_grenade"
+      }
+    },
+    {
+      "id": "EC556D615F737E3C00030057331C07C1",
+      "name": "M249 / M9 / Proximity Mine",
+      "primary": {
+        "id": "6ACD23B05F5FB90F0003BA1A95C668C2",
+        "name": "player_weapon_bc_lmg_m249_item"
+      },
+      "primaryModifiers": [
+        {
+          "id": "1C727621623B3FC700057A3C625F42B2",
+          "name": "w_mod_barrel_005_lmg_bc"
+        },
+        {
+          "id": "6945663660DD0BCC0006331F94B52E00",
+          "name": "w_mod_magazine_m249_quick_bc_01"
+        },
+        {
+          "id": "6ACD23B05FB843C4000322CE58621D64",
+          "name": "w_mod_stock_m249_lightweight_bc_01"
+        },
+        {
+          "id": "6945663661031977000BAE71F1C77506",
+          "name": "w_mod_fwdrail_lmg_small_vertical_grip_bc_01"
+        },
+        {
+          "id": "6ACD23B05FCE7DEA00032117310E52FD",
+          "name": "w_mod_optic_holo_bc_01"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6ACD23B05EBDBD8F0006E906A10F394C",
+          "name": "w_mod_optic_short_aimpoint_bc_01"
+        },
+        {
+          "id": "6945663662703F1A0004F1EFE4DE63B0",
+          "name": "w_mod_grip_003_pistol006_bc"
+        },
+        {
+          "id": "6945663661F84A01000935E7EA389910",
+          "name": "w_mod_magazine_p006_extended_small_bc"
+        },
+        {
+          "id": "6ACD23B05FB815F400031F01AE766CE7",
+          "name": "w_mod_muzzle_pistol_brake_bc_01"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF5060002D8869C565466",
+        "name": "player_weapon_gadget_emp_grenade"
+      }
+    },
+    {
+      "id": "EC556D615F737E4E0003009CC76A1252",
+      "name": "M870 / M9 / EMP Grenade",
+      "primary": {
+        "id": "6ACD23B05EDFE3910003318967A52504",
+        "name": "player_weapon_bc_shotgun_870_02"
+      },
+      "primaryModifiers": [
+        {
+          "id": "69456636624C72F1000B3C22509E2044",
+          "name": "w_mod_fwdrail_007_shotgun002_bc"
+        },
+        {
+          "id": "6ACD23B05FB836C5000321453CC8416B",
+          "name": "w_mod_grip_m870_tape_bc_01"
+        },
+        {
+          "id": "69456636618EF45F0009798ABC2E84C8",
+          "name": "w_mod_barrel_m870_heavy_bc_01"
+        },
+        {
+          "id": "69456636611DA4AE00066182D3691B97",
+          "name": "w_mod_stock_870_reinforced_bc_01"
+        },
+        {
+          "id": "1C727621623BBC7D000618C593851DDA",
+          "name": "w_mod_muzzle_006_bc"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6ACD23B05FB814AD00031ECF77EBB332",
+          "name": "w_mod_muzzle_pistol_suppressor_bc_01"
+        },
+        {
+          "id": "6945663661F84A01000935E7EA389910",
+          "name": "w_mod_magazine_p006_extended_small_bc"
+        },
+        {
+          "id": "6945663661F9AB4F00047888F3B34F60",
+          "name": "w_mod_grip_p006_tape_bc"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF5BA0002D89095A8DA37",
+        "name": "player_weapon_gadget_flashbang_grenade"
+      }
+    },
+    {
+      "id": "EC556D615F737E56000300C1C922E652",
+      "name": "M44 / M9 / Proximity Mine",
+      "primary": {
+        "id": "6ACD23B05EDFFC8A000331EA89FF2EC6",
+        "name": "player_weapon_bc_sniper_m44_02"
+      },
+      "primaryModifiers": [
+        {
+          "id": "1C727621623BA51500047743F38108CD",
+          "name": "w_mod_muzzle_004_bc"
+        },
+        {
+          "id": "694566366154EFB200070C46D9EE394A",
+          "name": "w_mod_optic_sniper_03_bc_01"
+        },
+        {
+          "id": "D6785269608AD75C00062C7837969D16",
+          "name": "w_mod_stock_m44_lightweight_bc_01"
+        },
+        {
+          "id": "1C727621623B986E0006113DA40CE61C",
+          "name": "w_mod_barrel_008_sniper_bc"
+        },
+        {
+          "id": "6945663662E3304600032A96B53D9C73",
+          "name": "w_mod_grip_002_sniper001_bc"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6945663662F2CE0A0002D3A52A5E63DD",
+          "name": "w_mod_magazine_004_pistol006_bc"
+        },
+        {
+          "id": "694566366272FD510002BE150944BB87",
+          "name": "w_mod_grip_004_pistol006_bc"
+        },
+        {
+          "id": "6945663664B021970006601FCDC3C9C8",
+          "name": "w_mod_muzzle_004_pi_bc"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF9AD0002D8B470659181",
+        "name": "player_weapon_gadget_proximity_mine"
+      }
+    },
+    {
+      "id": "EC556D615F737E58000300CAFE3EB225",
+      "name": "MK20 / M9 / Frag Grenade",
+      "primary": {
+        "id": "6ACD23B05EDFEACD000331C139446B47",
+        "name": "player_weapon_bc_dmr_mk20_ssr_02"
+      },
+      "primaryModifiers": [
+        {
+          "id": "1C727621623B76A80007741CF2BB6A68",
+          "name": "w_mod_barrel_006_dmr_bc"
+        },
+        {
+          "id": "1C7276216238E6FB0004808AB5C9C825",
+          "name": "w_mod_stock_004_dmr001_bc"
+        },
+        {
+          "id": "6945663661673A650002BF5C352F420F",
+          "name": "w_mod_optic_dmr_04_bc_01"
+        },
+        {
+          "id": "6ACD23B06054DF1A0003D8ADDEBB8F55",
+          "name": "w_mod_fwdrail_dmr_vertical_grip_bc_01"
+        },
+        {
+          "id": "6ACD23B06054FC370003D8C7E226D661",
+          "name": "w_mod_grip_mk20_tape_bc_01"
+        }
+      ],
+      "secondary": {
+        "id": "694566366196C7620002DF68CCF14EE3",
+        "name": "player_weapon_bc_pistol_06_bc_item"
+      },
+      "secondaryModifiers": [
+        {
+          "id": "6ACD23B05EBDBD8F0006E906A10F394C",
+          "name": "w_mod_optic_short_aimpoint_bc_01"
+        },
+        {
+          "id": "69456636627979330009AB67A45D7DDC",
+          "name": "w_mod_grip_006_pistol006_bc"
+        },
+        {
+          "id": "6945663662EC09700006EA39BA057494",
+          "name": "w_mod_magazine_005_pistol006_bc"
+        },
+        {
+          "id": "694566366488CE5400086A3CDEEC1488",
+          "name": "w_mod_muzzle_006_pistol_bc"
+        }
+      ],
+      "skill": {
+        "id": "F34855CA5A9D5DDC00024A64CE37E5EB",
+        "name": "player_weapon_skill_pulse"
+      },
+      "gadget": {
+        "id": "5C421F5C5FCDF9F80002D8BA5BA75C52",
+        "name": "player_weapon_gadget_sticky_grenade"
+      }
+    }
+  ]
+}

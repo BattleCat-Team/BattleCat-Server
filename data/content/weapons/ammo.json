@@ -1,0 +1,53 @@
+{
+  "comment": "Base clip size, starting reserve and maximum reserve per weapon or gadget, without attachments. Only measured items are listed.",
+  "weapons": {
+    "6ACD23B05EDFC6A500033109DC46488C": {
+      "name": "player_weapon_bc_assaultrifle_m4a1_02",
+      "clipSize": 30,
+      "reserve": 120,
+      "maxReserve": 240
+    },
+    "694566366196C7620002DF68CCF14EE3": {
+      "name": "player_weapon_bc_pistol_06_bc_item",
+      "clipSize": 15,
+      "reserve": 60,
+      "maxReserve": 120
+    },
+    "6ACD23B05EDFD209000331287BAEF969": {
+      "name": "player_weapon_bc_smg_mp5_02",
+      "clipSize": 30,
+      "reserve": 120,
+      "maxReserve": 240
+    },
+    "6ACD23B05F5FB90F0003BA1A95C668C2": {
+      "name": "player_weapon_bc_lmg_m249_item",
+      "clipSize": 100,
+      "reserve": 200,
+      "maxReserve": 400
+    },
+    "6ACD23B05EDFE3910003318967A52504": {
+      "name": "player_weapon_bc_shotgun_870_02",
+      "clipSize": 5,
+      "reserve": 20,
+      "maxReserve": 40
+    },
+    "6ACD23B05EDFFC8A000331EA89FF2EC6": {
+      "name": "player_weapon_bc_sniper_m44_02",
+      "clipSize": 5,
+      "reserve": 20,
+      "maxReserve": 40
+    },
+    "6ACD23B05EDFEACD000331C139446B47": {
+      "name": "player_weapon_bc_dmr_mk20_ssr_02",
+      "clipSize": 10,
+      "reserve": 40,
+      "maxReserve": 80
+    },
+    "5C421F5C5FCDF4600002D876115C6466": {
+      "name": "player_weapon_gadget_frag_grenade",
+      "clipSize": 1,
+      "reserve": 1,
+      "maxReserve": 2
+    }
+  }
+}

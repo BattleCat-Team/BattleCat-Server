@@ -1,0 +1,141 @@
+{
+  "appBuildId": "main_1963",
+  "version": "main_D6126914_C6126671_S6126854_1963_S3_1_CM5",
+  "protocolVersion": 144395,
+  "events": {
+    "idTable": 26,
+    "worldInfo": 147,
+    "clientPlayerReady": 99,
+    "enterWorld": 438,
+    "exitAfterlife": 155,
+    "teleport": 411,
+    "playlists": 502,
+    "matchmakingToken": 550,
+    "requestMatchmakingToken": 551,
+    "matchInfo": 267,
+    "gameModeState": 272,
+    "profileOperation": 190,
+    "genericCommand": 131,
+    "inputBatch": 2,
+    "inputAck": 36,
+    "healthSnapshot": 17,
+    "agentAction": 208,
+    "navmeshSync": 335,
+    "navigationAction": 223,
+    "weaponAction": 546,
+    "inventoryAdd": 538,
+    "inventoryEquip": 541,
+    "inventoryDestroy": 539,
+    "agentActions": 15,
+    "propState": null
+  },
+  "worldInfo": {
+    "intArrayLength": 43,
+    "byte1440": true,
+    "idArrayLength": 31,
+    "collections3432": 4,
+    "int3500": 4,
+    "collections4008": 28,
+    "member4784ThirdPart": true,
+    "matchSettingsExtraFields": true,
+    "map5360": true
+  },
+  "native": {
+    "eventRegistry": "0x75996b0",
+    "worldInfoSerializer": "0x1be280",
+    "worldInfoReset": "0x1c0af0",
+    "primitives": {
+      "id": "0x25c8c40",
+      "int": "0x25c8b20",
+      "uint": "0x25c8b70",
+      "u64": "0x25ca580",
+      "f32": "0x25c8bc0",
+      "vec3": "0x25c9b20",
+      "bool": "0x25ca620",
+      "string": "0x25c9700",
+      "bytes": "0x25c9e30",
+      "typedId": "0x25ca410",
+      "u16": "0x25c8ad0",
+      "count": "0x25d0170",
+      "locText": "0x25c9cf0",
+      "nested": "0x25c8e30"
+    },
+    "worldLoading": {
+      "root": "0x550",
+      "state": "0x958",
+      "pendingRequest": "0x968",
+      "pendingWorld": "0x978",
+      "loadRequested": "0x998",
+      "requestLoad": "0x137c1b0",
+      "context": {
+        "cipher": "SubtractRotate",
+        "first": "0x73b1738",
+        "second": "0x73b1740",
+        "descriptor": "0x6e0",
+        "bias": "0",
+        "add": "0xbd61f535807348f0",
+        "xorValue": "0x4850b782369ea882",
+        "subtract": "0"
+      }
+    },
+    "lowLevelPrimitives": {
+      "0x184b20": "int",
+      "0x184f00": "uint",
+      "0x184bd0": "u64",
+      "0x184910": "f32",
+      "0x184e70": "u16",
+      "0x184710": "raw",
+      "0x2612fc0": "id",
+      "0x45c8a0": "typed_id"
+    },
+    "schemaSkip": [
+      "0x181a70",
+      "0x181e70",
+      "0x181b20",
+      "0x1818d0",
+      "0x181de0",
+      "0x181770",
+      "0x182860",
+      "0x2608890",
+      "0x25d4480",
+      "0x418320",
+      "0x18ee90",
+      "0x18ee30",
+      "0x349e180",
+      "0x2e4afe0",
+      "0x2dfed00",
+      "0x349e1a0",
+      "0x2e649c0",
+      "0x437fbf0",
+      "0x437f540",
+      "0x2e85e50",
+      "0x2e83d00",
+      "0x232b370",
+      "0x2607d30"
+    ]
+  },
+  "practice": {
+    "mutexLayerIndices": [
+      62,
+      63,
+      84
+    ],
+    "spawn": {
+      "position": [
+        -750.47955,
+        25.002342,
+        290.38483
+      ],
+      "angle": 0.0
+    },
+    "initialStamina": 200,
+    "navmeshStates": [
+      {
+        "id": 1,
+        "stage": 16
+      }
+    ],
+    "rangeTargetProps": []
+  },
+  "playerProfile": "6994C4B6534699A60000001372FEB686"
+}

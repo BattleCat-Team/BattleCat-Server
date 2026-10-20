@@ -1,0 +1,73 @@
+# How XDefiant Revival works
+
+## Components
+
+| Folder | What it is |
+| --- | --- |
+| `client/launcher` | Signs in at the chosen backend, starts `XDefiant.exe` and injects Trust. |
+| `client/trust` | DLL inside the game. Makes the game accept the revival certificate, routes Ubisoft host names to the chosen backend and recovers a stuck world load. Finds the code it needs by pattern scan. |
+| `client/upc` | Replacement for Ubisoft Connect (`uplay_r2`), based on Goldberg. |
+| `client/recon` | Optional passive network tracer. |
+| `server/backend` | HTTPS UbiServices endpoints (login, profile, news, menu data) and the launcher's sign-in API. |
+| `server/proxy` | Ubisoft's proxy services: proof-of-work TLS, proxy list and the channel multiplexer (group, matchmaking). Sends a join to the game server of the client's build with a signed ticket. |
+| `server/gameserver` | Our Rust game server. Speaks the game's QUIC/Keel protocol. |
+| `sdk` | C++ protocol library used by the client parts. Its tables are generated from `data/`. |
+| `data` | Facts about the game, read by every part (see below). |
+| `docs` | This documentation. |
+
+## What happens when you play
+
+1. `run-revival.bat` starts the launcher. It signs in with a free profile and starts the game with Trust and the UPC runtime.
+2. The game talks HTTPS to the backend: login, profile, news, playlists.
+3. The game connects to the proxy. The proxy picks the game-server listener for the client's build.
+4. The game connects to the game server. First it joins the **menu world**. In XDefiant even the main menu is a game-server world. Opening Practice makes a new join into a **Practice world**.
+
+## The game server
+
+Layers, from bytes to gameplay:
+
+- `wire`: encoding of values, IDs and event frames.
+- `keel`: QUIC transport and handshake.
+- `session`: one client connection, with its streams and its game task.
+- `game`: worlds, Practice, input, inventory and skills.
+
+**Worlds.** There are three kinds: menu, Practice and match. Today every connection gets its own world, because multiplayer does not exist yet. Two players never see each other.
+
+**Planned matches.** A match will work like a Fortnite server: one match is one world with its players. A match owns players and world state. Each connection keeps only its transport, its build's codec and its ID table. One process can host several matches; that only saves resources. Joins must be assigned by verified party membership, never by a party ID the client claims. Practice gets a host option: private (default, solo or own party) or global (everyone on that host). Season 2 and Season 3 players never share a world until cross-build replication exists.
+
+**Messages.** The client sends input batches on runtime streams 2–4. A batch holds movement records and actions. Batches are retransmitted, so every action is deduplicated by its sequence number. The server acknowledges the newest record and echoes accepted actions. Everything the server sends goes out on stream 2.
+
+**IDs.** Events reference GUIDs by their index in a per-connection ID table. Announce every new GUID before the event that uses it.
+
+## Supporting several builds
+
+The client numbers its events by registration order, and the names are obfuscated per build. When a new event is added, all numbers after it shift. Each build therefore has a folder `data/builds/<name>/`:
+
+- `build.json`: app build ID, protocol version, event numbers, layout differences and native addresses.
+- `events.tsv`: the client's complete event registry.
+- `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
+- `feature-switches.txt`: the switch names the client knows.
+
+Codecs whose structure differs (not just a count or a number) still branch on `Season` in the Rust code. A new build either reuses those codecs or needs new ones.
+
+## Data and settings
+
+| Kind | Where | Who edits it |
+| --- | --- | --- |
+| How a build speaks | `data/builds/` | we (later a finder tool) |
+| What exists in the game | `data/content/` | we |
+| What the host wants | `server.ini` | the server operator |
+
+Run `python sdk/generate.py` after changing `data/builds/`.
+
+## Tests
+
+`tools/test.ps1` runs every suite. Golden files freeze the wire output of the game server, the proxy and the backend. Regenerate them with `XD_UPDATE_GOLDEN=1` only for an intended protocol change.
+
+## Rules for reverse engineering
+
+- Check each new message with the client's original codec (encoder, decoder and `IsValid`) before sending it. Store the bytes as a test fixture.
+- Never write game memory. Use read-only inspection and offline execution of copied code.
+- Never echo scripts or script arguments chosen by the client. The server builds them.
+- A feature is done only after a live test in each supported build.
+- Local analysis material (IDA dumps, captures) stays in the ignored `build/` folder and is not needed to build.

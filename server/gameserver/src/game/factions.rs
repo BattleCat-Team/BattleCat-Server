@@ -1,6 +1,6 @@
 //! Season 2 faction and character data, read from the client's game database. Hosts may edit
-//! the files: sdk/data/season2/factions.json lists each faction's selectable abilities and its
-//! ultimate, sdk/data/season2/characters.json each character's faction and default outfit.
+//! the files: data/content/factions.json lists each faction's selectable abilities and its
+//! ultimate, data/content/characters.json each character's faction and default outfit.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -32,11 +32,11 @@ pub struct Character {
 }
 
 static FACTIONS: LazyLock<HashMap<i32, Faction>> = LazyLock::new(|| {
-    parse_factions(include_str!("../../../../sdk/data/season2/factions.json")).expect("Season 2 faction data")
+    parse_factions(include_str!("../../../../data/content/factions.json")).expect("Season 2 faction data")
 });
 
 static CHARACTERS: LazyLock<HashMap<Id, Character>> = LazyLock::new(|| {
-    parse_characters(include_str!("../../../../sdk/data/season2/characters.json")).expect("Season 2 character data")
+    parse_characters(include_str!("../../../../data/content/characters.json")).expect("Season 2 character data")
 });
 
 fn id(value: &Value) -> anyhow::Result<Id> {

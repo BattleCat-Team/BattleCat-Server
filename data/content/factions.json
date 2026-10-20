@@ -1,0 +1,171 @@
+{
+ "comment": "Faction number -> its selectable abilities (skill slot 3) and its ultimate (slot 4).",
+ "factions": [
+  {
+   "faction": 0,
+   "abilities": [
+    {
+     "id": "2736EF8C5DA75D6200032CAD1A5EE460",
+     "name": "player_weapon_skill_dronestrike"
+    },
+    {
+     "id": "2736EF8C61FC79A20002BA8DDD6A19EA",
+     "name": "player_weapon_skill_skill015"
+    }
+   ],
+   "ultimate": {
+    "id": "EBE060C25ED6282300033CB8C360A908",
+    "name": "player_weapon_ultimate_flamethrower"
+   }
+  },
+  {
+   "faction": 1,
+   "abilities": [
+    {
+     "id": "5C421F5C60B5E59B0005501B5E3FE613",
+     "name": "player_weapon_skill_techhack"
+    },
+    {
+     "id": "93D3086562B5BA440011B9FB1942B98B",
+     "name": "player_weapon_skill020"
+    }
+   ],
+   "ultimate": {
+    "id": "93D3086562A757CD0005BD94011DEAC6",
+    "name": "player_weapon_ultimate_ultra007"
+   }
+  },
+  {
+   "faction": 3,
+   "abilities": [
+    {
+     "id": "4EF8D9875E34B7650002F75263907AED",
+     "name": "player_weapon_skill_overheal"
+    }
+   ],
+   "ultimate": {
+    "id": "EBE060C25EFC5E7900032D453D8227CB",
+    "name": "player_weapon_ultimate_immortalityfield"
+   }
+  },
+  {
+   "faction": 4,
+   "abilities": [
+    {
+     "id": "2736EF8C5DA4EE3000032CABA2AE0648",
+     "name": "player_weapon_skill_activecamo"
+    },
+    {
+     "id": "2736EF8C61C252530003009F21A099C2",
+     "name": "player_weapon_skill_skill011"
+    }
+   ],
+   "ultimate": {
+    "id": "5C421F5C6009992D0002D57F52953835",
+    "name": "player_weapon_ultimate_globalpulse"
+   }
+  },
+  {
+   "faction": 5,
+   "abilities": [
+    {
+     "id": "657B1595593EA9AC000034C46FE37752",
+     "name": "player_weapon_skill_turretdefault"
+    },
+    {
+     "id": "D67852696024474E0002D00AF381C1B0",
+     "name": "player_weapon_skill_missilerain"
+    }
+   ],
+   "ultimate": {
+    "id": "D68B02A460181F030002CF215D01EDB2",
+    "name": "player_weapon_ultimate_buzzsawlauncher"
+   }
+  },
+  {
+   "faction": 6,
+   "abilities": [
+    {
+     "id": "93D3086561B0B7F20002FEC3B3BEC452",
+     "name": "player_weapon_skill004"
+    },
+    {
+     "id": "93D3086561B1D7910002BBB720ED65DA",
+     "name": "player_weapon_skill009"
+    }
+   ],
+   "ultimate": {
+    "id": "5C421F5C61B0757D0002FEC3442993D6",
+    "name": "player_weapon_ultimate_ultra001"
+   }
+  },
+  {
+   "faction": 7,
+   "abilities": [
+    {
+     "id": "271647AA623A91630002DF77126361F6",
+     "name": "player_weapon_skill005"
+    },
+    {
+     "id": "2736EF8C5E3874D00004E7BEEE0A72DB",
+     "name": "player_weapon_skill_gas"
+    }
+   ],
+   "ultimate": {
+    "id": "D67852696238E74E0002BB4D2BB8C7B7",
+    "name": "player_weapon_ultimate_ultra002_v3"
+   }
+  },
+  {
+   "faction": 8,
+   "abilities": [
+    {
+     "id": "2736EF8C5E72F0C50003224BF99271FD",
+     "name": "player_weapon_skill_barriershield_cylinder"
+    },
+    {
+     "id": "08F4C1EE61D65F310002D0A725C42BFD",
+     "name": "player_weapon_skill008"
+    }
+   ],
+   "ultimate": {
+    "id": "D68B02A45F6B22DD0002F702AE7FDD86",
+    "name": "player_weapon_ultimate_tankshield"
+   }
+  },
+  {
+   "faction": 11,
+   "abilities": [
+    {
+     "id": "93D30865621F74B10002FA441E95E62A",
+     "name": "player_weapon_skill016"
+    },
+    {
+     "id": "93D30865621F870E0002BAC0D7BDD89E",
+     "name": "player_weapon_skill017"
+    }
+   ],
+   "ultimate": {
+    "id": "93D30865621F8C6A0002FA3C7E0033A4",
+    "name": "player_weapon_ultimate_ultra005"
+   }
+  },
+  {
+   "faction": 12,
+   "abilities": [
+    {
+     "id": "5C421F5C60B5E59B0005501B5E3FE613",
+     "name": "player_weapon_skill_techhack"
+    },
+    {
+     "id": "93D3086562B5BA440011B9FB1942B98B",
+     "name": "player_weapon_skill020"
+    }
+   ],
+   "ultimate": {
+    "id": "93D3086562A757CD0005BD94011DEAC6",
+    "name": "player_weapon_ultimate_ultra007"
+   }
+  }
+ ]
+}

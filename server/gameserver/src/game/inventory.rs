@@ -55,7 +55,7 @@ pub struct LoadoutWeapon {
 }
 
 /// A preset loadout's weapons and gadget, as the client lists them
-/// (sdk/data/season2/practice-loadouts.json).
+/// (data/content/practice-loadouts.json).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loadout {
     pub id: Id,
@@ -65,7 +65,7 @@ pub struct Loadout {
 }
 
 static PRESETS: LazyLock<Vec<Loadout>> = LazyLock::new(|| {
-    parse_presets(include_str!("../../../../sdk/data/season2/practice-loadouts.json"))
+    parse_presets(include_str!("../../../../data/content/practice-loadouts.json"))
         .expect("Season 2 practice loadout data")
 });
 
@@ -95,7 +95,7 @@ pub fn preset(id: Id) -> Option<&'static Loadout> {
 }
 
 /// Rounds per clip and starting reserve of a weapon item type, as the client derives them
-/// from the item's stats (sdk/data/season2/weapon-ammo.json).
+/// from the item's stats (data/content/weapons/ammo.json).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ammo {
     pub clip: i32,
@@ -114,7 +114,7 @@ impl Ammo {
 }
 
 static AMMO: LazyLock<HashMap<Id, Ammo>> = LazyLock::new(|| {
-    parse_ammo(include_str!("../../../../sdk/data/season2/weapon-ammo.json")).expect("Season 2 weapon ammo data")
+    parse_ammo(include_str!("../../../../data/content/weapons/ammo.json")).expect("Season 2 weapon ammo data")
 });
 
 fn parse_ammo(text: &str) -> anyhow::Result<HashMap<Id, Ammo>> {
@@ -128,7 +128,7 @@ pub fn ammo(item_type: Id) -> Option<Ammo> {
     AMMO.get(&item_type).copied()
 }
 
-/// Weapon sockets and attachments (sdk/data/season2/weapon-mods.json). An attachment fits the
+/// Weapon sockets and attachments (data/content/weapons/attachments.json). An attachment fits the
 /// socket whose tag it lists; the client drops an attachment sent for any other socket.
 #[derive(Debug, Default)]
 struct Attachments {
@@ -159,7 +159,7 @@ impl Attachments {
 }
 
 static ATTACHMENTS: LazyLock<Attachments> = LazyLock::new(|| {
-    parse_attachments(include_str!("../../../../sdk/data/season2/weapon-mods.json"))
+    parse_attachments(include_str!("../../../../data/content/weapons/attachments.json"))
         .expect("Season 2 weapon attachment data")
 });
 
@@ -219,7 +219,7 @@ struct SkillModule {
 }
 
 static SKILL_MODULES: LazyLock<HashMap<Id, SkillModule>> = LazyLock::new(|| {
-    let data: Value = serde_json::from_str(include_str!("../../../../sdk/data/season2/skill-modules.json"))
+    let data: Value = serde_json::from_str(include_str!("../../../../data/content/skill-modules.json"))
         .expect("skill module data");
     data["modules"].as_object().expect("skill modules").iter().map(|(weapon, module)| {
         (Id::from_guid(weapon).expect("skill weapon ID"), SkillModule {

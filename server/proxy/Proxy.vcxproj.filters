@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="src">
+      <UniqueIdentifier>{13D10C18-09F5-5F5A-900A-2B59D5E551B5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\services">
+      <UniqueIdentifier>{393792D1-9243-5A7E-BC9D-89E6BC47F40B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test">
+      <UniqueIdentifier>{E89F906B-5352-545D-B019-5A0CE942F211}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test\fixtures">
+      <UniqueIdentifier>{7DADDE50-8070-56F3-BA74-1A8368A61B53}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="test\golden">
+      <UniqueIdentifier>{A17E2525-14CF-5F9C-AA11-27D8F47E9ABE}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="package.json" />
+    <None Include="src\log.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\lz4.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\main.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\multiplexer.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\pow-tls.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\proxy-list.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\services\auth.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\services\group.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\services\match.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\services\messaging.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\services\profile.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\services\server-list.cjs">
+      <Filter>src\services</Filter>
+    </None>
+    <None Include="src\settings.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\tickets.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\wire.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="test\fixtures\season2-practice-request.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-request.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\golden\proxy-e2e.json">
+      <Filter>test\golden</Filter>
+    </None>
+    <None Include="test\group.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\matchmaking.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\messaging.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\prepare-services.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\profile.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\proxy-e2e.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\server-config.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\server-list.test.cjs">
+      <Filter>test</Filter>
+    </None>
+  </ItemGroup>
+</Project>

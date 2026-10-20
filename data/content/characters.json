@@ -1,0 +1,225 @@
+{
+ "comment": "Character -> faction, gender and the default outfit item.",
+ "characters": [
+  {
+   "id": "75CD3A246160DE670002FE2E1349B63B",
+   "name": "Fac001_Char016",
+   "faction": 0,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "75CD3A246164C60A0002FE07D651E680",
+    "name": "player_gear_fac001_char016_var001"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A04DCC42BCE",
+   "name": "Cleaners_Morgan",
+   "faction": 0,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C5F5FCCF100032D38DA5F6864",
+    "name": "player_gear_cleaner_morgan_var01"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A06DD0F6C78",
+   "name": "Cleaners_Emery",
+   "faction": 0,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "96727D4C5F897A2B00032A11E312EB78",
+    "name": "player_gear_cleaner_emery_var01"
+   }
+  },
+  {
+   "id": "EBD6BCB562288DAA00079F8D664F099F",
+   "name": "Fac004_Char023",
+   "faction": 4,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "96727D4C621D01C000030171AE47DDF3",
+    "name": "player_gear_fac004_char023_var001"
+   }
+  },
+  {
+   "id": "75CD3A246088CDCD000318C8BE47029E",
+   "name": "Spies_Brighton",
+   "faction": 4,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "75CD3A246088C594000318649D1E17A0",
+    "name": "player_gear_spy_brighton_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CAC370002E103CB1681A7",
+   "name": "Fac004_Char022",
+   "faction": 4,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C621CAEED0003007917541736",
+    "name": "player_gear_fac004_char022_var001"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A0E2F169463",
+   "name": "Highwaymen_Ramos",
+   "faction": 5,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7DB200030CC7D78563A6",
+    "name": "player_gear_highwaymen_ramos_var01"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A0CDF908005",
+   "name": "Highwaymen_Ridley",
+   "faction": 5,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7DCD00030CCE4EF82C3F",
+    "name": "player_gear_highwaymen_ridley_var01"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A0DF328AF99",
+   "name": "Highwaymen_Chaco",
+   "faction": 5,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7D9200030CC0F7D735AB",
+    "name": "player_gear_highwaymen_chaco_var01"
+   }
+  },
+  {
+   "id": "4FCD3ABC60EDA4A00003E2E906E1415C",
+   "name": "Dedsec_Gentry",
+   "faction": 1,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7D1600030CB2FC6EFBEB",
+    "name": "player_gear_dedsec_gentry_var01"
+   }
+  },
+  {
+   "id": "4FCD3ABC60EDA4A00003E2EA6A2F25A1",
+   "name": "Dedsec_Lake",
+   "faction": 1,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7D3100030CB916D4126F",
+    "name": "player_gear_dedsec_lake_var01"
+   }
+  },
+  {
+   "id": "4FCD3ABC60EDA4A00003E2E8C4F52761",
+   "name": "Dedsec_Denver",
+   "faction": 1,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "96727D4C60EE7CF100030CABF0F3F2ED",
+    "name": "player_gear_dedsec_denver_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA18A00035B9D93A9BD83",
+   "name": "Fac008_Char026",
+   "faction": 7,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "C520FEC0621CA3F200035E2BB57484A1",
+    "name": "player_gear_fac008_char026_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA18A00035B9BD943B6E6",
+   "name": "Fac008_Char024",
+   "faction": 7,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "C520FEC0621CA37700035CB4C5717373",
+    "name": "player_gear_fac008_char024_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA18A00035B9C4A212451",
+   "name": "Fac008_Char025",
+   "faction": 7,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "C520FEC0621CA3BA00035D7023D89EE9",
+    "name": "player_gear_fac008_char025_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA74D00031E123A35E938",
+   "name": "Fac009_Char027",
+   "faction": 8,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "C520FEC0621CE69D000351367CDF8F8D",
+    "name": "player_gear_fac009_char027_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA74D00031E132BFB075B",
+   "name": "Fac009_Char028",
+   "faction": 8,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "C520FEC0621CEC7C000278FC03DF4480",
+    "name": "player_gear_fac009_char028_var01"
+   }
+  },
+  {
+   "id": "C520FEC0621CA74D00031E146DFA81F2",
+   "name": "Fac009_Char029",
+   "faction": 8,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "C520FEC0621CF72600033C4D5D36703C",
+    "name": "player_gear_fac009_char029_var01"
+   }
+  },
+  {
+   "id": "270514676233DA18000300EC68471D49",
+   "name": "Fac011_Char001",
+   "faction": 10,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": null,
+    "name": null
+   }
+  },
+  {
+   "id": "EBD6BCB56242C70E0002FB3A98BCDF40",
+   "name": "Fac012_Char034",
+   "faction": 11,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "EBD6BCB56242C6DF0002FA239244E312",
+    "name": "player_gear_fac012_char034_var01"
+   }
+  },
+  {
+   "id": "EBD6BCB5624C114B0002BC7C8CCF252E",
+   "name": "Fac012_Char035",
+   "faction": 11,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "EBD6BCB5624C11F20002BC80D97009AA",
+    "name": "player_gear_fac012_char035_var01"
+   }
+  },
+  {
+   "id": "EBD6BCB5624C114F0002BC7DDA8B9B09",
+   "name": "Fac012_Char036",
+   "faction": 11,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "EBD6BCB5624C16340002BC7C34E4B35B",
+    "name": "player_gear_fac012_char036_var01"
+   }
+  }
+ ]
+}

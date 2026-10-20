@@ -1,6 +1,6 @@
 //! Supported client builds. The server announces its protocol version before the client
 //! identifies itself, so every build gets its own listener. Event delimiters are registry
-//! indices and differ per build; sdk/data/builds.json is the shared source of these values.
+//! indices and differ per build; data/builds/<build>/build.json is the shared source of these values.
 
 use crate::wire::Id;
 
@@ -245,12 +245,10 @@ mod tests {
 
     #[test]
     fn profiles_match_the_shared_sdk_data() {
-        let data: Value = serde_json::from_str(include_str!("../../../sdk/data/builds.json")).unwrap();
-        let profiles = data["builds"].as_array().unwrap();
-        assert_eq!(profiles.len(), BUILDS.len());
         let optional = |value: Option<u16>| value.map_or(Value::Null, Value::from);
-        for profile in profiles {
-            let build = find(profile["name"].as_str().unwrap()).unwrap();
+        for build in BUILDS {
+            let path = format!("{}/../../data/builds/{}/build.json", env!("CARGO_MANIFEST_DIR"), build.name);
+            let profile: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!(profile["appBuildId"], build.app_build_id);
             assert_eq!(profile["protocolVersion"], build.protocol_version);
             let events = &profile["events"];
