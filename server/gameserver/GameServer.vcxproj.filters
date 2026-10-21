@@ -233,6 +233,9 @@
     <None Include="src\wire\mod.rs">
       <Filter>src\wire</Filter>
     </None>
+    <None Include="test\fixtures\practice-refill-start-indexed.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-aegis-equip-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -249,6 +252,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-barrier-npc-remove.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-barrier-refill-burst.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-barrier-spawn-result.hex">

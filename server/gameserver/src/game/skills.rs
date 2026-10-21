@@ -82,6 +82,22 @@ mod tests {
     use crate::wire::Message;
 
     #[test]
+    fn practice_refill_matches_both_original_start_codecs() {
+        let script = crate::content::get().practice_zone.refill_script;
+        let instance = Id { low: 0x7000001, high: 0x100000000 };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, script, instance]);
+        let request = StartRequest { actor: LOCAL_PLAYER, scripts: [script, Id::NULL, Id::NULL], instance,
+            arguments: Vec::new(), flags: 0, reused_instance: false };
+        for build in crate::build::all() {
+            let frame = Message::parse(&request.message(&ids, build)).unwrap();
+            assert_eq!(frame.opcode, build.events.skill_start);
+            // Original S2/S3 encoder, decoder and IsValid agree on this container.
+            assert_eq!(frame.body, fixture!("practice-refill-start-indexed"));
+        }
+    }
+
+    #[test]
     fn captured_frag_start_matches_the_original_s3_container_codec() {
         let frame = Message::parse(&fixture!("season3-frag-skill-start")).unwrap();
         assert_eq!(frame.opcode, 40);

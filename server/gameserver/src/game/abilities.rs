@@ -32,7 +32,7 @@ pub struct UltraRefill {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Abilities {
     refill: Refill,
-    /// Sequence of the newest accepted throw.
+    /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<Grenade>,
     pub(super) deployment: Option<Deployment>,
@@ -168,18 +168,17 @@ impl Abilities {
                 || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
                 continue;
             }
-            if let Some((weapon, npc)) = deployed_ability(inventory, request)
-                && Deployment::matches(request, &npc) && self.deployment_refill.is_none()
-            {
-                if let Some(previous) = self.deployment.take() {
-                    frames.extend(previous.remove(build, ids));
-                }
+            if let Some((weapon, npc)) = deployed_ability(inventory, request) {
+                if !Deployment::matches(request, &npc) { continue; }
+                self.thrown = Some(request.echo.sequence);
+                if self.deployment_refill.is_some() { continue; }
                 let instance = inventory.instance();
                 let entity = inventory.instance();
                 let [script, equip, template] = Deployment::resources(&npc);
                 frames.extend(events::announce(build, ids, &[script, equip, template, instance, entity]));
-                self.deployment = Some(Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity));
-                self.deployment_refill = Some((request.item, server_clock + self.refill.ability_ms));
+                let deployment = Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity);
+                self.deployment_refill = Some((request.item, deployment.refill_at(self.refill.ability_ms)));
+                self.deployment = Some(deployment);
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)

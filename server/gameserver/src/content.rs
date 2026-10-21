@@ -135,6 +135,7 @@ pub struct Spawn {
 pub struct PracticeZone {
     pub map: Id,
     pub spawn: Spawn,
+    pub refill_script: Id,
 }
 
 /// An ability, ultimate or gadget. Unknown modules and unreconstructed mechanics are absent.
@@ -215,9 +216,11 @@ struct MapFile {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PracticeZoneEntry {
     map: String,
     spawn: Spawn,
+    refill_script: Id,
 }
 
 #[derive(Deserialize)]
@@ -303,7 +306,8 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     let folder = data.join("content");
     let maps: MapFile = read(&folder.join("maps.json"))?;
     let practice_map = *maps.maps.get(&maps.practice_zone.map).context("the Practice Zone map is not listed in maps.json")?;
-    let practice_zone = PracticeZone { map: practice_map, spawn: maps.practice_zone.spawn };
+    let practice_zone = PracticeZone { map: practice_map, spawn: maps.practice_zone.spawn,
+        refill_script: maps.practice_zone.refill_script };
     let factions =read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,

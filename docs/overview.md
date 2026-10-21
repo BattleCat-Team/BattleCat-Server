@@ -74,7 +74,7 @@ To add a build:
 
 `data/content/` holds:
 
-- `maps.json`: map names and the Practice Zone's map and entry spawn
+- `maps.json`: map names and the Practice Zone's map, entry spawn and native refill script
 - `factions.json`: each faction's abilities and ultimate
 - `characters.json`: characters and their default outfits
 - `practice-loadouts.json`: the Practice presets

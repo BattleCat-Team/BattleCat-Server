@@ -1,5 +1,5 @@
 {
-  "comment": "World maps by name, and the map and entry spawn of the Practice Zone.",
+  "comment": "World maps by name, and the Practice Zone's map, entry spawn and native refill script.",
   "maps": {
     "bc_frontend": "4F163D6C5F4EF4320002F198D055DBDC",
     "ubermap_alpha": "3668D4135E956C9F00031B698F4DFE2F",
@@ -8,6 +8,7 @@
   },
   "practiceZone": {
     "map": "ubermap_alpha",
+    "refillScript": "93D8B0CA6177CDFA000CB2395DC7B2B0",
     "spawn": {
       "position": [
         -750.47955,

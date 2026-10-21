@@ -49,6 +49,9 @@ impl Deployment {
 
     pub fn expired(&self, now: u64) -> bool { now >= self.expires_at }
 
+    /// Native cooldown starts when the deployed skill ends, not while it is being thrown.
+    pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at + delay_ms }
+
     /// Creation is delivered before the spawn result, in separate input replies.
     /// The native result resolves the object once; it must not precede creation.
     pub fn update(&mut self, actor: Id, now: u64, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {

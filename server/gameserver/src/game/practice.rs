@@ -20,9 +20,11 @@ use super::{navmesh, practice_stations, world_layers};
 use super::abilities::{Abilities, Refill};
 
 const INITIAL_HEALTH: i32 = 100;
-/// Practice refills quickly; a match uses its own timing. The ultimate is ready again before
-/// the client's native short recharge allows another use.
-const REFILL: Refill = Refill { ability_ms: 5000, ultimate_ms: 1000, gadget_ms: 5000 };
+/// Persistent world script, outside the inventory's item-instance range (0x100 and up).
+const REFILL_INSTANCE: Id = Id { low: 2, ..LOCAL_PLAYER };
+/// The ultimate is ready again before the client's native short recharge allows another use.
+const ULTIMATE_REFILL_MS: u64 = 1000;
+const GADGET_REFILL_MS: u64 = 5000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
@@ -53,11 +55,14 @@ pub struct Settings {
     /// Time limit of the session.
     pub session: Duration,
     pub loadout_change: LoadoutChange,
+    /// Server delay after a deployed ability ends, independently of its native HUD timer.
+    pub ability_refill: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { selection: Duration::ZERO, session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate }
+        Self { selection: Duration::ZERO, session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate,
+            ability_refill: Duration::from_millis(225) }
     }
 }
 
@@ -101,9 +106,11 @@ impl Default for Practice {
 
 impl Practice {
     pub fn new(settings: Settings) -> Self {
+        let refill = Refill { ability_ms: settings.ability_refill.as_millis() as u64, ultimate_ms: ULTIMATE_REFILL_MS,
+            gadget_ms: GADGET_REFILL_MS };
         Self { settings, phase: Phase::default(), input: None, clock: Clock::default(), action: None, navigation: None,
             weapon: None, weapon_state: None, equip: None, loadout: None, respawn_loadout: None, character: None,
-            faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(REFILL) }
+            faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(refill) }
     }
 
     pub fn clock_origin(&self) -> Option<(u64, u64)> {
@@ -161,6 +168,11 @@ impl Practice {
         reply.extend(self.grant(build, loadout, ids).unwrap_or_default());
         reply.extend(ExitAfterlife::spawn(LOCAL_PLAYER, content::get().practice_zone.spawn).message(build, ids));
         reply.extend(practice_stations::initialize(build, ids));
+        // The original Practice graph removes native cooldowns after 225 ms and restores supplies.
+        let script = content::get().practice_zone.refill_script;
+        reply.extend(events::announce(build, ids, &[script, REFILL_INSTANCE]));
+        reply.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [script, Id::NULL, Id::NULL], instance: REFILL_INSTANCE,
+            arguments: Vec::new(), flags: 0, reused_instance: false }.message(ids, build));
         Some(reply)
     }
 
@@ -637,8 +649,11 @@ mod tests {
         assert_eq!(practice, before);
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 200).unwrap().unwrap()), [37, 24]);
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 201).unwrap().unwrap()), [14, 36]);
-        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 5100).unwrap().unwrap()), [14]);
+        assert!(practice.on_input(season2(), &frame.body, &mut table, 324).unwrap().is_none());
+        assert!(practice.on_input(season2(), &frame.body, &mut table, 325).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 10_200).unwrap().unwrap()), [76]);
+        assert!(practice.on_input(season2(), &frame.body, &mut table, 10_424).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season2(), &frame.body, &mut table, 10_425).unwrap().unwrap()), [14]);
         assert!(practice.abilities.deployment.is_none() && practice.abilities.deployment_refill.is_none());
     }
 
@@ -646,7 +661,8 @@ mod tests {
     fn barrier_uses_require_ownership_and_expire_before_one_cooldown_refill() {
         let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
-        let mut practice = playing();
+        let mut practice = Practice { phase: Phase::Playing,
+            ..Practice::new(Settings { ability_refill: Duration::from_secs(5), ..Settings::default() }) };
         let mut table = ids();
         let phantoms = content::get().faction(1).unwrap();
         practice.inventory.grant_skills(season3(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
@@ -663,20 +679,53 @@ mod tests {
 
         let reply = practice.on_input(season3(), &body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36, 26, 17, 26, 547]);
-        assert_eq!(practice.abilities.deployment_refill, Some((item, 5100)));
+        let land = 100 + request.end.elapsed_ms as u64;
+        let refill_at = land + 10_000 + 5000;
+        assert_eq!(practice.abilities.deployment_refill, Some((item, refill_at)));
         let before = practice.clone();
         assert!(practice.on_input(season3(), &body, &mut table, 100).unwrap().is_none());
         assert_eq!(practice, before);
-        let land = 100 + request.end.elapsed_ms as u64;
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land).unwrap().unwrap()), [40, 27]);
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 1).unwrap().unwrap()), [17, 39]);
         assert!(practice.on_input(season3(), &body, &mut table, 5099).unwrap().is_none());
-        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, 5100).unwrap().unwrap()), [17]);
-        assert!(practice.abilities.deployment_refill.is_none());
+        assert!(practice.on_input(season3(), &body, &mut table, 5100).unwrap().is_none());
         assert!(practice.on_input(season3(), &body, &mut table, 5101).unwrap().is_none());
         assert!(practice.on_input(season3(), &body, &mut table, land + 9999).unwrap().is_none());
         assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, land + 10_000).unwrap().unwrap()), [79]);
         assert!(practice.abilities.deployment.is_none());
+        assert!(practice.on_input(season3(), &body, &mut table, refill_at - 1).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season3(), &body, &mut table, refill_at).unwrap().unwrap()), [17]);
+        assert!(practice.abilities.deployment_refill.is_none());
+    }
+
+    #[test]
+    fn season2_refill_during_the_throw_animation_must_not_replace_the_wall() {
+        let captures = messages(&fixture!("season2-barrier-refill-burst"));
+        let mut practice = playing();
+        let mut table = ids();
+        let preset = content::get().loadout(Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap()).unwrap();
+        practice.inventory.grant(season2(), LOCAL_PLAYER, preset, &mut table).unwrap();
+        let ultimate = content::get().faction(1).unwrap().ultimate;
+        practice.inventory.grant_skills(season2(), LOCAL_PLAYER, items::MAG_BARRIER, ultimate, &mut table);
+        let mut entity = None;
+        let mut confirmations = 0;
+        for (index, frame) in captures.iter().enumerate() {
+            let batch = input::decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
+            assert_eq!(batch.throws[0].counter, 9 + index as u8);
+            let reply = practice.on_input(season2(), &frame.body, &mut table, 1000 + 245 * index as u64).unwrap().unwrap();
+            let current = practice.abilities.deployment.unwrap().entity;
+            assert_eq!(current, *entity.get_or_insert(current), "the same animation must not repeatedly replace the wall");
+            let sent = opcodes(&reply);
+            confirmations += sent.iter().filter(|&&op| op == season2().events.throw_confirmation).count();
+            assert!(!sent.contains(&season2().events.remove_entity));
+        }
+        assert_eq!(confirmations, 1);
+        let refill_at = practice.abilities.deployment_refill.unwrap().1;
+        let last = &captures.last().unwrap().body;
+        assert_eq!(opcodes(&practice.on_input(season2(), last, &mut table, refill_at - 225).unwrap().unwrap()), [76]);
+        assert!(practice.on_input(season2(), last, &mut table, refill_at - 1).unwrap().is_none());
+        assert_eq!(opcodes(&practice.on_input(season2(), last, &mut table, refill_at).unwrap().unwrap()), [14]);
+        assert!(practice.abilities.deployment.is_none(), "late retries must not create another wall after refill");
     }
 
     #[test]
@@ -785,9 +834,14 @@ mod tests {
             if let Some(delimiter) = build.events.prop_state.filter(|_| !build.practice.range_targets.is_empty()) {
                 expected.extend([build.events.id_table, delimiter]);
             }
+            expected.extend([build.events.id_table, build.events.skill_start]);
             assert_eq!(opcodes(&reply), expected);
+            let start = messages(&reply).pop().unwrap();
+            assert_eq!(start.opcode, build.events.skill_start);
             assert_eq!(practice.loadout, Some(selected));
             assert!(practice.on_loadout(build, selected, &mut ids()).is_none());
+            assert!(!opcodes(&practice.on_loadout(build, Id { low: 43, high: 7 }, &mut ids()).unwrap_or_default())
+                .contains(&build.events.skill_start), "loadout changes must not duplicate the persistent refill graph");
         }
     }
 
