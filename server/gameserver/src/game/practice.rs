@@ -134,14 +134,18 @@ impl Practice {
         self.abilities.on_skill_start(build, &self.inventory, request, ids, now)
     }
 
+    /// Agent snapshots carry the input clock in S2 and the server clock in S3.
+    fn snapshot_clock(&self, build: &Build, server_clock: u64) -> i64 {
+        (if build.codec == Codec::Season2 { self.clock.now(server_clock) } else { server_clock }) as i64
+    }
+
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.
     /// Vitals precede everything else, even when the first input batch is unsupported.
     pub fn on_player_ready(&mut self, build: &Build, ids: &IdTable, server_clock: u64) -> Option<Vec<u8>> {
         if self.phase != Phase::AwaitingPlayer {
             return None;
         }
-        let clock = if build.codec == Codec::Season2 { self.clock.now(server_clock) } else { server_clock };
-        let mut reply = events::health_snapshot(build, LOCAL_PLAYER, clock as i64, INITIAL_HEALTH, ids);
+        let mut reply = events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), INITIAL_HEALTH, ids);
         reply.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         reply.extend(world_layers::practice(build, ids));
         reply.extend(navmesh::practice(build));
@@ -181,20 +185,20 @@ impl Practice {
 
     /// A loadout changed during play is granted at once or waits for the next respawn,
     /// depending on the host setting.
-    pub fn on_respawn_loadout(&mut self, build: &Build, loadout: Id, ids: &mut IdTable) -> Option<Vec<u8>> {
+    pub fn on_respawn_loadout(&mut self, build: &Build, loadout: Id, ids: &mut IdTable, server_clock: u64) -> Option<Vec<u8>> {
         if self.phase != Phase::Playing {
             return None;
         }
         self.respawn_loadout = (self.loadout != Some(loadout)).then_some(loadout);
         match self.settings.loadout_change {
-            LoadoutChange::Immediate => Some(self.on_respawn(build, ids)).filter(|reply| !reply.is_empty()),
+            LoadoutChange::Immediate => Some(self.on_respawn(build, ids, server_clock)).filter(|reply| !reply.is_empty()),
             LoadoutChange::Respawn => None,
         }
     }
 
     /// Grants a loadout and applies a faction choice made during play; the caller sends the
     /// spawn afterwards.
-    pub fn on_respawn(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+    pub fn on_respawn(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
         let mut frames = self.abilities.stop_ultimate(build, ids);
         frames.extend(match self.respawn_loadout.take() {
             Some(loadout) => {
@@ -203,7 +207,7 @@ impl Practice {
             }
             None => Vec::new(),
         });
-        frames.extend(self.apply_faction(build, ids));
+        frames.extend(self.apply_faction(build, ids, server_clock));
         frames
     }
 
@@ -211,7 +215,7 @@ impl Practice {
     /// them (kinds 1 and 5); the server grants the faction's skills, then sets the faction with
     /// both skill items, the character and its default outfit with immediate FactionUpdateActions.
     /// Unchanged parts are not resent.
-    fn apply_faction(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+    fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
         let Some((faction, requested, _)) = self.faction else { return Vec::new() };
         let Some(data) = content::get().faction(faction) else { return Vec::new() };
         let Some(ability) = data.ability(requested) else { return Vec::new() };
@@ -232,6 +236,9 @@ impl Practice {
         // Ability and character changes within a faction keep its passive talents running.
         if previous.is_none_or(|applied| applied.faction != faction) {
             frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
+            // As at a spawn, the player starts the new faction at its full health.
+            let health = build.faction_max_health.get(&faction).copied().unwrap_or(INITIAL_HEALTH);
+            frames.extend(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids));
         }
         if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
             let outfit = content::get().character(character).and_then(|character| character.default_outfit);
@@ -329,7 +336,7 @@ impl Practice {
             echoes.extend(self.inventory.snapshot(build, LOCAL_PLAYER, ids));
         }
         if self.phase == Phase::Playing && self.settings.loadout_change == LoadoutChange::Immediate {
-            echoes.extend(self.apply_faction(build, ids));
+            echoes.extend(self.apply_faction(build, ids, server_clock));
         }
         let Some(checkpoint) = checkpoint else {
             return Ok((!echoes.is_empty()).then_some(echoes));
@@ -489,7 +496,7 @@ mod tests {
         assert!(practice.on_skill_start(season2(), &request, &mut table, 10_001).is_none(), "client cannot reserve server IDs");
         request.instance.high = skill.instance.high;
         assert!(practice.on_skill_start(season2(), &request, &mut table, 10_001).is_some(), "a subsequent use gets its own instance");
-        let reply = practice.on_respawn(season2(), &mut table);
+        let reply = practice.on_respawn(season2(), &mut table, 0);
         assert_eq!(opcodes(&reply), [34, 14]);
         assert!(practice.abilities.equipped.is_none());
     }
@@ -875,20 +882,20 @@ mod tests {
         let mut table = ids();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
-        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table, 0).is_none());
         assert_eq!(practice.respawn_loadout, None, "only a running session can change its loadout");
         practice.on_player_ready(season2(), &table, 0).unwrap();
         practice.on_loadout(season2(), assault, &mut table).unwrap();
-        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table, 0).is_none());
         assert_eq!(practice.loadout, Some(assault));
-        let reply = practice.on_respawn(season2(), &mut table);
+        let reply = practice.on_respawn(season2(), &mut table, 0);
         assert_eq!(opcodes(&reply)[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(practice.loadout, Some(smg));
-        assert!(practice.on_respawn(season2(), &mut table).is_empty());
+        assert!(practice.on_respawn(season2(), &mut table, 0).is_empty());
         // Changing back to the granted loadout leaves nothing to apply.
-        practice.on_respawn_loadout(season2(), assault, &mut table);
-        practice.on_respawn_loadout(season2(), smg, &mut table);
-        assert!(practice.on_respawn(season2(), &mut table).is_empty());
+        practice.on_respawn_loadout(season2(), assault, &mut table, 0);
+        practice.on_respawn_loadout(season2(), smg, &mut table, 0);
+        assert!(practice.on_respawn(season2(), &mut table, 0).is_empty());
     }
 
     #[test]
@@ -899,12 +906,12 @@ mod tests {
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
         practice.on_player_ready(season2(), &table, 0).unwrap();
         practice.on_loadout(season2(), assault, &mut table).unwrap();
-        let reply = practice.on_respawn_loadout(season2(), smg, &mut table).unwrap();
+        let reply = practice.on_respawn_loadout(season2(), smg, &mut table, 0).unwrap();
         let sent = opcodes(&reply);
         assert_eq!(sent[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(sent.iter().filter(|&&opcode| opcode == 534).count(), 11);
         assert_eq!((practice.loadout, practice.respawn_loadout), (Some(smg), None));
-        assert!(practice.on_respawn_loadout(season2(), smg, &mut table).is_none());
+        assert!(practice.on_respawn_loadout(season2(), smg, &mut table, 0).is_none());
     }
 
     #[test]
@@ -1016,7 +1023,7 @@ mod tests {
             // The first choice is applied: faction skills, then faction, character and outfit
             // actions. The repeated choice changes nothing.
             if index == 0 {
-                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 12, 23, 37, 23, 12, 12, 23, 533, 536]);
+                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 12, 23, 37, 14, 23, 12, 12, 23, 533, 536]);
             } else {
                 assert_eq!(opcodes(&reply), [33]);
             }
@@ -1038,12 +1045,12 @@ mod tests {
         let mut table = ids();
         let reply = practice.on_input(season2(), &input.body, &mut table, 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
-        let respawn = practice.on_respawn(season2(), &mut table);
-        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 37, 23, 12, 12, 23, 533, 536]);
-        assert!(practice.on_respawn(season2(), &mut table).is_empty(), "applied once");
+        let respawn = practice.on_respawn(season2(), &mut table, 0);
+        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 37, 14, 23, 12, 12, 23, 533, 536]);
+        assert!(practice.on_respawn(season2(), &mut table, 0).is_empty(), "applied once");
         // The S3 action list has its own registry and inherited actor header.
         let mut practice = Practice { phase: Phase::Playing, faction: practice.faction, ..Practice::default() };
-        assert!(!practice.apply_faction(season3(), &mut ids()).is_empty());
+        assert!(!practice.apply_faction(season3(), &mut ids(), 0).is_empty());
     }
 
     #[test]
@@ -1054,17 +1061,22 @@ mod tests {
             let mut practice = playing();
             let mut table = ids();
             practice.faction = Some((8, phantoms.abilities[0], 1));
-            let frames = messages(&practice.apply_faction(build, &mut table));
+            let frames = messages(&practice.apply_faction(build, &mut table, 0));
             let starts: Vec<_> = frames.iter().filter(|frame| frame.opcode == build.events.skill_start).collect();
             assert_eq!(starts.len(), 1, "{} starts the Phantoms talent", build.name);
+            let health = frames.iter().find(|frame| frame.opcode == build.events.health_snapshot).unwrap();
+            let expected = build.faction_max_health.get(&8).copied().unwrap_or(INITIAL_HEALTH);
+            let mut r = Reader::new(&health.body);
+            let (_actor, _flags, _mask, _clock) = (r.varint().unwrap(), r.byte().unwrap(), r.varint().unwrap(), r.i64().unwrap());
+            assert_eq!(r.int().unwrap(), expected, "{} Phantoms health", build.name);
             assert_eq!(u32::from(starts[0].body[1]), table.index(script).unwrap(), "the talent script follows the actor");
             // Another ability of the same faction keeps the passive running.
             practice.faction = Some((8, phantoms.abilities[1], 2));
-            let frames = opcodes(&practice.apply_faction(build, &mut table));
+            let frames = opcodes(&practice.apply_faction(build, &mut table, 0));
             assert!(!frames.contains(&build.events.skill_start) && !frames.contains(&build.events.skill_stop));
             // A new faction stops the old talent before starting its own.
             practice.faction = Some((0, content::get().faction(0).unwrap().abilities[0], 3));
-            let frames = opcodes(&practice.apply_faction(build, &mut table));
+            let frames = opcodes(&practice.apply_faction(build, &mut table, 0));
             let stop = frames.iter().position(|&op| op == build.events.skill_stop).unwrap();
             let start = frames.iter().position(|&op| op == build.events.skill_start).unwrap();
             assert!(stop < start, "{}", build.name);

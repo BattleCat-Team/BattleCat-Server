@@ -763,7 +763,17 @@
       "label": "entity save",
       "status": 200,
       "type": "application/json; charset=utf-8",
-      "body": {}
+      "body": {
+        "entityId": "<uuid>",
+        "profileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "type": "GeneralProfileSave",
+        "name": "GeneralProfileSave",
+        "tags": [],
+        "obj": {},
+        "revision": 1,
+        "lastModified": "<time>"
+      }
     },
     {
       "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/battlepasses/seasons?orderBy=visibilityStartsAt&tags=&tierDetails=true",
@@ -1664,7 +1674,19 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "entities": []
+        "entities": [
+          {
+            "entityId": "<uuid>",
+            "profileId": "<uuid>",
+            "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+            "type": "GeneralProfileSave",
+            "name": "GeneralProfileSave",
+            "tags": [],
+            "obj": {},
+            "revision": 1,
+            "lastModified": "<time>"
+          }
+        ]
       }
     },
     {
@@ -1672,7 +1694,17 @@
       "label": "entity save",
       "status": 200,
       "type": "application/json; charset=utf-8",
-      "body": {}
+      "body": {
+        "entityId": "<uuid>",
+        "profileId": "<uuid>",
+        "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
+        "type": "GeneralProfileSave",
+        "name": "GeneralProfileSave",
+        "tags": [],
+        "obj": {},
+        "revision": 2,
+        "lastModified": "<time>"
+      }
     },
     {
       "request": "GET /v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/battlepasses/seasons?orderBy=visibilityStartsAt&tags=&tierDetails=true",

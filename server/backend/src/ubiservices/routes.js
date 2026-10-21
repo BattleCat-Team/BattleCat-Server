@@ -88,8 +88,6 @@ const ROUTES = [
       reasons: [{ reasonId, displayValues, isDefault: true, isGranted: true, lastModifiedAt }],
     }])) });
   }],
-  // FirstBoot requires the collection envelope even when no shared entities exist.
-  ["GET", /\/profiles\/entities$/u, () => ok({ entities: [] })],
   // Fabricated populations trigger a notification join that never completes; return none.
   ["GET", /\/populations?$/u, () => ok({ populations: [] })],
   ["PUT", /\/populations\/data$/u, () => ok({ populations: [] })],

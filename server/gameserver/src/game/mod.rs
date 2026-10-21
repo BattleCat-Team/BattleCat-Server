@@ -71,9 +71,9 @@ impl Game {
                 Err(error) => self.rejected(event, error),
             }
         } else if opcode == events.profile_operation && self.practice.is_some() {
-            self.on_profile_operation(event)
+            self.on_profile_operation(event, server_clock)
         } else if opcode == events.exit_afterlife {
-            self.on_exit_afterlife(event)
+            self.on_exit_afterlife(event, server_clock)
         } else if opcode == events.skill_start && self.practice.is_some() {
             self.on_skill_start(event, server_clock)
         } else {
@@ -127,7 +127,7 @@ impl Game {
         }
     }
 
-    fn on_profile_operation(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+    fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match loadout::selected(&event.message.body) {
             Ok(Some(Selection::Now(loadout))) => {
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
@@ -138,7 +138,7 @@ impl Game {
             Ok(Some(Selection::OnRespawn(loadout))) => {
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
-                self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids)
+                self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock)
                     .map(|reply| ("practice-loadout-change", reply))
             }
             Ok(None) => None,
@@ -147,12 +147,12 @@ impl Game {
     }
 
     /// Respawn requests are echoed as the spawn, as the original server confirmed them.
-    fn on_exit_afterlife(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+    fn on_exit_afterlife(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match ExitAfterlife::parse(&event.message.body) {
             Ok(request) if self.ids.index(request.agent).is_some() && self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
                 let mut reply = match &mut self.practice {
-                    Some(practice) => practice.on_respawn(self.build, &mut self.ids),
+                    Some(practice) => practice.on_respawn(self.build, &mut self.ids, server_clock),
                     None => Vec::new(),
                 };
                 reply.extend(request.message(self.build, &self.ids));

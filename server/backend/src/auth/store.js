@@ -13,7 +13,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 2) throw new Error("The account database was created by a newer server version");
+    if (version > 3) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -32,14 +32,27 @@ export function openAccountStore(directory) {
         revoked_at INTEGER
       ) STRICT;
       CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
-      CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`);
+      CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS profile_entities (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        space_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        tags TEXT NOT NULL,
+        obj TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (profile_id, space_id, type, name)
+      ) STRICT;`);
     if (version === 1) {
       db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
         ALTER TABLE sessions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0;
         UPDATE accounts SET username_key = 'account/' || username_key;
         UPDATE sessions SET revoked_at = 0 WHERE revoked_at IS NULL;
         PRAGMA user_version = 2;`);
-    } else if (version === 0) db.exec("PRAGMA user_version = 2");
+    }
+    if (version < 3) db.exec("PRAGMA user_version = 3");
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -145,6 +158,27 @@ export function openAccountStore(directory) {
           return result.changes !== 0;
         });
       },
+      listEntities: (profileId, spaceId) => db.prepare(`SELECT * FROM profile_entities
+        WHERE profile_id = ? AND space_id = ? ORDER BY updated_at, rowid`).all(profileId, spaceId),
+      saveEntity({ profileId, spaceId, type, name, tags, obj }, now) {
+        return transaction(() => {
+          db.prepare(`INSERT INTO profile_entities (id, profile_id, space_id, type, name, tags, obj, revision, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT (profile_id, space_id, type, name) DO UPDATE SET
+            tags = excluded.tags, obj = excluded.obj, revision = revision + 1, updated_at = excluded.updated_at`)
+            .run(randomUUID(), profileId, spaceId, type, name, tags, obj, now);
+          return db.prepare("SELECT * FROM profile_entities WHERE profile_id = ? AND space_id = ? AND type = ? AND name = ?")
+            .get(profileId, spaceId, type, name);
+        });
+      },
+      updateEntity(id, profileId, { tags, obj }, now) {
+        return transaction(() => {
+          const changed = db.prepare(`UPDATE profile_entities SET tags = ?, obj = ?, revision = revision + 1, updated_at = ?
+            WHERE id = ? AND profile_id = ?`).run(tags, obj, now, id, profileId).changes;
+          return changed ? db.prepare("SELECT * FROM profile_entities WHERE id = ?").get(id) : undefined;
+        });
+      },
+      deleteEntity: (id, profileId) => db.prepare("DELETE FROM profile_entities WHERE id = ? AND profile_id = ?")
+        .run(id, profileId).changes !== 0,
       close: () => db.close(),
     });
   } catch (error) { db.close(); throw error; }

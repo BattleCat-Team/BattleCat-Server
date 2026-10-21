@@ -51,6 +51,7 @@
     "npcStateCounters": 21,
     "factionNone": 18
   },
+  "factionMaxHealth": {},
   "worldInfo": {
     "intArrayLength": 29,
     "byte1440": false,

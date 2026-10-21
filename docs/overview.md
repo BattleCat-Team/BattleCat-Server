@@ -50,6 +50,7 @@ The client numbers its events by registration order, and the names are obfuscate
   - `events`: event numbers
   - `actions`: action-registry indices
   - `layout`: counts that differ
+  - `factionMaxHealth`: maximum health of factions whose talent changes it
   - `worldInfo`: the WorldInfo layout
   - `native`: client addresses for Trust
 - `events.tsv`: the client's complete event registry.

@@ -78,6 +78,9 @@
     <None Include="src\ubiservices\config.js">
       <Filter>src\ubiservices</Filter>
     </None>
+    <None Include="src\ubiservices\entities.js">
+      <Filter>src\ubiservices</Filter>
+    </None>
     <None Include="src\ubiservices\routes.js">
       <Filter>src\ubiservices</Filter>
     </None>
@@ -91,6 +94,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\endpoints.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\entities.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\game-auth.test.js">
