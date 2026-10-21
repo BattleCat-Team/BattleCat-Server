@@ -1,7 +1,7 @@
 //! Menu playlists. Entry layouts differ per codec; a playlist whose map/mode references
 //! do not resolve, or whose feature switch is off, leaves its play-screen tile disabled.
 
-use crate::build::{Build, Codec};
+use crate::build::Codec;
 use crate::wire::{Id, IdTable, Writer, message};
 
 #[derive(Debug, Clone, Copy)]
@@ -193,7 +193,7 @@ pub const PRACTICE_MAP: Id = Id { low: 0xebd0_34bb_617a_4b1d, high: 0x0006_404b_
 pub const PRACTICE_MODE: Id = Id { low: 0x93d8_b0ca_6070_20cc, high: 0x0002_d131_69f7_9247 };
 
 /// The playlists this server offers: the Practice Zone.
-pub fn local(build: &Build) -> Vec<Playlist<'static>> {
+pub fn local() -> Vec<Playlist<'static>> {
     let item = |common_name| Item {
         common_name,
         map: PRACTICE_MAP,
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn both_native_layouts_decode_without_trailing_fields() {
         for build in [season3(), season2()] {
-            let lists = local(build);
+            let lists = local();
             let mut table = IdTable::default();
             table.add(&[Id::NULL]);
             table.add(&ids(&lists));
@@ -286,8 +286,7 @@ mod tests {
             for _ in 0..4 {
                 assert_eq!(r.string(64).unwrap(), "");
             }
-            let menu = if build.codec == Codec::Season3 { MenuScreen::Casual } else { MenuScreen::ShootingGallery };
-            assert_eq!(r.int().unwrap(), menu as i32);
+            assert_eq!(r.int().unwrap(), MenuScreen::ShootingGallery as i32);
             assert_eq!(r.string(64).unwrap(), "");
             assert_eq!(r.int().unwrap(), VotingType::NoVoting as i32);
             assert_eq!(r.f32().unwrap(), 0.5);
@@ -306,7 +305,7 @@ mod tests {
     fn practice_uses_asset_guids_in_client_byte_order() {
         assert_eq!(PRACTICE_MAP, Id::from_guid("EBD034BB617A4B1D0006404B2C682409").unwrap());
         assert_eq!(PRACTICE_MODE, Id::from_guid("93D8B0CA607020CC0002D13169F79247").unwrap());
-        let lists = local(season3());
+        let lists = local();
         assert_eq!(lists.len(), 1);
         assert!(lists[0].skip_matchmaking);
         assert_eq!((lists[0].items[0].map, lists[0].items[0].game_mode), (PRACTICE_MAP, PRACTICE_MODE));

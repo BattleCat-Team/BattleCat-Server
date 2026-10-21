@@ -68,7 +68,7 @@ impl World {
     pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken) -> anyhow::Result<(IdTable, Vec<u8>)> {
         let player = self.player(build);
         let menu = self.kind == WorldKind::Menu;
-        let playlists = menu.then(|| playlists::local(build));
+        let playlists = menu.then(playlists::local);
         let mut wanted = world_info::ids(build, self.map, &player);
         if let Some(lists) = &playlists {
             wanted.extend(playlists::ids(lists));
