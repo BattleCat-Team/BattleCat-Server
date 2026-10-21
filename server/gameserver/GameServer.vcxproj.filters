@@ -182,6 +182,9 @@
     <None Include="src\game\skills\grenade.rs">
       <Filter>src\game\skills</Filter>
     </None>
+    <None Include="src\game\talents.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\world.rs">
       <Filter>src\game</Filter>
     </None>

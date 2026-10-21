@@ -1,5 +1,5 @@
 {
- "comment": "Faction number -> its selectable abilities (skill slot 3) and its ultimate (slot 4).",
+ "comment": "Faction number -> its selectable abilities (skill slot 3), its ultimate (slot 4) and its passive talents. A talent's script applies its bonuses and drawbacks in the client.",
  "factions": [
   {
    "faction": 0,
@@ -16,7 +16,18 @@
    "ultimate": {
     "id": "EBE060C25ED6282300033CB8C360A908",
     "name": "player_weapon_ultimate_flamethrower"
-   }
+   },
+   "talents": [
+    {
+     "id": "271647AA61FB81410009788458411A87",
+     "name": "factionattribute_ApplyBurnOnShotsFired",
+     "script": "271647AA6127E2C7000D71DE05787C99"
+    },
+    {
+     "id": "4EF8D9875EFA22D0000A0667EC64E9E3",
+     "name": "factionAttribute_resistanceToBurn"
+    }
+   ]
   },
   {
    "faction": 1,
@@ -33,7 +44,14 @@
    "ultimate": {
     "id": "93D3086562A757CD0005BD94011DEAC6",
     "name": "player_weapon_ultimate_ultra007"
-   }
+   },
+   "talents": [
+    {
+     "id": "5C421F5C60DC648400066D70BC613AA0",
+     "name": "factionattribute_disruptMirror",
+     "script": "5C421F5C60DC634B0004BB02F9E2C6D3"
+    }
+   ]
   },
   {
    "faction": 3,
@@ -46,7 +64,14 @@
    "ultimate": {
     "id": "EBE060C25EFC5E7900032D453D8227CB",
     "name": "player_weapon_ultimate_immortalityfield"
-   }
+   },
+   "talents": [
+    {
+     "id": "271647AA607E2581000328760F6BD705",
+     "name": "factionAttribute_AOEpassiveHeal",
+     "script": "271647AA632E432C0005BEF6DDB11BA0"
+    }
+   ]
   },
   {
    "faction": 4,
@@ -63,7 +88,14 @@
    "ultimate": {
     "id": "5C421F5C6009992D0002D57F52953835",
     "name": "player_weapon_ultimate_globalpulse"
-   }
+   },
+   "talents": [
+    {
+     "id": "2705146763BDF7130003015AEA484FB1",
+     "name": "factionattribute_trait011",
+     "script": "2705146763BDF6E3000300FBA6EC80E6"
+    }
+   ]
   },
   {
    "faction": 5,
@@ -80,7 +112,14 @@
    "ultimate": {
     "id": "D68B02A460181F030002CF215D01EDB2",
     "name": "player_weapon_ultimate_buzzsawlauncher"
-   }
+   },
+   "talents": [
+    {
+     "id": "D6785269615CB2A40006679EFFB38AA8",
+     "name": "factionattribute_revvedreload",
+     "script": "D6785269615CB33D0006A48CDDB993DD"
+    }
+   ]
   },
   {
    "faction": 6,
@@ -97,7 +136,14 @@
    "ultimate": {
     "id": "5C421F5C61B0757D0002FEC3442993D6",
     "name": "player_weapon_ultimate_ultra001"
-   }
+   },
+   "talents": [
+    {
+     "id": "93D3086561D81F28000300583629A443",
+     "name": "factionAttribute_Trait007",
+     "script": "93D3086561D81F6E000300B66A5C1FBB"
+    }
+   ]
   },
   {
    "faction": 7,
@@ -114,7 +160,14 @@
    "ultimate": {
     "id": "D67852696238E74E0002BB4D2BB8C7B7",
     "name": "player_weapon_ultimate_ultra002_v3"
-   }
+   },
+   "talents": [
+    {
+     "id": "271647AA607E2581000328760F6BD705",
+     "name": "factionAttribute_AOEpassiveHeal",
+     "script": "271647AA632E432C0005BEF6DDB11BA0"
+    }
+   ]
   },
   {
    "faction": 8,
@@ -131,7 +184,14 @@
    "ultimate": {
     "id": "D68B02A45F6B22DD0002F702AE7FDD86",
     "name": "player_weapon_ultimate_tankshield"
-   }
+   },
+   "talents": [
+    {
+     "id": "4EF8D9875DDC245E000355D4D11D0ACD",
+     "name": "factionAttribute_improvedHealth",
+     "script": "4EF8D9875DDC25E200035EB0166D5D20"
+    }
+   ]
   },
   {
    "faction": 11,
@@ -148,7 +208,14 @@
    "ultimate": {
     "id": "93D30865621F8C6A0002FA3C7E0033A4",
     "name": "player_weapon_ultimate_ultra005"
-   }
+   },
+   "talents": [
+    {
+     "id": "93D30865621F80F40002FD4E3DF93C1D",
+     "name": "factionAttribute_Trait008",
+     "script": "93D30865621F81240002FD51938236B0"
+    }
+   ]
   },
   {
    "faction": 12,
@@ -165,7 +232,14 @@
    "ultimate": {
     "id": "93D3086562A757CD0005BD94011DEAC6",
     "name": "player_weapon_ultimate_ultra007"
-   }
+   },
+   "talents": [
+    {
+     "id": "5C421F5C60DC648400066D70BC613AA0",
+     "name": "factionattribute_disruptMirror",
+     "script": "5C421F5C60DC634B0004BB02F9E2C6D3"
+    }
+   ]
   }
  ]
 }

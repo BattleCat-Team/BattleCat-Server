@@ -3,7 +3,7 @@
 
 use crate::build::Build;
 use crate::content::{self, EquippedTimed, Mechanic};
-use crate::wire::{Id, IdTable, Writer};
+use crate::wire::{Id, IdTable};
 
 use super::StartRequest;
 
@@ -43,12 +43,7 @@ impl EquippedSkill {
 
     /// False includes locally created instances in the native graph-cleanup queue.
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
-        let mut w = Writer::with_ids(ids);
-        w.int(1);
-        w.id(actor);
-        w.id(self.instance);
-        w.boolean(false);
-        w.into_message(build.events.skill_stop)
+        super::stop(build, actor, self.instance, ids)
     }
 }
 

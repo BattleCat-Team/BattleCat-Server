@@ -12,6 +12,7 @@ mod navmesh;
 mod playlists;
 pub mod practice;
 mod practice_stations;
+mod talents;
 mod props;
 mod skills;
 pub mod world;

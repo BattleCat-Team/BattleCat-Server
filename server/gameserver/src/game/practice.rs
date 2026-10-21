@@ -18,6 +18,8 @@ use super::world::LOCAL_PLAYER;
 use super::{navmesh, practice_stations, world_layers};
 
 use super::abilities::{Abilities, Refill};
+use super::skills;
+use super::talents::Talents;
 
 const INITIAL_HEALTH: i32 = 100;
 /// Persistent world script, outside the inventory's item-instance range (0x100 and up).
@@ -89,6 +91,7 @@ pub struct Practice {
     applied: Option<Applied>,
     inventory: Inventory,
     abilities: Abilities,
+    talents: Talents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +113,8 @@ impl Practice {
             gadget_ms: GADGET_REFILL_MS };
         Self { settings, phase: Phase::default(), input: None, clock: Clock::default(), action: None, navigation: None,
             weapon: None, weapon_state: None, equip: None, loadout: None, respawn_loadout: None, character: None,
-            faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(refill) }
+            faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(refill),
+            talents: Talents::default() }
     }
 
     pub fn clock_origin(&self) -> Option<(u64, u64)> {
@@ -171,8 +175,7 @@ impl Practice {
         // The original Practice graph removes native cooldowns after 225 ms and restores supplies.
         let script = content::get().practice_zone.refill_script;
         reply.extend(events::announce(build, ids, &[script, REFILL_INSTANCE]));
-        reply.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [script, Id::NULL, Id::NULL], instance: REFILL_INSTANCE,
-            arguments: Vec::new(), flags: 0, reused_instance: false }.message(ids, build));
+        reply.extend(skills::start(build, LOCAL_PLAYER, script, REFILL_INSTANCE, ids));
         Some(reply)
     }
 
@@ -225,6 +228,10 @@ impl Practice {
             let update = FactionUpdate { ability, skills, skill_modules: self.inventory.skill_modules(),
                 ..FactionUpdate::new(FactionUpdate::FACTION, faction) };
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        }
+        // Ability and character changes within a faction keep its passive talents running.
+        if previous.is_none_or(|applied| applied.faction != faction) {
+            frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
         }
         if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
             let outfit = content::get().character(character).and_then(|character| character.default_outfit);
@@ -1009,7 +1016,7 @@ mod tests {
             // The first choice is applied: faction skills, then faction, character and outfit
             // actions. The repeated choice changes nothing.
             if index == 0 {
-                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 12, 23, 12, 12, 23, 533, 536]);
+                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 12, 23, 37, 23, 12, 12, 23, 533, 536]);
             } else {
                 assert_eq!(opcodes(&reply), [33]);
             }
@@ -1032,11 +1039,36 @@ mod tests {
         let reply = practice.on_input(season2(), &input.body, &mut table, 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);
         let respawn = practice.on_respawn(season2(), &mut table);
-        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 12, 12, 23, 533, 536]);
+        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 37, 23, 12, 12, 23, 533, 536]);
         assert!(practice.on_respawn(season2(), &mut table).is_empty(), "applied once");
         // The S3 action list has its own registry and inherited actor header.
         let mut practice = Practice { phase: Phase::Playing, faction: practice.faction, ..Practice::default() };
         assert!(!practice.apply_faction(season3(), &mut ids()).is_empty());
+    }
+
+    #[test]
+    fn faction_talents_restart_only_when_the_faction_changes() {
+        let phantoms = content::get().faction(8).unwrap();
+        let script = phantoms.talents[0].script.unwrap();
+        for build in [season2(), season3()] {
+            let mut practice = playing();
+            let mut table = ids();
+            practice.faction = Some((8, phantoms.abilities[0], 1));
+            let frames = messages(&practice.apply_faction(build, &mut table));
+            let starts: Vec<_> = frames.iter().filter(|frame| frame.opcode == build.events.skill_start).collect();
+            assert_eq!(starts.len(), 1, "{} starts the Phantoms talent", build.name);
+            assert_eq!(u32::from(starts[0].body[1]), table.index(script).unwrap(), "the talent script follows the actor");
+            // Another ability of the same faction keeps the passive running.
+            practice.faction = Some((8, phantoms.abilities[1], 2));
+            let frames = opcodes(&practice.apply_faction(build, &mut table));
+            assert!(!frames.contains(&build.events.skill_start) && !frames.contains(&build.events.skill_stop));
+            // A new faction stops the old talent before starting its own.
+            practice.faction = Some((0, content::get().faction(0).unwrap().abilities[0], 3));
+            let frames = opcodes(&practice.apply_faction(build, &mut table));
+            let stop = frames.iter().position(|&op| op == build.events.skill_stop).unwrap();
+            let start = frames.iter().position(|&op| op == build.events.skill_start).unwrap();
+            assert!(stop < start, "{}", build.name);
+        }
     }
 
     #[test]

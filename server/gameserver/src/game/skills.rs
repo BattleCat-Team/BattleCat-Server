@@ -13,6 +13,22 @@ pub use deployment::Deployment;
 pub use equipped::EquippedSkill;
 pub use grenade::Grenade;
 
+/// Starts a client graph the server owns, such as a passive talent or the Practice refill graph.
+pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
+    StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance, arguments: Vec::new(), flags: 0,
+        reused_instance: false }.message(ids, build)
+}
+
+/// Ends a running graph. False includes locally created instances in the native cleanup queue.
+pub fn stop(build: &Build, actor: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.boolean(false);
+    w.into_message(build.events.skill_stop)
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Argument {
     pub type_name: String,

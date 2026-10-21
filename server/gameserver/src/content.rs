@@ -11,11 +11,21 @@ use serde::de::DeserializeOwned;
 
 use crate::wire::Id;
 
-/// The abilities a faction offers (skill slot 3, one is chosen) and its ultimate (slot 4).
+/// The abilities a faction offers (skill slot 3, one is chosen), its ultimate (slot 4) and
+/// its passive talents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Faction {
     pub abilities: Vec<Id>,
     pub ultimate: Id,
+    pub talents: Vec<Talent>,
+}
+
+/// A passive faction trait. Its script applies the bonuses and drawbacks in the client;
+/// a talent without one only has a native bonus list, which is not reconstructed yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Talent {
+    pub id: Id,
+    pub script: Option<Id>,
 }
 
 impl Faction {
@@ -233,6 +243,7 @@ struct FactionEntry {
     faction: i32,
     abilities: Vec<Named>,
     ultimate: Named,
+    talents: Vec<Talent>,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +322,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     let factions =read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,
+        talents: entry.talents,
     })).collect();
     let characters = read::<CharacterFile>(&folder.join("characters.json"))?.characters.into_iter().map(|entry| (entry.id, Character {
         faction: entry.faction,
