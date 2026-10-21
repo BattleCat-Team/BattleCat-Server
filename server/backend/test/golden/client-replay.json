@@ -772,7 +772,8 @@
         "tags": [],
         "obj": {},
         "revision": 1,
-        "lastModified": "<time>"
+        "lastModified": "<time>",
+        "editable": true
       }
     },
     {
@@ -1684,7 +1685,8 @@
             "tags": [],
             "obj": {},
             "revision": 1,
-            "lastModified": "<time>"
+            "lastModified": "<time>",
+            "editable": true
           }
         ]
       }
@@ -1703,7 +1705,8 @@
         "tags": [],
         "obj": {},
         "revision": 2,
-        "lastModified": "<time>"
+        "lastModified": "<time>",
+        "editable": true
       }
     },
     {

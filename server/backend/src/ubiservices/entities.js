@@ -11,11 +11,12 @@ const text = (value) => typeof value === "string" && value.length > 0 && value.l
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const tagList = (value) => Array.isArray(value) && value.length <= 32 && value.every(text);
 
+// The SDK parser requires every field but extendedStorage; without editable it drops the entity.
 function view(row) {
   return {
     entityId: row.id, profileId: row.profile_id, spaceId: row.space_id, type: row.type, name: row.name,
     tags: JSON.parse(row.tags), obj: JSON.parse(row.obj), revision: row.revision,
-    lastModified: ubi.ubiTime(row.updated_at * 1000),
+    lastModified: ubi.ubiTime(row.updated_at * 1000), editable: true,
   };
 }
 
