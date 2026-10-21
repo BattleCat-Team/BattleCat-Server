@@ -240,12 +240,7 @@ pub fn local(build: &Build) -> Vec<Playlist<'static>> {
         rejoin_matchmaking: true,
         force_session_creation_timeout_sec: 30,
     };
-    // Season 3's work-in-progress Practice tile has no working selection; use its regular playlist menu.
-    let menu = match build.codec {
-        Codec::Season3 => MenuScreen::Casual,
-        Codec::Season2 => MenuScreen::ShootingGallery,
-    };
-    vec![playlist(2, "Practice Zone", menu)]
+    vec![playlist(2, "Practice Zone", MenuScreen::ShootingGallery)]
 }
 
 #[cfg(test)]
