@@ -94,4 +94,5 @@ The game server reads `data/` once at startup (`XD_DATA_DIR`, set by the service
 - Never write game memory. Use read-only inspection and offline execution of copied code.
 - Never echo scripts or script arguments chosen by the client. The server builds them.
 - A feature is done only after a live test in each supported build.
-- Local analysis material (IDA dumps, captures) stays in the ignored `build/` folder and is not needed to build.
+- Local analysis material (dumps, analysis databases, captures) stays in the ignored `build/` folder and is not needed to build.
+- `XDefiant.exe` is packed; its code exists only in the running process. `tools/dump-client.py` writes that image in mapped layout with the runtime base, as `tools/test.ps1 -ClientDumps` and `tools/find-client-protocol.py --dump` read it.
