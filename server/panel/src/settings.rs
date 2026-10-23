@@ -1,0 +1,223 @@
+//! server.ini, edited line by line so its comments and order survive, and the settings
+//! form the panel shows. server/config.cjs validates the values when the services start.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::data::Build;
+
+pub enum Line {
+    Section(String),
+    /// A setting and the comment lines above it.
+    Entry { key: String, value: String, help: String },
+    Other(String),
+}
+
+pub struct Settings {
+    pub path: PathBuf,
+    pub lines: Vec<Line>,
+    newline: &'static str,
+}
+
+impl Settings {
+    pub fn load(server: &Path) -> Result<Self, String> {
+        let path = server.join("server.ini");
+        let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self { newline: if text.contains("\r\n") { "\r\n" } else { "\n" }, lines: parse(&text), path })
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        fs::write(&self.path, render(&self.lines, self.newline)).map_err(|error| format!("{}: {error}", self.path.display()))
+    }
+
+    /// Keys are case-insensitive, as server/config.cjs reads them.
+    pub fn get(&self, wanted: &str) -> Option<&str> {
+        self.lines.iter().find_map(|line| match line {
+            Line::Entry { key, value, .. } if key.eq_ignore_ascii_case(wanted) => Some(value.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Changes a setting, or adds it at the end of its section.
+    pub fn set(&mut self, section: &str, wanted: &str, new: String) {
+        for line in &mut self.lines {
+            if let Line::Entry { key, value, .. } = line
+                && key.eq_ignore_ascii_case(wanted)
+            {
+                *value = new;
+                return;
+            }
+        }
+        let entry = Line::Entry { key: wanted.to_owned(), value: new, help: String::new() };
+        let header = self.lines.iter().position(|line| matches!(line, Line::Section(name) if name.eq_ignore_ascii_case(section)));
+        match header {
+            Some(header) => {
+                let end = self.lines[header + 1..].iter().position(|line| matches!(line, Line::Section(_)))
+                    .map_or(self.lines.len(), |offset| header + 1 + offset);
+                self.lines.insert(end, entry);
+            }
+            None => {
+                self.lines.push(Line::Section(section.to_owned()));
+                self.lines.push(entry);
+            }
+        }
+    }
+}
+
+fn parse(text: &str) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut help = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(section) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+            lines.push(Line::Section(section.to_owned()));
+            help.clear();
+        } else if let Some(comment) = line.strip_prefix(';').or_else(|| line.strip_prefix('#')) {
+            help.push(comment.trim().to_owned());
+            lines.push(Line::Other(raw.to_owned()));
+        } else if let Some((key, value)) = line.split_once('=').filter(|(key, _)| !key.trim().is_empty()) {
+            lines.push(Line::Entry { key: key.trim().to_owned(), value: value.trim().to_owned(), help: help.join(" ") });
+            help.clear();
+        } else {
+            lines.push(Line::Other(raw.to_owned()));
+            help.clear();
+        }
+    }
+    lines
+}
+
+fn render(lines: &[Line], newline: &str) -> String {
+    lines.iter().map(|line| match line {
+        Line::Section(name) => format!("[{name}]{newline}"),
+        Line::Entry { key, value, .. } => format!("{key}={value}{newline}"),
+        Line::Other(text) => format!("{text}{newline}"),
+    }).collect()
+}
+
+/// The common settings as form fields. Missing keys show server/config.cjs's defaults.
+#[derive(Clone, PartialEq)]
+pub struct Form {
+    pub name: String,
+    pub accounts: bool,
+    /// Build folder -> allowed.
+    pub seasons: BTreeMap<String, bool>,
+    pub max_connections: u32,
+    pub listen_address: String,
+    pub public_address: String,
+    pub public_url: String,
+    /// Port keys and values, in server.ini order.
+    pub ports: Vec<(String, u16)>,
+    pub session_minutes: u32,
+    pub change_on_respawn: bool,
+}
+
+const PORTS: [(&str, u16); 5] = [("BackendPort", 443), ("WebSocketPort", 8443), ("KeyStorePort", 11000), ("ProxyListPort", 11001),
+    ("ProxyPort", 11005)];
+
+/// The server.ini key of a build's game-server port, as server/config.cjs names it.
+fn port_key(folder: &str) -> String {
+    let mut key: String = folder.chars().take(1).flat_map(char::to_uppercase).chain(folder.chars().skip(1)).collect();
+    key.push_str("Port");
+    key
+}
+
+impl Form {
+    pub fn read(settings: &Settings, builds: &BTreeMap<String, Build>) -> Result<Self, String> {
+        let text = |key: &str, default: &str| settings.get(key).unwrap_or(default).to_owned();
+        fn number<T: std::str::FromStr>(settings: &Settings, key: &str, default: T) -> Result<T, String> {
+            match settings.get(key) {
+                Some(value) => value.parse().map_err(|_| format!("server.ini: {key}={value} is not a valid number")),
+                None => Ok(default),
+            }
+        }
+        let allowed = text("AllowedBuilds", "all");
+        let allowed: Vec<&str> = allowed.split(',').map(str::trim).collect();
+        let mut ports = Vec::new();
+        for (key, default) in PORTS {
+            ports.push((key.to_owned(), number(settings, key, default)?));
+        }
+        for (folder, build) in builds {
+            let key = port_key(folder);
+            ports.push((key.clone(), number(settings, &key, build.default_port)?));
+        }
+        Ok(Self {
+            name: text("Name", "XDefiant Revival"),
+            accounts: text("Mode", "open").eq_ignore_ascii_case("accounts"),
+            seasons: builds.iter().map(|(folder, build)| (folder.clone(),
+                allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),
+            max_connections: number(settings, "MaxConnections", 256)?,
+            listen_address: text("ListenAddress", "127.0.0.1"),
+            public_address: text("PublicAddress", "127.0.0.1"),
+            public_url: text("PublicBackendURL", ""),
+            ports,
+            session_minutes: number(settings, "SessionMinutes", 60)?,
+            change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
+        })
+    }
+
+    pub fn write(&self, settings: &mut Settings, builds: &BTreeMap<String, Build>) -> Result<(), String> {
+        let chosen: Vec<&str> = self.seasons.iter().filter(|(_, allowed)| **allowed)
+            .map(|(folder, _)| builds[folder].app_build_id.as_str()).collect();
+        if chosen.is_empty() {
+            return Err("Choose at least one season.".into());
+        }
+        let allowed = if chosen.len() == builds.len() { "all".to_owned() } else { chosen.join(",") };
+        settings.set("Server", "Name", self.name.trim().to_owned());
+        settings.set("Server", "Mode", if self.accounts { "accounts" } else { "open" }.to_owned());
+        settings.set("Server", "AllowedBuilds", allowed);
+        settings.set("Server", "MaxConnections", self.max_connections.to_string());
+        settings.set("Server", "ListenAddress", self.listen_address.trim().to_owned());
+        settings.set("Server", "PublicAddress", self.public_address.trim().to_owned());
+        settings.set("Server", "PublicBackendURL", self.public_url.trim().to_owned());
+        for (key, port) in &self.ports {
+            settings.set("Server", key, port.to_string());
+        }
+        settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
+        settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments_and_order_survive_an_edit() {
+        let text = "[Server]\r\nName=Revival\r\n; Seconds; 0 means none.\r\nSelectionSeconds=0\r\n\r\n[Practice]\r\n";
+        let mut lines = parse(text);
+        let Line::Entry { value, help, .. } = &mut lines[3] else { panic!("entry") };
+        assert_eq!(help, "Seconds; 0 means none.");
+        *value = "30".into();
+        assert_eq!(render(&lines, "\r\n"), text.replace("SelectionSeconds=0", "SelectionSeconds=30"));
+    }
+
+    #[test]
+    fn missing_settings_join_their_section() {
+        let mut settings = Settings { path: PathBuf::new(), lines: parse("[Server]\nName=A\n\n[Practice]\nSessionMinutes=60\n"), newline: "\n" };
+        settings.set("server", "mode", "open".into());
+        settings.set("Practice", "SESSIONMINUTES", "30".into());
+        settings.set("Extra", "Key", "1".into());
+        assert_eq!(render(&settings.lines, "\n"), "[Server]\nName=A\n\nmode=open\n[Practice]\nSessionMinutes=30\n[Extra]\nKey=1\n");
+    }
+
+    #[test]
+    fn the_repository_settings_fill_the_form_and_write_back_unchanged() {
+        let server = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let builds = crate::data::builds(&crate::data::folder(server)).unwrap();
+        let mut settings = Settings::load(server).unwrap();
+        let before = render(&settings.lines, settings.newline);
+        let form = Form::read(&settings, &builds).unwrap();
+        assert!(form.seasons.values().all(|allowed| *allowed));
+        assert!(form.ports.iter().any(|(key, _)| key == "Season3Port"));
+        form.write(&mut settings, &builds).unwrap();
+        assert_eq!(render(&settings.lines, settings.newline), before);
+        let mut season2_only = form.clone();
+        season2_only.seasons.insert("season3".into(), false);
+        season2_only.write(&mut settings, &builds).unwrap();
+        assert_eq!(settings.get("AllowedBuilds"), Some("s02_65"));
+        season2_only.seasons.insert("season2".into(), false);
+        assert!(season2_only.write(&mut settings, &builds).is_err());
+    }
+}

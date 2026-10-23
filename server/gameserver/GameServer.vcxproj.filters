@@ -134,6 +134,9 @@
     <None Include="src\game\actions\thrown.rs">
       <Filter>src\game\actions</Filter>
     </None>
+    <None Include="src\game\admin.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\clock.rs">
       <Filter>src\game</Filter>
     </None>

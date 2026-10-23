@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{56C47D29-2AAD-4735-9C06-338CCAC0594C}</ProjectGuid>
+    <RootNamespace>ServerPanel</RootNamespace>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Makefile</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(RepositoryRoot)build\bin\$(Configuration)\</OutDir>
+    <IntDir>$(RepositoryRoot)build\obj\$(Configuration)\ServerPanel\</IntDir>
+    <CargoProfile Condition="'$(Configuration)'=='Release'">--release</CargoProfile>
+    <CargoOutputProfile Condition="'$(Configuration)'=='Debug'">debug</CargoOutputProfile>
+    <CargoOutputProfile Condition="'$(Configuration)'=='Release'">release</CargoOutputProfile>
+    <NMakeBuildCommandLine>cargo build --locked --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>cargo build --locked --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>cargo clean --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeCleanCommandLine>
+    <NMakeOutput>$(RepositoryRoot)build\cargo\$(CargoOutputProfile)\xdefiant-panel.exe</NMakeOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="Cargo.toml" />
+    <None Include="Cargo.lock" />
+    <None Include="src\**\*.rs" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

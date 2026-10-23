@@ -46,7 +46,7 @@ const HANDLERS = Object.freeze({
   profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
   messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, state.issuedTokens),
   server_list: (opcode, body, channel, { settings, state }) =>
-    handleServerList(opcode, body, channel, state.issuedTokens, { gameServer: settings.gameServer, matches: state.matches }),
+    handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
   pvp_match: (opcode, body, channel, { settings, state }) =>
     handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
 });

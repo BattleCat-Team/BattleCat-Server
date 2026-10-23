@@ -2,6 +2,7 @@
 
 mod abilities;
 mod actions;
+pub mod admin;
 mod clock;
 mod events;
 mod input;
@@ -39,12 +40,20 @@ pub struct ClientEvent {
     pub message: Message,
 }
 
+/// What a session's game task handles, in arrival order.
+pub enum Input {
+    Client(ClientEvent),
+    Admin(admin::Command, tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>),
+}
+
 /// Per-connection game state. Events from all runtime streams are handled in order.
 pub struct Game {
     build: &'static Build,
     ids: IdTable,
     admission: Admission,
     practice: Option<Practice>,
+    /// Session time at which the match began (the first loadout); its played time sets a new time left.
+    in_game_since: Option<u64>,
     log: EventLog,
     conn: usize,
 }
@@ -53,7 +62,7 @@ impl Game {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
         settings: practice::Settings) -> Self {
         let practice = (world.kind == WorldKind::Practice).then(|| Practice::new(settings));
-        Self { build, ids, admission, practice, log, conn }
+        Self { build, ids, admission, practice, in_game_since: None, log, conn }
     }
 
     /// Handles one client event; `server_clock` is the session time in milliseconds.
@@ -132,8 +141,9 @@ impl Game {
             Ok(Some(Selection::Now(loadout))) => {
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
-                self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids)
-                    .map(|reply| ("practice-match-start", reply))
+                let reply = self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids)?;
+                self.in_game_since.get_or_insert(server_clock);
+                Some(("practice-match-start", reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,

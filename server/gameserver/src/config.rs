@@ -23,7 +23,7 @@ pub struct Config {
     pub admin: Option<String>,
     /// tracing filter for transport diagnostics on stderr (XD_GAMESERVER_TRACE).
     pub trace: Option<String>,
-    /// Practice sessions (XD_GAMESERVER_PRACTICE_SELECTION_SECONDS, _SESSION_MINUTES, _LOADOUT_CHANGE; server.ini [Practice]).
+    /// Practice sessions (XD_GAMESERVER_PRACTICE_SESSION_MINUTES, _LOADOUT_CHANGE; server.ini [Practice]).
     pub practice: Settings,
 }
 
@@ -59,8 +59,6 @@ fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Se
             .with_context(|| format!("{name} must be a whole number from 0 to {max}"))?;
         Ok(Some(number))
     };
-    let selection = number("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 3600)?
-        .map_or(defaults.selection, Duration::from_secs);
     let session = match number("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 1440)? {
         Some(0) => anyhow::bail!("XD_GAMESERVER_PRACTICE_SESSION_MINUTES must be at least 1"),
         Some(minutes) => Duration::from_secs(minutes * 60),
@@ -71,15 +69,7 @@ fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Se
         Some("respawn") => LoadoutChange::Respawn,
         Some(_) => anyhow::bail!("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE must be Immediate or Respawn"),
     };
-    let ability_refill = match text("XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS") {
-        Some(value) => {
-            let seconds = value.parse::<f64>().ok().filter(|seconds| (0.0..=3600.0).contains(seconds))
-                .context("XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS must be a number from 0 to 3600")?;
-            Duration::from_millis((seconds * 1000.0).round() as u64)
-        }
-        None => defaults.ability_refill,
-    };
-    Ok(Settings { selection, session, loadout_change, ability_refill })
+    Ok(Settings { session, loadout_change })
 }
 
 fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
@@ -102,14 +92,13 @@ mod tests {
     }
 
     #[test]
-    fn practice_settings_default_to_untimed_selection_and_an_hour() {
+    fn practice_settings_default_to_an_hour() {
         assert_eq!(practice(&[]).unwrap(), Settings::default());
-        let settings = practice(&[("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", "30"),
-            ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"), ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn")]).unwrap();
-        assert_eq!(settings, Settings { selection: Duration::from_secs(30), session: Duration::from_secs(900),
-            loadout_change: LoadoutChange::Respawn, ..Settings::default() });
+        let settings = practice(&[("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"),
+            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn")]).unwrap();
+        assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn });
         for (name, value) in [("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "0"), ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "1441"),
-            ("XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", "-1"), ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later")] {
+            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later")] {
             assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
         }
     }
@@ -120,16 +109,5 @@ mod tests {
         assert!(super::matchmaking_key(None).is_err());
         assert!(super::matchmaking_key(Some("11")).is_err());
         assert!(super::matchmaking_key(Some(&"zz".repeat(32))).is_err());
-    }
-
-    #[test]
-    fn practice_ability_refill_accepts_fractional_seconds_and_rejects_invalid_delays() {
-        let name = "XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS";
-        for (text, milliseconds) in [("0", 0), ("0.225", 225), ("5", 5000), ("3600", 3_600_000)] {
-            assert_eq!(practice(&[(name, text)]).unwrap().ability_refill, Duration::from_millis(milliseconds));
-        }
-        for text in ["-1", "3600.001", "NaN", "inf", "", "oops"] {
-            assert!(practice(&[(name, text)]).is_err(), "{text}");
-        }
     }
 }

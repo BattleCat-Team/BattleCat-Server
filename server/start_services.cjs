@@ -30,6 +30,8 @@ function stop(code = 0) {
 }
 process.on("SIGINT", () => stop());
 process.on("SIGTERM", () => stop());
+// The control panel (server/panel) stops the services by closing this process's input.
+if (process.env.XDR_STOP_ON_STDIN_END === "1") process.stdin.on("end", () => stop()).resume();
 function launch(name, args, cwd, env, executable = process.execPath) {
   const out = fs.openSync(path.join(logs, `${name}.stdout`), "a");
   const err = fs.openSync(path.join(logs, `${name}.stderr`), "a");

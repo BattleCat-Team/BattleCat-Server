@@ -314,11 +314,22 @@ impl Inventory {
         Some(confirm)
     }
 
+    /// Each weapon instance and its ammunition.
+    pub fn ammunition(&self) -> Vec<(Id, Ammo)> {
+        self.weapons.iter().flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
+    }
+
     /// Current authoritative counts, after all accepted actions in the batch.
     pub fn snapshot(&self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
-        let weapons: Vec<_> = self.weapons.iter().flatten()
-            .map(|weapon| (weapon.item.instance, weapon.ammo)).collect();
-        ammo_snapshot(build, agent, &weapons, ids)
+        ammo_snapshot(build, agent, &self.ammunition(), ids)
+    }
+
+    /// Fills the magazines of weapons that are not reloading; a reload in progress ends
+    /// with the client's own count, which a full magazine would contradict.
+    pub fn refill_magazines(&mut self) {
+        for weapon in self.weapons.iter_mut().flatten().filter(|weapon| !weapon.reloading) {
+            weapon.ammo.clip = weapon.capacity;
+        }
     }
 
     /// Practice replenishes reserve rounds without changing the magazine or reload state.

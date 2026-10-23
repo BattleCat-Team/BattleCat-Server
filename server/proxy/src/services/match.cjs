@@ -3,7 +3,7 @@
 // "practice_zone" instance on the client build's game server with a signed ticket.
 const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGrant, localGameInfo, resolveGameServer } = require("./group.cjs");
-const { issueTicket, verifyTicket } = require("../tickets.cjs");
+const { issueTicket, ticketPlayer, verifyTicket } = require("../tickets.cjs");
 const { findBuild } = require("../../../backend/src/build-policy.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
@@ -79,7 +79,7 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
     return { event: "match-request-rejected", fields: { reason: "invalid-matchmaking-token" }, response: packet(1, Buffer.from([1])) };
   channel.matchSession = authentication;
   const endpoint = resolveGameServer(gameServer, authentication);
-  const ticket = issueTicket(key, "practice", build, request.authentication.token);
+  const ticket = issueTicket(key, "practice", build, request.authentication.token, ticketPlayer(authentication.claims));
   const gameInfo = localGameInfo(nativeUuid(authentication.claims.profileId), endpoint, "practice_zone");
   if (matches) {
     for (const [token, entry] of matches)

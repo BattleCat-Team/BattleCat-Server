@@ -61,19 +61,20 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.match_info)
 }
 
-/// GameModeState (S2 serializer 1b20c40, applied by 2f811a0): the state, then unsigned (1a713d0)
-/// milliseconds of duration, time left and a time the client accumulates while paused
-/// (state +56), and a pause flag. The client counts the time left down from arrival (3b1630);
-/// a zero duration disables the state's timer (1b09e30). With no time left the state is
-/// already over: the Practice HUD showed "SESSION ENDS IN 00:00", and the full time made it
-/// disappear live.
-pub fn game_mode_state(build: &Build, state: GameModeState, limit: Duration) -> Vec<u8> {
-    let milliseconds = u64::try_from(limit.as_millis()).expect("state time limit");
+/// GameModeState (S2 serializer 1b20c40, applied by 2f811a0): the state, then signed ZigZag
+/// (1a713d0) milliseconds of duration, time left and the time already played in the state
+/// (state +56, which 1b1c9b0 extends at each pause), and a pause flag. The client counts the time left
+/// down from arrival (3b1630); a zero duration disables the state's timer (1b09e30). With no
+/// time left the state is already over: the Practice HUD showed "SESSION ENDS IN 00:00", and
+/// the full time made it disappear live. A repeated state keeps the client's played time, so
+/// a new time left needs the duration of played time plus time left.
+pub fn game_mode_state(build: &Build, state: GameModeState, duration: Duration, played: Duration) -> Vec<u8> {
+    let milliseconds = |time: Duration| i64::try_from(time.as_millis()).expect("state time");
     let mut w = Writer::default();
     w.int(state as i32);
-    w.u64(milliseconds);
-    w.u64(milliseconds);
-    w.u64(0);
+    w.i64(milliseconds(duration));
+    w.i64(milliseconds(duration.saturating_sub(played)));
+    w.i64(milliseconds(played));
     w.boolean(false);
     w.into_message(build.events.game_mode_state)
 }
@@ -106,11 +107,19 @@ mod tests {
         let hour = Duration::from_secs(3600);
         for build in all() {
             for (state, limit, expected) in [(GameModeState::FactionAndLoadoutSelection, Duration::ZERO, "1000000000"),
-                                             (GameModeState::InGame, hour, "1680dddb0180dddb010000")] {
-                let packet = Message::parse(&game_mode_state(build, state, limit)).unwrap();
+                                             (GameModeState::InGame, hour, "1680bab70380bab7030000")] {
+                let packet = Message::parse(&game_mode_state(build, state, limit, Duration::ZERO)).unwrap();
                 assert_eq!(packet.opcode, build.events.game_mode_state);
                 assert_eq!(hex::encode(&packet.body), expected);
             }
         }
+    }
+
+    #[test]
+    fn a_new_time_left_extends_the_duration_by_the_played_time() {
+        let packet = Message::parse(&game_mode_state(season2(), GameModeState::InGame, Duration::from_secs(900),
+            Duration::from_secs(300))).unwrap();
+        // InGame, duration 900000 ms, time left 600000 ms, played 300000 ms, not paused.
+        assert_eq!(hex::encode(&packet.body), "16c0ee6d809f49c0cf2400");
     }
 }

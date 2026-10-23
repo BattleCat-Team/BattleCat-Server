@@ -54,18 +54,13 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   };
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
-  const abilityRefillText = String(value("AbilityRefillSeconds", "XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS", 0.225));
   // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
   const gamePorts = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.name,
     port(build.name[0].toUpperCase() + build.name.slice(1) + "Port", `XD_GAMESERVER_${build.name.toUpperCase()}_PORT`, build.defaultPort)])));
   const practice = Object.freeze({
-    selectionSeconds: whole("SelectionSeconds", "XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 0, 0, 3600),
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
     loadoutChange,
-    abilityRefillSeconds: Number(abilityRefillText),
   });
-  if (!abilityRefillText.trim() || !Number.isFinite(practice.abilityRefillSeconds) || practice.abilityRefillSeconds < 0 || practice.abilityRefillSeconds > 3600)
-    throw new Error("AbilityRefillSeconds must be a number from 0 to 3600");
   return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections,
     publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
     keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
@@ -111,10 +106,8 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_GAMESERVER_RUNTIME_DELAY_MS:
       environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
-    XD_GAMESERVER_PRACTICE_SELECTION_SECONDS: String(settings.practice.selectionSeconds),
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
-    XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS: String(settings.practice.abilityRefillSeconds),
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_REQUEST_BODIES: "true",
     LOG_RESPONSE_BODIES: "true",

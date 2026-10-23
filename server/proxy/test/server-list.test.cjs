@@ -145,10 +145,12 @@ test("an unrelated login for the same profile keeps its own menu assignment", ()
   const value = trainingAssignment(), other = session("main_1963"), channel = {};
   handleServerList(0, hello(other.token), channel, other.tokens);
   const decoded = readJoin(handleServerList(5, join(other.profileToken), channel, other.tokens, {
-    matches: value.matches,
+    key: value.key, matches: value.matches,
   }).response);
   assert.equal(decoded.instance, "pvp_zone");
-  assert.equal(decoded.ticket, "revival-local-gameserver-ticket");
+  assert(verifyTicket(value.key, decoded.ticket, "menu", "main_1963", other.token));
+  const player = decoded.ticket.split(".");
+  assert.deepEqual([player[6], Buffer.from(player[7], "hex").toString()], ["12345678-1234-5678-9012-345678901299", "Local test"]);
 });
 
 test("expired assignments and revoked logins cannot silently fall back to the menu", () => {
@@ -179,7 +181,7 @@ test("captured join_preferred_server request gets the 1ad000 success response", 
   handleServerList(0, hello(token), channel, tokens);
   const gameServer = { address: "127.0.0.1", port: 20002, connectionType: 1 };
   const result = handleServerList(5, join(profileToken), channel, tokens, {
-    gameServer,
+    key: ticketKey("11".repeat(32)), gameServer,
   });
   assert.equal(result.fields.requestId, 0);
   assert.deepEqual(result.fields.names, ["", "", ""]);
@@ -222,7 +224,7 @@ test("join hands each client build the endpoint of its own game server", () => {
       channel = {};
     handleServerList(0, hello(token), channel, tokens);
     return handleServerList(5, join(profileToken), channel, tokens, {
-      gameServer,
+      key: ticketKey("11".repeat(32)), gameServer,
     }).fields.gameServer;
   };
   assert.equal(port("main_1963"), "127.0.0.1:20002/type1");

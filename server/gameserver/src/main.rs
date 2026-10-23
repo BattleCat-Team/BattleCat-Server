@@ -28,6 +28,7 @@ mod wire;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context;
 use serde_json::json;
@@ -40,6 +41,9 @@ pub struct Server {
     pub config: Config,
     pub log: EventLog,
     pub sessions: admin::Sessions,
+    pub started: Instant,
+    /// Each client build's listener address.
+    pub listeners: Vec<(&'static build::Build, SocketAddr)>,
 }
 
 const USAGE: &str = "usage: xdefiant-gameserver <log-dir> <build>=<address> ...";
@@ -70,7 +74,8 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let server = Arc::new(Server { config, log: EventLog::open(&log_dir)?, sessions: Default::default() });
+    let server = Arc::new(Server { config, log: EventLog::open(&log_dir)?, sessions: Default::default(),
+        started: Instant::now(), listeners: listeners.clone() });
 
     let mut endpoints = Vec::new();
     for (build, bind) in listeners {

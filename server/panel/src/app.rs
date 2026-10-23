@@ -1,0 +1,1012 @@
+//! The BattleCat server panel: start and stop the server, watch and manage sessions and
+//! their players, and change the common settings. Developer tools sit under Advanced.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, RichText};
+use serde_json::Value;
+
+use crate::admin::{Admin, Purpose};
+use crate::data::{self, Build, Content};
+use crate::services::{Services, State};
+use crate::settings::{Form, Line, Settings};
+
+const POLL: Duration = Duration::from_secs(1);
+const RECORDS: usize = 20_000;
+const CONSOLE_LINES: usize = 1000;
+const ACTIVITY: usize = 50;
+const FIELD_KINDS: [&str; 12] = ["id", "guid", "u", "i", "u16", "u64", "i64", "f", "v", "b", "s", "hex"];
+const REFILL_HELP: &str = "Fills magazines (except during a reload), reserve ammunition and the grenade. The ability and the ultimate stay as they are.";
+const GREEN: Color32 = Color32::from_rgb(90, 190, 110);
+const YELLOW: Color32 = Color32::from_rgb(220, 180, 70);
+const RED: Color32 = Color32::from_rgb(220, 90, 80);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Sessions,
+    Settings,
+    Advanced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Console,
+    Events,
+    Packets,
+    Output,
+    File,
+}
+
+struct Session {
+    id: u64,
+    build: String,
+    player: Option<String>,
+    practice: bool,
+    connected: u64,
+}
+
+struct Record {
+    time: String,
+    event: String,
+    conn: Option<u64>,
+    summary: String,
+    /// Lowercase event, summary and JSON, for the filter.
+    text: String,
+    value: Value,
+}
+
+enum ConsoleLine {
+    Command(String),
+    Answer(String),
+    Error(String),
+}
+
+pub struct App {
+    server: PathBuf,
+    admin: Admin,
+    services: Services,
+    builds: BTreeMap<String, Build>,
+    content: Content,
+    page: Page,
+    tool: Tool,
+
+    status: Option<Value>,
+    sessions: Vec<Session>,
+    /// Sessions seen in the previous poll; None before the first one.
+    known: Option<HashSet<u64>>,
+    /// Player names and builds of sessions, also after they ended.
+    names: HashMap<u64, String>,
+    session_builds: HashMap<u64, String>,
+    selected: Option<u64>,
+    state: Option<Value>,
+    polled: Option<Instant>,
+    polls: usize,
+    restart: bool,
+    activity: VecDeque<(String, String)>,
+    feedback: Option<(bool, String)>,
+
+    health: i32,
+    minutes_left: u32,
+    /// The session whose disconnect awaits confirmation.
+    disconnect: Option<u64>,
+
+    settings: Result<Settings, String>,
+    form: Result<Form, String>,
+    saved_form: Option<Form>,
+    settings_note: String,
+
+    console: VecDeque<ConsoleLine>,
+    input: String,
+    history: Vec<String>,
+    history_at: Option<usize>,
+    target: String,
+    event: String,
+    fields: Vec<(usize, String)>,
+    raw: String,
+    records: VecDeque<Record>,
+    paused: bool,
+    filter: String,
+    show_client: bool,
+    show_server: bool,
+    show_other: bool,
+    record: Option<usize>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, server: PathBuf) -> Result<Self, String> {
+        let data = data::folder(&server);
+        let builds = data::builds(&data)?;
+        let content = data::content(&data)?;
+        let mut app = Self {
+            admin: Admin::start(&cc.egui_ctx)?,
+            services: Services::new(),
+            builds,
+            content,
+            server,
+            page: Page::Overview,
+            tool: Tool::Console,
+            status: None,
+            sessions: Vec::new(),
+            known: None,
+            names: HashMap::new(),
+            session_builds: HashMap::new(),
+            selected: None,
+            state: None,
+            polled: None,
+            polls: 0,
+            restart: false,
+            activity: VecDeque::new(),
+            feedback: None,
+            health: 100,
+            minutes_left: 60,
+            disconnect: None,
+            settings: Err(String::new()),
+            form: Err(String::new()),
+            saved_form: None,
+            settings_note: String::new(),
+            console: VecDeque::new(),
+            input: String::new(),
+            history: Vec::new(),
+            history_at: None,
+            target: String::new(),
+            event: "healthSnapshot".into(),
+            fields: Vec::new(),
+            raw: String::new(),
+            records: VecDeque::new(),
+            paused: false,
+            filter: String::new(),
+            show_client: true,
+            show_server: true,
+            show_other: true,
+            record: None,
+        };
+        app.load_settings();
+        Ok(app)
+    }
+
+    fn load_settings(&mut self) {
+        self.settings = Settings::load(&self.server);
+        self.form = self.settings.as_ref().map_err(Clone::clone).and_then(|settings| Form::read(settings, &self.builds));
+        self.saved_form = self.form.as_ref().ok().cloned();
+    }
+
+    fn season(&self, build: &str) -> String {
+        self.builds.get(build).map_or_else(|| build.to_owned(), |build| build.season.clone())
+    }
+
+    fn player_name(&self, id: u64) -> String {
+        self.names.get(&id).cloned().unwrap_or_else(|| format!("Player {id}"))
+    }
+
+    fn log(&mut self, text: String) {
+        if self.activity.len() == ACTIVITY {
+            self.activity.pop_back();
+        }
+        self.activity.push_front((clock(), text));
+    }
+
+    /// Runs a command for a button; its result appears as feedback and in the activity list.
+    fn act(&mut self, command: String, description: String) {
+        self.feedback = None;
+        self.admin.send(Purpose::Action(description), &command);
+    }
+
+    fn run_console(&mut self, command: String) {
+        self.push_console(ConsoleLine::Command(command.clone()));
+        self.admin.send(Purpose::Console, &command);
+    }
+
+    fn push_console(&mut self, line: ConsoleLine) {
+        if self.console.len() == CONSOLE_LINES {
+            self.console.pop_front();
+        }
+        self.console.push_back(line);
+    }
+
+    fn running(&self) -> bool {
+        self.status.is_some()
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        match self.services.start(&self.server, ctx) {
+            Ok(()) => self.log("Server starting".into()),
+            Err(error) => self.services.state = State::Exited(error),
+        }
+    }
+
+    fn poll(&mut self) {
+        if self.polls != 0 || self.polled.is_some_and(|polled| polled.elapsed() < POLL) {
+            return;
+        }
+        self.polled = Some(Instant::now());
+        self.admin.send(Purpose::Status, "status");
+        self.admin.send(Purpose::Sessions, "sessions");
+        self.polls = 2;
+        if let Some(id) = self.selected {
+            self.admin.send(Purpose::State(id), &format!("state {id}"));
+            self.polls += 1;
+        }
+    }
+
+    fn receive(&mut self) {
+        let answers: Vec<_> = self.admin.answers().collect();
+        for answer in answers {
+            match answer.purpose {
+                Purpose::Status => {
+                    self.polls -= 1;
+                    let was_running = self.running();
+                    self.status = answer.result.ok();
+                    if was_running != self.running() {
+                        self.log(if self.running() { "Server is running" } else { "Server stopped" }.into());
+                    }
+                }
+                Purpose::Sessions => {
+                    self.polls -= 1;
+                    let list = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
+                    self.update_sessions(&list);
+                }
+                Purpose::State(id) => {
+                    self.polls -= 1;
+                    if self.selected == Some(id) {
+                        self.state = answer.result.ok();
+                    }
+                }
+                Purpose::Action(description) => match answer.result {
+                    Ok(_) => {
+                        self.feedback = Some((true, format!("{description}.")));
+                        self.log(description);
+                    }
+                    Err(error) => self.feedback = Some((false, format!("{description} failed: {error}"))),
+                },
+                Purpose::Console => {
+                    let line = match answer.result {
+                        Ok(value) => ConsoleLine::Answer(serde_json::to_string_pretty(&value).expect("JSON")),
+                        Err(error) => ConsoleLine::Error(error),
+                    };
+                    self.push_console(line);
+                }
+            }
+        }
+        let records: Vec<_> = self.admin.records().collect();
+        for value in records {
+            if !self.paused {
+                self.add_record(value);
+            }
+        }
+    }
+
+    fn update_sessions(&mut self, list: &[Value]) {
+        self.sessions = list.iter().filter_map(|session| Some(Session {
+            id: session["id"].as_u64()?,
+            build: session["build"].as_str()?.to_owned(),
+            player: session["player"]["name"].as_str().map(str::to_owned),
+            practice: session["world"].as_str()? == "practice",
+            connected: session["connectedSeconds"].as_u64()?,
+        })).collect();
+        let current: HashSet<u64> = self.sessions.iter().map(|session| session.id).collect();
+        let mut joined = Vec::new();
+        for session in &self.sessions {
+            if let Some(name) = &session.player {
+                self.names.insert(session.id, name.clone());
+            }
+            self.session_builds.insert(session.id, session.build.clone());
+            if self.known.as_ref().is_some_and(|known| !known.contains(&session.id)) {
+                joined.push(format!("{} joined {} ({})", self.player_name(session.id),
+                    if session.practice { "Practice" } else { "the main menu" }, self.season(&session.build)));
+            }
+        }
+        let left: Vec<u64> = self.known.iter().flatten().filter(|id| !current.contains(id)).copied().collect();
+        for text in joined {
+            self.log(text);
+        }
+        for id in left {
+            let text = format!("{} left", self.player_name(id));
+            self.log(text);
+        }
+        if self.selected.is_some_and(|id| !current.contains(&id)) {
+            self.state = None;
+        }
+        self.known = Some(current);
+    }
+
+    fn add_record(&mut self, value: Value) {
+        let event = value["event"].as_str().unwrap_or("?").to_owned();
+        let conn = value["conn"].as_u64();
+        if let ("connected", Some(conn), Some(build)) = (event.as_str(), conn, value["build"].as_str()) {
+            self.session_builds.insert(conn, build.to_owned());
+        }
+        let build = conn.and_then(|conn| self.builds.get(self.session_builds.get(&conn)?));
+        let name = |delimiter: u16| build.map_or_else(|| format!("#{delimiter}"), |build| build.name(delimiter));
+        let summary = match event.as_str() {
+            "client-event" => value["delimiter"].as_u64().map_or_else(|| "unparsed frame".to_owned(), |delimiter| name(delimiter as u16)),
+            "sent-event" => data::opcodes(value["hex"].as_str().unwrap_or("")).iter().map(|&opcode| name(opcode)).collect::<Vec<_>>().join(", "),
+            _ => {
+                let mut fields = value.as_object().cloned().unwrap_or_default();
+                for key in ["utc", "event", "conn", "hex"] {
+                    fields.remove(key);
+                }
+                Value::Object(fields).to_string()
+            }
+        };
+        let utc = value["utc"].as_str().unwrap_or("");
+        let time = utc.get(11..19).unwrap_or(utc).to_owned();
+        let text = format!("{event} {summary} {value}").to_lowercase();
+        if self.records.len() == RECORDS {
+            self.records.pop_front();
+            self.record = self.record.and_then(|index| index.checked_sub(1));
+        }
+        self.records.push_back(Record { time, event, conn, summary, text, value });
+    }
+
+    fn navigation(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        ui.heading(RichText::new("BattleCat").strong());
+        ui.label("Server");
+        ui.add_space(12.0);
+        let (color, text) = self.status_text();
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.label(text);
+        });
+        ui.add_space(16.0);
+        for (page, label) in [(Page::Overview, "Overview"), (Page::Sessions, "Sessions"), (Page::Settings, "Settings"),
+                              (Page::Advanced, "Advanced")] {
+            let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
+                       else { label.to_owned() };
+            if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(self.page == page, RichText::new(text).size(15.0))).clicked() {
+                self.page = page;
+            }
+        }
+    }
+
+    fn status_text(&self) -> (Color32, String) {
+        match (&self.services.state, self.running()) {
+            (State::Stopping, _) => (YELLOW, "Stopping".into()),
+            (State::Exited(_), false) => (RED, "Stopped with an error".into()),
+            (_, true) => (GREEN, "Running".into()),
+            (State::Running, false) => (YELLOW, "Starting".into()),
+            (_, false) => (Color32::GRAY, "Stopped".into()),
+        }
+    }
+
+    fn server_buttons(&mut self, ui: &mut egui::Ui) {
+        let managed = self.services.running();
+        ui.horizontal(|ui| {
+            let big = |text: &str| egui::Button::new(RichText::new(text).size(15.0)).min_size(egui::vec2(120.0, 32.0));
+            if ui.add_enabled(!managed && !self.running(), big("Start server")).clicked() {
+                self.start(ui.ctx());
+            }
+            if ui.add_enabled(managed, big("Stop server")).clicked() {
+                self.services.stop();
+                self.log("Server stopping".into());
+            }
+            if ui.add_enabled(managed, big("Restart server")).clicked() {
+                self.services.stop();
+                self.restart = true;
+                self.log("Server restarting".into());
+            }
+        });
+        if self.running() && !managed {
+            ui.label(RichText::new("This server was started outside the panel (Start-Server.bat). Stop it in its own window.").weak());
+        }
+        if let State::Exited(error) = &self.services.state {
+            ui.colored_label(RED, error);
+            ui.label("The Advanced page's Server output shows the details.");
+        }
+    }
+
+    fn overview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Overview");
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            let (color, text) = self.status_text();
+            ui.horizontal(|ui| {
+                dot(ui, color);
+                ui.label(RichText::new(text).size(20.0).strong());
+            });
+            ui.add_space(6.0);
+            self.server_buttons(ui);
+        });
+        card(ui, |ui| {
+            egui::Grid::new("overview").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                ui.label("Players online");
+                ui.label(RichText::new(self.sessions.len().to_string()).strong());
+                ui.end_row();
+                ui.label("Running for");
+                ui.label(self.status.as_ref().map_or("-".into(), |status| duration(status["uptimeSeconds"].as_u64().unwrap_or(0))));
+                ui.end_row();
+                ui.label("Seasons");
+                let seasons: Vec<String> = match &self.status {
+                    Some(status) => status["listeners"].as_array().into_iter().flatten()
+                        .filter_map(|listener| listener["build"].as_str()).map(|build| self.season(build)).collect(),
+                    None => self.form.as_ref().map(|form| form.seasons.iter().filter(|(_, allowed)| **allowed)
+                        .map(|(folder, _)| self.season(folder)).collect()).unwrap_or_default(),
+                };
+                ui.label(seasons.join(", "));
+                ui.end_row();
+                ui.label("Players connect to");
+                ui.label(self.address()).on_hover_text("Players enter this address as BackendURL in their launcher.ini.");
+                ui.end_row();
+            });
+        });
+        card(ui, |ui| {
+            ui.label(RichText::new("Recent activity").strong());
+            if self.activity.is_empty() {
+                ui.label(RichText::new("Nothing yet.").weak());
+            }
+            for (time, text) in &self.activity {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(time).weak().monospace());
+                    ui.label(text);
+                });
+            }
+        });
+    }
+
+    fn address(&self) -> String {
+        let Ok(form) = &self.form else { return "-".into() };
+        if !form.public_url.is_empty() {
+            return form.public_url.clone();
+        }
+        let port = form.ports.iter().find(|(key, _)| key == "BackendPort").map_or(443, |(_, port)| *port);
+        let address = format!("https://{}{}", form.public_address, if port == 443 { String::new() } else { format!(":{port}") });
+        if form.public_address == "127.0.0.1" { format!("{address} (this computer only)") } else { address }
+    }
+
+    fn sessions_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Sessions");
+        ui.label(RichText::new("Each player is in a session: the main menu, Practice or a match.").weak());
+        ui.add_space(8.0);
+        if self.sessions.is_empty() {
+            card(ui, |ui| {
+                ui.label(if self.running() { "No players are connected." } else { "The server is not running." });
+            });
+            return;
+        }
+        let mut chosen = None;
+        ui.columns(2, |columns| {
+            egui::ScrollArea::vertical().id_salt("session list").auto_shrink([false, false]).show(&mut columns[0], |ui| {
+                for session in &self.sessions {
+                    let title = format!("{} - {}", if session.practice { "Practice" } else { "Main menu" }, self.season(&session.build));
+                    let subtitle = format!("{}  ·  {}", self.player_name(session.id), duration(session.connected));
+                    let selected = self.selected == Some(session.id);
+                    let response = ui.add_sized([ui.available_width(), 44.0],
+                        egui::Button::selectable(selected, format!("{title}\n{subtitle}")));
+                    if response.clicked() {
+                        chosen = Some(session.id);
+                    }
+                }
+            });
+            match self.selected.and_then(|id| self.sessions.iter().position(|session| session.id == id)) {
+                Some(index) => self.session_details(&mut columns[1], index),
+                None => {
+                    columns[1].label("Select a session.");
+                }
+            }
+        });
+        if let Some(id) = chosen.filter(|id| self.selected != Some(*id)) {
+            self.selected = Some(id);
+            self.state = None;
+            self.feedback = None;
+            self.disconnect = None;
+            self.polled = None;
+        }
+    }
+
+    fn session_details(&mut self, ui: &mut egui::Ui, index: usize) {
+        let session = &self.sessions[index];
+        let (id, practice) = (session.id, session.practice);
+        let name = self.player_name(id);
+        let title = format!("{} - {}", if practice { "Practice" } else { "Main menu" }, self.season(&session.build));
+        let connected = session.connected;
+        ui.label(RichText::new(title).size(18.0).strong());
+        ui.label(format!("Running for {}", duration(connected)));
+        ui.add_space(6.0);
+        let practice_state = self.state.as_ref().and_then(|state| state.get("practice")).filter(|practice| !practice.is_null()).cloned();
+        let playing = practice_state.as_ref().is_some_and(|practice| practice["phase"] == "Playing");
+        let mut commands: Vec<(String, String)> = Vec::new();
+        if practice {
+            card(ui, |ui| {
+                ui.label(RichText::new("Match").strong());
+                if !playing {
+                    ui.label(RichText::new("Available once the player is in the Practice Zone.").weak());
+                }
+                ui.add_enabled_ui(playing, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Time left");
+                        ui.add(egui::DragValue::new(&mut self.minutes_left).range(1..=1440).suffix(" min"));
+                        if ui.button("Set").clicked() {
+                            commands.push((format!("timeleft {id} {}", self.minutes_left * 60),
+                                format!("Set the time left for {name} to {} min", self.minutes_left)));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Refill everyone's ammo").on_hover_text(REFILL_HELP).clicked() {
+                            commands.push((format!("refill {id}"), format!("Refilled ammo for {name}")));
+                        }
+                        if ui.button("Respawn everyone").clicked() {
+                            commands.push((format!("spawn {id}"), format!("Respawned {name}")));
+                        }
+                    });
+                });
+            });
+        }
+        card(ui, |ui| {
+            ui.label(RichText::new("Players").strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&name).size(16.0));
+                // The server's Playing phase starts when the faction menu opens: the client
+                // confirms its current loadout then, and the player spawns behind the menu.
+                ui.label(RichText::new(if !practice { "In the main menu" } else if playing { "In the Practice Zone" } else { "Joining" }).weak());
+            });
+            if let Some(state) = &practice_state {
+                let named = |guid: &Value| guid.as_str().map(|guid| self.content.names.get(guid).cloned().unwrap_or_else(|| "Unknown".into()));
+                for (label, value) in [("Loadout", named(&state["loadout"])), ("Ability", named(&state["ability"]))] {
+                    if let Some(value) = value {
+                        ui.label(format!("{label}: {value}"));
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            if practice {
+                ui.add_enabled_ui(playing, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Health");
+                        ui.add(egui::DragValue::new(&mut self.health).range(1..=1000));
+                        if ui.button("Set").clicked() {
+                            commands.push((format!("health {id} {}", self.health), format!("Set the health of {name} to {}", self.health)));
+                        }
+                        if ui.button("Refill ammo").on_hover_text(REFILL_HELP).clicked() {
+                            commands.push((format!("refill {id}"), format!("Refilled ammo for {name}")));
+                        }
+                        if ui.button("Respawn").clicked() {
+                            commands.push((format!("spawn {id}"), format!("Respawned {name}")));
+                        }
+                    });
+                });
+            }
+            // The game shows no kick message yet: a closed connection is a network error to it,
+            // and in the main menu it then loads endlessly (docs/protocol.md).
+            if practice {
+                if self.disconnect == Some(id) {
+                    ui.label(format!("Disconnect {name}? The game shows a connection error (DELTA-24)."));
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Disconnect").color(RED)).clicked() {
+                            commands.push((format!("kick {id}"), format!("Disconnected {name}")));
+                            self.disconnect = None;
+                        } else if ui.button("Cancel").clicked() {
+                            self.disconnect = None;
+                        }
+                    });
+                } else if ui.button(RichText::new("Disconnect player").color(RED)).clicked() {
+                    self.disconnect = Some(id);
+                }
+            }
+        });
+        if let Some((ok, text)) = &self.feedback {
+            ui.colored_label(if *ok { GREEN } else { RED }, text);
+        }
+        for (command, description) in commands {
+            self.act(command, description);
+        }
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Settings");
+        ui.label(RichText::new("Changes take effect when the server restarts.").weak());
+        ui.add_space(8.0);
+        let changed = self.form.as_ref().ok() != self.saved_form.as_ref();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
+                self.save_settings();
+            }
+            if ui.add_enabled(changed, egui::Button::new("Discard changes")).clicked() {
+                self.load_settings();
+                self.settings_note.clear();
+            }
+            if !changed && self.services.running() && !self.settings_note.is_empty() && ui.button("Restart server now").clicked() {
+                self.services.stop();
+                self.restart = true;
+                self.settings_note.clear();
+            }
+            ui.label(&self.settings_note);
+        });
+        let builds = &self.builds;
+        let form = match &mut self.form {
+            Ok(form) => form,
+            Err(error) => {
+                ui.colored_label(RED, error.as_str());
+                ui.label("Correct server.ini under Advanced > server.ini, then reopen this page.");
+                return;
+            }
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            card(ui, |ui| {
+                ui.label(RichText::new("General").strong());
+                egui::Grid::new("general").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Server name");
+                    ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
+                    ui.end_row();
+                    ui.label("Who can join");
+                    egui::ComboBox::from_id_salt("access").width(280.0)
+                        .selected_text(if form.accounts { "Registered accounts only" } else { "Anyone with a player name" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut form.accounts, false, "Anyone with a player name");
+                            ui.selectable_value(&mut form.accounts, true, "Registered accounts only (not supported by the game yet)");
+                        });
+                    ui.end_row();
+                    ui.label("Seasons");
+                    ui.horizontal(|ui| {
+                        for (folder, allowed) in form.seasons.iter_mut() {
+                            ui.checkbox(allowed, builds[folder].season.as_str());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Maximum connections");
+                    ui.add(egui::DragValue::new(&mut form.max_connections).range(8..=10_000));
+                    ui.end_row();
+                });
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Network").strong());
+                egui::Grid::new("network").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Players from other computers");
+                    let mut open = form.listen_address != "127.0.0.1";
+                    if ui.checkbox(&mut open, "Allow").changed() {
+                        form.listen_address = if open { "0.0.0.0" } else { "127.0.0.1" }.into();
+                    }
+                    ui.end_row();
+                    ui.label("Public address");
+                    ui.add(egui::TextEdit::singleline(&mut form.public_address).desired_width(280.0)
+                        .hint_text("IP address or host name players reach"));
+                    ui.end_row();
+                    ui.label("HTTPS address (optional)");
+                    ui.add(egui::TextEdit::singleline(&mut form.public_url).desired_width(280.0).hint_text("https://example.org"));
+                    ui.end_row();
+                });
+                ui.collapsing("Ports and listen address", |ui| {
+                    egui::Grid::new("ports").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                        ui.label("Listen address");
+                        ui.add(egui::TextEdit::singleline(&mut form.listen_address).desired_width(160.0));
+                        ui.end_row();
+                        for (key, port) in form.ports.iter_mut() {
+                            ui.label(key.as_str());
+                            ui.add(egui::DragValue::new(port).range(1..=65_535));
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Practice").strong());
+                egui::Grid::new("practice").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Session length");
+                    ui.add(egui::DragValue::new(&mut form.session_minutes).range(1..=1440).suffix(" min"));
+                    ui.end_row();
+                    ui.label("Loadout changes apply");
+                    egui::ComboBox::from_id_salt("loadout change").width(200.0)
+                        .selected_text(if form.change_on_respawn { "At the next respawn" } else { "Immediately" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut form.change_on_respawn, false, "Immediately");
+                            ui.selectable_value(&mut form.change_on_respawn, true, "At the next respawn");
+                        });
+                    ui.end_row();
+                });
+            });
+        });
+    }
+
+    fn save_settings(&mut self) {
+        let (Ok(settings), Ok(form)) = (&mut self.settings, &self.form) else { return };
+        self.settings_note = match form.write(settings, &self.builds).and_then(|()| settings.save()) {
+            Ok(()) => {
+                self.saved_form = Some(form.clone());
+                if self.running() { "Saved. Restart the server to apply the changes.".into() } else { "Saved.".into() }
+            }
+            Err(error) => error,
+        };
+    }
+
+    fn advanced(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Advanced");
+        ui.label(RichText::new("Developer tools. Commands and packets go straight to the game server; type help in the console.").weak());
+        ui.horizontal(|ui| {
+            for (tool, label) in [(Tool::Console, "Console"), (Tool::Events, "Event log"), (Tool::Packets, "Send packet"),
+                                  (Tool::Output, "Server output"), (Tool::File, "server.ini")] {
+                ui.selectable_value(&mut self.tool, tool, label);
+            }
+        });
+        ui.separator();
+        match self.tool {
+            Tool::Console => self.console_tool(ui),
+            Tool::Events => self.events_tool(ui),
+            Tool::Packets => self.packets_tool(ui),
+            Tool::Output => self.output_tool(ui),
+            Tool::File => self.file_tool(ui),
+        }
+    }
+
+    fn console_tool(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false])
+            .max_height(ui.available_height() - 40.0).show(ui, |ui| {
+                for line in &self.console {
+                    match line {
+                        ConsoleLine::Command(command) => ui.label(RichText::new(format!("> {command}")).strong().monospace()),
+                        ConsoleLine::Answer(answer) => ui.monospace(answer),
+                        ConsoleLine::Error(error) => ui.label(RichText::new(error).monospace().color(RED)),
+                    };
+                }
+            });
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.input).desired_width(ui.available_width() - 150.0)
+                .hint_text("help, sessions, state <session>, ...").font(egui::TextStyle::Monospace));
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                submit = true;
+                response.request_focus();
+            }
+            if response.has_focus() {
+                let (up, down) = ui.input(|input| (input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::ArrowDown)));
+                if up && !self.history.is_empty() {
+                    let at = self.history_at.map_or(self.history.len() - 1, |at| at.saturating_sub(1));
+                    self.history_at = Some(at);
+                    self.input = self.history[at].clone();
+                }
+                if down && let Some(at) = self.history_at {
+                    self.history_at = (at + 1 < self.history.len()).then_some(at + 1);
+                    self.input = self.history_at.map(|at| self.history[at].clone()).unwrap_or_default();
+                }
+            }
+            submit |= ui.button("Run").clicked();
+            if ui.button("Clear").clicked() {
+                self.console.clear();
+            }
+        });
+        let command = self.input.trim().to_owned();
+        if submit && !command.is_empty() {
+            self.history.retain(|previous| *previous != command);
+            self.history.push(command.clone());
+            self.history_at = None;
+            self.input.clear();
+            self.run_console(command);
+        }
+    }
+
+    fn events_tool(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.paused, "Pause");
+            if ui.button("Clear").clicked() {
+                self.records.clear();
+                self.record = None;
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(200.0).hint_text("filter"));
+            ui.checkbox(&mut self.show_client, "From players");
+            ui.checkbox(&mut self.show_server, "To players");
+            ui.checkbox(&mut self.show_other, "Other");
+        });
+        let filter = self.filter.to_lowercase();
+        let shown: Vec<usize> = self.records.iter().enumerate().filter(|(_, record)| {
+            let kind = match record.event.as_str() {
+                "client-event" => self.show_client,
+                "sent-event" => self.show_server,
+                _ => self.show_other,
+            };
+            kind && (filter.is_empty() || record.text.contains(&filter))
+        }).map(|(index, _)| index).collect();
+        let details = if self.record.is_some() { 200.0 } else { 0.0 };
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+        let names = &self.names;
+        egui::ScrollArea::vertical().id_salt("records").stick_to_bottom(true).auto_shrink([false, false])
+            .max_height(ui.available_height() - details).show_rows(ui, row_height, shown.len(), |ui, rows| {
+                for &index in &shown[rows] {
+                    let record = &self.records[index];
+                    let who = record.conn.map_or_else(String::new, |conn| names.get(&conn).cloned().unwrap_or_else(|| conn.to_string()));
+                    let line = format!("{}  {:<16}  {:<13}  {}", record.time, who, record.event, record.summary);
+                    let row = egui::Button::selectable(self.record == Some(index), RichText::new(line).monospace()).truncate();
+                    if ui.add(row).clicked() {
+                        self.record = Some(index);
+                    }
+                }
+            });
+        if let Some(record) = self.record.and_then(|index| self.records.get(index)) {
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt("record").auto_shrink([false, false]).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(serde_json::to_string_pretty(&record.value).expect("JSON")).monospace()).wrap());
+            });
+        }
+    }
+
+    fn packets_tool(&mut self, ui: &mut egui::Ui) {
+        let build = self.selected.and_then(|id| self.builds.get(self.session_builds.get(&id)?));
+        let events: Vec<(String, u16)> = build.map(|build| build.events.iter().map(|(name, &d)| (name.clone(), d)).collect()).unwrap_or_default();
+        let schema = build.and_then(|build| build.schemas.get(&build.delimiter(&self.event)?).cloned());
+        egui::Grid::new("packet").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.label("Session");
+            ui.add(egui::TextEdit::singleline(&mut self.target).desired_width(160.0).hint_text("session ID or all"));
+            ui.end_row();
+            ui.label("Event");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.event).desired_width(200.0).hint_text("name or delimiter"));
+                egui::ComboBox::from_id_salt("events").selected_text("choose").height(400.0).show_ui(ui, |ui| {
+                    for (name, delimiter) in &events {
+                        ui.selectable_value(&mut self.event, name.clone(), format!("{name} ({delimiter})"));
+                    }
+                });
+            });
+            ui.end_row();
+        });
+        if let Some(schema) = schema {
+            ui.add(egui::Label::new(RichText::new(schema).monospace().small().weak()).wrap());
+        } else if build.is_none() {
+            ui.label(RichText::new("Select a session on the Sessions page to list its build's events.").weak());
+        }
+        let mut remove = None;
+        egui::Grid::new("fields").num_columns(3).show(ui, |ui| {
+            for (index, (kind, value)) in self.fields.iter_mut().enumerate() {
+                egui::ComboBox::from_id_salt(("kind", index)).width(70.0).selected_text(FIELD_KINDS[*kind]).show_ui(ui, |ui| {
+                    for (option, name) in FIELD_KINDS.iter().enumerate() {
+                        ui.selectable_value(kind, option, *name);
+                    }
+                });
+                ui.add(egui::TextEdit::singleline(value).desired_width(320.0).font(egui::TextStyle::Monospace));
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(index);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(index) = remove {
+            self.fields.remove(index);
+        }
+        let target = self.target.trim().to_owned();
+        ui.horizontal(|ui| {
+            if ui.button("Add field").clicked() {
+                self.fields.push((2, String::new()));
+            }
+            let fields: Vec<String> = self.fields.iter().map(|(kind, value)| format!("{}:{}", FIELD_KINDS[*kind], value.trim())).collect();
+            let command = format!("ev {target} {} {}", self.event.trim(), fields.join(" ")).trim_end().to_owned();
+            if ui.add_enabled(!target.is_empty(), egui::Button::new("Send")).clicked() {
+                self.run_console(command);
+                self.tool = Tool::Console;
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Raw frames (hex)");
+            ui.add(egui::TextEdit::singleline(&mut self.raw).desired_width(360.0).font(egui::TextStyle::Monospace));
+            if ui.add_enabled(!target.is_empty() && !self.raw.trim().is_empty(), egui::Button::new("Send raw")).clicked() {
+                let command = format!("raw {target} {}", self.raw.trim());
+                self.run_console(command);
+                self.tool = Tool::Console;
+            }
+        });
+    }
+
+    fn output_tool(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(format!("Server folder: {}", self.server.display()));
+            if ui.button("Open logs folder").clicked() {
+                let _ = std::process::Command::new("explorer").arg(self.server.join("logs")).spawn();
+            }
+        });
+        let lines = self.services.output.lock().expect("service output").iter().cloned().collect::<Vec<_>>();
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+            if lines.is_empty() {
+                ui.label(RichText::new("Output appears here when the panel starts the server.").weak());
+            }
+            for line in lines {
+                ui.monospace(line);
+            }
+        });
+    }
+
+    fn file_tool(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Reload").clicked() {
+                self.load_settings();
+            }
+            if let Ok(settings) = &self.settings
+                && ui.button("Save").clicked()
+            {
+                self.settings_note = settings.save().map_or_else(|error| error, |()| "Saved.".into());
+                self.load_settings();
+            }
+            ui.label(&self.settings_note);
+        });
+        let settings = match &mut self.settings {
+            Ok(settings) => settings,
+            Err(error) => {
+                ui.colored_label(RED, error.as_str());
+                return;
+            }
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("ini").num_columns(2).striped(true).show(ui, |ui| {
+                for line in &mut settings.lines {
+                    match line {
+                        Line::Section(name) => {
+                            ui.label(RichText::new(format!("[{name}]")).strong());
+                            ui.end_row();
+                        }
+                        Line::Entry { key, value, help } => {
+                            let label = ui.label(key.as_str());
+                            if !help.is_empty() {
+                                label.on_hover_text(help.as_str());
+                            }
+                            ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
+                            ui.end_row();
+                        }
+                        Line::Other(_) => {}
+                    }
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive();
+        self.services.poll();
+        if self.restart && !self.services.running() {
+            self.restart = false;
+            self.start(ctx);
+        }
+        self.poll();
+        ctx.request_repaint_after(POLL);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::left("navigation").resizable(false).exact_size(190.0).show(ui, |ui| self.navigation(ui));
+        egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
+            Page::Overview => self.overview(ui),
+            Page::Sessions => self.sessions_page(ui),
+            Page::Settings => self.settings_page(ui),
+            Page::Advanced => self.advanced(ui),
+        });
+    }
+}
+
+fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).inner_margin(12.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add_contents(ui);
+    });
+    ui.add_space(8.0);
+}
+
+/// A status light, drawn instead of a glyph the default fonts may lack.
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 5.0, color);
+}
+
+fn duration(seconds: u64) -> String {
+    format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
+/// The local time of day, for the activity list.
+fn clock() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    unsafe extern "system" {
+        fn GetLocalTime(time: *mut SystemTime);
+    }
+    let mut time = SystemTime::default();
+    // SAFETY: GetLocalTime only writes the SYSTEMTIME it is given.
+    unsafe { GetLocalTime(&mut time) };
+    format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second)
+}

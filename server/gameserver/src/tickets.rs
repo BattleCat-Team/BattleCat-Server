@@ -1,6 +1,8 @@
-//! Tickets shared with the proxy (server/proxy/src/match-tickets.cjs):
-//! `xdr.<purpose>.<appBuildId>.<expiry>.<nonce>.<binding>.<hmac>`. The binding is the
-//! SHA-256 of the client's login authentication; the HMAC-SHA256 key is XD_MATCHMAKING_KEY.
+//! Tickets shared with the proxy (server/proxy/src/tickets.cjs):
+//! `xdr.<purpose>.<appBuildId>.<expiry>.<nonce>.<binding>.<profile>.<name>.<hmac>`. The binding is
+//! the SHA-256 of the client's login authentication; profile and name (hex UTF-8) identify the
+//! player the proxy verified and stay empty in matchmaking tokens; the HMAC-SHA256 key is
+//! XD_MATCHMAKING_KEY.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,9 +13,19 @@ use crate::build::Build;
 use crate::wire::{Id, IdTable, Reader, Writer, hex};
 
 const LIFETIME_SECONDS: u64 = 3600;
+/// Player names are at most 64 UTF-8 bytes (server/backend/src/auth/service.js).
+const MAX_NAME_BYTES: usize = 64;
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_secs()
+}
+
+/// The player a proxy ticket names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Player {
+    /// The profile ID, a lowercase UUID.
+    pub profile: String,
+    pub name: String,
 }
 
 /// A verified game-server join.
@@ -23,6 +35,8 @@ pub struct Admission {
     build: &'static str,
     /// The proxy assigned this connection to a Practice instance.
     pub practice: bool,
+    /// The player the proxy verified; absent for joins without a proxy ticket.
+    pub player: Option<Player>,
 }
 
 /// A native lease: token string, remaining seconds, two flag words.
@@ -34,6 +48,19 @@ fn lease(reader: &mut Reader) -> anyhow::Result<String> {
     Ok(token)
 }
 
+/// A ticket's purpose and player after its signature verified.
+struct Verified<'a> {
+    purpose: &'a str,
+    player: Option<Player>,
+}
+
+fn profile_id(text: &str) -> bool {
+    text.is_empty() || (text.len() == 36 && text.bytes().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
+    }))
+}
+
 impl Admission {
     fn new(key: &[u8], build: &'static str, authentication: &str) -> Self {
         Self {
@@ -41,21 +68,24 @@ impl Admission {
             binding: hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref()),
             build,
             practice: false,
+            player: None,
         }
     }
 
     /// The join request starts with the login authentication lease and the server
-    /// ticket lease. Practice tickets must verify; any other ticket joins the configured
-    /// world, as with the original server-list join.
+    /// ticket lease. Proxy tickets (menu or practice) must verify and name the player; any
+    /// other ticket joins the configured world, as with the original server-list join.
     pub fn verify(build: &'static Build, join: &[u8], key: &[u8; 32]) -> anyhow::Result<Self> {
         let mut reader = Reader::new(join);
         let authentication = lease(&mut reader)?;
         ensure!(!authentication.is_empty() && authentication.len() <= 1023, "invalid join authentication");
         let ticket = lease(&mut reader)?;
         let mut admission = Self::new(key, &build.app_build_id, &authentication);
-        admission.practice = ticket.starts_with("xdr.practice.");
-        if admission.practice {
-            ensure!(admission.verify_ticket(&ticket, "practice", now()), "invalid practice assignment");
+        if ticket.starts_with("xdr.") {
+            let verified = admission.verify_ticket(&ticket, now()).context("invalid join ticket")?;
+            ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
+            admission.practice = verified.purpose == "practice";
+            admission.player = verified.player;
         }
         Ok(admission)
     }
@@ -67,26 +97,31 @@ impl Admission {
         Ok(MatchmakingToken(self.sign("mm", now() + LIFETIME_SECONDS, &nonce)))
     }
 
+    /// Signs a ticket without a player: the game server issues only matchmaking tokens.
     fn sign(&self, purpose: &str, expiry: u64, nonce: &[u8; 16]) -> String {
-        let payload = format!("xdr.{purpose}.{}.{expiry}.{}.{}", self.build, hex::encode(nonce), self.binding);
+        let payload = format!("xdr.{purpose}.{}.{expiry}.{}.{}..", self.build, hex::encode(nonce), self.binding);
         let signature = hmac::sign(&self.key, payload.as_bytes());
         format!("{payload}.{}", hex::encode(signature.as_ref()))
     }
 
-    fn verify_ticket(&self, ticket: &str, purpose: &str, time: u64) -> bool {
+    fn verify_ticket<'a>(&self, ticket: &'a str, time: u64) -> Option<Verified<'a>> {
         let parts: Vec<&str> = ticket.split('.').collect();
         let hex_digits = |text: &str, length: usize| text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit());
-        if parts.len() != 7 || parts[0] != "xdr" || parts[1] != purpose || parts[2] != self.build
+        if parts.len() != 9 || parts[0] != "xdr" || parts[2] != self.build
             || parts[3].len() != 10 || !parts[3].bytes().all(|b| b.is_ascii_digit())
-            || !hex_digits(parts[4], 32) || parts[5] != self.binding || !hex_digits(parts[6], 64) {
-            return false;
+            || !hex_digits(parts[4], 32) || parts[5] != self.binding || !profile_id(parts[6])
+            || parts[7].len() > 2 * MAX_NAME_BYTES || !hex_digits(parts[7], parts[7].len()) || !hex_digits(parts[8], 64) {
+            return None;
         }
-        let Ok(expiry) = parts[3].parse::<u64>() else { return false };
+        let expiry = parts[3].parse::<u64>().ok()?;
         if expiry <= time || expiry > time + LIFETIME_SECONDS {
-            return false;
+            return None;
         }
-        let Ok(signature) = hex::decode(parts[6]) else { return false };
-        hmac::verify(&self.key, parts[..6].join(".").as_bytes(), &signature).is_ok()
+        let signature = hex::decode(parts[8]).ok()?;
+        hmac::verify(&self.key, parts[..8].join(".").as_bytes(), &signature).ok()?;
+        let name = String::from_utf8(hex::decode(parts[7]).ok()?).ok()?;
+        let player = (!parts[6].is_empty()).then(|| Player { profile: parts[6].to_owned(), name });
+        Some(Verified { purpose: parts[1], player })
     }
 }
 
@@ -138,11 +173,20 @@ mod tests {
     #[test]
     fn proxy_and_game_server_share_the_ticket_format() {
         let admission = Admission::new(&[0x11; 32], &season3().app_build_id, "test-authentication");
-        let ticket = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c.a0303d7cc954526fbaf161b1e9e3fed5679bdbac7d22ec893a89d09f1f78a200";
+        let ticket = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c...0514e0256967f8f04d73b423d8b7ff6ba5d85e59c8441d0ea63e0edd18621c02";
         assert_eq!(admission.sign("mm", 1791593600, &[0x22; 16]), ticket);
-        assert!(admission.verify_ticket(ticket, "mm", 1791590000));
-        assert!(!admission.verify_ticket(ticket, "mm", 1791593600), "expired");
-        assert!(!admission.verify_ticket(ticket, "mm", 1791580000), "too far in the future");
+        let verified = admission.verify_ticket(ticket, 1791590000).unwrap();
+        assert_eq!((verified.purpose, verified.player), ("mm", None));
+        assert!(admission.verify_ticket(ticket, 1791593600).is_none(), "expired");
+        assert!(admission.verify_ticket(ticket, 1791580000).is_none(), "too far in the future");
+        // Issued by the proxy's issueTicket for a player named "Älpha".
+        let menu = "xdr.menu.s02_65.1791593600.33333333333333333333333333333333.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c.0f8e5c1a-2b3c-4d5e-8f90-123456789abc.c3846c706861.2c03adc09d3f6e85fbfb1b28a71d9b5f213f8eb9ee33e0a3bd8bfd9dc616de69";
+        let season2_admission = Admission::new(&[0x11; 32], &season2().app_build_id, "test-authentication");
+        let verified = season2_admission.verify_ticket(menu, 1791590000).unwrap();
+        assert_eq!(verified.purpose, "menu");
+        assert_eq!(verified.player, Some(Player { profile: "0f8e5c1a-2b3c-4d5e-8f90-123456789abc".into(), name: "Älpha".into() }));
+        let renamed = menu.replace(".c3846c706861.", ".416c706861.");
+        assert!(season2_admission.verify_ticket(&renamed, 1791590000).is_none(), "the name is signed");
     }
 
     #[test]
@@ -150,11 +194,10 @@ mod tests {
         let admission = Admission::new(&[0x11; 32], &season3().app_build_id, "test-authentication");
         let first = admission.issue_matchmaking_token().unwrap();
         let second = admission.issue_matchmaking_token().unwrap();
-        assert!(admission.verify_ticket(&first.0, "mm", now()));
+        assert_eq!(admission.verify_ticket(&first.0, now()).unwrap().purpose, "mm");
         assert_ne!(first.0, second.0);
-        assert!(!admission.verify_ticket(&first.0, "practice", now()));
-        assert!(!Admission::new(&[0x11; 32], &season2().app_build_id, "test-authentication").verify_ticket(&first.0, "mm", now()));
-        assert!(!Admission::new(&[0x11; 32], &season3().app_build_id, "other-authentication").verify_ticket(&first.0, "mm", now()));
+        assert!(Admission::new(&[0x11; 32], &season2().app_build_id, "test-authentication").verify_ticket(&first.0, now()).is_none());
+        assert!(Admission::new(&[0x11; 32], &season3().app_build_id, "other-authentication").verify_ticket(&first.0, now()).is_none());
     }
 
     fn join(authentication: &str, ticket: &str) -> Vec<u8> {
@@ -168,15 +211,30 @@ mod tests {
         w.into_bytes()
     }
 
+    /// A proxy ticket as tickets.cjs issues it.
+    fn proxy_ticket(purpose: &str, build: &'static Build, authentication: &str, player: &Player) -> String {
+        let issuer = Admission::new(&[0x11; 32], &build.app_build_id, authentication);
+        let payload = format!("xdr.{purpose}.{}.{}.{}.{}.{}.{}", build.app_build_id, now() + 60, "03".repeat(16), issuer.binding,
+            player.profile, hex::encode(player.name.as_bytes()));
+        format!("{payload}.{}", hex::encode(hmac::sign(&issuer.key, payload.as_bytes()).as_ref()))
+    }
+
     #[test]
-    fn joins_verify_practice_assignments_only() {
+    fn joins_verify_proxy_tickets_and_take_their_player() {
         let key = [0x11; 32];
         let plain = Admission::verify(season2(), &join("login", "revival-local-gameserver-ticket"), &key).unwrap();
-        assert!(!plain.practice);
-        let practice = Admission::new(&key, &season2().app_build_id, "login").sign("practice", now() + 60, &[3; 16]);
-        assert!(Admission::verify(season2(), &join("login", &practice), &key).unwrap().practice);
-        assert!(Admission::verify(season2(), &join("other-login", &practice), &key).is_err());
-        assert!(Admission::verify(season3(), &join("login", &practice), &key).is_err());
+        assert!(!plain.practice && plain.player.is_none());
+        let player = Player { profile: "12345678-1234-5678-9012-345678901299".into(), name: "Local test".into() };
+        for (purpose, practice) in [("practice", true), ("menu", false)] {
+            let ticket = proxy_ticket(purpose, season2(), "login", &player);
+            let admission = Admission::verify(season2(), &join("login", &ticket), &key).unwrap();
+            assert_eq!((admission.practice, admission.player.as_ref()), (practice, Some(&player)));
+            assert!(Admission::verify(season2(), &join("other-login", &ticket), &key).is_err());
+            assert!(Admission::verify(season3(), &join("login", &ticket), &key).is_err());
+        }
+        let matchmaking = Admission::new(&key, &season2().app_build_id, "login").issue_matchmaking_token().unwrap();
+        assert!(Admission::verify(season2(), &join("login", &matchmaking.0), &key).is_err(), "matchmaking tokens cannot join");
+        assert!(Admission::verify(season2(), &join("login", "xdr.menu.forged"), &key).is_err());
         assert!(Admission::verify(season2(), &join("", "ticket"), &key).is_err());
     }
 }

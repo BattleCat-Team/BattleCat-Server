@@ -11,6 +11,7 @@
 | `server/backend` | HTTPS UbiServices endpoints (login, profile, news, menu data) and the launcher's sign-in API. |
 | `server/proxy` | Ubisoft's proxy services: proof-of-work TLS, proxy list and the channel multiplexer (group, matchmaking). Sends a join to the game server of the client's build with a signed ticket. |
 | `server/gameserver` | Our Rust game server. Speaks the game's QUIC/Keel protocol. |
+| `server/panel` | BattleCat server panel (Rust, egui): starts and stops the services, manages sessions and their players, edits the settings; developer tools (console, event log, packets) under Advanced. |
 | `sdk` | C++ protocol library used by the client parts. Its tables are generated from `data/`. |
 | `data` | Facts about the game, read by every part (see below). |
 | `docs` | This documentation. |
@@ -38,6 +39,10 @@ Layers, from bytes to gameplay:
 **Messages.** The client sends input batches on runtime streams 2–4. A batch holds movement records and actions. Batches are retransmitted, so every action is deduplicated by its sequence number. The server acknowledges the newest record and echoes accepted actions. Everything the server sends goes out on stream 2.
 
 **IDs.** Events reference GUIDs by their index in a per-connection ID table. Announce every new GUID before the event that uses it.
+
+**Admin console.** `admin.rs` listens on loopback (`XD_GAMESERVER_ADMIN`, default `127.0.0.1:20099`) for one command per line; `help` lists them and each answer is `ok <json>` or `error <message>`. Session commands take a session ID or `all` and run in that session's game task (`game/admin.rs`), so they use its build and ID table: named events resolve to the build's delimiter and GUID fields are announced first. `watch` streams the event log. The panel and `tools/gs-admin.py` are clients of this console; the panel's buttons send the same commands its Advanced console accepts.
+
+**Players.** The proxy's join tickets (menu and Practice) carry the verified player's profile ID and name under the ticket's HMAC, so sessions show who is connected. Joins without a proxy ticket keep working but stay anonymous.
 
 ## Supporting several builds
 

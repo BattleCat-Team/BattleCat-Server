@@ -24,6 +24,9 @@ use super::talents::Talents;
 const INITIAL_HEALTH: i32 = 100;
 /// Persistent world script, outside the inventory's item-instance range (0x100 and up).
 const REFILL_INSTANCE: Id = Id { low: 2, ..LOCAL_PLAYER };
+/// A placed ability is ready again when the original Practice graph resets its native cooldown
+/// (docs/abilities.md); the HUD shows it ready from then on.
+const ABILITY_REFILL_MS: u64 = 225;
 /// The ultimate is ready again before the client's native short recharge allows another use.
 const ULTIMATE_REFILL_MS: u64 = 1000;
 const GADGET_REFILL_MS: u64 = 5000;
@@ -52,19 +55,14 @@ pub enum LoadoutChange {
 /// Host settings of Practice sessions (server.ini [Practice]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// Time limit of the faction and loadout menu; zero disables its timer.
-    pub selection: Duration,
     /// Time limit of the session.
     pub session: Duration,
     pub loadout_change: LoadoutChange,
-    /// Server delay after a deployed ability ends, independently of its native HUD timer.
-    pub ability_refill: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { selection: Duration::ZERO, session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate,
-            ability_refill: Duration::from_millis(225) }
+        Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate }
     }
 }
 
@@ -109,7 +107,7 @@ impl Default for Practice {
 
 impl Practice {
     pub fn new(settings: Settings) -> Self {
-        let refill = Refill { ability_ms: settings.ability_refill.as_millis() as u64, ultimate_ms: ULTIMATE_REFILL_MS,
+        let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { settings, phase: Phase::default(), input: None, clock: Clock::default(), action: None, navigation: None,
             weapon: None, weapon_state: None, equip: None, loadout: None, respawn_loadout: None, character: None,
@@ -150,7 +148,8 @@ impl Practice {
         reply.extend(world_layers::practice(build, ids));
         reply.extend(navmesh::practice(build));
         reply.extend(events::enter_world(build));
-        reply.extend(match_info::game_mode_state(build, GameModeState::FactionAndLoadoutSelection, self.settings.selection));
+        // No time limit: the client confirms its loadout as soon as the menu opens, which starts the session.
+        reply.extend(match_info::game_mode_state(build, GameModeState::FactionAndLoadoutSelection, Duration::ZERO, Duration::ZERO));
         self.phase = Phase::SelectingLoadout;
         Some(reply)
     }
@@ -171,7 +170,7 @@ impl Practice {
         }
         self.phase = Phase::Playing;
         let mut reply = match_info::practice(build, ids);
-        reply.extend(match_info::game_mode_state(build, GameModeState::InGame, self.settings.session));
+        reply.extend(match_info::game_mode_state(build, GameModeState::InGame, self.settings.session, Duration::ZERO));
         // The loadout's weapons enter the inventory before the spawn, with their initial ammo.
         reply.extend(self.grant(build, loadout, ids).unwrap_or_default());
         reply.extend(ExitAfterlife::spawn(LOCAL_PLAYER, content::get().practice_zone.spawn).message(build, ids));
@@ -358,6 +357,55 @@ impl Practice {
             frames.extend(echo.message(delimiter, ids, build.codec));
         }
         frames
+    }
+}
+
+/// Admin commands (game/admin.rs).
+impl Practice {
+    pub fn admin_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "phase": format!("{:?}", self.phase),
+            "loadout": self.loadout.map(Id::to_guid),
+            "faction": self.applied.map(|applied| applied.faction),
+            "ability": self.applied.map(|applied| applied.ability.to_guid()),
+            "character": self.character().map(Id::to_guid),
+            "ammunition": self.inventory.ammunition().iter().map(|(item, ammo)|
+                serde_json::json!({"item": item.to_guid(), "clip": ammo.clip, "reserve": ammo.reserve})).collect::<Vec<_>>(),
+        })
+    }
+
+    fn playing(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.phase == Phase::Playing, "the player has not spawned yet");
+        Ok(())
+    }
+
+    pub fn admin_health(&self, build: &Build, health: i32, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
+        self.playing()?;
+        Ok(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids))
+    }
+
+    pub fn admin_refill(&mut self, build: &Build, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
+        self.playing()?;
+        self.inventory.refill_magazines();
+        self.inventory.replenish_reserves();
+        let mut frames = self.inventory.snapshot(build, LOCAL_PLAYER, ids);
+        frames.extend(self.inventory.replenish_gadget(build, LOCAL_PLAYER, ids));
+        Ok(frames)
+    }
+
+    /// Respawns like a client's respawn request, which also applies a pending loadout.
+    pub fn admin_spawn(&mut self, build: &Build, spawn: content::Spawn, ids: &mut IdTable, server_clock: u64)
+        -> anyhow::Result<Vec<u8>> {
+        self.playing()?;
+        let mut frames = self.on_respawn(build, ids, server_clock);
+        frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
+        Ok(frames)
+    }
+
+    /// A new time left for the session, `played` after it began.
+    pub fn admin_time_left(&self, build: &Build, time_left: Duration, played: Duration) -> anyhow::Result<Vec<u8>> {
+        self.playing()?;
+        Ok(match_info::game_mode_state(build, GameModeState::InGame, played + time_left, played))
     }
 }
 
@@ -676,7 +724,7 @@ mod tests {
         let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let mut practice = Practice { phase: Phase::Playing,
-            ..Practice::new(Settings { ability_refill: Duration::from_secs(5), ..Settings::default() }) };
+            ..Practice::default() };
         let mut table = ids();
         let phantoms = content::get().faction(1).unwrap();
         practice.inventory.grant_skills(season3(), LOCAL_PLAYER, items::MAG_BARRIER, phantoms.ultimate, &mut table);
@@ -694,7 +742,7 @@ mod tests {
         let reply = practice.on_input(season3(), &body, &mut table, 100).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [36, 26, 17, 26, 547]);
         let land = 100 + request.end.elapsed_ms as u64;
-        let refill_at = land + 10_000 + 5000;
+        let refill_at = land + 10_000 + ABILITY_REFILL_MS;
         assert_eq!(practice.abilities.deployment_refill, Some((item, refill_at)));
         let before = practice.clone();
         assert!(practice.on_input(season3(), &body, &mut table, 100).unwrap().is_none());
@@ -916,7 +964,7 @@ mod tests {
 
     #[test]
     fn session_states_carry_their_configured_time_left() {
-        let settings = Settings { selection: Duration::from_secs(30), session: Duration::from_secs(600), ..Settings::default() };
+        let settings = Settings { session: Duration::from_secs(600), ..Settings::default() };
         let mut practice = Practice::new(settings);
         let mut table = ids();
         let state = |frames: &[u8]| -> Vec<u8> {
@@ -924,10 +972,10 @@ mod tests {
         };
         let ready = practice.on_player_ready(season2(), &table, 0).unwrap();
         assert_eq!(state(&ready), Message::parse(&match_info::game_mode_state(season2(),
-            GameModeState::FactionAndLoadoutSelection, settings.selection)).unwrap().body);
+            GameModeState::FactionAndLoadoutSelection, Duration::ZERO, Duration::ZERO)).unwrap().body);
         let start = practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap(), &mut table).unwrap();
         assert_eq!(state(&start), Message::parse(&match_info::game_mode_state(season2(),
-            GameModeState::InGame, settings.session)).unwrap().body);
+            GameModeState::InGame, settings.session, Duration::ZERO)).unwrap().body);
     }
 
     #[test]

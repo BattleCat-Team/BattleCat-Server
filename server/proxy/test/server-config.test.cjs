@@ -33,19 +33,13 @@ test("operator URLs allow independent backends and malformed settings fail at st
 });
 
 test("Practice settings have working defaults, accept the documented values and reject the rest", t => {
-  assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice,
-    { selectionSeconds: 0, sessionMinutes: 60, loadoutChange: "immediate", abilityRefillSeconds: 0.225 });
-  const root = directory(t, "[Practice]\nSelectionSeconds=30\nSessionMinutes=15\nLoadoutChange=Respawn\n");
-  assert.deepEqual(loadServerConfig(root, {}).practice,
-    { selectionSeconds: 30, sessionMinutes: 15, loadoutChange: "respawn", abilityRefillSeconds: 0.225 });
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice, { sessionMinutes: 60, loadoutChange: "immediate" });
+  const root = directory(t, "[Practice]\nSessionMinutes=15\nLoadoutChange=Respawn\n");
+  assert.deepEqual(loadServerConfig(root, {}).practice, { sessionMinutes: 15, loadoutChange: "respawn" });
   assert.equal(loadServerConfig(root, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "90" }).practice.sessionMinutes, 90);
   for (const overrides of [{ XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "0" }, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "1441" },
-    { XD_GAMESERVER_PRACTICE_SELECTION_SECONDS: "-5" }, { XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: "later" },
-    ...["", "NaN", "Infinity", "-1", "3600.001"].map(value => ({ XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS: value }))])
+    { XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: "later" }])
     assert.throws(() => loadServerConfig(root, overrides));
-  const configured = directory(t, "[Practice]\nAbilityRefillSeconds=5\n");
-  assert.equal(loadServerConfig(configured, {}).practice.abilityRefillSeconds, 5);
-  assert.equal(loadServerConfig(configured, { XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS: "0.225" }).practice.abilityRefillSeconds, 0.225);
 });
 
 test("Season 3 uses its own port setting, overridable from the environment", t => {

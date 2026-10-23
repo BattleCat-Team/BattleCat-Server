@@ -10,10 +10,11 @@ use serde_json::json;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::Server;
+use crate::admin;
 use crate::build::Build;
 use crate::eventlog::EventLog;
 use crate::game::world::World;
-use crate::game::{ClientEvent, Game};
+use crate::game::{ClientEvent, Game, Input};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
 use crate::tickets::Admission;
 use crate::wire::{FrameReader, Message, hex};
@@ -40,7 +41,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     let join = game_stream.accept_join(build).await?;
     let admission = Admission::verify(build, &join, &config.matchmaking_key)?;
     let world = World::for_join(admission.practice, config);
-    log.event("world-selected", json!({"conn": conn, "practice": admission.practice}));
+    log.event("world-selected", json!({"conn": conn, "practice": admission.practice,
+        "player": admission.player.as_ref().map(|player| &player.name)}));
     game_stream.complete_join().await?;
 
     if !config.runtime_delay.is_zero() {
@@ -51,8 +53,9 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     // Announce the world-info IDs before any event that uses their table indices.
     let (ids, bootstrap) = world.bootstrap(build, &admission.issue_matchmaking_token()?)?;
     let (outgoing, outgoing_queue) = unbounded_channel::<Outgoing>();
-    server.sessions.register(conn, outgoing.clone());
-    let (events, event_queue) = unbounded_channel::<ClientEvent>();
+    let (events, event_queue) = unbounded_channel::<Input>();
+    server.sessions.register(conn, admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
+        world: world.kind, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.clone(), game: events.downgrade() });
     let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice);
     tokio::spawn(run_game(game, event_queue, outgoing));
 
@@ -87,11 +90,22 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     game_stream.drain().await
 }
 
-async fn run_game(mut game: Game, mut events: UnboundedReceiver<ClientEvent>, outgoing: UnboundedSender<Outgoing>) {
+async fn run_game(mut game: Game, mut inputs: UnboundedReceiver<Input>, outgoing: UnboundedSender<Outgoing>) {
     let started = Instant::now();
-    while let Some(event) = events.recv().await {
+    while let Some(input) = inputs.recv().await {
         let server_clock = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if let Some(reply) = game.handle(&event, server_clock)
+        let reply = match input {
+            Input::Client(event) => game.handle(&event, server_clock),
+            Input::Admin(command, answer) => {
+                let (result, frames) = match game.admin(&command, server_clock) {
+                    Ok((value, frames)) => (Ok(value), frames),
+                    Err(error) => (Err(error), Vec::new()),
+                };
+                let _ = answer.send(result);
+                (!frames.is_empty()).then_some(("admin", frames))
+            }
+        };
+        if let Some(reply) = reply
             && outgoing.send(reply).is_err()
         {
             return;
@@ -117,7 +131,7 @@ struct RuntimeStream {
     _unused_send: Option<quinn::SendStream>,
 }
 
-async fn read_events(mut stream: RuntimeStream, events: UnboundedSender<ClientEvent>, log: EventLog) {
+async fn read_events(mut stream: RuntimeStream, events: UnboundedSender<Input>, log: EventLog) {
     let (conn, stream_type) = (stream.conn, stream.stream_type);
     let stream_id = u64::from(stream.recv.id());
     let mut frames = FrameReader::default();
@@ -148,7 +162,7 @@ async fn read_events(mut stream: RuntimeStream, events: UnboundedSender<ClientEv
             log.event("client-event", json!({"conn": conn, "type": stream_type, "hex": hex::encode(&frame),
                 "delimiter": message.as_ref().ok().map(|m| m.opcode)}));
             let Ok(message) = message else { continue };
-            if events.send(ClientEvent { stream_type, frame, message }).is_err() {
+            if events.send(Input::Client(ClientEvent { stream_type, frame, message })).is_err() {
                 return;
             }
         }

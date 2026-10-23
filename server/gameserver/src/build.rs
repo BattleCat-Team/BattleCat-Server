@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::wire::Id;
 
@@ -20,7 +20,7 @@ pub enum Codec {
     Season3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Events {
     pub id_table: u16,
@@ -65,6 +65,16 @@ pub struct Events {
     pub spawn_result: u16,
     pub create_npc: u16,
     pub remove_entity: u16,
+}
+
+impl Events {
+    /// The named events (build.json keys) of this build with their delimiters, for the admin console.
+    pub fn named(&self) -> Vec<(String, u16)> {
+        let serde_json::Value::Object(events) = serde_json::to_value(self).expect("event table") else {
+            unreachable!("the event table serializes as an object")
+        };
+        events.into_iter().filter_map(|(name, delimiter)| Some((name, u16::try_from(delimiter.as_u64()?).ok()?))).collect()
+    }
 }
 
 /// Indices in the client's action registry, used by input records and agent action lists.
