@@ -58,6 +58,7 @@ The client numbers its events by registration order, and the names are obfuscate
   - `factionMaxHealth`: maximum health of factions whose talent changes it
   - `worldInfo`: the WorldInfo layout
   - `native`: client addresses for Trust
+- `store-items.json`: the store items behind cosmetics, characters, factions and weapons ([store.md](store.md)).
 - `events.tsv`: the client's complete event registry.
 - `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
 - `feature-switches.txt`: the switch names the client knows.

@@ -1,7 +1,8 @@
 //! What the panel knows about the game, read from the server's data folder: each client
-//! build's profile and event layouts, and the names of loadouts and abilities.
+//! build's profile and event layouts, the names of loadouts and abilities, and the store
+//! item categories a host can unlock.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,10 +31,14 @@ impl Build {
     }
 }
 
-/// Display names of content GUIDs: Practice loadouts and abilities.
 #[derive(Default)]
 pub struct Content {
+    /// Display names of content GUIDs: Practice loadouts and abilities.
     pub names: HashMap<String, String>,
+    /// Store item category -> number of distinct items in the builds' store-items.json.
+    pub store: BTreeMap<String, usize>,
+    /// Distinct unreleased placeholder items among them.
+    pub unreleased: usize,
 }
 
 /// A package carries its own data folder; a source checkout uses the repository's
@@ -95,7 +100,22 @@ pub fn content(data: &Path) -> Result<Content, String> {
             names.insert(id.to_owned(), name.to_owned());
         }
     }
-    Ok(Content { names })
+    let mut store: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut unreleased = BTreeSet::new();
+    let folder = data.join("builds");
+    for build in fs::read_dir(&folder).map_err(|error| format!("{}: {error}", folder.display()))? {
+        let items = read_json(&build.map_err(|error| error.to_string())?.path().join("store-items.json"))?;
+        for item in items["items"].as_array().into_iter().flatten() {
+            if let (Some(category), Some(id)) = (item["category"].as_str(), item["store"].as_str()) {
+                store.entry(category.to_owned()).or_default().insert(id.to_owned());
+                if item["unreleased"].as_bool() == Some(true) {
+                    unreleased.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(Content { names, store: store.into_iter().map(|(category, items)| (category, items.len())).collect(),
+        unreleased: unreleased.len() })
 }
 
 fn schemas(text: &str) -> HashMap<u16, String> {
@@ -176,5 +196,6 @@ mod tests {
         let content = content(&repository_data()).unwrap();
         assert_eq!(content.names["EC556D615F737E2800030008DA78AECE"], "M4A1 / M9 / Frag Grenade");
         assert_eq!(content.names["2736EF8C5E72F0C50003224BF99271FD"], "Mag Barrier");
+        assert!(content.store["WeaponSkins"] > 1000);
     }
 }

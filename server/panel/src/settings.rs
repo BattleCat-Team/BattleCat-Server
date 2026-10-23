@@ -110,6 +110,10 @@ pub struct Form {
     pub ports: Vec<(String, u16)>,
     pub session_minutes: u32,
     pub change_on_respawn: bool,
+    /// Store item category -> every player owns its items ([Unlocks]).
+    pub unlocks: BTreeMap<String, bool>,
+    /// [Developer] UnreleasedStoreItems: unlocks include unreleased placeholder items.
+    pub unreleased_store_items: bool,
 }
 
 const PORTS: [(&str, u16); 5] = [("BackendPort", 443), ("WebSocketPort", 8443), ("KeyStorePort", 11000), ("ProxyListPort", 11001),
@@ -123,7 +127,7 @@ fn port_key(folder: &str) -> String {
 }
 
 impl Form {
-    pub fn read(settings: &Settings, builds: &BTreeMap<String, Build>) -> Result<Self, String> {
+    pub fn read(settings: &Settings, builds: &BTreeMap<String, Build>, categories: &BTreeMap<String, usize>) -> Result<Self, String> {
         let text = |key: &str, default: &str| settings.get(key).unwrap_or(default).to_owned();
         fn number<T: std::str::FromStr>(settings: &Settings, key: &str, default: T) -> Result<T, String> {
             match settings.get(key) {
@@ -153,6 +157,8 @@ impl Form {
             ports,
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
+            unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
+            unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
         })
     }
 
@@ -175,6 +181,10 @@ impl Form {
         }
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
+        for (category, unlocked) in &self.unlocks {
+            settings.set("Unlocks", category, unlocked.to_string());
+        }
+        settings.set("Developer", "UnreleasedStoreItems", self.unreleased_store_items.to_string());
         Ok(())
     }
 }
@@ -205,11 +215,16 @@ mod tests {
     #[test]
     fn the_repository_settings_fill_the_form_and_write_back_unchanged() {
         let server = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let builds = crate::data::builds(&crate::data::folder(server)).unwrap();
+        let data = crate::data::folder(server);
+        let builds = crate::data::builds(&data).unwrap();
+        let categories = crate::data::content(&data).unwrap().store;
         let mut settings = Settings::load(server).unwrap();
         let before = render(&settings.lines, settings.newline);
-        let form = Form::read(&settings, &builds).unwrap();
+        let form = Form::read(&settings, &builds, &categories).unwrap();
         assert!(form.seasons.values().all(|allowed| *allowed));
+        assert_eq!(form.unlocks.len(), categories.len());
+        assert!(form.unlocks.values().all(|unlocked| !unlocked), "the repository unlocks nothing");
+        assert!(!form.unreleased_store_items, "developer content is off in the repository");
         assert!(form.ports.iter().any(|(key, _)| key == "Season3Port"));
         form.write(&mut settings, &builds).unwrap();
         assert_eq!(render(&settings.lines, settings.newline), before);
@@ -219,5 +234,10 @@ mod tests {
         assert_eq!(settings.get("AllowedBuilds"), Some("s02_65"));
         season2_only.seasons.insert("season2".into(), false);
         assert!(season2_only.write(&mut settings, &builds).is_err());
+        let mut skins = form.clone();
+        skins.unlocks.insert("WeaponSkins".into(), true);
+        skins.write(&mut settings, &builds).unwrap();
+        assert_eq!(settings.get("WeaponSkins"), Some("true"));
+        assert_eq!(Form::read(&settings, &builds, &categories).unwrap().unlocks, skins.unlocks);
     }
 }

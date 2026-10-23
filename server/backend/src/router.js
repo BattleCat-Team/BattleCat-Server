@@ -7,6 +7,7 @@ import { advertisedResponse } from "./endpoints.js";
 import { gameToken, gameSessionResponse } from "./auth/game-routes.js";
 import { createNewsService } from "./news.js";
 import { createEntityService } from "./ubiservices/entities.js";
+import { createStoreService } from "./ubiservices/store.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 
 class RequestTooLargeError extends Error {
@@ -86,8 +87,9 @@ export function createRequestHandler({ config, logger, auth }) {
   const partyService = createPartyService();
   const newsService = createNewsService(config, logger);
   const entityService = createEntityService(auth);
+  const storeService = createStoreService(config);
 
-  /// UbiServices: news, parties, profile entities, the endpoint table, then discovery mode.
+  /// UbiServices: news, parties, profile entities, the store, the endpoint table, then discovery mode.
   async function ubiservices(context) {
     const { method, url, headers, body, identity } = context;
     const isConnection = /\/connections(\/|$)/u.test(url.pathname) || url.pathname.includes("/websocket");
@@ -97,6 +99,7 @@ export function createRequestHandler({ config, logger, auth }) {
     const result = newsService.match(method, url, headers, identity) ??
       partyService(method, url, identity?.userId, body) ??
       entityService(method, url, identity, body) ??
+      storeService(method, url, identity) ??
       ubiservicesResponse(context);
     if (result) return advertisedResponse(result, config.endpoints);
     if (config.discoveryMode) return { status: config.discoveryStatus, body: {} };

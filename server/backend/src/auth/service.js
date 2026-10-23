@@ -224,7 +224,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     },
     gameIdentity(ticket) {
       const { account, claims } = authenticated(ticket, "revival-game");
-      return { userId: account.id, name: account.username, sessionId: claims.sid };
+      return { userId: account.id, name: account.username, sessionId: claims.sid, appBuildId: claims.appBuildId };
     },
     /// Per-profile saves of the SDK (UbiServices profile entities).
     listEntities: (profileId, spaceId) => store.listEntities(profileId, spaceId),

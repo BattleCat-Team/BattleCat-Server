@@ -134,7 +134,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.empty(); // +3960
     w.empty(); // +3976
     w.empty(); // +3992
-    feature_rollout(w, layout.collections_4008, menu); // S3 +4008 / S2 +3240
+    feature_rollout(w, layout, menu); // S3 +4008 / S2 +3240
     w.empty(); // +4480
     w.boolean(false); // +4496
     for _ in 0..3 {
@@ -164,15 +164,17 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
-/// The frontend reads current switches from WorldInfo, separately from UbiServices.
-fn feature_rollout(w: &mut Writer, collection_count: usize, menu: bool) {
+/// The frontend reads current switches from WorldInfo, separately from UbiServices: the
+/// seasonal menu video and the store ownership checks that let the inventory decide.
+fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
+    let switches: &[String] = if menu { &layout.menu_switches } else { &[] };
     w.string(""); // Configuration name.
-    w.uint(u32::from(menu)); // First collection: switch name -> KillSwitchState.
-    if menu {
-        w.string("homeScreenTakeoverTexture");
+    w.uint(switches.len() as u32); // First collection: switch name -> KillSwitchState.
+    for switch in switches {
+        w.string(switch);
         w.int(1); // Enabled; this enum uses ZigZag in both native codecs.
     }
-    w.empties(collection_count - 1);
+    w.empties(layout.collections_4008 - 1);
 }
 
 fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
@@ -340,7 +342,7 @@ mod tests {
             (&crate::build::season3(), fixture!("season3-menu-feature-rollout")),
         ] {
             let mut w = Writer::default();
-            feature_rollout(&mut w, build.world_info.collections_4008, true);
+            feature_rollout(&mut w, &build.world_info, true);
             assert_eq!(w.into_bytes(), expected);
         }
     }

@@ -17,6 +17,7 @@
     "matchInfo": 264,
     "gameModeState": 269,
     "profileOperation": 187,
+    "ownedStoreItems": 553,
     "genericCommand": 127,
     "inputBatch": 2,
     "inputAck": 33,
@@ -63,7 +64,8 @@
     "collections4008": 26,
     "member4784ThirdPart": false,
     "matchSettingsExtraFields": false,
-    "map5360": false
+    "map5360": false,
+    "menuSwitches": ["homeScreenTakeoverTexture", "validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"]
   },
   "native": {
     "eventRegistry": "0x71d0f30",

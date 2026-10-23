@@ -15,7 +15,7 @@ function fixture(t) {
   const messages = [];
   const logger = Object.fromEntries(["info", "warn", "error"].map(level => [level, (event, fields) => messages.push({ event, ...fields })]));
   const config = { newsFile: file, newsAssetsDirectory: directory, useTls: false,
-    host: "127.0.0.1", port: 0, maxBodyBytes: 8192, discoveryMode: false };
+    host: "127.0.0.1", port: 0, maxBodyBytes: 8192, discoveryMode: false, unlocks: [] };
   const active = { id: "1", title: "Community update", body: "Hello players.", image: "welcome.png",
     publishedAt: "2020-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z" };
   const write = news => fs.writeFileSync(file, JSON.stringify({ news }));

@@ -64,3 +64,24 @@ test("build restrictions select the advertised endpoints and actual game server 
   assert.equal(config.builds[0].name, "season2");
   assert.equal(config.endpoints, `s02_65=192.0.2.44:${config.builds[0].port}`);
 });
+
+test("[Unlocks] gives every player whole store item categories and locks everything by default", t => {
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).unlocks, []);
+  const root = directory(t, "Name=Unlock test\n[Unlocks]\nOutfits=true\nweaponskins=TRUE\nBadges=false\n");
+  const settings = loadServerConfig(root, {});
+  assert.deepEqual(settings.unlocks, ["Outfits", "WeaponSkins"]);
+  assert.equal(settings.name, "Unlock test");
+  assert.deepEqual(loadServerConfig(root, { XD_UNLOCKS: "Badges" }).unlocks, ["Badges"]);
+  for (const unlocks of ["Hats=false", "Outfits=yes"])
+    assert.throws(() => loadServerConfig(directory(t, `[Unlocks]\n${unlocks}\n`), {}));
+  assert.throws(() => loadServerConfig(root, { XD_UNLOCKS: "Hats" }));
+});
+
+test("[Developer] switches are off by default and reject unknown keys and values", t => {
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).developer, { unreleasedStoreItems: false });
+  const root = directory(t, "[Developer]\nunreleasedstoreitems=TRUE\n");
+  assert.equal(loadServerConfig(root, {}).developer.unreleasedStoreItems, true);
+  assert.equal(loadServerConfig(root, { XD_UNRELEASED_STORE_ITEMS: "false" }).developer.unreleasedStoreItems, false);
+  for (const developer of ["UnreleasedMaps=true", "UnreleasedStoreItems=yes"])
+    assert.throws(() => loadServerConfig(directory(t, `[Developer]\n${developer}\n`), {}));
+});

@@ -56,7 +56,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     let (events, event_queue) = unbounded_channel::<Input>();
     server.sessions.register(conn, admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
         world: world.kind, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.clone(), game: events.downgrade() });
-    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice);
+    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice,
+        config.owned_store_items[build.name.as_str()].clone());
     tokio::spawn(run_game(game, event_queue, outgoing));
 
     let mut outgoing_queue = Some(outgoing_queue);

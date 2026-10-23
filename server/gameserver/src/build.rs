@@ -33,6 +33,8 @@ pub struct Events {
     pub match_info: u16,
     pub game_mode_state: u16,
     pub profile_operation: u16,
+    /// Store UID and quantity pairs the client keeps as the local player's owned store items.
+    pub owned_store_items: u16,
     pub generic_command: u16,
     /// Menu playlists.
     pub playlists: u16,
@@ -102,7 +104,7 @@ pub struct Layout {
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldInfoLayout {
     #[serde(rename = "intArrayLength")]
@@ -122,6 +124,9 @@ pub struct WorldInfoLayout {
     pub match_settings_extra_fields: bool,
     #[serde(rename = "map5360")]
     pub map_5360: bool,
+    /// Feature switches the menu enables through WorldInfo; the frontend ignores their
+    /// UbiServices values. Names the build does not know are left out.
+    pub menu_switches: Vec<String>,
 }
 
 /// Numeric NavMesh state ID and stage; independent of the visual mutex-layer indices.
@@ -164,6 +169,30 @@ pub struct Build {
     /// The "Player" archetype resource referenced by WorldInfo.
     pub player_profile: Id,
     pub practice: Practice,
+    /// Store items by category, from the build's store-items.json.
+    #[serde(skip)]
+    pub store_items: HashMap<String, Vec<StoreItem>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct StoreItem {
+    /// mySecondaryStoreInfo.myStoreUID.
+    pub store: Id,
+    /// A placeholder for content that was never released (docs/store.md).
+    #[serde(default)]
+    pub unreleased: bool,
+}
+
+#[derive(Deserialize)]
+struct StoreItemFile {
+    items: Vec<StoreItemEntry>,
+}
+
+#[derive(Deserialize)]
+struct StoreItemEntry {
+    category: String,
+    #[serde(flatten)]
+    item: StoreItem,
 }
 
 static BUILDS: OnceLock<Vec<Build>> = OnceLock::new();
@@ -183,6 +212,12 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let mut build: Build = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
         build.name = folder.file_name().context("build folder name")?.to_string_lossy().into_owned();
+        let path = folder.join("store-items.json");
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let store_items: StoreItemFile = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        for entry in store_items.items {
+            build.store_items.entry(entry.category).or_default().push(entry.item);
+        }
         builds.push(build);
     }
     anyhow::ensure!(!builds.is_empty(), "{} contains no build profiles", folder.display());

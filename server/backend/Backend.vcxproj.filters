@@ -72,6 +72,9 @@
     <None Include="src\server.js">
       <Filter>src</Filter>
     </None>
+    <None Include="src\store-items.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\ubi.cjs">
       <Filter>src</Filter>
     </None>
@@ -82,6 +85,9 @@
       <Filter>src\ubiservices</Filter>
     </None>
     <None Include="src\ubiservices\routes.js">
+      <Filter>src\ubiservices</Filter>
+    </None>
+    <None Include="src\ubiservices\store.js">
       <Filter>src\ubiservices</Filter>
     </None>
     <None Include="src\websocket.js">
@@ -115,6 +121,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\server.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\store.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\websocket.test.js">

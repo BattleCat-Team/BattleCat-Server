@@ -19,6 +19,7 @@ const config = {
   logRequestBodies: false,
   discoveryMode: true,
   discoveryStatus: 200,
+  unlocks: [],
 };
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival-server-test-"));
 const auth = createAuthService({ directory, mode: "open" });
@@ -322,7 +323,7 @@ test("secondary-store catalogs use the SDK's string payload contract", async () 
     const field = kind === "items" ? "compressedItems" : "compressedOffers";
     const { gunzipSync } = await import("node:zlib");
     const payload = gunzipSync(Buffer.from(body[field], "base64")).toString("utf8");
-    assert.deepEqual(JSON.parse(payload), { [kind]: [] });
+    assert.ok(Array.isArray(JSON.parse(payload)[kind]));
     assert.match(body.lastModified, /\.\d{7}Z$/u);
     assert.equal(
       body.sha256,

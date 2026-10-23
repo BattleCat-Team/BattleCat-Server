@@ -20,13 +20,15 @@ pub mod world;
 mod world_info;
 mod world_layers;
 
+use std::sync::Arc;
+
 use serde_json::json;
 
 use crate::build::Build;
 use crate::eventlog::EventLog;
 use crate::session::Outgoing;
 use crate::tickets::Admission;
-use crate::wire::{IdTable, Message, hex};
+use crate::wire::{Id, IdTable, Message, hex};
 
 use events::ExitAfterlife;
 use loadout::Selection;
@@ -54,15 +56,17 @@ pub struct Game {
     practice: Option<Practice>,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    /// Store UIDs the player owns (server.ini [Unlocks]), sent once the player is ready.
+    owned_store_items: Arc<[Id]>,
     log: EventLog,
     conn: usize,
 }
 
 impl Game {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
-        settings: practice::Settings) -> Self {
+        settings: practice::Settings, owned_store_items: Arc<[Id]>) -> Self {
         let practice = (world.kind == WorldKind::Practice).then(|| Practice::new(settings));
-        Self { build, ids, admission, practice, in_game_since: None, log, conn }
+        Self { build, ids, admission, practice, in_game_since: None, owned_store_items, log, conn }
     }
 
     /// Handles one client event; `server_clock` is the session time in milliseconds.
@@ -129,11 +133,14 @@ impl Game {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        match &mut self.practice {
-            Some(practice) => practice.on_player_ready(self.build, &self.ids, server_clock)
-                .map(|reply| ("practice-enter-world", reply)),
-            None => Some(("enter-world", events::enter_world(self.build))),
+        let (label, mut reply) = match &mut self.practice {
+            Some(practice) => ("practice-enter-world", practice.on_player_ready(self.build, &self.ids, server_clock)?),
+            None => ("enter-world", events::enter_world(self.build)),
+        };
+        if !self.owned_store_items.is_empty() {
+            reply.extend(events::owned_store_items(self.build, &self.owned_store_items, &mut self.ids));
         }
+        Some((label, reply))
     }
 
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {

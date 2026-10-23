@@ -1,9 +1,12 @@
 //! Process settings, read once from the environment at startup (server/config.cjs sets them).
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
 
+use crate::build;
 use crate::content;
 use crate::game::practice::{LoadoutChange, Settings};
 use crate::wire::Id;
@@ -25,6 +28,10 @@ pub struct Config {
     pub trace: Option<String>,
     /// Practice sessions (XD_GAMESERVER_PRACTICE_SESSION_MINUTES, _LOADOUT_CHANGE; server.ini [Practice]).
     pub practice: Settings,
+    /// Build name -> store UIDs every player owns: the build's items of the store item
+    /// categories in XD_UNLOCKS (server.ini [Unlocks]), unreleased placeholders only with
+    /// XD_UNRELEASED_STORE_ITEMS=true (server.ini [Developer]).
+    pub owned_store_items: HashMap<&'static str, Arc<[Id]>>,
 }
 
 impl Config {
@@ -47,8 +54,40 @@ impl Config {
             admin: text("XD_GAMESERVER_ADMIN"),
             trace: text("XD_GAMESERVER_TRACE"),
             practice: practice_settings(&text)?,
+            owned_store_items: owned_store_items(text("XD_UNLOCKS").as_deref().unwrap_or(""),
+                switch(text("XD_UNRELEASED_STORE_ITEMS").as_deref(), "XD_UNRELEASED_STORE_ITEMS")?)?,
         })
     }
+}
+
+fn switch(value: Option<&str>, name: &str) -> anyhow::Result<bool> {
+    match value {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => anyhow::bail!("{name} must be true or false"),
+    }
+}
+
+/// The client reads at most 0x2000 entries per list of the ownership event.
+const MAX_OWNED_STORE_ITEMS: usize = 0x2000;
+
+/// Each build's store UIDs of a comma-separated list of store item categories.
+fn owned_store_items(categories: &str, unreleased: bool) -> anyhow::Result<HashMap<&'static str, Arc<[Id]>>> {
+    let mut categories: Vec<&str> = categories.split(',').map(str::trim).filter(|category| !category.is_empty()).collect();
+    categories.sort_unstable();
+    categories.dedup();
+    for category in &categories {
+        ensure!(build::all().iter().any(|build| build.store_items.contains_key(*category)),
+            "XD_UNLOCKS names {category}, which is no store item category");
+    }
+    let mut owned = HashMap::new();
+    for build in build::all() {
+        let items: Vec<Id> = categories.iter().filter_map(|category| build.store_items.get(*category)).flatten()
+            .filter(|item| unreleased || !item.unreleased).map(|item| item.store).collect();
+        ensure!(items.len() <= MAX_OWNED_STORE_ITEMS, "XD_UNLOCKS unlocks more than {MAX_OWNED_STORE_ITEMS} {} store items", build.name);
+        owned.insert(build.name.as_str(), items.into());
+    }
+    Ok(owned)
 }
 
 fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
@@ -101,6 +140,20 @@ mod tests {
             ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later")] {
             assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
         }
+    }
+
+    #[test]
+    fn unlocked_categories_own_each_builds_store_items() {
+        for build in crate::build::all() {
+            let owned = |categories, unreleased| super::owned_store_items(categories, unreleased).unwrap()[build.name.as_str()].clone();
+            assert!(owned("", true).is_empty());
+            let released = |category: &str| build.store_items[category].iter().filter(|item| !item.unreleased).count();
+            assert_eq!(owned(" PlayerCards,PlayerCards ", false).len(), released("PlayerCards"));
+            assert_eq!(owned("PlayerCards,Badges", false).len(), released("PlayerCards") + released("Badges"));
+            assert_eq!(owned("PlayerCards,Badges", true).len(), build.store_items["PlayerCards"].len() + build.store_items["Badges"].len());
+        }
+        assert!(super::owned_store_items("Hats", false).is_err());
+        assert!(super::switch(Some("yes"), "XD_UNRELEASED_STORE_ITEMS").is_err());
     }
 
     #[test]

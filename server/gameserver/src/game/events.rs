@@ -24,6 +24,22 @@ pub fn announce(build: &Build, table: &mut IdTable, ids: &[Id]) -> Vec<u8> {
     if added.is_empty() { Vec::new() } else { id_table(build, first_index, &added) }
 }
 
+/// The local player's owned store items: store UID and quantity pairs the client keeps
+/// (with the store ownership switches, an item is usable only with a positive quantity),
+/// then the store UIDs it removes.
+pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, items);
+    let mut w = Writer::with_ids(ids);
+    w.uint(u32::try_from(items.len()).expect("owned store item count"));
+    for &item in items {
+        w.id(item);
+        w.int(1);
+    }
+    w.uint(0);
+    frames.extend(w.into_message(build.events.owned_store_items));
+    frames
+}
+
 /// Lets BC_InGameStage finish its world step.
 pub fn enter_world(build: &Build) -> Vec<u8> {
     message(build.events.enter_world, &[])
@@ -133,6 +149,23 @@ mod tests {
         for build in all() {
             let event = Message::parse(&id_table(build, 0, &[])).unwrap();
             assert_eq!((event.opcode, event.body), (build.events.id_table, vec![0, 0]));
+        }
+    }
+
+    #[test]
+    fn owned_store_items_are_announced_index_and_quantity_pairs() {
+        // Live in Season 3: three player cards sent this way became usable in the menu.
+        let cards = [Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap(), Id::from_guid("E467B5646271939C0002BCDA44C4275D").unwrap()];
+        for build in all() {
+            let mut ids = table();
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&owned_store_items(build, &cards, &mut ids));
+            let announcement = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!((announcement.opcode, &announcement.body[..2]), (build.events.id_table, &[3, 2][..]));
+            let event = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            // Two entries (indices 3 and 4, quantity 1 as ZigZag), then no removals.
+            assert_eq!((event.opcode, event.body), (build.events.owned_store_items, vec![2, 3, 2, 4, 2, 0]));
+            assert!(reader.next_frame().unwrap().is_none());
         }
     }
 

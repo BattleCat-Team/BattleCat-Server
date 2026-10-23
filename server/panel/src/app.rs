@@ -28,6 +28,7 @@ enum Page {
     Overview,
     Sessions,
     Settings,
+    Developer,
     Advanced,
 }
 
@@ -169,7 +170,7 @@ impl App {
 
     fn load_settings(&mut self) {
         self.settings = Settings::load(&self.server);
-        self.form = self.settings.as_ref().map_err(Clone::clone).and_then(|settings| Form::read(settings, &self.builds));
+        self.form = self.settings.as_ref().map_err(Clone::clone).and_then(|settings| Form::read(settings, &self.builds, &self.content.store));
         self.saved_form = self.form.as_ref().ok().cloned();
     }
 
@@ -353,7 +354,7 @@ impl App {
         });
         ui.add_space(16.0);
         for (page, label) in [(Page::Overview, "Overview"), (Page::Sessions, "Sessions"), (Page::Settings, "Settings"),
-                              (Page::Advanced, "Advanced")] {
+                              (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
                        else { label.to_owned() };
             if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(self.page == page, RichText::new(text).size(15.0))).clicked() {
@@ -598,23 +599,9 @@ impl App {
         ui.heading("Settings");
         ui.label(RichText::new("Changes take effect when the server restarts.").weak());
         ui.add_space(8.0);
-        let changed = self.form.as_ref().ok() != self.saved_form.as_ref();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
-                self.save_settings();
-            }
-            if ui.add_enabled(changed, egui::Button::new("Discard changes")).clicked() {
-                self.load_settings();
-                self.settings_note.clear();
-            }
-            if !changed && self.services.running() && !self.settings_note.is_empty() && ui.button("Restart server now").clicked() {
-                self.services.stop();
-                self.restart = true;
-                self.settings_note.clear();
-            }
-            ui.label(&self.settings_note);
-        });
+        self.settings_actions(ui);
         let builds = &self.builds;
+        let store = &self.content.store;
         let form = match &mut self.form {
             Ok(form) => form,
             Err(error) => {
@@ -696,6 +683,65 @@ impl App {
                     ui.end_row();
                 });
             });
+            card(ui, |ui| {
+                ui.label(RichText::new("Unlocked items").strong());
+                ui.label(RichText::new("Every player owns all items of a checked category. Everything else stays locked.").weak());
+                ui.horizontal(|ui| {
+                    for (label, unlocked) in [("Unlock all", true), ("Lock all", false)] {
+                        if ui.button(label).clicked() {
+                            form.unlocks.values_mut().for_each(|value| *value = unlocked);
+                        }
+                    }
+                });
+                egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+                    for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
+                        ui.checkbox(unlocked, format!("{} ({})", words(category), store[category]));
+                        if index % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    /// Save, discard and restart, shared by the pages that edit server.ini.
+    fn settings_actions(&mut self, ui: &mut egui::Ui) {
+        let changed = self.form.as_ref().ok() != self.saved_form.as_ref();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(changed, egui::Button::new("Save")).clicked() {
+                self.save_settings();
+            }
+            if ui.add_enabled(changed, egui::Button::new("Discard changes")).clicked() {
+                self.load_settings();
+                self.settings_note.clear();
+            }
+            if !changed && self.services.running() && !self.settings_note.is_empty() && ui.button("Restart server now").clicked() {
+                self.services.stop();
+                self.restart = true;
+                self.settings_note.clear();
+            }
+            ui.label(&self.settings_note);
+        });
+    }
+
+    fn developer_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Developer");
+        ui.label(RichText::new("Content the game files hold but that was never released. Everything here is off by default; changes take effect when the server restarts.").weak());
+        ui.add_space(8.0);
+        self.settings_actions(ui);
+        let unreleased = self.content.unreleased;
+        let form = match &mut self.form {
+            Ok(form) => form,
+            Err(error) => {
+                ui.colored_label(RED, error.as_str());
+                return;
+            }
+        };
+        card(ui, |ui| {
+            ui.label(RichText::new("Store items").strong());
+            ui.checkbox(&mut form.unreleased_store_items, format!("Unreleased store items ({unreleased})"));
+            ui.label(RichText::new("Unlocked categories (Settings › Unlocked items) also grant placeholder items. Most have no image or name and show up as empty tiles.").weak());
         });
     }
 
@@ -965,6 +1011,7 @@ impl eframe::App for App {
             Page::Overview => self.overview(ui),
             Page::Sessions => self.sessions_page(ui),
             Page::Settings => self.settings_page(ui),
+            Page::Developer => self.developer_page(ui),
             Page::Advanced => self.advanced(ui),
         });
     }
@@ -982,6 +1029,20 @@ fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 fn dot(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 5.0, color);
+}
+
+/// "WeaponSkins" -> "Weapon skins".
+fn words(name: &str) -> String {
+    let mut text = String::new();
+    for (index, letter) in name.chars().enumerate() {
+        if index > 0 && letter.is_uppercase() {
+            text.push(' ');
+            text.extend(letter.to_lowercase());
+        } else {
+            text.push(letter);
+        }
+    }
+    text
 }
 
 fn duration(seconds: u64) -> String {
