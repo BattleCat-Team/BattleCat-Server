@@ -1,5 +1,6 @@
 //! Practice Zone instance: PlayerReady -> faction/loadout selection -> in game.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::build::{Build, Codec};
@@ -90,6 +91,8 @@ pub struct Practice {
     inventory: Inventory,
     abilities: Abilities,
     talents: Talents,
+    /// Character -> the player's preferred outfit, worn instead of the character's default.
+    outfits: HashMap<Id, Id>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,18 +104,23 @@ struct Applied {
 
 impl Default for Practice {
     fn default() -> Self {
-        Self::new(Settings::default())
+        Self::new(Settings::default(), HashMap::new())
     }
 }
 
 impl Practice {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(settings: Settings, outfits: HashMap<Id, Id>) -> Self {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { settings, phase: Phase::default(), input: None, clock: Clock::default(), action: None, navigation: None,
             weapon: None, weapon_state: None, equip: None, loadout: None, respawn_loadout: None, character: None,
             faction: None, applied: None, inventory: Inventory::default(), abilities: Abilities::new(refill),
-            talents: Talents::default() }
+            talents: Talents::default(), outfits }
+    }
+
+    /// The outfit the character wears from its next selection on.
+    pub fn prefer_outfit(&mut self, character: Id, outfit: Id) {
+        self.outfits.insert(character, outfit);
     }
 
     pub fn clock_origin(&self) -> Option<(u64, u64)> {
@@ -240,7 +248,8 @@ impl Practice {
             frames.extend(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids));
         }
         if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
-            let outfit = content::get().character(character).and_then(|character| character.default_outfit);
+            let outfit = self.outfits.get(&character).copied()
+                .or_else(|| content::get().character(character).and_then(|character| character.default_outfit));
             frames.extend(events::announce(build, ids, &[Some(character), outfit].into_iter().flatten().collect::<Vec<_>>()));
             let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, faction) };
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
@@ -926,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_loadout_changed_during_play_waits_for_the_respawn_when_configured() {
-        let mut practice = Practice::new(Settings { loadout_change: LoadoutChange::Respawn, ..Settings::default() });
+        let mut practice = Practice::new(Settings { loadout_change: LoadoutChange::Respawn, ..Settings::default() }, HashMap::new());
         let mut table = ids();
         let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         let smg = Id::from_guid("EC556D615F737E320003002F9517F25E").unwrap();
@@ -965,7 +974,7 @@ mod tests {
     #[test]
     fn session_states_carry_their_configured_time_left() {
         let settings = Settings { session: Duration::from_secs(600), ..Settings::default() };
-        let mut practice = Practice::new(settings);
+        let mut practice = Practice::new(settings, HashMap::new());
         let mut table = ids();
         let state = |frames: &[u8]| -> Vec<u8> {
             messages(frames).into_iter().find(|message| message.opcode == season2().events.game_mode_state).unwrap().body
@@ -1089,7 +1098,7 @@ mod tests {
     fn faction_choices_wait_for_the_respawn_when_the_host_says_so() {
         let input = Message::parse(&fixture!("season2-faction-input-0")).unwrap();
         let settings = Settings { loadout_change: LoadoutChange::Respawn, ..Settings::default() };
-        let mut practice = Practice { phase: Phase::Playing, ..Practice::new(settings) };
+        let mut practice = Practice { phase: Phase::Playing, ..Practice::new(settings, HashMap::new()) };
         let mut table = ids();
         let reply = practice.on_input(season2(), &input.body, &mut table, 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33]);

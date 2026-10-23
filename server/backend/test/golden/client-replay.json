@@ -723,7 +723,7 @@
           {
             "profileId": "<uuid>",
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
-            "newsId": "1",
+            "newsId": "10",
             "type": "NewsFeed",
             "placement": "Main menu",
             "priority": 1,
@@ -1646,7 +1646,7 @@
           {
             "profileId": "<uuid>",
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
-            "newsId": "1",
+            "newsId": "10",
             "type": "NewsFeed",
             "placement": "Main menu",
             "priority": 1,

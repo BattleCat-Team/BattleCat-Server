@@ -42,6 +42,8 @@ Layers, from bytes to gameplay:
 
 **Admin console.** `admin.rs` listens on loopback (`XD_GAMESERVER_ADMIN`, default `127.0.0.1:20099`) for one command per line; `help` lists them and each answer is `ok <json>` or `error <message>`. Session commands take a session ID or `all` and run in that session's game task (`game/admin.rs`), so they use its build and ID table: named events resolve to the build's delimiter and GUID fields are announced first. `watch` streams the event log. The panel and `tools/gs-admin.py` are clients of this console; the panel's buttons send the same commands its Advanced console accepts.
 
+**Player data.** The backend keeps each player's store inventory and equipped cosmetics ([store.md](store.md)). The game server asks the backend console (`XD_BACKEND_CONSOLE`, loopback) for them at join and saves cosmetic changes there before it confirms them.
+
 **Players.** The proxy's join tickets (menu and Practice) carry the verified player's profile ID and name under the ticket's HMAC, so sessions show who is connected. Joins without a proxy ticket keep working but stay anonymous.
 
 ## Supporting several builds

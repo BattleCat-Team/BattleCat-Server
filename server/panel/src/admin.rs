@@ -1,5 +1,6 @@
-//! Client of the game server's admin console: one connection for commands, one for `watch`.
-//! Both reconnect on their own, so the panel works before, during and after a server run.
+//! Client of the game server's admin console (one connection for commands, one for `watch`)
+//! and of the backend console with the players' inventories. All reconnect on their own, so the
+//! panel works before, during and after a server run.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -10,8 +11,10 @@ use std::time::Duration;
 use eframe::egui;
 use serde_json::Value;
 
-/// The admin console's address; XD_GAMESERVER_ADMIN overrides it as in server/config.cjs.
+/// The consoles' addresses; XD_GAMESERVER_ADMIN and XD_BACKEND_CONSOLE override them as in
+/// server/config.cjs.
 const ADDRESS: &str = "127.0.0.1:20099";
+const BACKEND_ADDRESS: &str = "127.0.0.1:20098";
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -24,6 +27,10 @@ pub enum Purpose {
     Console,
     /// A button's command, described for the activity list.
     Action(String),
+    /// Backend console: the player list, one player's categories, and a change to them.
+    Players,
+    Summary(String),
+    Inventory(String),
 }
 
 pub struct Answer {
@@ -33,29 +40,42 @@ pub struct Answer {
 
 pub struct Admin {
     requests: Sender<(Purpose, String)>,
+    backend: Sender<(Purpose, String)>,
     answers: Receiver<Answer>,
     records: Receiver<Value>,
 }
 
 impl Admin {
     pub fn start(ctx: &egui::Context) -> Result<Self, String> {
-        let text = std::env::var("XD_GAMESERVER_ADMIN").unwrap_or_else(|_| ADDRESS.to_owned());
-        let address: SocketAddr = text.parse().map_err(|_| format!("XD_GAMESERVER_ADMIN={text} is not an IP address and port"))?;
+        let address = |name: &str, default: &str| -> Result<SocketAddr, String> {
+            let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
+            text.parse().map_err(|_| format!("{name}={text} is not an IP address and port"))
+        };
+        let (address, backend_address) = (address("XD_GAMESERVER_ADMIN", ADDRESS)?, address("XD_BACKEND_CONSOLE", BACKEND_ADDRESS)?);
         let (requests, queue) = mpsc::channel();
+        let (backend, backend_queue) = mpsc::channel();
         let (answer_sender, answers) = mpsc::channel();
         let (record_sender, records) = mpsc::channel();
-        let repaint = ctx.clone();
+        let (repaint, sender) = (ctx.clone(), answer_sender.clone());
         thread::Builder::new().name("admin-commands".into())
-            .spawn(move || commands(address, queue, answer_sender, repaint)).expect("admin thread");
+            .spawn(move || commands(address, "game server", queue, sender, repaint)).expect("admin thread");
+        let repaint = ctx.clone();
+        thread::Builder::new().name("backend-commands".into())
+            .spawn(move || commands(backend_address, "backend", backend_queue, answer_sender, repaint)).expect("backend thread");
         let repaint = ctx.clone();
         thread::Builder::new().name("admin-watch".into())
             .spawn(move || watch(address, record_sender, repaint)).expect("watch thread");
-        Ok(Self { requests, answers, records })
+        Ok(Self { requests, backend, answers, records })
     }
 
     /// Queues a command; a line break would end it early, so it becomes a space.
     pub fn send(&self, purpose: Purpose, command: &str) {
         let _ = self.requests.send((purpose, command.replace(['\r', '\n'], " ")));
+    }
+
+    /// Queues a backend console command.
+    pub fn send_backend(&self, purpose: Purpose, command: &str) {
+        let _ = self.backend.send((purpose, command.replace(['\r', '\n'], " ")));
     }
 
     pub fn answers(&self) -> impl Iterator<Item = Answer> + '_ {
@@ -76,14 +96,14 @@ fn connect(address: SocketAddr) -> io::Result<Connection> {
     Ok((stream, reader))
 }
 
-fn commands(address: SocketAddr, queue: Receiver<(Purpose, String)>, answers: Sender<Answer>, ctx: egui::Context) {
+fn commands(address: SocketAddr, label: &str, queue: Receiver<(Purpose, String)>, answers: Sender<Answer>, ctx: egui::Context) {
     let mut connection = None;
     for (purpose, command) in queue {
         let result = match exchange(&mut connection, address, &command) {
             Ok(line) => parse(&line),
             Err(error) => {
                 connection = None;
-                Err(format!("game server not reachable: {error}"))
+                Err(format!("{label} not reachable: {error}"))
             }
         };
         if answers.send(Answer { purpose, result }).is_err() {

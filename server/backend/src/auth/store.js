@@ -13,7 +13,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 3) throw new Error("The account database was created by a newer server version");
+    if (version > 4) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -44,6 +44,19 @@ export function openAccountStore(directory) {
         revision INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         UNIQUE (profile_id, space_id, type, name)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS inventory (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        store_uid TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        PRIMARY KEY (profile_id, store_uid)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cosmetics (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        item TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build, slot)
       ) STRICT;`);
     if (version === 1) {
       db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
@@ -52,7 +65,7 @@ export function openAccountStore(directory) {
         UPDATE sessions SET revoked_at = 0 WHERE revoked_at IS NULL;
         PRAGMA user_version = 2;`);
     }
-    if (version < 3) db.exec("PRAGMA user_version = 3");
+    if (version < 4) db.exec("PRAGMA user_version = 4");
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -179,6 +192,43 @@ export function openAccountStore(directory) {
       },
       deleteEntity: (id, profileId) => db.prepare("DELETE FROM profile_entities WHERE id = ? AND profile_id = ?")
         .run(id, profileId).changes !== 0,
+      listAccounts: () => db.prepare("SELECT id, username, kind, banned FROM accounts ORDER BY username_key").all(),
+      /// Store UIDs the profile owns, with their quantities.
+      inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
+      grantItems(profileId, stores) {
+        transaction(() => {
+          const grant = db.prepare("INSERT OR IGNORE INTO inventory (profile_id, store_uid, quantity) VALUES (?, ?, 1)");
+          for (const store of stores) grant.run(profileId, store);
+        });
+      },
+      revokeItems(profileId, stores) {
+        transaction(() => {
+          const revoke = db.prepare("DELETE FROM inventory WHERE profile_id = ? AND store_uid = ?");
+          for (const store of stores) revoke.run(profileId, store);
+        });
+      },
+      /// Equipped cosmetics of one client build: slot -> item UID.
+      cosmetics: (profileId, build) => db.prepare("SELECT slot, item FROM cosmetics WHERE profile_id = ? AND build = ?")
+        .all(profileId, build),
+      equip: (profileId, build, slot, item) => db.prepare(`INSERT INTO cosmetics (profile_id, build, slot, item)
+        VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build, slot) DO UPDATE SET item = excluded.item`)
+        .run(profileId, build, slot, item),
+      /// Empties the profile's inventory and equipped cosmetics, as on a new profile.
+      resetPlayer(profileId) {
+        transaction(() => {
+          db.prepare("DELETE FROM inventory WHERE profile_id = ?").run(profileId);
+          db.prepare("DELETE FROM cosmetics WHERE profile_id = ?").run(profileId);
+        });
+      },
+      /// Removes the account with everything that refers to it.
+      deleteAccount(accountId) {
+        transaction(() => {
+          for (const table of ["inventory", "cosmetics", "profile_entities"])
+            db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
+          db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);
+          db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId);
+        });
+      },
       close: () => db.close(),
     });
   } catch (error) { db.close(); throw error; }

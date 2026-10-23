@@ -7,7 +7,8 @@
       "body": "Welcome to XDefiant Revival.\nCheck this feed for news and announcements from your server.",
       "image": "news-background.png",
       "publishedAt": "2026-10-09T00:00:00Z",
-      "expiresAt": "2099-01-01T00:00:00Z"
+      "expiresAt": "2099-01-01T00:00:00Z",
+      "placements": ["Main menu", "Popup"]
     }
   ]
 }

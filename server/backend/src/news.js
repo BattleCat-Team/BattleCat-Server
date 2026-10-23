@@ -7,6 +7,9 @@ const spaceId = ubi.SPACE_ID;
 const defaultFile = fileURLToPath(new URL("../config/news.json", import.meta.url));
 const defaultAssets = fileURLToPath(new URL("../assets/news/", import.meta.url));
 const imageName = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:png|jpg|jpeg)$/u;
+/// Where the menu shows a news item: "Main menu" is the news feed on the profile tab, "Popup"
+/// the popup after start and the tile above Play that reopens it. The index is part of the ID.
+const PLACEMENTS = Object.freeze(["Main menu", "Popup"]);
 
 export function createNewsService(config, logger) {
   const filename = config.newsFile ?? defaultFile;
@@ -19,11 +22,14 @@ export function createNewsService(config, logger) {
       if (!Array.isArray(data.news) || data.news.length > 32) throw new Error("news.json needs a news list with at most 32 entries");
       const ids = new Set();
       for (const item of data.news) {
-        if (!item || !/^[1-9]\d{0,8}$/u.test(item.id) || ids.has(item.id)) throw new Error("News IDs must be unique positive numbers stored as strings");
+        if (!item || !/^[1-9]\d{0,7}$/u.test(item.id) || ids.has(item.id)) throw new Error("News IDs must be unique positive numbers of up to 8 digits stored as strings");
         ids.add(item.id);
         if (typeof item.title !== "string" || !item.title.trim() || item.title.length > 160 ||
             typeof item.body !== "string" || item.body.length > 3000) throw new Error("Each news entry needs a title and body");
         if (!imageName.test(item.image)) throw new Error("Each news entry needs a PNG or JPEG filename from assets/news");
+        if (!Array.isArray(item.placements) || !item.placements.length || new Set(item.placements).size !== item.placements.length ||
+            item.placements.some(placement => !PLACEMENTS.includes(placement)))
+          throw new Error(`Each news entry needs placements from ${PLACEMENTS.join(", ")}`);
         if (!Number.isFinite(Date.parse(item.publishedAt)) || !Number.isFinite(Date.parse(item.expiresAt)) ||
             Date.parse(item.expiresAt) <= Date.parse(item.publishedAt)) throw new Error("News publication and expiry dates must be valid and ordered");
       }
@@ -57,13 +63,15 @@ export function createNewsService(config, logger) {
     const timestamp = value => ubi.ubiTime(Date.parse(value));
     return { status: 200, headers: { "cache-control": "no-store" }, body: { news: requestedSpace !== spaceId ? [] :
       entries.filter(item => item.enabled !== false && Date.parse(item.publishedAt) <= now && Date.parse(item.expiresAt) > now)
-        .map((item, index) => ({ profileId: identity?.userId ?? "NULL", spaceId, newsId: item.id,
-          type: "NewsFeed", placement: "Main menu", priority: entries.length - index, displayTime: 10,
+        // The client needs one item per placement, each with its own numeric ID.
+        .flatMap((item, index) => item.placements.map(placement => ({ profileId: identity?.userId ?? "NULL", spaceId,
+          newsId: String(Number(item.id) * 10 + PLACEMENTS.indexOf(placement)),
+          type: "NewsFeed", placement, priority: entries.length - index, displayTime: 10,
           publicationDate: timestamp(item.publishedAt), expirationDate: timestamp(item.expiresAt), locale,
           title: item.title, body: item.body, summary: item.title,
           mediaURL: `https://public-ubiservices.ubi.com/revival/news/media/${item.image}`, mediaType: "Image",
           links: [], obj: {}, tags: [],
-        })) } };
+        }))) } };
   }
   return { match };
 }

@@ -167,12 +167,17 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
 /// The frontend reads current switches from WorldInfo, separately from UbiServices: the
 /// seasonal menu video and the store ownership checks that let the inventory decide.
 fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
-    let switches: &[String] = if menu { &layout.menu_switches } else { &[] };
+    // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
+    let switches: Vec<(&String, i32)> = if menu {
+        layout.menu_switches.iter().map(|switch| (switch, 1)).chain(layout.menu_hidden_switches.iter().map(|switch| (switch, 3))).collect()
+    } else {
+        Vec::new()
+    };
     w.string(""); // Configuration name.
     w.uint(switches.len() as u32); // First collection: switch name -> KillSwitchState.
-    for switch in switches {
+    for (switch, state) in switches {
         w.string(switch);
-        w.int(1); // Enabled; this enum uses ZigZag in both native codecs.
+        w.int(state);
     }
     w.empties(layout.collections_4008 - 1);
 }

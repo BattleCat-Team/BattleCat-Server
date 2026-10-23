@@ -11,10 +11,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::Server;
 use crate::admin;
+use crate::backend::PlayerData;
 use crate::build::Build;
 use crate::eventlog::EventLog;
 use crate::game::world::World;
-use crate::game::{ClientEvent, Game, Input};
+use crate::game::{Choice, ClientEvent, Game, Input};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
 use crate::tickets::Admission;
 use crate::wire::{FrameReader, Message, hex};
@@ -34,7 +35,7 @@ pub async fn run(connection: quinn::Connection, build: &'static Build, server: A
     server.sessions.unregister(conn);
 }
 
-async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Server) -> anyhow::Result<()> {
+async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Arc<Server>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
@@ -56,9 +57,15 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     let (events, event_queue) = unbounded_channel::<Input>();
     server.sessions.register(conn, admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
         world: world.kind, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.clone(), game: events.downgrade() });
-    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice,
-        config.owned_store_items[build.name.as_str()].clone());
-    tokio::spawn(run_game(game, event_queue, outgoing));
+    let player = match &admission.player {
+        Some(player) => server.backend.player(&player.profile, &build.app_build_id).await.unwrap_or_else(|error| {
+            log.event("backend-player-failed", json!({"conn": conn, "error": format!("{error:#}")}));
+            PlayerData::default()
+        }),
+        None => PlayerData::default(),
+    };
+    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice, player);
+    tokio::spawn(run_game(game, event_queue, outgoing, server.clone()));
 
     let mut outgoing_queue = Some(outgoing_queue);
     for stream_type in RUNTIME_STREAMS {
@@ -91,12 +98,18 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &S
     game_stream.drain().await
 }
 
-async fn run_game(mut game: Game, mut inputs: UnboundedReceiver<Input>, outgoing: UnboundedSender<Outgoing>) {
+async fn run_game(mut game: Game, mut inputs: UnboundedReceiver<Input>, outgoing: UnboundedSender<Outgoing>, server: Arc<Server>) {
     let started = Instant::now();
     while let Some(input) = inputs.recv().await {
         let server_clock = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let reply = match input {
-            Input::Client(event) => game.handle(&event, server_clock),
+            Input::Client(event) => match game.choice_request(&event) {
+                Some(request) => match save(&game, request, &server).await {
+                    Ok(choice) => Some(game.confirm(choice)),
+                    Err(error) => game.choice_refused(&event, error),
+                },
+                None => game.handle(&event, server_clock),
+            },
             Input::Admin(command, answer) => {
                 let (result, frames) = match game.admin(&command, server_clock) {
                     Ok((value, frames)) => (Ok(value), frames),
@@ -112,6 +125,14 @@ async fn run_game(mut game: Game, mut inputs: UnboundedReceiver<Input>, outgoing
             return;
         }
     }
+}
+
+/// Saves a requested cosmetic or outfit; the backend refuses items the player does not own.
+async fn save(game: &Game, request: anyhow::Result<Choice>, server: &Server) -> anyhow::Result<Choice> {
+    let choice = request?;
+    let profile = game.profile().context("an anonymous player cannot equip cosmetics")?;
+    server.backend.equip(profile, &game.build().app_build_id, &choice.key(), choice.item()).await?;
+    Ok(choice)
 }
 
 async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: UnboundedReceiver<Outgoing>, log: EventLog) {

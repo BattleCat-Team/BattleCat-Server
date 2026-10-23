@@ -51,7 +51,13 @@
     <None Include="src\config.js">
       <Filter>src</Filter>
     </None>
+    <None Include="src\console.js">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\endpoints.js">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\inventory.js">
       <Filter>src</Filter>
     </None>
     <None Include="src\logger.js">

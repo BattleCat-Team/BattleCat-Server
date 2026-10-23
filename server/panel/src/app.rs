@@ -27,6 +27,7 @@ const RED: Color32 = Color32::from_rgb(220, 90, 80);
 enum Page {
     Overview,
     Sessions,
+    Players,
     Settings,
     Developer,
     Advanced,
@@ -94,6 +95,16 @@ pub struct App {
     /// The session whose disconnect awaits confirmation.
     disconnect: Option<u64>,
 
+    /// Backend players, the one shown and its store item categories.
+    players: Result<Vec<Value>, String>,
+    player: Option<String>,
+    summary: Vec<Value>,
+    players_polled: Option<Instant>,
+    /// "reset" or "delete" of the shown player, awaiting confirmation.
+    confirm_player: Option<&'static str>,
+    /// Categories waiting for the host to confirm unlocking them for every player.
+    confirm_everyone: Vec<String>,
+
     settings: Result<Settings, String>,
     form: Result<Form, String>,
     saved_form: Option<Form>,
@@ -144,6 +155,12 @@ impl App {
             health: 100,
             minutes_left: 60,
             disconnect: None,
+            players: Ok(Vec::new()),
+            player: None,
+            summary: Vec::new(),
+            players_polled: None,
+            confirm_player: None,
+            confirm_everyone: Vec::new(),
             settings: Err(String::new()),
             form: Err(String::new()),
             saved_form: None,
@@ -219,6 +236,13 @@ impl App {
     }
 
     fn poll(&mut self) {
+        if self.page == Page::Players && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
+            self.players_polled = Some(Instant::now());
+            self.admin.send_backend(Purpose::Players, "players");
+            if let Some(id) = &self.player {
+                self.admin.send_backend(Purpose::Summary(id.clone()), &format!("summary {id}"));
+            }
+        }
         if self.polls != 0 || self.polled.is_some_and(|polled| polled.elapsed() < POLL) {
             return;
         }
@@ -262,6 +286,25 @@ impl App {
                     }
                     Err(error) => self.feedback = Some((false, format!("{description} failed: {error}"))),
                 },
+                Purpose::Players => {
+                    self.players = answer.result.map(|value| value.as_array().cloned().unwrap_or_default());
+                }
+                Purpose::Summary(id) => {
+                    if self.player.as_ref() == Some(&id) {
+                        self.summary = answer.result.ok().and_then(|value| value.as_array().cloned()).unwrap_or_default();
+                    }
+                }
+                Purpose::Inventory(description) => {
+                    match answer.result {
+                        Ok(_) if description.is_empty() => {}
+                        Ok(_) => {
+                            self.feedback = Some((true, format!("{description}.")));
+                            self.log(description);
+                        }
+                        Err(error) => self.feedback = Some((false, format!("Changing the inventory failed: {error}"))),
+                    }
+                    self.players_polled = None;
+                }
                 Purpose::Console => {
                     let line = match answer.result {
                         Ok(value) => ConsoleLine::Answer(serde_json::to_string_pretty(&value).expect("JSON")),
@@ -353,8 +396,8 @@ impl App {
             ui.label(text);
         });
         ui.add_space(16.0);
-        for (page, label) in [(Page::Overview, "Overview"), (Page::Sessions, "Sessions"), (Page::Settings, "Settings"),
-                              (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
+        for (page, label) in [(Page::Overview, "Overview"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
+                              (Page::Settings, "Settings"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
                        else { label.to_owned() };
             if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(self.page == page, RichText::new(text).size(15.0))).clicked() {
@@ -602,6 +645,7 @@ impl App {
         self.settings_actions(ui);
         let builds = &self.builds;
         let store = &self.content.store;
+        let confirm = &mut self.confirm_everyone;
         let form = match &mut self.form {
             Ok(form) => form,
             Err(error) => {
@@ -684,25 +728,171 @@ impl App {
                 });
             });
             card(ui, |ui| {
-                ui.label(RichText::new("Unlocked items").strong());
-                ui.label(RichText::new("Every player owns all items of a checked category. Everything else stays locked.").weak());
+                ui.label(RichText::new("Unlocked for every player").strong());
+                ui.colored_label(YELLOW, "Every player on this server owns all items of a checked category. To give items to single players, use the Players page.");
                 ui.horizontal(|ui| {
-                    for (label, unlocked) in [("Unlock all", true), ("Lock all", false)] {
-                        if ui.button(label).clicked() {
-                            form.unlocks.values_mut().for_each(|value| *value = unlocked);
-                        }
+                    if ui.button("Unlock all for everyone").clicked() {
+                        *confirm = form.unlocks.iter().filter(|(_, unlocked)| !**unlocked).map(|(category, _)| category.clone()).collect();
+                    }
+                    if ui.button("Lock all").clicked() {
+                        form.unlocks.values_mut().for_each(|value| *value = false);
+                        confirm.clear();
                     }
                 });
                 egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
                     for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
-                        ui.checkbox(unlocked, format!("{} ({})", words(category), store[category]));
+                        let mut checked = *unlocked;
+                        if ui.checkbox(&mut checked, format!("{} ({})", words(category), store[category])).changed() {
+                            if checked {
+                                *confirm = vec![category.clone()];
+                            } else {
+                                *unlocked = false;
+                            }
+                        }
                         if index % 3 == 2 {
                             ui.end_row();
                         }
                     }
                 });
+                if !confirm.is_empty() {
+                    let names: Vec<String> = confirm.iter().map(|category| words(category)).collect();
+                    ui.label(format!("Every player will own all items of: {}. Unlock for everyone?", names.join(", ")));
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Unlock for everyone").color(YELLOW)).clicked() {
+                            for category in confirm.drain(..) {
+                                form.unlocks.insert(category, true);
+                            }
+                        } else if ui.button("Cancel").clicked() {
+                            confirm.clear();
+                        }
+                    });
+                }
             });
         });
+    }
+
+    fn players_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Players");
+        ui.label(RichText::new("The store items each player owns. Categories unlocked for every player (Settings) count on top.").weak());
+        // Above the list, which takes the page's whole height.
+        if let Some((ok, text)) = &self.feedback {
+            ui.colored_label(if *ok { GREEN } else { RED }, text);
+        }
+        ui.add_space(8.0);
+        let players = match &self.players {
+            Ok(players) => players.clone(),
+            Err(error) => {
+                ui.colored_label(RED, format!("{error}. Start the server to manage players."));
+                return;
+            }
+        };
+        if players.is_empty() {
+            ui.label("No players yet. A player appears here after signing in for the first time.");
+            return;
+        }
+        let mut commands = Vec::new();
+        let mut deleted = false;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(200.0);
+                egui::ScrollArea::vertical().id_salt("players").show(ui, |ui| {
+                    for player in &players {
+                        let (Some(id), Some(name)) = (player["id"].as_str(), player["name"].as_str()) else { continue };
+                        let label = if player["banned"].as_bool() == Some(true) { format!("{name} (banned)") } else { name.to_owned() };
+                        if ui.selectable_label(self.player.as_deref() == Some(id), label).clicked() {
+                            self.player = Some(id.to_owned());
+                            self.summary.clear();
+                            self.players_polled = None;
+                            self.confirm_player = None;
+                        }
+                    }
+                });
+            });
+            ui.separator();
+            let Some(id) = self.player.clone() else {
+                ui.label("Choose a player.");
+                return;
+            };
+            let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
+                .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
+            ui.vertical(|ui| {
+                card(ui, |ui| {
+                    ui.label(RichText::new(&name).strong());
+                    ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());
+                    ui.horizontal(|ui| {
+                        for (label, verb, done) in [("Grant all", "grant", "Granted all items to"), ("Revoke all", "revoke", "Revoked all items from")] {
+                            if ui.button(label).clicked() {
+                                for category in self.content.store.keys() {
+                                    commands.push((format!("{verb} {id} {category}"), format!("{done} {name}")));
+                                }
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Reset to default").clicked() {
+                            self.confirm_player = Some("reset");
+                        }
+                        if ui.button(RichText::new("Delete player").color(RED)).clicked() {
+                            self.confirm_player = Some("delete");
+                        }
+                    });
+                    match self.confirm_player {
+                        Some("reset") => {
+                            ui.label(format!("Reset {name}? Their inventory and equipped cosmetics are emptied; categories unlocked for everyone stay."));
+                            ui.horizontal(|ui| {
+                                if ui.button(RichText::new("Reset").color(YELLOW)).clicked() {
+                                    commands.push((format!("reset {id}"), format!("Reset {name} to default")));
+                                    self.confirm_player = None;
+                                } else if ui.button("Cancel").clicked() {
+                                    self.confirm_player = None;
+                                }
+                            });
+                        }
+                        Some(_) => {
+                            ui.label(format!("Delete {name}? The account, profile saves, inventory and cosmetics are removed. Signing in with the name again creates a new profile."));
+                            ui.horizontal(|ui| {
+                                if ui.button(RichText::new("Delete").color(RED)).clicked() {
+                                    commands.push((format!("delete {id}"), format!("Deleted {name}")));
+                                    self.confirm_player = None;
+                                    deleted = true;
+                                } else if ui.button("Cancel").clicked() {
+                                    self.confirm_player = None;
+                                }
+                            });
+                        }
+                        None => {}
+                    }
+                    egui::Grid::new("player categories").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+                        for entry in &self.summary {
+                            let (Some(category), Some(owned), Some(total)) =
+                                (entry["category"].as_str(), entry["owned"].as_u64(), entry["total"].as_u64()) else { continue };
+                            let mut checked = total > 0 && owned == total;
+                            if ui.checkbox(&mut checked, words(category)).changed() {
+                                let (verb, done) = if checked { ("grant", "Granted") } else { ("revoke", "Revoked") };
+                                commands.push((format!("{verb} {id} {category}"), format!("{done} {} for {name}", words(category))));
+                            }
+                            ui.label(format!("{owned} / {total}"));
+                            if entry["everyone"].as_bool() == Some(true) {
+                                ui.colored_label(YELLOW, "unlocked for everyone");
+                            } else {
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        });
+        if deleted {
+            self.player = None;
+            self.summary.clear();
+        }
+        // Grant all sends one command per category; only the last one reports success.
+        let count = commands.len();
+        for (index, (command, description)) in commands.into_iter().enumerate() {
+            let purpose = if index + 1 == count { Purpose::Inventory(description) } else { Purpose::Inventory(String::new()) };
+            self.admin.send_backend(purpose, &command);
+        }
     }
 
     /// Save, discard and restart, shared by the pages that edit server.ini.
@@ -1010,6 +1200,7 @@ impl eframe::App for App {
         egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
             Page::Overview => self.overview(ui),
             Page::Sessions => self.sessions_page(ui),
+            Page::Players => self.players_page(ui),
             Page::Settings => self.settings_page(ui),
             Page::Developer => self.developer_page(ui),
             Page::Advanced => self.advanced(ui),

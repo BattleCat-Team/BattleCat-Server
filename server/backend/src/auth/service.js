@@ -231,6 +231,16 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     saveEntity: (entity) => store.saveEntity(entity, now()),
     updateEntity: (id, profileId, changes) => store.updateEntity(id, profileId, changes, now()),
     deleteEntity: (id, profileId) => store.deleteEntity(id, profileId),
+    /// Per-profile store inventory and equipped cosmetics; src/inventory.js keeps their rules.
+    listAccounts: () => store.listAccounts(),
+    findAccount: (id) => store.findById(id),
+    inventory: (profileId) => store.inventory(profileId),
+    grantItems: (profileId, stores) => store.grantItems(profileId, stores),
+    revokeItems: (profileId, stores) => store.revokeItems(profileId, stores),
+    cosmetics: (profileId, build) => store.cosmetics(profileId, build),
+    equip: (profileId, build, slot, item) => store.equip(profileId, build, slot, item),
+    resetPlayer: (profileId) => store.resetPlayer(profileId),
+    deleteAccount: (accountId) => store.deleteAccount(accountId),
     setAccountBanned(accountId, banned) {
       if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
       return store.setBanned(accountId, banned, now());

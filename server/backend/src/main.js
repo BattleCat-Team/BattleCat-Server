@@ -4,6 +4,7 @@ import { createLogger } from "./logger.js";
 import { createAuthService } from "./auth/service.js";
 import { close, createBackendServer, listen } from "./server.js";
 import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websocket.js";
+import { createConsole } from "./console.js";
 
 const config = loadConfig();
 const logger = createLogger({ filePath: config.logFile, level: config.logLevel });
@@ -12,6 +13,7 @@ const auth = createAuthService({ directory: config.authDataDirectory,
   registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds });
 const server = createBackendServer({ config, logger, auth });
 const wsServer = config.useTls ? createWebSocketServer({ config, logger }) : null;
+const backendConsole = config.consoleAddress ? createConsole({ address: config.consoleAddress, auth, config, logger }) : null;
 
 let shuttingDown = false;
 async function shutdown(signal) {
@@ -22,6 +24,7 @@ async function shutdown(signal) {
   try {
     await close(server);
     if (wsServer) await closeWebSocket(wsServer);
+    if (backendConsole) await new Promise((resolve) => backendConsole.server.close(resolve));
     await auth.close();
     await logger.close();
     clearTimeout(forcedExit);
@@ -46,6 +49,11 @@ try {
   if (wsServer) {
     const wsAddress = await listenWebSocket(wsServer, { host: config.host, port: config.wsPort });
     logger.info("ws.started", { host: wsAddress.address, port: wsAddress.port });
+  }
+  if (backendConsole) {
+    await new Promise((resolve, reject) => backendConsole.server.once("error", reject)
+      .listen(backendConsole.port, backendConsole.host, resolve));
+    logger.info("console.started", { host: backendConsole.host, port: backendConsole.port });
   }
 } catch (error) {
   logger.error("server.start_failed", { code: error.code, message: error.message });

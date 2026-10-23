@@ -50,8 +50,11 @@ pub struct FactionRequest {
     pub sequence: u32,
     /// Native enum 73d50. During play the client sends 1 (faction and ability on respawn),
     /// 5 (character on respawn) and 8 (preferred character); 4 and 5 confirm a character.
+    /// The menu sends 9 for a character's preferred outfit.
     pub kind: i32,
     pub character: Id,
+    /// +376: the outfit of a preferred-outfit request.
+    pub outfit: Id,
     /// Native faction enum at +412; its "none" value is in the build layout.
     pub faction: i32,
     /// +416: the ability chosen for the faction (kind 1), a skill weapon item type.
@@ -75,13 +78,44 @@ impl FactionRequest {
         ensure!((0..=build.layout.faction_none).contains(&faction), "invalid faction enum");
         f.boolean()?; // +436
         let ability = f.id()?; // +416
-        f.id()?; // +376
+        let outfit = f.id()?; // +376
         f.id()?; // +392
         f.int()?; // +432
         read_selection_item(&mut f)?; // +168
         read_selection_item(&mut f)?; // +8
         f.boolean()?; // +437
-        Ok(Self { sequence, kind, character, faction, ability, echo: Echo { sequence, fields: f.fields } })
+        Ok(Self { sequence, kind, character, outfit, faction, ability, echo: Echo { sequence, fields: f.fields } })
+    }
+
+    /// A preferred-outfit request: the character and its outfit.
+    pub fn preferred_outfit(&self) -> Option<(Id, Id)> {
+        (self.kind == FactionUpdate::PREFERRED_OUTFIT && self.character != Id::NULL && self.outfit != Id::NULL)
+            .then_some((self.character, self.outfit))
+    }
+
+    /// The faction requests of an action list the client sends itself (event agentActions; the
+    /// menu's outfit choices). Its layout is FactionUpdate::message's, with raw IDs.
+    pub fn read_list(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Vec<Self>> {
+        let mut r = Reader::new(body);
+        ensure!(r.raw_id()? == player, "an action list for another agent");
+        if build.codec == Codec::Season2 {
+            r.uint()?;
+        }
+        r.u64()?;
+        let count = r.byte()?;
+        ensure!(count != 0, "empty action list");
+        let mut requests = Vec::new();
+        for position in 0..count {
+            let index = r.u16()?;
+            // The client also sends lists of other actions; only faction requests matter here.
+            if position == 0 && index != build.actions.faction {
+                return Ok(Vec::new());
+            }
+            ensure!(index == build.actions.faction, "unsupported action {index} in a client action list");
+            requests.push(Self::read(&mut r, player, build)?);
+        }
+        r.finish()?;
+        Ok(requests)
     }
 
     /// A confirmed character change, as distinct from preferred-character updates and
@@ -113,6 +147,8 @@ impl FactionUpdate {
     pub const CHARACTER: i32 = 4;
     /// The worn outfit (component +56).
     pub const OUTFIT: i32 = 7;
+    /// A character's preferred outfit, applied with the kind the menu requests it with.
+    pub const PREFERRED_OUTFIT: i32 = 9;
 
     pub fn new(kind: i32, faction: i32) -> Self {
         Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
@@ -653,6 +689,21 @@ mod tests {
     use crate::build::season2;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn the_menus_outfit_choice_is_a_preferred_outfit_request() {
+        // Captured in the Season 3 menu: De Rosa's outfit Holograph.
+        let build = crate::build::season3();
+        let message = Message::parse(&fixture!("season3-menu-outfit-request")).unwrap();
+        assert_eq!(message.opcode, build.events.agent_actions);
+        let requests = FactionRequest::read_list(build, &message.body, LOCAL_PLAYER).unwrap();
+        let de_rosa = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        let holograph = Id::from_guid("841B42A264B04FFC00031AAD7F671BAF").unwrap();
+        assert_eq!(requests.iter().map(FactionRequest::preferred_outfit).collect::<Vec<_>>(), [Some((de_rosa, holograph))]);
+        // The list the menu sends on joining carries another action.
+        let other = Message::parse(&crate::wire::hex::decode("180f8080808010010001010010").unwrap()).unwrap();
+        assert!(FactionRequest::read_list(build, &other.body, LOCAL_PLAYER).unwrap().is_empty());
+    }
 
     /// A session table with `id` at `index`, as in the live tests (agent at index 2).
     fn table_with(entries: &[(u32, Id)]) -> IdTable {

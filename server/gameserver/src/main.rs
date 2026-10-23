@@ -13,6 +13,7 @@ macro_rules! fixture {
 }
 
 mod admin;
+mod backend;
 mod build;
 mod config;
 mod content;
@@ -39,6 +40,7 @@ use crate::eventlog::{BackgroundLog, EventLog};
 /// State shared by every listener and connection.
 pub struct Server {
     pub config: Config,
+    pub backend: backend::Backend,
     pub log: EventLog,
     pub sessions: admin::Sessions,
     pub started: Instant,
@@ -74,7 +76,8 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let server = Arc::new(Server { config, log: EventLog::open(&log_dir)?, sessions: Default::default(),
+    let server = Arc::new(Server { backend: backend::Backend::new(config.backend.clone()), config,
+        log: EventLog::open(&log_dir)?, sessions: Default::default(),
         started: Instant::now(), listeners: listeners.clone() });
 
     let mut endpoints = Vec::new();

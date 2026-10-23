@@ -23,10 +23,14 @@ Cosmetics, characters, factions, weapons and boosters are UbiServices store item
 - The client parses item IDs as Windows GUIDs (first three groups little-endian) and compares the bytes with `myStoreUID` as it lies in memory (high, then low qword, little-endian). Store UID `071A892D671A9BB30002BAC9AB3B4207` is item `671a9bb3-892d-071a-0742-3babc9ba0200`. Dead end: the plain `8-4-4-4-12` split of the 32 digits leaves every item locked.
 - The ownership checks are feature switches the menu WorldInfo enables (see [protocol.md](protocol.md#main-menu)); the backend sends them as base switches too.
 
-## Unlocks
+## Ownership and equipped cosmetics
 
-`server.ini [Unlocks]` gives every player all items of a category (`WeaponSkins=true`). Nothing is unlocked by default. `server/config.cjs` passes the list as `XD_UNLOCKS` to every service:
+The backend keeps them per player, as UbiServices did (`server/backend/src/inventory.js`, tables `inventory` and `cosmetics` in `accounts.sqlite`):
 
-- `server.ini [Developer] UnreleasedStoreItems=true` (`XD_UNRELEASED_STORE_ITEMS`) adds the build's unreleased placeholders to the unlocked categories; without it they are neither in the catalog nor owned.
-- The game server sends the unlocked store UIDs with quantity 1 in `ownedStoreItems` once the player is ready ([protocol.md](protocol.md#store-ownership)). This decides what the menu shows as owned.
-- The backend lists the same items in the UbiServices inventory.
+- A player owns the store items in their inventory plus every category `server.ini [Unlocks]` unlocks for everyone. Nothing is owned by default.
+- The host grants or revokes a whole category for one player on the panel's Players page; that writes or removes its items in the player's inventory. "Reset to default" empties the player's inventory and cosmetics (the profile's saves stay); "Delete player" removes the account with everything that refers to it.
+- `server.ini [Developer] UnreleasedStoreItems=true` (`XD_UNRELEASED_STORE_ITEMS`) lets unreleased placeholders count; without it they are neither in the catalog nor owned.
+- Equipped cosmetics are kept per player and client build: pose, player card, emoji pack and each character's preferred outfit (`outfit.<character GUID>`). A store item must be owned and belong to the slot's category; items that are no store items (defaults) pass. At join, a store item the player no longer owns falls back to the default.
+- The UbiServices inventory lists the owned items.
+
+The game server and the panel use the backend console (`XD_BACKEND_CONSOLE`, loopback `127.0.0.1:20098`; one command per line, `help` lists them). At join the game server asks for the player's owned store UIDs and cosmetics; once the player is ready it sends `ownedStoreItems` and confirms each cosmetic ([protocol.md](protocol.md#store-ownership)). A cosmetic request is confirmed only after the backend saved it.

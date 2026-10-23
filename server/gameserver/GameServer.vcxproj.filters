@@ -110,6 +110,9 @@
     <None Include="src\admin.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\backend.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\build.rs">
       <Filter>src</Filter>
     </None>
@@ -392,6 +395,9 @@
     <None Include="test\fixtures\season3-barrier-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-equip-player-card.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-faction-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -441,6 +447,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-menu-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-menu-outfit-request.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">

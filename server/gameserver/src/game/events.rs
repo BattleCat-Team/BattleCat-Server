@@ -1,8 +1,12 @@
 //! Small server events shared by all worlds.
 
+use crate::backend::Slot;
 use crate::build::Build;
 use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Reader, Writer, message};
+
+use super::actions::FactionUpdate;
+use super::world::LOCAL_PLAYER;
 
 /// Raw IDs for the session table; must precede any event using their indices. The first
 /// field is the table index of the first ID: the client appended correctly whenever it
@@ -37,6 +41,38 @@ pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<
     }
     w.uint(0);
     frames.extend(w.into_message(build.events.owned_store_items));
+    frames
+}
+
+/// A cosmetic request: the local agent and the item UID, both raw. None for other events.
+pub fn equip_request(build: &Build, message: &crate::wire::Message) -> Option<anyhow::Result<(Slot, Id)>> {
+    let slot = Slot::ALL.into_iter().find(|&slot| build.events.equip(slot) == message.opcode)?;
+    let mut r = Reader::new(&message.body);
+    Some((|| {
+        let agent = r.raw_id()?;
+        let item = r.raw_id()?;
+        r.finish()?;
+        anyhow::ensure!(agent == LOCAL_PLAYER, "a cosmetic request names agent {}", agent.to_guid());
+        Ok((slot, item))
+    })())
+}
+
+/// Confirms an equipped cosmetic with the request's own event; the client then applies it to
+/// the agent's cosmetics (S2 506 handler 2ad4d60).
+pub fn equipped(build: &Build, slot: Slot, item: Id, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, &[LOCAL_PLAYER, item]);
+    let mut w = Writer::with_ids(ids);
+    w.id(LOCAL_PLAYER);
+    w.id(item);
+    frames.extend(w.into_message(build.events.equip(slot)));
+    frames
+}
+
+/// Applies a character's preferred outfit (FactionUpdate kind 9, the kind the menu requests it with).
+pub fn preferred_outfit(build: &Build, character: Id, outfit: Id, faction: i32, sequence: u32, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, &[LOCAL_PLAYER, character, outfit]);
+    let update = FactionUpdate { character, outfit, ..FactionUpdate::new(FactionUpdate::PREFERRED_OUTFIT, faction) };
+    frames.extend(update.message(build, LOCAL_PLAYER, sequence, ids));
     frames
 }
 
@@ -135,7 +171,6 @@ impl ExitAfterlife {
 mod tests {
     use super::*;
     use crate::build::{all, season2, season3};
-    use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
     fn table() -> IdTable {
@@ -167,6 +202,33 @@ mod tests {
             assert_eq!((event.opcode, event.body), (build.events.owned_store_items, vec![2, 3, 2, 4, 2, 0]));
             assert!(reader.next_frame().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn cosmetic_requests_are_confirmed_with_the_same_event() {
+        // Captured in Season 3: the player card request for Reboot.
+        let request = Message::parse(&fixture!("season3-equip-player-card")).unwrap();
+        let reboot = Id::from_guid("D6785269612E868B0002CDDF42B517B7").unwrap();
+        assert_eq!(equip_request(season3(), &request).unwrap().unwrap(), (Slot::PlayerCard, reboot));
+        assert!(equip_request(season3(), &Message::parse(&empty_id_table()).unwrap()).is_none());
+        let mut forged = Writer::default();
+        forged.raw_id(Id { low: 42, high: 0 });
+        forged.raw_id(reboot);
+        let forged = Message::parse(&forged.into_message(season3().events.equip_player_card)).unwrap();
+        assert!(equip_request(season3(), &forged).unwrap().is_err(), "only the local agent's cosmetics");
+
+        let mut ids = table();
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&equipped(season3(), Slot::PlayerCard, reboot, &mut ids));
+        let announcement = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((announcement.opcode, &announcement.body[..2]), (season3().events.id_table, &[3, 1][..]));
+        // Live in Season 3: the local agent's and the card's table indices equipped the card.
+        let event = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((event.opcode, event.body), (511, vec![2, 3]));
+    }
+
+    fn empty_id_table() -> Vec<u8> {
+        id_table(season3(), 0, &[])
     }
 
     #[test]

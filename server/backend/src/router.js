@@ -8,6 +8,7 @@ import { gameToken, gameSessionResponse } from "./auth/game-routes.js";
 import { createNewsService } from "./news.js";
 import { createEntityService } from "./ubiservices/entities.js";
 import { createStoreService } from "./ubiservices/store.js";
+import { createInventory } from "./inventory.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 
 class RequestTooLargeError extends Error {
@@ -87,7 +88,7 @@ export function createRequestHandler({ config, logger, auth }) {
   const partyService = createPartyService();
   const newsService = createNewsService(config, logger);
   const entityService = createEntityService(auth);
-  const storeService = createStoreService(config);
+  const storeService = createStoreService(config, auth && createInventory(auth, config));
 
   /// UbiServices: news, parties, profile entities, the store, the endpoint table, then discovery mode.
   async function ubiservices(context) {

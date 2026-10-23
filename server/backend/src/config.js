@@ -72,6 +72,8 @@ export function loadConfig(overrides = {}) {
     unlocks: process.env.XD_UNLOCKS ?? "",
     // Whether those include unreleased placeholder items (server.ini [Developer]).
     unreleasedStoreItems: booleanValue("XD_UNRELEASED_STORE_ITEMS", false),
+    // Loopback console for the game server and the panel (src/console.js); empty disables it.
+    consoleAddress: process.env.XD_BACKEND_CONSOLE ?? "",
     serverName: process.env.SERVER_NAME ?? "XDefiant Revival",
     publicBackendUrl: process.env.PUBLIC_BACKEND_URL ?? "",
     publicWebSocketUrl: process.env.PUBLIC_WEBSOCKET_URL ?? "",

@@ -18,6 +18,9 @@
     "gameModeState": 269,
     "profileOperation": 187,
     "ownedStoreItems": 553,
+    "equipPose": 505,
+    "equipPlayerCard": 506,
+    "equipEmojiPack": 508,
     "genericCommand": 127,
     "inputBatch": 2,
     "inputAck": 33,
@@ -65,7 +68,8 @@
     "member4784ThirdPart": false,
     "matchSettingsExtraFields": false,
     "map5360": false,
-    "menuSwitches": ["homeScreenTakeoverTexture", "validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"]
+    "menuSwitches": ["homeScreenTakeoverTexture", "validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"],
+    "menuHiddenSwitches": []
   },
   "native": {
     "eventRegistry": "0x71d0f30",
@@ -150,5 +154,6 @@
       "4CC2B4481C57A93E7F249A608FA029CD"
     ]
   },
-  "playerProfile": "6994C4B6534699A60000001372FEB686"
+  "playerProfile": "6994C4B6534699A60000001372FEB686",
+  "defaultCosmetics": {"pose": "06A7E8C3614217E90002CDE672267FBB", "playerCard": "DD301E9561CB4F140002E3433DC1E1B9", "emojiPack": "77CAF215622A9CE80002F95881685FAF"}
 }
