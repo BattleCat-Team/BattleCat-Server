@@ -1,0 +1,245 @@
+//! Admin commands that run in a session's game task, which owns its world state and ID table.
+
+use std::time::Duration;
+
+use anyhow::{Context, bail, ensure};
+use serde_json::{Value, json};
+
+use crate::build::Build;
+use crate::content::{self, Spawn};
+use crate::wire::{Id, IdTable, Writer, hex};
+
+use super::Game;
+use super::events;
+
+/// An event field, written as the native serializers write that type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Field {
+    /// An index into the session's ID table.
+    Index(u32),
+    /// A GUID, announced first when the session's table lacks it.
+    Guid(Id),
+    Uint(u32),
+    Int(i32),
+    U16(u16),
+    U64(u64),
+    I64(i64),
+    Float(f32),
+    Vec3([f32; 3]),
+    /// Consecutive booleans share a byte.
+    Bool(bool),
+    Text(String),
+    Hex(Vec<u8>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    State,
+    /// A named event (a build.json `events` key) or a delimiter, and its fields.
+    Event { event: String, fields: Vec<Field> },
+    Health(i32),
+    Kill,
+    Heal,
+    /// Refills the magazines of weapons not reloading, reserve ammunition and the gadget.
+    Refill,
+    /// Respawns the player, at the Practice entry spawn unless a position is given.
+    Spawn(Option<Spawn>),
+    /// Sets the time left of the session's match.
+    TimeLeft(Duration),
+}
+
+impl Command {
+    /// Parses a game command's verb and arguments; None for verbs that are not game commands.
+    pub fn parse(verb: &str, args: &[&str]) -> anyhow::Result<Option<Self>> {
+        Ok(Some(match (verb, args) {
+            ("state", []) => Self::State,
+            ("ev", [event, fields @ ..]) => Self::Event {
+                event: (*event).to_owned(),
+                fields: fields.iter().map(|field| Field::parse(field)).collect::<anyhow::Result<_>>()?,
+            },
+            ("health", [value]) => {
+                let health = value.parse::<i32>().ok().filter(|health| (0..=100_000).contains(health))
+                    .context("health must be a whole number from 0 to 100000")?;
+                Self::Health(health)
+            }
+            ("kill", []) => Self::Kill,
+            ("heal", []) => Self::Heal,
+            ("refill", []) => Self::Refill,
+            ("spawn", []) => Self::Spawn(None),
+            ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(Spawn {
+                position: [finite(x)?, finite(y)?, finite(z)?],
+                angle: heading.first().map_or(Ok(0.0), |heading| finite(heading))?,
+            })),
+            ("timeleft", [seconds]) => {
+                let seconds = seconds.parse::<u64>().ok().filter(|seconds| (1..=86_400).contains(seconds))
+                    .context("timeleft takes whole seconds from 1 to 86400")?;
+                Self::TimeLeft(Duration::from_secs(seconds))
+            }
+            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft", _) => bail!("wrong arguments for {verb}; see help"),
+            _ => return Ok(None),
+        }))
+    }
+}
+
+impl Field {
+    /// `kind:value` with kind id (table index), guid, u, i, u16, u64, i64, f, v (x,y,z), b (0/1),
+    /// s (text) or hex.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let (kind, value) = text.split_once(':').with_context(|| format!("field {text:?} needs kind:value"))?;
+        let field = || format!("field {text:?}");
+        Ok(match kind {
+            "id" => Self::Index(value.parse().with_context(field)?),
+            "guid" => Self::Guid(Id::from_guid(value).with_context(field)?),
+            "u" => Self::Uint(value.parse().with_context(field)?),
+            "i" => Self::Int(value.parse().with_context(field)?),
+            "u16" => Self::U16(value.parse().with_context(field)?),
+            "u64" => Self::U64(value.parse().with_context(field)?),
+            "i64" => Self::I64(value.parse().with_context(field)?),
+            "f" => Self::Float(finite(value)?),
+            "v" => {
+                let coordinates: Vec<f32> = value.split(',').map(finite).collect::<anyhow::Result<_>>()?;
+                Self::Vec3(coordinates.try_into().ok().with_context(|| format!("{} needs x,y,z", field()))?)
+            }
+            "b" => match value {
+                "0" | "false" => Self::Bool(false),
+                "1" | "true" => Self::Bool(true),
+                _ => bail!("{} must be 0 or 1", field()),
+            },
+            "s" => Self::Text(value.to_owned()),
+            "hex" => Self::Hex(hex::decode(value).with_context(field)?),
+            _ => bail!("unknown field kind {kind:?}"),
+        })
+    }
+}
+
+/// The client rejects non-finite floats.
+fn finite(text: &str) -> anyhow::Result<f32> {
+    text.parse::<f32>().ok().filter(|value| value.is_finite()).with_context(|| format!("{text:?} is not a finite number"))
+}
+
+fn delimiter(build: &Build, event: &str) -> anyhow::Result<u16> {
+    if let Ok(delimiter) = event.parse::<u16>() {
+        return Ok(delimiter);
+    }
+    build.events.named().into_iter().find(|(name, _)| name.eq_ignore_ascii_case(event)).map(|(_, delimiter)| delimiter)
+        .with_context(|| format!("{} has no event named {event}", build.name))
+}
+
+/// The event message with the announcement of any GUID the session's table lacks.
+fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> anyhow::Result<Vec<u8>> {
+    let delimiter = delimiter(build, event)?;
+    for field in fields {
+        if let Field::Index(index) = field {
+            ensure!(*index < ids.next_index(), "ID table index {index} is not announced");
+        }
+    }
+    let guids: Vec<Id> = fields.iter().filter_map(|field| match field { Field::Guid(id) => Some(*id), _ => None }).collect();
+    let mut frames = events::announce(build, ids, &guids);
+    let mut w = Writer::with_ids(ids);
+    for field in fields {
+        match field {
+            Field::Index(index) => w.uint(*index),
+            Field::Guid(id) => w.id(*id),
+            Field::Uint(value) => w.uint(*value),
+            Field::Int(value) => w.int(*value),
+            Field::U16(value) => w.u16(*value),
+            Field::U64(value) => w.u64(*value),
+            Field::I64(value) => w.i64(*value),
+            Field::Float(value) => w.float(*value),
+            Field::Vec3(vector) => vector.iter().for_each(|&coordinate| w.float(coordinate)),
+            Field::Bool(value) => w.boolean(*value),
+            Field::Text(text) => w.string(text),
+            Field::Hex(bytes) => w.raw(bytes),
+        }
+    }
+    frames.extend(w.into_message(delimiter));
+    Ok(frames)
+}
+
+impl Game {
+    /// Runs an admin command; returns its answer and the frames to send to the client.
+    pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
+        let Game { build, ids, practice, in_game_since, .. } = self;
+        if let Command::State = command {
+            return Ok((json!({"build": build.name, "idTableSize": ids.next_index(),
+                "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
+        }
+        if let Command::Event { event: name, fields } = command {
+            let frames = event(build, ids, name, fields)?;
+            return Ok((json!({"bytes": frames.len()}), frames));
+        }
+        let practice = practice.as_mut().context("only a Practice world has a player to change")?;
+        let frames = match command {
+            Command::Health(health) => practice.admin_health(build, *health, ids, server_clock)?,
+            Command::Kill => practice.admin_health(build, 0, ids, server_clock)?,
+            Command::Heal => practice.admin_heal(build, ids, server_clock)?,
+            Command::Refill => practice.admin_refill(build, ids)?,
+            Command::Spawn(spawn) => {
+                practice.respawn(build, spawn.unwrap_or(content::get().practice_zone.spawn), ids, server_clock)?
+            }
+            Command::TimeLeft(time_left) => {
+                let started = in_game_since.context("the session's match has not started")?;
+                practice.admin_time_left(build, *time_left, Duration::from_millis(server_clock.saturating_sub(started)))?
+            }
+            Command::State | Command::Event { .. } => unreachable!("answered above"),
+        };
+        Ok((json!({"bytes": frames.len()}), frames))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{season2, season3};
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::{FrameReader, Message};
+
+    fn messages(frames: &[u8]) -> Vec<Message> {
+        let mut reader = FrameReader::default();
+        reader.push(frames);
+        std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect()
+    }
+
+    #[test]
+    fn named_events_use_each_builds_delimiter_and_announce_new_guids() {
+        let fields = [Field::parse("guid:2736EF8C5E72F0C50003224BF99271FD").unwrap(), Field::parse("b:1").unwrap(),
+            Field::parse("b:1").unwrap(), Field::parse("f:1.5").unwrap()];
+        for build in [season2(), season3()] {
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let sent = messages(&event(build, &mut ids, "healthSnapshot", &fields).unwrap());
+            assert_eq!(sent.iter().map(|message| message.opcode).collect::<Vec<_>>(), [build.events.id_table, build.events.health_snapshot]);
+            // Index 2, two packed booleans, then the float.
+            assert_eq!(hex::encode(&sent[1].body), "02030000c03f");
+            let again = messages(&event(build, &mut ids, "HEALTHSNAPSHOT", &fields).unwrap());
+            assert_eq!(again.len(), 1, "an announced GUID is not announced again");
+        }
+    }
+
+    #[test]
+    fn invalid_fields_and_unknown_events_are_rejected() {
+        for text in ["f:NaN", "f:inf", "v:1,2", "b:2", "u:-1", "guid:12", "x:1", "hex:abc", "nokind"] {
+            assert!(Field::parse(text).is_err(), "{text}");
+        }
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL]);
+        assert!(event(season3(), &mut ids, "noSuchEvent", &[]).is_err());
+        assert!(event(season3(), &mut ids, "17", &[Field::Index(1)]).is_err(), "index 1 was never announced");
+        assert_eq!(messages(&event(season3(), &mut ids, "17", &[Field::Index(0)]).unwrap())[0].opcode, 17);
+    }
+
+    #[test]
+    fn commands_validate_their_arguments() {
+        assert_eq!(Command::parse("spawn", &["1", "2", "3"]).unwrap(),
+            Some(Command::Spawn(Some(Spawn { position: [1.0, 2.0, 3.0], angle: 0.0 }))));
+        assert_eq!(Command::parse("timeleft", &["600"]).unwrap(), Some(Command::TimeLeft(Duration::from_secs(600))));
+        assert_eq!(Command::parse("kill", &[]).unwrap(), Some(Command::Kill));
+        assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));
+        assert_eq!(Command::parse("sessions", &[]).unwrap(), None);
+        for (verb, args) in [("health", &["-1"][..]), ("health", &[]), ("spawn", &["1", "2"]), ("spawn", &["1", "2", "nan"]),
+            ("timeleft", &["0"]), ("timeleft", &["86401"]), ("timeleft", &["ingame", "60"]), ("refill", &["now"]),
+            ("kill", &["now"]), ("heal", &["100"])] {
+            assert!(Command::parse(verb, args).is_err(), "{verb} {args:?}");
+        }
+    }
+}

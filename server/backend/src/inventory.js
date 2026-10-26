@@ -1,0 +1,231 @@
+// Store ownership, equipped cosmetics and custom loadouts per player, as the original services
+// kept them: each profile has an inventory of store items; the host can grant whole categories
+// to one player or unlock them for every player (server.ini [Unlocks]). Unreleased placeholders
+// count only with server.ini [Developer] UnreleasedStoreItems. docs/store.md.
+import fs from "node:fs";
+import path from "node:path";
+import storeItems from "./store-items.cjs";
+import buildPolicy from "./build-policy.cjs";
+
+const attachments = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/attachments.json"), "utf8"));
+
+/// Cosmetic slots the client equips through the game server, and the store category an item
+/// of the slot belongs to.
+export const SLOTS = Object.freeze({ pose: "Poses", playerCard: "PlayerCards", emojiPack: "EmojiPacks" });
+/// A character's preferred outfit is kept under this prefix and the character's GUID.
+const OUTFIT = "outfit.";
+
+/// The store category of a cosmetic slot.
+function slotCategory(slot) {
+  if (Object.hasOwn(SLOTS, slot)) return SLOTS[slot];
+  if (slot.startsWith(OUTFIT) && /^[0-9A-F]{32}$/u.test(slot.slice(OUTFIT.length))) return "Outfits";
+  throw new Error(`unknown cosmetic slot ${slot}`);
+}
+
+function weaponItems(weapon) {
+  return [weapon.item, ...weapon.attachments, ...weapon.mods.flatMap(([key, mods]) => [key, ...mods])];
+}
+
+function loadoutItems(entry) {
+  const l = entry.loadout;
+  return [l.primary, l.secondary].flatMap(weaponItems).concat(l.skill, l.gadget);
+}
+
+// ProfileOperation op 1 appends. Keep the last choice per native socket, including skins.
+function normalizeWeapon(weapon, byItem) {
+  const sockets = attachments.weapons[weapon.item]?.sockets;
+  const occupied = new Set(), removed = new Set(), kept = [];
+  for (const id of weapon.attachments.toReversed()) {
+    let socket;
+    if (byItem.get(id)?.category === "WeaponSkins") {
+      socket = "skin";
+    } else if (sockets && attachments.mods[id]) {
+      const tags = attachments.mods[id].tags;
+      const fitting = sockets.flatMap((accepted, index) => accepted.some(tag => tags.includes(tag)) ? [index] : []);
+      // Unmeasured or ambiguous fittings remain for the game server to reject at grant.
+      if (fitting.length === 1) socket = fitting[0];
+    }
+    if (socket !== undefined) {
+      if (occupied.has(socket)) { removed.add(id); continue; }
+      occupied.add(socket);
+    }
+    kept.push(id);
+  }
+  weapon.attachments = kept.reverse();
+  weapon.mods = weapon.mods.filter(([key]) => !removed.has(key) || kept.includes(key));
+  return weapon;
+}
+
+function normalizeLoadout(entry, byItem) {
+  for (const weapon of [entry.loadout.primary, entry.loadout.secondary]) normalizeWeapon(weapon, byItem);
+  return entry;
+}
+
+/// Console input must have the same bounded shape the game server can deserialize.
+function validateLoadout(entry) {
+  const object = (value, fields) => {
+    if (!value || typeof value !== "object" || Array.isArray(value) ||
+        Object.keys(value).length !== fields.length || fields.some((key) => !Object.hasOwn(value, key)))
+      throw new Error(`a loadout object requires ${fields.join(", ")}`);
+  };
+  const text = (value, max) => {
+    if (typeof value !== "string" || Buffer.byteLength(value) > max || value.includes("\0"))
+      throw new Error(`loadout text must be at most ${max} bytes without NUL`);
+  };
+  const integer = (value, min, max) => {
+    if (!Number.isInteger(value) || value < min || value > max) throw new Error("invalid loadout integer");
+  };
+  const uid = (value) => {
+    if (typeof value !== "string" || !/^[0-9A-F]{32}$/u.test(value)) throw new Error("a loadout item UID is 32 uppercase hex digits");
+  };
+  const list = (value) => {
+    if (!Array.isArray(value) || value.length > 8) throw new Error("a loadout list holds at most 8 items");
+  };
+  const localized = (value) => {
+    object(value, ["id", "text", "number"]);
+    uid(value.id); text(value.text, 128); integer(value.number, 0, 0xffffffff);
+  };
+  object(entry, ["name", "unknown", "loadout"]);
+  text(entry.name, 64);
+  if (!Array.isArray(entry.unknown) || entry.unknown.length !== 2) throw new Error("a loadout requires two metadata integers");
+  entry.unknown.forEach((value) => integer(value, -0x80000000, 0x7fffffff));
+  const l = entry.loadout;
+  object(l, ["title", "description", "primary", "secondary", "skill", "gadget"]);
+  localized(l.title); localized(l.description); uid(l.skill); uid(l.gadget);
+  for (const weapon of [l.primary, l.secondary]) {
+    object(weapon, ["item", "attachments", "mods", "texture"]);
+    uid(weapon.item); text(weapon.texture, 128);
+    list(weapon.attachments); weapon.attachments.forEach(uid);
+    list(weapon.mods);
+    for (const pair of weapon.mods) {
+      if (!Array.isArray(pair) || pair.length !== 2) throw new Error("a loadout mod group requires a key and list");
+      uid(pair[0]); list(pair[1]); pair[1].forEach(uid);
+    }
+  }
+}
+
+/// `auth`: the account store; `config.unlocks`: categories every player owns.
+export function createInventory(auth, config) {
+  const counts = (item) => config.unreleasedStoreItems || !item.unreleased;
+  const builds = new Map(Object.entries(storeItems.STORE_ITEMS).map(([build, items]) => [build, {
+    items: items.filter(counts),
+    byItem: new Map(items.map((item) => [item.item, item])),
+    defaults: new Set(Object.values(buildPolicy.findBuild(build).customLoadouts.default)),
+  }]));
+  /// Every build's store UIDs of a category; grants cover the builds the player may use.
+  const categoryStores = (category) => [...new Set(Object.values(storeItems.STORE_ITEMS).flat()
+    .filter((item) => item.category === category).map((item) => item.store))];
+
+  function account(profileId) {
+    const found = auth.findAccount(profileId);
+    if (!found) throw new Error(`no player ${profileId}`);
+    return found;
+  }
+
+  function build(appBuildId) {
+    const found = builds.get(appBuildId);
+    if (!found) throw new Error(`unknown client build ${appBuildId}`);
+    return found;
+  }
+
+  function category(name) {
+    if (!storeItems.CATEGORIES.includes(name)) throw new Error(`unknown store item category ${name}`);
+    return name;
+  }
+
+  /// The store items of the build the player owns: their inventory and the unlocked categories.
+  function owned(profileId, appBuildId) {
+    const inventory = new Set(auth.inventory(account(profileId).id).map((entry) => entry.store_uid));
+    return build(appBuildId).items.filter((item) => config.unlocks.includes(item.category) || inventory.has(item.store));
+  }
+
+  // The client owns native defaults without a store inventory grant (myIsDefault).
+  function canUse(item, items) {
+    return !item || (counts(item) && (item.default || items.includes(item)));
+  }
+
+  return Object.freeze({
+    owned,
+    players: () => auth.listAccounts().map(({ id, username, kind, banned }) => ({ id, name: username, kind, banned: banned === 1 })),
+    /// Per category: the player's own items and the category's items across all builds.
+    summary(profileId) {
+      const inventory = new Set(auth.inventory(account(profileId).id).map((entry) => entry.store_uid));
+      return storeItems.CATEGORIES.map((name) => {
+        const stores = categoryStores(name);
+        return { category: name, owned: stores.filter((store) => inventory.has(store)).length, total: stores.length,
+          everyone: config.unlocks.includes(name) };
+      });
+    },
+    grant: (profileId, name) => auth.grantItems(account(profileId).id, categoryStores(category(name))),
+    /// Back to a new profile's state: no own items and only default cosmetics.
+    reset: (profileId) => auth.resetPlayer(account(profileId).id),
+    /// Deletes the player; signing in again with the name creates a new profile.
+    remove: (profileId) => auth.deleteAccount(account(profileId).id),
+    revoke: (profileId, name) => auth.revokeItems(account(profileId).id, categoryStores(category(name))),
+    /// What the game server needs at join: owned store UIDs, the equipped cosmetics and the
+    /// custom loadouts.
+    player(profileId, appBuildId) {
+      const items = owned(profileId, appBuildId);
+      const { byItem, defaults } = build(appBuildId);
+      // A cosmetic or loadout with a store item the player no longer owns falls back to the default.
+      const cosmetics = auth.cosmetics(account(profileId).id, appBuildId)
+        .filter(({ item }) => canUse(byItem.get(item), items));
+      const loadouts = auth.loadouts(account(profileId).id, appBuildId).map(({ slot, loadout }) => {
+        const repaired = normalizeLoadout(JSON.parse(loadout), byItem);
+        const json = JSON.stringify(repaired);
+        if (json !== loadout) auth.saveLoadout(profileId, appBuildId, slot, json);
+        return [slot, repaired];
+      })
+        .filter(([, loadout]) => loadoutItems(loadout).every((id) => defaults.has(id) || canUse(byItem.get(id), items)));
+      return { owned: items.map((item) => item.store), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
+        loadouts: Object.fromEntries(loadouts) };
+    },
+    /// Equips a cosmetic or a character's preferred outfit (slot outfit.<character GUID>). A
+    /// store item must belong to the slot's category and be owned; other items (defaults that
+    /// are no store items) pass.
+    equip(profileId, appBuildId, slot, itemUid) {
+      const category = slotCategory(slot);
+      if (!/^[0-9A-F]{32}$/u.test(itemUid)) throw new Error("an item UID is 32 hex digits");
+      const item = build(appBuildId).byItem.get(itemUid);
+      if (item) {
+        if (item.category !== category) throw new Error(`${itemUid} is no ${category} item`);
+        if (!canUse(item, owned(profileId, appBuildId))) throw new Error(`${itemUid} is not owned`);
+      }
+      auth.equip(account(profileId).id, appBuildId, slot, itemUid);
+    },
+    /// Saves the custom loadout at `index` (JSON in the game server's layout). Every store item
+    /// it names must be owned.
+    saveLoadout(profileId, appBuildId, index, mode, json) {
+      if (!["edit", "primary", "secondary"].includes(mode)) throw new Error("a loadout save mode is edit, primary or secondary");
+      const { byItem, defaults } = build(appBuildId);
+      const count = buildPolicy.findBuild(appBuildId).customLoadouts.count;
+      if (!/^(?:0|[1-9]\d*)$/u.test(index) || !Number.isSafeInteger(Number(index)) || Number(index) >= count)
+        throw new Error("a loadout index is out of range");
+      let loadout;
+      try { loadout = JSON.parse(json); } catch { throw new Error("a loadout is JSON"); }
+      validateLoadout(loadout);
+      const items = owned(profileId, appBuildId);
+      if (mode !== "edit") {
+        const item = loadout.loadout[mode].item;
+        const stored = auth.loadoutWeapon(account(profileId).id, appBuildId, Number(index), mode, item);
+        const previous = stored ? normalizeWeapon(JSON.parse(stored), byItem) : null;
+        loadout.loadout[mode] = previous && weaponItems(previous).every((id) => defaults.has(id) || canUse(byItem.get(id), items))
+          ? previous : { item, attachments: [], mods: [], texture: "" };
+      }
+      normalizeLoadout(loadout, byItem);
+      for (const weapon of [loadout.loadout.primary, loadout.loadout.secondary]) {
+        const item = byItem.get(weapon.item);
+        if (item && item.category !== "Weapons") throw new Error(`${weapon.item} is no Weapons item`);
+        for (const id of weapon.attachments.concat(weapon.mods.flatMap(([key, mods]) => [key, ...mods]))) {
+          const mod = byItem.get(id);
+          if (mod && !["WeaponSkins", "Reticles"].includes(mod.category)) throw new Error(`${id} is no weapon customization item`);
+        }
+      }
+      const missing = loadoutItems(loadout).filter((id) => !defaults.has(id))
+        .map((id) => byItem.get(id)).find((item) => !canUse(item, items));
+      if (missing) throw new Error(`${missing.item} is not owned`);
+      auth.saveLoadout(account(profileId).id, appBuildId, Number(index), JSON.stringify(loadout));
+      return loadout;
+    },
+  });
+}

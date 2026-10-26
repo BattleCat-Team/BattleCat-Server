@@ -132,6 +132,20 @@ pub struct EquippedTimed {
     pub duration_ms: u64,
     /// Native ultimate charge capacity.
     pub charge: i32,
+    pub object: SkillObject,
+}
+
+/// A skill object that a child graph of the equipment graph waits for, such as the Aegis dome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillObject {
+    /// The child graph, which the equipment graph starts on the server (StartOnServerSyncToClient).
+    pub script: Id,
+    /// SkillObjectTypeId of the child graph's RequestSpawnSkillObject node.
+    pub type_id: u32,
+    pub spawn_node: i32,
+    /// Maximum health of the object's definition; the client starts the object at the sent value.
+    pub health: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -141,11 +155,95 @@ pub struct Spawn {
 }
 
 /// The map that hosts the Practice Zone and its entry spawn after the loadout menu.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PracticeZone {
     pub map: Id,
     pub spawn: Spawn,
     pub refill_script: Id,
+    pub stations: Vec<PracticeStation>,
+    pub range_targets: HashMap<Id, RangeTarget>,
+    pub range_hitboxes: Vec<RangeHitbox>,
+    pub challenge_targets: Vec<ChallengeTarget>,
+    pub silhouette_hitboxes: HashMap<Id, Vec<RangeHitbox>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RangeTarget {
+    pub npc: Id,
+    pub faction: Id,
+    pub spawn: Spawn,
+    pub max_health: i32,
+    pub reset_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct RangeHitbox {
+    pub part: TargetPart,
+    pub center: [f32; 3],
+    pub size: [f32; 3],
+    pub rotation: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ChallengeTarget {
+    pub prop: Id,
+    #[serde(flatten)]
+    pub definition: RangeTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetPart {
+    Head, Body, Legs, UpperBody, MiddleBody, LowerBody,
+    UpperArms, LowerArms, UpperLegs, LowerLegs, LeftFoot, RightFoot, LeftHand, RightHand, RightLeg,
+}
+
+impl TargetPart {
+    pub fn damage_index(self) -> usize {
+        match self {
+            Self::Head => 0, Self::Body => 1, Self::UpperBody => 2, Self::MiddleBody => 3,
+            Self::LowerBody => 4, Self::UpperArms => 6, Self::LowerArms => 7,
+            Self::Legs | Self::RightLeg => 8, Self::UpperLegs => 9, Self::LowerLegs => 10,
+            Self::LeftHand | Self::RightHand => 11,
+            Self::LeftFoot | Self::RightFoot => 12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PracticeStation {
+    pub owner: Id,
+    pub kind: i32,
+    pub volume: PracticeVolume,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "shape", rename_all = "camelCase")]
+pub enum PracticeVolume {
+    Box { center: [f32; 3], size: [f32; 3] },
+    Polygon { origin: [f32; 3], height: f32, points: Vec<[f32; 2]> },
+}
+
+impl PracticeVolume {
+    pub fn contains(&self, position: [f32; 3]) -> bool {
+        match self {
+            Self::Box { center, size } => (0..3).all(|axis| (position[axis] - center[axis]).abs() <= size[axis] * 0.5),
+            Self::Polygon { origin, height, points } => {
+                if position[1] < origin[1] || position[1] > origin[1] + height { return false; }
+                let [x, z] = [position[0] - origin[0], position[2] - origin[2]];
+                let mut inside = false;
+                let mut a = points.last().expect("validated polygon");
+                for b in points {
+                    if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+                        inside = !inside;
+                    }
+                    a = b;
+                }
+                inside
+            }
+        }
+    }
 }
 
 /// An ability, ultimate or gadget. Unknown modules and unreconstructed mechanics are absent.
@@ -164,8 +262,8 @@ pub struct Content {
     pub characters: HashMap<Id, Character>,
     pub loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
-    /// Socket tag per socket index of each weapon; None for an untyped socket.
-    sockets: HashMap<Id, Vec<Option<u32>>>,
+    /// Accepted tags per socket index; an empty set is an untyped socket.
+    sockets: HashMap<Id, Vec<HashSet<u32>>>,
     attachments: HashMap<Id, Attachment>,
     abilities: HashMap<Id, Ability>,
 }
@@ -203,7 +301,7 @@ impl Content {
     pub fn socket(&self, weapon: Id, modifier: Id) -> Option<(i32, &Attachment)> {
         let attachment = self.attachments.get(&modifier)?;
         let mut fitting = self.sockets.get(&weapon)?.iter().enumerate()
-            .filter(|(_, tag)| tag.is_some_and(|tag| attachment.tags.contains(&tag)));
+            .filter(|(_, tags)| !tags.is_disjoint(&attachment.tags));
         let (socket, _) = fitting.next()?;
         if fitting.next().is_some() {
             return None;
@@ -231,6 +329,11 @@ struct PracticeZoneEntry {
     map: String,
     spawn: Spawn,
     refill_script: Id,
+    stations: Vec<PracticeStation>,
+    range_targets: HashMap<Id, RangeTarget>,
+    range_hitboxes: Vec<RangeHitbox>,
+    challenge_targets: Vec<ChallengeTarget>,
+    silhouette_hitboxes: HashMap<Id, Vec<RangeHitbox>>,
 }
 
 #[derive(Deserialize)]
@@ -295,7 +398,7 @@ struct AttachmentFile {
 
 #[derive(Deserialize)]
 struct SocketEntry {
-    sockets: Vec<Option<u32>>,
+    sockets: Vec<HashSet<u32>>,
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
@@ -317,8 +420,44 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     let folder = data.join("content");
     let maps: MapFile = read(&folder.join("maps.json"))?;
     let practice_map = *maps.maps.get(&maps.practice_zone.map).context("the Practice Zone map is not listed in maps.json")?;
+    for station in &maps.practice_zone.stations {
+        let valid = match &station.volume {
+            PracticeVolume::Box { center, size } => center.iter().all(|n| n.is_finite())
+                && size.iter().all(|n| n.is_finite() && *n > 0.),
+            PracticeVolume::Polygon { origin, height, points } => origin.iter().all(|n| n.is_finite())
+                && height.is_finite() && *height > 0. && points.len() >= 3
+                && points.iter().flatten().all(|n| n.is_finite()),
+        };
+        anyhow::ensure!(valid && matches!(station.kind, 0 | 2 | 3 | 13), "invalid Practice station volume or data type");
+    }
+    anyhow::ensure!(maps.practice_zone.stations.iter().filter(|station| station.kind == 2).count() == 1,
+        "Practice requires one classic firing-range station");
+    for build in crate::build::all() {
+        for prop in &build.practice.range_targets {
+            anyhow::ensure!(maps.practice_zone.range_targets.contains_key(prop), "missing Practice target definition");
+        }
+    }
+    for entry in &maps.practice_zone.challenge_targets {
+        anyhow::ensure!(entry.prop != Id::NULL && maps.practice_zone.silhouette_hitboxes.contains_key(&entry.definition.npc),
+            "missing silhouette prop or hitboxes");
+    }
+    for target in maps.practice_zone.range_targets.values()
+        .chain(maps.practice_zone.challenge_targets.iter().map(|entry| &entry.definition)) {
+        anyhow::ensure!(target.npc != Id::NULL && target.faction != Id::NULL
+            && target.spawn.position.iter().all(|n| n.is_finite()) && target.spawn.angle.is_finite()
+            && target.max_health > 0 && target.reset_ms > 0, "invalid Practice target definition");
+    }
+    for hitboxes in std::iter::once(&maps.practice_zone.range_hitboxes).chain(maps.practice_zone.silhouette_hitboxes.values()) {
+        anyhow::ensure!(!hitboxes.is_empty(), "missing Practice target hitboxes");
+        for hitbox in hitboxes {
+            anyhow::ensure!(hitbox.center.iter().chain(&hitbox.rotation).all(|n| n.is_finite())
+                && hitbox.size.iter().all(|n| n.is_finite() && *n > 0.), "invalid Practice target hitbox");
+        }
+    }
     let practice_zone = PracticeZone { map: practice_map, spawn: maps.practice_zone.spawn,
-        refill_script: maps.practice_zone.refill_script };
+        refill_script: maps.practice_zone.refill_script, stations: maps.practice_zone.stations,
+        range_targets: maps.practice_zone.range_targets, range_hitboxes: maps.practice_zone.range_hitboxes,
+        challenge_targets: maps.practice_zone.challenge_targets, silhouette_hitboxes: maps.practice_zone.silhouette_hitboxes };
     let factions =read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,
@@ -412,6 +551,46 @@ mod tests {
         assert_eq!(get().map("3668D4135E956C9F00031B698F4DFE2F").unwrap(), get().map("ubermap_alpha").unwrap());
         assert!(get().map("no_such_map").is_err());
         assert_eq!(get().practice_zone.map, get().map("ubermap_alpha").unwrap());
+    }
+
+    #[test]
+    fn practice_volumes_use_world_height_and_concave_polygon_edges() {
+        let volume = PracticeVolume::Polygon { origin: [10., 20., 30.], height: 4.,
+            points: vec![[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]] };
+        assert!(volume.contains([10.5, 20., 33.]));
+        assert!(volume.contains([13., 24., 30.5]));
+        assert!(!volume.contains([13., 22., 33.]));
+        assert!(!volume.contains([10.5, 24.01, 33.]));
+        assert!(!volume.contains([10.5, 19.99, 33.]));
+        let box_volume = PracticeVolume::Box { center: [1., 2., 3.], size: [4., 6., 8.] };
+        assert!(box_volume.contains([-1., -1., -1.]));
+        assert!(!box_volume.contains([-1.01, 2., 3.]));
+    }
+
+    #[test]
+    fn native_skin_and_multiple_tag_sockets_fit_without_changing_socket_indices() {
+        let famas = guid("F0F399BA62BCC8700002BDDE3A3F63E5");
+        let g36 = guid("6945663662559D1C0002BC94AE29C372");
+        let skin = guid("2C75626666476A080004A777F2853A5E");
+        assert_eq!(get().ammo(famas), Some(Ammo { clip: 36, reserve: 144 }));
+        assert_eq!(get().ammo(g36), Some(Ammo { clip: 30, reserve: 120 }));
+        assert_eq!(get().socket(famas, skin).unwrap().0, 8);
+        let tags = &get().sockets[&g36][0];
+        assert_eq!(tags, &HashSet::from([17, 19]), "the native G36K optic socket accepts either tag");
+        let reflex = guid("6ACD23B05FCE7DD10003210DA8CCB4BE");
+        assert_eq!(get().socket(g36, reflex).unwrap().0, 0);
+    }
+
+    #[test]
+    fn every_catalog_weapon_has_measured_ammunition() {
+        for build in crate::build::all() {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/builds").join(&build.name);
+            let store: serde_json::Value = read(&root.join("store-items.json")).unwrap();
+            for item in store["items"].as_array().unwrap().iter().filter(|item| item["category"] == "Weapons") {
+                let uid = guid(item["item"].as_str().unwrap());
+                assert!(get().ammo(uid).is_some(), "{} has no ammo data: {}", build.name, item["path"]);
+            }
+        }
     }
 
     #[test]

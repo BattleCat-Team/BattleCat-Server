@@ -10,6 +10,13 @@
     "type": "equipped-timed",
     "equipScript": "D68B02A45F6B22D70002F6FDAD75DEC1",
     "durationMs": 15000,
-    "charge": 2000
+    "charge": 2000,
+    "object": {
+      "script": "5C421F5C5F71AE190009133DEC040231",
+      "scriptName": "skill_ultimate_tankshield_bubble",
+      "typeId": 306684066,
+      "spawnNode": 575,
+      "health": 1500
+    }
   }
 }

@@ -2,17 +2,25 @@ const path = require("node:path");
 const fs = require("node:fs");
 const net = require("node:net");
 const { BUILDS, parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
+const { CATEGORIES, parseUnlocks } = require("./backend/src/store-items.cjs");
 
 function loadServerConfig(directory = __dirname, environment = process.env) {
   const filename = path.join(directory, "server.ini");
   const values = Object.create(null);
+  const unlockValues = Object.create(null);
+  const developerValues = Object.create(null);
+  let section = "";
   if (fs.existsSync(filename)) {
     for (const raw of fs.readFileSync(filename, "utf8").split(/\r?\n/)) {
       const line = raw.trim();
+      if (/^\[.*\]$/.test(line)) section = line.slice(1, -1).trim().toLowerCase();
       if (!line || /^[;#\[]/.test(line)) continue;
       const equal = line.indexOf("=");
       if (equal < 1) throw new Error("Invalid setting in server.ini");
-      values[line.slice(0, equal).trim().toLowerCase()] = line.slice(equal + 1).trim();
+      const key = line.slice(0, equal).trim(), setting = line.slice(equal + 1).trim();
+      if (section === "unlocks") unlockValues[key] = setting;
+      else if (section === "developer") developerValues[key.toLowerCase()] = setting;
+      else values[key.toLowerCase()] = setting;
     }
   }
   const value = (name, env, fallback) => environment[env] ?? values[name.toLowerCase()] ?? fallback;
@@ -54,19 +62,34 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   };
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
-  const abilityRefillText = String(value("AbilityRefillSeconds", "XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS", 0.225));
   // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
   const gamePorts = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.name,
     port(build.name[0].toUpperCase() + build.name.slice(1) + "Port", `XD_GAMESERVER_${build.name.toUpperCase()}_PORT`, build.defaultPort)])));
   const practice = Object.freeze({
-    selectionSeconds: whole("SelectionSeconds", "XD_GAMESERVER_PRACTICE_SELECTION_SECONDS", 0, 0, 3600),
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
     loadoutChange,
-    abilityRefillSeconds: Number(abilityRefillText),
   });
-  if (!abilityRefillText.trim() || !Number.isFinite(practice.abilityRefillSeconds) || practice.abilityRefillSeconds < 0 || practice.abilityRefillSeconds > 3600)
-    throw new Error("AbilityRefillSeconds must be a number from 0 to 3600");
-  return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections,
+  // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
+  const unlocked = [];
+  for (const [name, setting] of Object.entries(unlockValues)) {
+    const category = CATEGORIES.find(known => known.toLowerCase() === name.toLowerCase());
+    if (!category) throw new Error(`[Unlocks] ${name} is not a store item category: ${CATEGORIES.join(", ")}`);
+    if (!/^(true|false)$/i.test(setting)) throw new Error(`[Unlocks] ${name} must be true or false`);
+    if (setting.toLowerCase() === "true") unlocked.push(category);
+  }
+  const unlocks = parseUnlocks(environment.XD_UNLOCKS ?? unlocked.join(","));
+  // [Developer] switches content the game files hold but never released; each is off by default.
+  const developerSwitches = { unreleasedstoreitems: ["UnreleasedStoreItems", "XD_UNRELEASED_STORE_ITEMS"] };
+  for (const key of Object.keys(developerValues))
+    if (!developerSwitches[key]) throw new Error(`[Developer] ${key} is unknown: ${Object.values(developerSwitches).map(([name]) => name).join(", ")}`);
+  const developerSwitch = (key) => {
+    const [name, env] = developerSwitches[key];
+    const setting = String(environment[env] ?? developerValues[key] ?? "false");
+    if (!/^(true|false)$/i.test(setting)) throw new Error(`[Developer] ${name} must be true or false`);
+    return setting.toLowerCase() === "true";
+  };
+  const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
+  return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
     keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
     proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
@@ -87,6 +110,8 @@ function sessionEnvironment(logs, environment = process.env) {
     WS_PORT: String(settings.wsPort),
     AUTH_MODE: settings.mode,
     XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
+    XD_UNLOCKS: settings.unlocks.join(","),
+    XD_UNRELEASED_STORE_ITEMS: String(settings.developer.unreleasedStoreItems),
     SERVER_NAME: settings.name,
     PUBLIC_BACKEND_URL: settings.publicBackendUrl,
     XD_LISTEN_ADDRESS: settings.listenAddress,
@@ -111,10 +136,10 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_GAMESERVER_RUNTIME_DELAY_MS:
       environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
-    XD_GAMESERVER_PRACTICE_SELECTION_SECONDS: String(settings.practice.selectionSeconds),
+    // Player inventories and equipped cosmetics, for the game server and the panel.
+    XD_BACKEND_CONSOLE: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
-    XD_GAMESERVER_PRACTICE_ABILITY_REFILL_SECONDS: String(settings.practice.abilityRefillSeconds),
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_REQUEST_BODIES: "true",
     LOG_RESPONSE_BODIES: "true",

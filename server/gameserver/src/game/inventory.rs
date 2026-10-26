@@ -5,7 +5,9 @@
 
 use std::collections::HashSet;
 
-use crate::build::{Build, Codec};
+use anyhow::{Context, ensure};
+
+use crate::build::{Build, Codec, CombatBonus};
 use crate::content::{self, Ammo, Loadout, LoadoutWeapon, Mechanic, ThrownImpact};
 use crate::wire::{Id, IdTable, Writer};
 
@@ -54,26 +56,26 @@ struct Fitted {
 }
 
 impl Fitted {
-    /// None when the weapon's ammunition is unmeasured or an attachment has no unique free socket.
-    fn new(weapon: &LoadoutWeapon, slot: i32) -> Option<Self> {
+    fn new(weapon: &LoadoutWeapon, slot: i32) -> anyhow::Result<Self> {
         let mut used = HashSet::new();
         let mut magazine = 0i32;
         let mut modifiers = Vec::with_capacity(weapon.modifiers.len());
         for &modifier in &weapon.modifiers {
-            let (socket, attachment) = content::get().socket(weapon.item_type, modifier)?;
-            if !used.insert(socket) {
-                return None;
-            }
-            magazine = magazine.checked_add(attachment.magazine)?;
+            let (socket, attachment) = content::get().socket(weapon.item_type, modifier)
+                .with_context(|| format!("attachment {} has no unique socket on weapon {}", modifier.to_guid(), weapon.item_type.to_guid()))?;
+            ensure!(used.insert(socket), "weapon {} has more than one attachment in socket {socket}", weapon.item_type.to_guid());
+            magazine = magazine.checked_add(attachment.magazine).context("magazine bonus overflow")?;
             modifiers.push((modifier, socket));
         }
-        let ammo = content::get().ammo(weapon.item_type)?.with_magazine(magazine)?;
-        Some(Self { item_type: weapon.item_type, slot, modifiers, ammo })
+        let ammo = content::get().ammo(weapon.item_type)
+            .with_context(|| format!("no ammunition data for weapon {}", weapon.item_type.to_guid()))?
+            .with_magazine(magazine).context("invalid magazine capacity")?;
+        Ok(Self { item_type: weapon.item_type, slot, modifiers, ammo })
     }
 }
 
 /// Allocates item instances and server action sequences for one session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Inventory {
     next_instance: u64,
     next_sequence: u32,
@@ -112,8 +114,7 @@ impl Inventory {
     /// Adds the loadout's weapons with their attachments, equips the sidearm and then the
     /// primary, which the client draws, destroys the weapons of a previous grant and sets the
     /// new ammunition: the ID announcement, then the actions.
-    /// Returns None when a weapon or attachment cannot be resolved.
-    pub fn grant(&mut self, build: &Build, agent: Id, loadout: &Loadout, ids: &mut IdTable) -> Option<Vec<u8>> {
+    pub fn grant(&mut self, build: &Build, agent: Id, loadout: &Loadout, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
         let events = &build.events;
         let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
         let add = Route { codec: build.codec, delimiter: add, agent };
@@ -160,9 +161,9 @@ impl Inventory {
         let mut initial_ammo = vec![(primary.0.instance, primary.1.ammo), (secondary.0.instance, secondary.1.ammo)];
         initial_ammo.extend(gadget.into_iter().filter_map(|item| content::get().ammo(item.item_type).map(|ammo| (item.instance, ammo))));
         frames.extend(ammo_snapshot(build, agent, &initial_ammo, ids));
-        self.weapons = [Some(Weapon::new(primary.0, primary.1.ammo, &primary_mods)),
-            Some(Weapon::new(secondary.0, secondary.1.ammo, &secondary_mods))];
-        Some(frames)
+        self.weapons = [Some(Weapon::new(build, primary.0, primary.1.ammo, &primary_mods)),
+            Some(Weapon::new(build, secondary.0, secondary.1.ammo, &secondary_mods))];
+        Ok(frames)
     }
 
     /// Grants a faction's ability and ultimate: AddItem with the slot as add value, then
@@ -274,7 +275,6 @@ impl Inventory {
             // Apply the whole operation list before checking conservation: a reload may
             // report its increased clip before its decreased reserve.
             for operation in operations {
-                if operation.channel != 0 { return None; }
                 if let Some(clip) = operation.clip { next.ammo.clip = clip; }
                 if let Some(reserve) = operation.reserve { next.ammo.reserve = reserve; }
             }
@@ -314,11 +314,27 @@ impl Inventory {
         Some(confirm)
     }
 
+    /// Each weapon instance and its ammunition.
+    pub fn ammunition(&self) -> Vec<(Id, Ammo)> {
+        self.weapons.iter().flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
+    }
+
+    pub fn weapon(&self, item: Id) -> Option<(Ammo, CombatBonus)> {
+        self.weapons.iter().flatten().find(|weapon| weapon.item.instance == item)
+            .map(|weapon| (weapon.ammo, weapon.bonus))
+    }
+
     /// Current authoritative counts, after all accepted actions in the batch.
     pub fn snapshot(&self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
-        let weapons: Vec<_> = self.weapons.iter().flatten()
-            .map(|weapon| (weapon.item.instance, weapon.ammo)).collect();
-        ammo_snapshot(build, agent, &weapons, ids)
+        ammo_snapshot(build, agent, &self.ammunition(), ids)
+    }
+
+    /// Fills the magazines of weapons that are not reloading; a reload in progress ends
+    /// with the client's own count, which a full magazine would contradict.
+    pub fn refill_magazines(&mut self) {
+        for weapon in self.weapons.iter_mut().flatten().filter(|weapon| !weapon.reloading) {
+            weapon.ammo.clip = weapon.capacity;
+        }
     }
 
     /// Practice replenishes reserve rounds without changing the magazine or reload state.
@@ -329,7 +345,7 @@ impl Inventory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Weapon {
     item: Item,
     capacity: i32,
@@ -338,13 +354,18 @@ struct Weapon {
     reloading: bool,
     /// Instance numbers of its attachments, allocated consecutively.
     attachments: (u64, u64),
+    bonus: CombatBonus,
 }
 
 impl Weapon {
-    fn new(item: Item, ammo: Ammo, modifiers: &[Modifier]) -> Self {
+    fn new(build: &Build, item: Item, ammo: Ammo, modifiers: &[Modifier]) -> Self {
         let first = modifiers.first().map_or(0, |modifier| modifier.instance.low);
+        let mut bonus = CombatBonus::default();
+        for modifier in modifiers {
+            if let Some(&value) = build.combat.modifiers.get(&modifier.item_type) { bonus.add(value); }
+        }
         Self { item, capacity: ammo.clip, starting_reserve: ammo.reserve, ammo, reloading: false,
-            attachments: (first, first + modifiers.len() as u64) }
+            attachments: (first, first + modifiers.len() as u64), bonus }
     }
 
     fn attachments(&self) -> impl Iterator<Item = Id> + use<> {
@@ -702,7 +723,7 @@ mod tests {
     fn every_preset_fits_its_attachments_into_the_live_sockets() {
         for loadout in &content::get().loadouts {
             for weapon in [&loadout.primary, &loadout.secondary] {
-                let fitted = Fitted::new(weapon, PRIMARY_SLOT).unwrap_or_else(|| panic!("{:?}", weapon.item_type));
+                let fitted = Fitted::new(weapon, PRIMARY_SLOT).unwrap_or_else(|error| panic!("{error:#}"));
                 assert_eq!(fitted.modifiers.len(), weapon.modifiers.len());
             }
         }
@@ -737,7 +758,7 @@ mod tests {
         let pistol_optic = Id::from_guid("6ACD23B05ED6C69A0005AB816708A5BF").unwrap();
         for modifiers in [vec![Id::NULL], vec![pistol_optic], vec![reflex, reflex]] {
             let weapon = LoadoutWeapon { modifiers, ..assault.primary.clone() };
-            assert!(Fitted::new(&weapon, PRIMARY_SLOT).is_none());
+            assert!(Fitted::new(&weapon, PRIMARY_SLOT).is_err());
         }
     }
 
@@ -754,7 +775,7 @@ mod tests {
             let before = inventory;
             let mut ids = table();
             let previous = ids.clone();
-            assert!(inventory.grant(season2(), LOCAL_PLAYER, &loadout, &mut ids).is_none());
+            assert!(inventory.grant(season2(), LOCAL_PLAYER, &loadout, &mut ids).is_err());
             assert_eq!(inventory, before);
             assert_eq!(ids.next_index(), previous.next_index());
         }
@@ -797,11 +818,12 @@ mod tests {
             let mut inventory = Inventory::default();
             inventory.grant(build, LOCAL_PLAYER, preset(ASSAULT), &mut table()).unwrap();
             let mut action = shot();
-            for _ in 0..12 {
+            for step in 0..12 {
+                let counter = 254u8.wrapping_add(step * 2);
                 action.reload_state = 0;
                 action.clip_ammo = 7;
                 action.ammo_operations = (build.codec == Codec::Season3).then(|| vec![
-                    super::super::actions::AmmoOperation { kind: 5, channel: 0, clip: Some(7), reserve: None },
+                    super::super::actions::AmmoOperation { kind: 5, counter, clip: Some(7), reserve: None },
                 ]);
                 assert_eq!(inventory.on_weapon(&action), Some(true));
                 action.reload_state = 1;
@@ -814,7 +836,7 @@ mod tests {
                 action.reload_state = 4;
                 action.clip_ammo = 35;
                 action.ammo_operations = (build.codec == Codec::Season3).then(|| vec![
-                    super::super::actions::AmmoOperation { kind: 7, channel: 0, clip: Some(35), reserve: Some(112) },
+                    super::super::actions::AmmoOperation { kind: 7, counter: counter.wrapping_add(1), clip: Some(35), reserve: Some(112) },
                 ]);
                 assert_eq!(inventory.on_weapon(&action), Some(true));
                 inventory.replenish_reserves();
@@ -849,6 +871,125 @@ mod tests {
         ids.add(&[original.item]);
         inventory.replenish_gadget(season3(), LOCAL_PLAYER, &ids);
         assert!(inventory.consume_throw(&original).is_some());
+    }
+
+    #[test]
+    fn recorded_s2_target_shots_consume_ammunition_and_damage_targets() {
+        use super::super::{input, practice_targets::Targets};
+        let build = season2();
+        let saved: super::super::loadout::CustomLoadout = serde_json::from_str(include_str!("../../test/fixtures/season2-loadout-acr.json")).unwrap();
+        let mut inventory = Inventory { next_instance: 0x111, ..Inventory::default() };
+        let mut ids = table();
+        ids.add(&content::get().practice_zone.stations.iter().map(|station| station.owner).collect::<Vec<_>>());
+        inventory.grant(build, LOCAL_PLAYER, &saved.inventory().unwrap(), &mut ids).unwrap();
+        let mut targets = Targets::default();
+        targets.initialize(build, &mut ids);
+        let mut latest = None;
+        let mut sequence = None;
+        let mut rounds = 0;
+        let mut hits = 0;
+        for hex in include_str!("../../test/fixtures/season2-practice-magazine-input.hex").lines() {
+            let frame = Message::parse(&crate::wire::hex::decode(hex).unwrap()).unwrap();
+            let batch = input::decode(build, &frame.body, LOCAL_PLAYER, latest).unwrap();
+            latest = batch.newest(latest).or(latest);
+            let now = latest.unwrap().clock as u64;
+            targets.tick(build, &ids, now, now as i64);
+            for action in batch.weapon_actions {
+                if sequence.is_some_and(|seen| action.echo.sequence <= seen) { continue; }
+                let (before, bonus) = inventory.weapon(action.item).unwrap();
+                assert!(inventory.on_weapon(&action).is_some(), "{action:?}");
+                let consumed = before.clip - inventory.weapon(action.item).unwrap().0.clip;
+                if consumed > 0 && action.reload_state == 0 {
+                    rounds += consumed;
+                    let frames = targets.on_shot(build, &action, consumed, bonus, true, &mut ids, now, now as i64);
+                    let mut stream = crate::wire::FrameReader::default();
+                    stream.push(&frames);
+                    while let Some(frame) = stream.next_frame().unwrap() {
+                        if Message::parse(&frame).unwrap().opcode == build.events.damage_feedback { hits += 1; }
+                    }
+                }
+                inventory.replenish_reserves();
+                sequence = Some(action.echo.sequence);
+            }
+        }
+        assert_eq!(rounds, 30);
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn recorded_s3_firing_and_reloads_accept_increasing_transaction_counters() {
+        use super::super::{input, practice_targets::Targets};
+        let build = season3();
+        let saved: super::super::loadout::CustomLoadout = serde_json::from_str(include_str!("../../test/fixtures/season3-loadout-acr.json")).unwrap();
+        let mut inventory = Inventory { next_instance: 0x111, ..Inventory::default() };
+        let mut ids = table();
+        ids.add(&content::get().practice_zone.stations.iter().map(|station| station.owner).collect::<Vec<_>>());
+        inventory.grant(build, LOCAL_PLAYER, &saved.inventory().unwrap(), &mut ids).unwrap();
+        let mut targets = Targets::default();
+        targets.initialize(build, &mut ids);
+        let mut latest = None;
+        let mut sequence = None;
+        let mut accepted = 0;
+        let mut total_rounds = 0;
+        let mut total_hits = 0;
+        for hex in include_str!("../../test/fixtures/season3-practice-five-targets-shot-input.hex").lines() {
+            let frame = Message::parse(&crate::wire::hex::decode(hex).unwrap()).unwrap();
+            let batch = input::decode(build, &frame.body, LOCAL_PLAYER, latest).unwrap();
+            latest = batch.newest(latest).or(latest);
+            let now = latest.unwrap().clock as u64;
+            targets.tick(build, &ids, now, now as i64);
+            for action in batch.weapon_actions {
+                if sequence.is_some_and(|seen| action.echo.sequence <= seen) { continue; }
+                let (before, bonus) = inventory.weapon(action.item).unwrap();
+                assert!(inventory.on_weapon(&action).is_some(), "sequence {} {:?}", action.echo.sequence, action.ammo_operations);
+                let after = inventory.weapon(action.item).unwrap().0;
+                let rounds = before.clip - after.clip;
+                if rounds > 0 {
+                    total_rounds += rounds;
+                    let frames = targets.on_shot(build, &action, rounds, bonus, true, &mut ids, now, now as i64);
+                    let mut stream = crate::wire::FrameReader::default();
+                    stream.push(&frames);
+                    while let Some(frame) = stream.next_frame().unwrap() {
+                        if Message::parse(&frame).unwrap().opcode == build.events.damage_feedback { total_hits += 1; }
+                    }
+                }
+                inventory.replenish_reserves();
+                sequence = Some(action.echo.sequence);
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, 115);
+        let state = targets.state();
+        assert_eq!(total_rounds, 107);
+        assert_eq!(total_hits, 38);
+        assert_eq!(state["bulletsToKill"], 4);
+        assert!(state["targets"].as_array().unwrap().iter().all(|target| target["health"].as_f64() == Some(100.)));
+    }
+
+    #[test]
+    fn s3_transaction_counters_do_not_authorize_foreign_weapons_or_created_ammunition() {
+        use super::super::actions::AmmoOperation;
+        let mut inventory = armed();
+        let mut action = shot();
+        for (item, item_type, clip, reserve) in [
+            (Id::NULL, action.item_type, 34, 140),
+            (action.item, Id::NULL, 34, 140),
+            (action.item, action.item_type, -1, 140),
+            (action.item, action.item_type, 36, 139),
+            (action.item, action.item_type, 34, -1),
+            (action.item, action.item_type, 35, 141),
+        ] {
+            let invalid = WeaponAction { item, item_type,
+                ammo_operations: Some(vec![AmmoOperation { kind: 7, counter: 255, clip: Some(clip), reserve: Some(reserve) }]),
+                ..action.clone() };
+            let before = inventory;
+            assert_eq!(inventory.on_weapon(&invalid), None);
+            assert_eq!(inventory, before);
+        }
+        action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 255, clip: Some(34), reserve: None }]);
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 0, clip: Some(33), reserve: None }]);
+        assert_eq!(inventory.on_weapon(&action), Some(true));
     }
 
     #[test]
@@ -982,7 +1123,7 @@ mod tests {
         let before = ids.clone();
         inventory.grant(season2(), LOCAL_PLAYER, assault, &mut ids).unwrap();
         assert_ne!(format!("{before:?}"), format!("{ids:?}"));
-        assert!(inventory.grant(season3(), LOCAL_PLAYER, assault, &mut ids).is_some());
+        assert!(inventory.grant(season3(), LOCAL_PLAYER, assault, &mut ids).is_ok());
     }
 
     #[test]

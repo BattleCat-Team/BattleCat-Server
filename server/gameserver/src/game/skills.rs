@@ -3,7 +3,7 @@
 
 use anyhow::ensure;
 
-use crate::build::Build;
+use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Reader, Writer};
 
 mod deployment;
@@ -33,6 +33,56 @@ pub fn stop(build: &Build, actor: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
 pub struct Argument {
     pub type_name: String,
     pub text: String,
+}
+
+/// A local skill-object prediction, identified by its server-owned graph and spawn node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectRequest {
+    pub source: Id,
+    pub node: i32,
+    pub object: Id,
+    pub type_id: u32,
+}
+
+impl ObjectRequest {
+    pub fn parse(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        if build.codec == Codec::Season3 {
+            ensure!(r.int()? == 1, "unsupported skill-object actor count");
+        }
+        ensure!(r.raw_id()? == player, "skill object targets a different player");
+        let source = r.raw_id()?;
+        let node = r.int()?;
+        if build.codec == Codec::Season3 {
+            ensure!(!r.boolean()?, "unsupported skill-object header flags");
+            ensure!(r.raw_id()? == player && r.raw_id()? == source && r.int()? == node,
+                "skill-object headers disagree");
+        }
+        let pins = r.uint()?;
+        ensure!(pins <= 32, "too many skill-object parameters");
+        for _ in 0..pins { r.int()?; }
+        ensure!(r.uint()? == pins, "skill-object parameter counts differ");
+        for _ in 0..pins {
+            let kind = r.string(128)?;
+            let value = r.string(4096)?;
+            // Parameters are validated but never executed or echoed; the server supplies its own state.
+            let value: serde_json::Value = serde_json::from_str(value)?;
+            ensure!(match kind {
+                "bool" => value.is_boolean(),
+                "float" => value.as_f64().is_some_and(f64::is_finite),
+                _ => false,
+            }, "unsupported skill-object parameter");
+        }
+        ensure!(r.boolean()?, "unbound skill-object predictions are not supported");
+        r.finite_vec3()?;
+        ensure!(r.int()? == -1, "skill object targets an unsupported bone");
+        ensure!(r.raw_id()? == player, "skill object has a different owner");
+        let object = r.raw_id()?;
+        let type_id = r.uint()?;
+        r.finish()?;
+        ensure!(object != Id::NULL && object.high != player.high, "invalid predicted skill-object ID");
+        Ok(Self { source, node, object, type_id })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,6 +146,63 @@ mod tests {
     use crate::build::season3;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn local_skill_object_request_matches_the_native_season3_codec() {
+        let build = season3();
+        let body = fixture!("season3-aegis-object-request-raw");
+        let request = ObjectRequest::parse(build, &body, LOCAL_PLAYER).unwrap();
+        assert_eq!(request, ObjectRequest {
+            source: Id::from_guid("00000000000001210000000100000000").unwrap(), node: 575,
+            object: Id::from_guid("C25310436ADE47F20001095C56E4CCB7").unwrap(), type_id: 306684066,
+        });
+        let empty = fixture!("season3-aegis-object-request-empty-raw");
+        assert_eq!(ObjectRequest::parse(build, &empty, LOCAL_PLAYER).unwrap(), request,
+            "the original encoder, decoder and IsValid accept the empty parameter collections");
+        for end in 0..body.len() { assert!(ObjectRequest::parse(build, &body[..end], LOCAL_PLAYER).is_err(), "{end}"); }
+        assert!(ObjectRequest::parse(build, &body, Id::NULL).is_err());
+        let mut extra = body.clone(); extra.push(0);
+        assert!(ObjectRequest::parse(build, &extra, LOCAL_PLAYER).is_err());
+        // S3's outer actor/source/node header must agree with the nested request.
+        for at in [0, 1, 7, 14, 16, 17, 23, 30, 47] {
+            let mut invalid = empty.clone(); invalid[at] ^= 1;
+            assert!(ObjectRequest::parse(build, &invalid, LOCAL_PLAYER).is_err(), "field at {at}");
+        }
+        let mut unbound = empty.clone(); unbound[16] &= !2;
+        assert!(ObjectRequest::parse(build, &unbound, LOCAL_PLAYER).is_err());
+        let mut non_finite = empty; non_finite[34..38].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(ObjectRequest::parse(build, &non_finite, LOCAL_PLAYER).is_err());
+    }
+
+    #[test]
+    fn local_skill_object_request_matches_the_native_season2_capture() {
+        let body = fixture!("season2-aegis-object-request-raw");
+        let request = ObjectRequest::parse(crate::build::season2(), &body, LOCAL_PLAYER).unwrap();
+        assert_eq!(request, ObjectRequest {
+            source: Id::from_guid("00000000000001160000000100000000").unwrap(), node: 575,
+            object: Id::from_guid("C25310436ADE3DF00000F4D16B2F6C94").unwrap(), type_id: 306684066,
+        });
+        let empty = fixture!("season2-aegis-object-request-empty-raw");
+        assert_eq!(ObjectRequest::parse(crate::build::season2(), &empty, LOCAL_PLAYER).unwrap(), request,
+            "the original encoder, decoder and IsValid also accept the empty parameter collections");
+        for end in 0..body.len() { assert!(ObjectRequest::parse(crate::build::season2(), &body[..end], LOCAL_PLAYER).is_err(), "{end}"); }
+        assert!(ObjectRequest::parse(crate::build::season2(), &body, Id::NULL).is_err());
+        let mut extra = body.clone(); extra.push(0);
+        assert!(ObjectRequest::parse(crate::build::season2(), &extra, LOCAL_PLAYER).is_err());
+        // The native capture's three parameter IDs follow the actor, source and spawn node.
+        let mut excessive = body.clone(); excessive[15] = 33;
+        assert!(ObjectRequest::parse(crate::build::season2(), &excessive, LOCAL_PLAYER).is_err());
+        let mut invalid_value = body;
+        let at = invalid_value.windows(5).position(|bytes| bytes == b"false").unwrap();
+        invalid_value[at..at + 5].copy_from_slice(b"null ");
+        assert!(ObjectRequest::parse(crate::build::season2(), &invalid_value, LOCAL_PLAYER).is_err());
+        let mut non_finite = empty.clone(); non_finite[18..22].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(ObjectRequest::parse(crate::build::season2(), &non_finite, LOCAL_PLAYER).is_err());
+        let mut foreign_owner = empty.clone(); foreign_owner[31] ^= 1;
+        assert!(ObjectRequest::parse(crate::build::season2(), &foreign_owner, LOCAL_PLAYER).is_err());
+        let mut unbound = empty; unbound[17] = 0;
+        assert!(ObjectRequest::parse(crate::build::season2(), &unbound, LOCAL_PLAYER).is_err());
+    }
 
     #[test]
     fn practice_refill_matches_both_original_start_codecs() {

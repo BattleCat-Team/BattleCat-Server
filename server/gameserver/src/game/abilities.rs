@@ -7,11 +7,13 @@ use crate::content::{self, Ammo, DeployedNpc, Mechanic};
 use crate::game::actions::ThrowRequest;
 use crate::game::events;
 use crate::game::inventory::{self, Inventory};
-use crate::game::skills::{Deployment, EquippedSkill, Grenade, StartRequest};
+use crate::game::skills::{self, Deployment, EquippedSkill, Grenade, ObjectRequest, StartRequest};
 use crate::game::world::LOCAL_PLAYER;
 use crate::wire::{Id, IdTable};
 
 const MAX_ACTIVE_GRENADES: usize = 16;
+/// After a timed ultimate ends, its object waits at most this long for the client's weapon change.
+const OBJECT_REMOVAL_DELAY_MS: u64 = 1000;
 
 /// How long after a use the server makes an ability, ultimate or gadget available again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub struct Abilities {
     pub(super) grenades: Vec<Grenade>,
     pub(super) deployment: Option<Deployment>,
     pub(super) equipped: Option<EquippedSkill>,
+    /// An ended ultimate whose skill object goes with the client's next weapon change.
+    pub(super) object_removal: Option<(EquippedSkill, u64)>,
     pub(super) ultra_refill: Option<UltraRefill>,
     /// The deployed ability's item instance and the time it is refilled.
     pub(super) deployment_refill: Option<(Id, u64)>,
@@ -45,37 +49,52 @@ pub struct Abilities {
 
 impl Abilities {
     pub fn new(refill: Refill) -> Self {
-        Self { refill, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, ultra_refill: None,
-            deployment_refill: None, gadget_refill_at: None }
+        Self { refill, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, object_removal: None,
+            ultra_refill: None, deployment_refill: None, gadget_refill_at: None }
     }
 
     /// Tracks a supported, owned equipment graph. Its prediction already runs in the client.
-    pub fn on_skill_start(&mut self, build: &Build, inventory: &Inventory, request: &StartRequest, ids: &mut IdTable, now: u64)
-        -> Option<Vec<u8>> {
+    pub fn on_skill_start(&mut self, build: &Build, inventory: &mut Inventory, request: &StartRequest, ids: &mut IdTable,
+        now: u64) -> Option<Vec<u8>> {
         if request.instance.high == LOCAL_PLAYER.high || ids.index(request.instance).is_some() {
             return None;
         }
-        let skill = EquippedSkill::from_start(request, inventory.skill_items()?, now)?;
+        let (item, timed) = EquippedSkill::matches(request, inventory.skill_items()?)?;
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
         if self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
-            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
+            frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
         }
         if self.ultra_refill.take().is_some() {
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, skill.charge(), ids));
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, timed.charge, ids));
         }
-        self.equipped = Some(skill);
+        frames.extend(self.remove_object(build, ids));
         // The original receiver acknowledges this predicted instance without starting it again.
         frames.extend(request.message(ids, build));
+        let child = inventory.instance();
+        let skill = EquippedSkill::accepted(item, request.instance, timed, now, child);
+        frames.extend(events::announce(build, ids, &skill.resources()));
+        frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
+        self.equipped = Some(skill);
         Some(frames)
+    }
+
+    pub fn on_object(&mut self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
+        use anyhow::Context;
+        self.equipped.as_mut().context("no active ultimate for the skill object")?
+            .on_object(request, LOCAL_PLAYER, ids, build)
     }
 
     /// Ends an active or refilling ultimate and restores its full charge.
     pub fn stop_ultimate(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let skill = self.equipped.take();
         let refill = self.ultra_refill.take();
-        let mut frames = skill.map_or_else(Vec::new, |skill| skill.stop(LOCAL_PLAYER, ids, build));
+        let mut frames = self.remove_object(build, ids);
+        if let Some(skill) = skill {
+            frames.extend(skill.remove_object(ids, build));
+            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
+        }
         if let Some(charge) = skill.map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
         }
@@ -97,19 +116,34 @@ impl Abilities {
         self.gadget_refill_at = None;
     }
 
-    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
+    /// The client plays the dome's break effect on its weapon change. After a weapon change the
+    /// object goes at once; after expiry it waits for the client's automatic weapon change.
+    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool) -> Vec<u8> {
         let skill = self.equipped.take().expect("active ultimate");
         self.ultra_refill = Some(UltraRefill { item: skill.item, charge: skill.charge(), at: now + self.refill.ultimate_ms });
-        let mut frames = skill.stop(LOCAL_PLAYER, ids, build);
+        let mut frames = Vec::new();
+        if weapon_changed {
+            frames.extend(skill.remove_object(ids, build));
+        } else {
+            self.object_removal = Some((skill, now + OBJECT_REMOVAL_DELAY_MS));
+        }
+        frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
         frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
         frames
+    }
+
+    fn remove_object(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.object_removal.take().map_or_else(Vec::new, |(skill, _)| skill.remove_object(ids, build))
     }
 
     /// Advances timed uses and refills; runs before the batch's own actions.
     pub fn tick(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, server_clock: u64, clock: u64) -> Vec<u8> {
         let mut frames = Vec::new();
+        if self.object_removal.is_some_and(|(_, at)| server_clock >= at) {
+            frames.extend(self.remove_object(build, ids));
+        }
         if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
-            frames.extend(self.finish_ultimate(build, ids, server_clock));
+            frames.extend(self.finish_ultimate(build, ids, server_clock, false));
         } else if let Some(skill) = &mut self.equipped
             && let Some(charge) = skill.update(server_clock) {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
@@ -150,11 +184,11 @@ impl Abilities {
 
     /// An accepted selection of another item ends the active ultimate.
     pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64) -> Vec<u8> {
+        let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {
-            self.finish_ultimate(build, ids, now)
-        } else {
-            Vec::new()
+            frames.extend(self.finish_ultimate(build, ids, now, true));
         }
+        frames
     }
 
     /// Accepts each new throw of an owned deployable ability or grenade and confirms it.

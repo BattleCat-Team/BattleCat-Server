@@ -475,7 +475,10 @@
               "prestigeSystem": true,
               "privateCustomLoadouts": true,
               "customLoadoutRules": true,
-              "playScreenWithNewModeShortcut": true
+              "playScreenWithNewModeShortcut": true,
+              "validateStoreItemOwnership": true,
+              "validateStoreItemOwnership_Cosmetics": true,
+              "validateStoreItemOwnership_WeaponsAndAttachments": true
             },
             "relatedPopulation": null
           },
@@ -635,10 +638,10 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "compressedItems": "H4sIAAAAAAAACqtWyixJzS1WsoqOrQUAHR9D6gwAAAA=",
+        "compressedItems": "<gzip>",
         "lastModified": "<time>",
-        "sha256": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1",
-        "md5": "52f30c97cbacaf796aed3ba46af9737b"
+        "sha256": "c046506b2da368e15cf1db0759a157b0d2ed357c760eddda4404dc60f7ab559b",
+        "md5": "2758551045ec2e97f739d7e077fa87f0"
       }
     },
     {
@@ -647,7 +650,7 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "compressedOffers": "H4sIAAAAAAAACqtWyk9LSy0qVrKKjq0FAP+1ep0NAAAA",
+        "compressedOffers": "<gzip>",
         "lastModified": "<time>",
         "sha256": "8acca811dd3b09305760bae81d90cc79ffc5f4592c605d5d3d56e0d8b9363520",
         "md5": "235e1595151f59c23b9339766406702d"
@@ -720,7 +723,7 @@
           {
             "profileId": "<uuid>",
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
-            "newsId": "1",
+            "newsId": "10",
             "type": "NewsFeed",
             "placement": "Main menu",
             "priority": 1,
@@ -1395,7 +1398,10 @@
               "prestigeSystem": true,
               "privateCustomLoadouts": true,
               "customLoadoutRules": true,
-              "playScreenWithNewModeShortcut": true
+              "playScreenWithNewModeShortcut": true,
+              "validateStoreItemOwnership": true,
+              "validateStoreItemOwnership_Cosmetics": true,
+              "validateStoreItemOwnership_WeaponsAndAttachments": true
             },
             "relatedPopulation": null
           },
@@ -1555,10 +1561,10 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "compressedItems": "H4sIAAAAAAAACqtWyixJzS1WsoqOrQUAHR9D6gwAAAA=",
+        "compressedItems": "<gzip>",
         "lastModified": "<time>",
-        "sha256": "eef46741adfc3a9f76294d3b78f37a45f113092ac9d44ee77c7a038a88ff09a1",
-        "md5": "52f30c97cbacaf796aed3ba46af9737b"
+        "sha256": "bc70146c70dd99db75167741a066743eaae5cc394495e4e23bbcefa2a5374af3",
+        "md5": "1df36ce32abed73e3faad3ab189b9037"
       }
     },
     {
@@ -1567,7 +1573,7 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "compressedOffers": "H4sIAAAAAAAACqtWyk9LSy0qVrKKjq0FAP+1ep0NAAAA",
+        "compressedOffers": "<gzip>",
         "lastModified": "<time>",
         "sha256": "8acca811dd3b09305760bae81d90cc79ffc5f4592c605d5d3d56e0d8b9363520",
         "md5": "235e1595151f59c23b9339766406702d"
@@ -1640,7 +1646,7 @@
           {
             "profileId": "<uuid>",
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
-            "newsId": "1",
+            "newsId": "10",
             "type": "NewsFeed",
             "placement": "Main menu",
             "priority": 1,

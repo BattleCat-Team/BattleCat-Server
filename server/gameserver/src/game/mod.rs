@@ -2,18 +2,24 @@
 
 mod abilities;
 mod actions;
+pub mod admin;
 mod clock;
+mod data_storage;
+mod damage_feedback;
+mod score_feedback;
 mod events;
 mod input;
 mod inventory;
-mod loadout;
+pub mod loadout;
 mod match_info;
 mod navmesh;
+mod npc;
+mod object_state;
 mod playlists;
 pub mod practice;
 mod practice_stations;
+mod practice_targets;
 mod talents;
-mod props;
 mod skills;
 pub mod world;
 mod world_info;
@@ -21,14 +27,16 @@ mod world_layers;
 
 use serde_json::json;
 
+use crate::backend::{PlayerData, Slot, outfit_key};
 use crate::build::Build;
 use crate::eventlog::EventLog;
 use crate::session::Outgoing;
 use crate::tickets::Admission;
-use crate::wire::{IdTable, Message, hex};
+use crate::wire::{Id, IdTable, Message, hex};
 
+use actions::FactionRequest;
 use events::ExitAfterlife;
-use loadout::Selection;
+use loadout::{CustomLoadout, Edit, Selection};
 use practice::Practice;
 use world::{World, WorldKind};
 
@@ -39,21 +47,114 @@ pub struct ClientEvent {
     pub message: Message,
 }
 
+/// A choice the session saves with the backend before confirming it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Cosmetic(Slot, Id),
+    /// A character's preferred outfit, from a faction request with this faction and sequence.
+    Outfit { character: Id, outfit: Id, faction: i32, sequence: u32 },
+    /// A custom loadout edit and the loadout it results in.
+    Loadout(Box<(Edit, CustomLoadout)>),
+}
+
+/// What a session's game task handles, in arrival order.
+pub enum Input {
+    Client(ClientEvent),
+    Admin(admin::Command, tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>),
+}
+
 /// Per-connection game state. Events from all runtime streams are handled in order.
 pub struct Game {
     build: &'static Build,
     ids: IdTable,
     admission: Admission,
     practice: Option<Practice>,
+    /// Session time at which the match began (the first loadout); its played time sets a new time left.
+    in_game_since: Option<u64>,
+    /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
+    player: PlayerData,
     log: EventLog,
     conn: usize,
 }
 
 impl Game {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
-        settings: practice::Settings) -> Self {
-        let practice = (world.kind == WorldKind::Practice).then(|| Practice::new(settings));
-        Self { build, ids, admission, practice, log, conn }
+        settings: practice::Settings, player: PlayerData) -> Self {
+        let practice = (world.kind == WorldKind::Practice).then(|| {
+            let mut practice = Practice::new(settings, player.outfits.clone());
+            practice.set_custom_loadouts(player.loadouts.clone());
+            practice
+        });
+        Self { build, ids, admission, practice, in_game_since: None, player, log, conn }
+    }
+
+    /// The verified player's profile ID; anonymous joins have none.
+    pub fn profile(&self) -> Option<&str> {
+        self.admission.player.as_ref().map(|player| player.profile.as_str())
+    }
+
+    pub fn build(&self) -> &'static Build {
+        self.build
+    }
+
+    /// A cosmetic, preferred-outfit or custom loadout request, which the session checks and saves
+    /// with the backend first. None for other events.
+    pub fn choice_request(&self, event: &ClientEvent) -> Option<anyhow::Result<Choice>> {
+        if event.message.opcode == self.build.events.profile_operation {
+            let edit = Edit::parse(&event.message.body, self.build.custom_loadouts.count)?;
+            return Some(edit.and_then(|edit| {
+                let loadout = edit.apply(&self.custom_loadout(edit.index))?;
+                Ok(Choice::Loadout(Box::new((edit, loadout))))
+            }));
+        }
+        if event.message.opcode == self.build.events.agent_actions {
+            let requests = match FactionRequest::read_list(self.build, &event.message.body, world::LOCAL_PLAYER) {
+                Ok(requests) => requests,
+                Err(error) => return Some(Err(error)),
+            };
+            // The newest choice in the list counts.
+            return requests.iter().rev().find_map(|request| request.preferred_outfit().map(|(character, outfit)|
+                Ok(Choice::Outfit { character, outfit, faction: request.faction, sequence: request.sequence })));
+        }
+        events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
+    }
+
+    /// Confirms a saved choice, so the client applies it.
+    pub fn confirm(&mut self, choice: Choice) -> Outgoing {
+        match choice {
+            Choice::Cosmetic(slot, item) => {
+                self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": slot.name(), "item": item.to_guid()}));
+                ("cosmetic-equipped", events::equipped(self.build, slot, item, &mut self.ids))
+            }
+            Choice::Outfit { character, outfit, faction, sequence } => {
+                self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": outfit_key(character), "item": outfit.to_guid()}));
+                self.player.outfits.insert(character, outfit);
+                if let Some(practice) = &mut self.practice {
+                    practice.prefer_outfit(character, outfit);
+                }
+                ("outfit-preferred", events::preferred_outfit(self.build, character, outfit, faction, sequence, &mut self.ids))
+            }
+            Choice::Loadout(saved) => {
+                let (edit, loadout) = *saved;
+                let current = self.custom_loadout(edit.index);
+                let reply = edit.confirmation(self.build, &mut self.ids, &current, &loadout);
+                self.log.event("custom-loadout-saved", json!({"conn": self.conn, "index": edit.index, "loadout": loadout}));
+                if let Some(practice) = &mut self.practice {
+                    practice.save_loadout(edit.index, loadout.clone());
+                }
+                self.player.loadouts.insert(edit.index, loadout);
+                ("custom-loadout-saved", reply)
+            }
+        }
+    }
+
+    /// The player's custom loadout at `index`, or the build's default before they edited it.
+    fn custom_loadout(&self, index: usize) -> CustomLoadout {
+        self.player.loadouts.get(&index).cloned().unwrap_or_else(|| CustomLoadout::new(&self.build.custom_loadouts.default))
+    }
+
+    pub fn choice_refused(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
+        self.rejected(event, error)
     }
 
     /// Handles one client event; `server_clock` is the session time in milliseconds.
@@ -76,6 +177,15 @@ impl Game {
             self.on_exit_afterlife(event, server_clock)
         } else if opcode == events.skill_start && self.practice.is_some() {
             self.on_skill_start(event, server_clock)
+        } else if opcode == events.skill_object_request && self.practice.is_some() {
+            let request = match skills::ObjectRequest::parse(self.build, &event.message.body, world::LOCAL_PLAYER) {
+                Ok(request) => request,
+                Err(error) => return self.rejected(event, error),
+            };
+            match self.practice.as_mut()?.on_skill_object(self.build, &request, &mut self.ids) {
+                Ok(reply) => reply.map(|reply| ("practice-skill-object", reply)),
+                Err(error) => self.rejected(event, error),
+            }
         } else {
             None
         }
@@ -120,42 +230,62 @@ impl Game {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        match &mut self.practice {
-            Some(practice) => practice.on_player_ready(self.build, &self.ids, server_clock)
-                .map(|reply| ("practice-enter-world", reply)),
-            None => Some(("enter-world", events::enter_world(self.build))),
+        let (label, mut reply) = match &mut self.practice {
+            Some(practice) => ("practice-enter-world", practice.on_player_ready(self.build, &self.ids, server_clock)?),
+            None => ("enter-world", events::enter_world(self.build)),
+        };
+        if !self.player.owned.is_empty() {
+            reply.extend(events::owned_store_items(self.build, &self.player.owned, &mut self.ids));
         }
+        for (slot, item) in equipped_cosmetics(self.build, &self.player.cosmetics) {
+            reply.extend(events::equipped(self.build, slot, item, &mut self.ids));
+        }
+        let mut outfits: Vec<(Id, Id)> = self.player.outfits.iter().map(|(&character, &outfit)| (character, outfit)).collect();
+        outfits.sort_by_key(|&(character, _)| character.to_guid());
+        for (character, outfit) in outfits {
+            let faction = crate::content::get().character(character).map_or(self.build.layout.faction_none, |known| known.faction);
+            reply.extend(events::preferred_outfit(self.build, character, outfit, faction, 0, &mut self.ids));
+        }
+        Some((label, reply))
     }
 
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
-        match loadout::selected(&event.message.body) {
+        match loadout::selected(&event.message.body, self.build.custom_loadouts.count) {
             Ok(Some(Selection::Now(loadout))) => {
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
-                    "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
-                self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids)
-                    .map(|reply| ("practice-match-start", reply))
+                    "loadout": format!("{loadout:?}")}));
+                let reply = match self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
+                    Ok(reply) => reply?,
+                    Err(error) => return self.rejected(event, error),
+                };
+                self.in_game_since.get_or_insert(server_clock);
+                Some(("practice-match-start", reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
-                    "loadoutLow": loadout.low, "loadoutHigh": loadout.high}));
-                self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock)
-                    .map(|reply| ("practice-loadout-change", reply))
+                    "loadout": format!("{loadout:?}")}));
+                match self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
+                    Ok(reply) => reply.map(|reply| ("practice-loadout-change", reply)),
+                    Err(error) => self.rejected(event, error),
+                }
             }
             Ok(None) => None,
             Err(error) => self.rejected(event, error),
         }
     }
 
-    /// Respawn requests are echoed as the spawn, as the original server confirmed them.
+    /// The client requests a respawn; the server chooses its position.
     fn on_exit_afterlife(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
-        match ExitAfterlife::parse(&event.message.body) {
-            Ok(request) if self.ids.index(request.agent).is_some() && self.ids.index(request.other).is_some() => {
+        match ExitAfterlife::request(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
-                let mut reply = match &mut self.practice {
-                    Some(practice) => practice.on_respawn(self.build, &mut self.ids, server_clock),
-                    None => Vec::new(),
+                let reply = match &mut self.practice {
+                    Some(practice) => match practice.respawn(self.build, crate::content::get().practice_zone.spawn, &mut self.ids, server_clock) {
+                        Ok(reply) => reply,
+                        Err(error) => return self.rejected(event, error),
+                    },
+                    None => request.message(self.build, &self.ids),
                 };
-                reply.extend(request.message(self.build, &self.ids));
                 Some(("exit-afterlife", reply))
             }
             Ok(request) => {
@@ -170,5 +300,86 @@ impl Game {
         self.log.event("client-event-error", json!({"conn": self.conn, "type": event.stream_type,
             "delimiter": event.message.opcode, "error": format!("{error:#}")}));
         None
+    }
+}
+
+/// Each slot's saved cosmetic, otherwise the build's default.
+fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
+    Slot::ALL.into_iter().filter_map(|slot| {
+        let item = saved.iter().find(|(saved, _)| *saved == slot).map(|&(_, item)| item);
+        item.or_else(|| build.default_cosmetics.get(&slot).copied()).map(|item| (slot, item))
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::season3;
+
+    #[test]
+    fn a_client_respawn_completes_at_the_server_spawn_instead_of_the_death_position() {
+        use crate::wire::{FrameReader, Writer};
+        for build in crate::build::all() {
+            let mut join = Writer::default();
+            for lease in ["test-auth", "test-ticket"] {
+                join.string(lease); join.u64(60); join.uint(0); join.uint(0);
+            }
+            let admission = Admission::verify(build, &join.into_bytes(), &[0; 32]).unwrap();
+            let zone = &crate::content::get().practice_zone;
+            let world = World { kind: WorldKind::Practice, map: zone.map };
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, world::LOCAL_PLAYER]);
+            ids.add(&crate::game::match_info::practice_ids());
+            let folder = std::env::temp_dir().join(format!("battlecat-respawn-test-{}-{}", std::process::id(), build.name));
+            let log = EventLog::open(&folder).unwrap();
+            let mut game = Game::new(build, world, ids, admission, log, 1, practice::Settings::default(), PlayerData::default());
+            game.on_player_ready(0).unwrap();
+            game.practice.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut game.ids).unwrap().unwrap();
+            let requested = ExitAfterlife { position: [1.0, 2.0, 3.0], angle: 1.25, kind: 0,
+                ..ExitAfterlife::spawn(world::LOCAL_PLAYER, zone.spawn) };
+            let mut raw = Writer::default();
+            raw.id(requested.agent);
+            for coordinate in requested.position { raw.float(coordinate); }
+            raw.float(requested.angle); raw.int(requested.health); raw.int(requested.kind); raw.id(requested.other);
+            raw.u64(requested.first); raw.u64(requested.second);
+            let body = raw.into_bytes();
+            let frame = crate::wire::message(build.events.exit_afterlife, &body);
+            let event = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+            let (_, frames) = game.handle(&event, 1000).expect("respawn response");
+            let mut reader = FrameReader::default(); reader.push(&frames);
+            let messages: Vec<Message> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap()).collect();
+            let response = messages.last().unwrap();
+            assert_eq!(response.opcode, build.events.exit_afterlife);
+            let expected = ExitAfterlife::spawn(world::LOCAL_PLAYER, zone.spawn);
+            assert_eq!(response.body, Message::parse(&expected.message(build, &game.ids)).unwrap().body);
+            assert_ne!(expected.position, requested.position);
+            assert_eq!(expected.kind, 0, "the local player needs the positional spawn variant");
+            assert_eq!(expected.health, 0, "health is restored in the preceding snapshot");
+            let input = match build.codec {
+                crate::build::Codec::Season2 => vec![0, 1, 0, 2, 0, 0, 0, 0],
+                crate::build::Codec::Season3 => vec![0, 1, 0, 3, 0, 0, 0],
+            };
+            let frame = crate::wire::message(build.events.input_batch, &input);
+            let event = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+            let (_, frames) = game.handle(&event, 1001).expect("spawn movement correction");
+            let mut reader = FrameReader::default(); reader.push(&frames);
+            let ack = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!(ack, Message::parse(&input::ack(build, world::LOCAL_PLAYER,
+                input::Checkpoint { sequence: 1, clock: 0 }, 0, Some(zone.spawn), &game.ids)).unwrap(),
+                "the movement correction must also use the server spawn, not the death position");
+        }
+    }
+
+    #[test]
+    fn saved_cosmetics_replace_the_builds_defaults() {
+        for build in crate::build::all() {
+            assert_eq!(equipped_cosmetics(build, &[]).len(), Slot::ALL.len(), "{} has a default for every slot", build.name);
+        }
+        let defaults = &season3().default_cosmetics;
+        assert_eq!(equipped_cosmetics(season3(), &[]), Slot::ALL.map(|slot| (slot, defaults[&slot])));
+        let echelon = Id::from_guid("1C860E0F62D8894E000302642074F906").unwrap();
+        assert_eq!(equipped_cosmetics(season3(), &[(Slot::PlayerCard, echelon)]),
+            [(Slot::Pose, defaults[&Slot::Pose]), (Slot::PlayerCard, echelon), (Slot::EmojiPack, defaults[&Slot::EmojiPack])]);
     }
 }

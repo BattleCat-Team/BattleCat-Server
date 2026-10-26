@@ -4,6 +4,7 @@ use crate::build::{Build, WorldInfoLayout};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::world::LocalPlayer;
+use super::loadout::{self, CustomLoadout};
 
 /// IDs WorldInfo references, in announcement order.
 pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
@@ -14,15 +15,15 @@ pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
     ids
 }
 
-pub fn event(build: &Build, map: Id, player: &LocalPlayer, menu: bool, ids: &IdTable) -> Vec<u8> {
+pub fn event(build: &Build, map: Id, player: &LocalPlayer, menu: bool, loadouts: &[CustomLoadout], ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
-    body(&mut w, &build.world_info, map, player, build.player_profile, menu);
+    body(&mut w, &build.world_info, map, player, build.player_profile, menu, loadouts);
     w.empties(3);
     w.into_message(build.events.world_info)
 }
 
 /// Field comments are Season 3 struct offsets (event +16); the layout holds build differences.
-fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer, profile: Id, menu: bool) {
+fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer, profile: Id, menu: bool, loadouts: &[CustomLoadout]) {
     w.id(map); // +8 map ID, compared with the level's map descriptor
     w.uint(0); // +24
     w.int(-2); // +28 (reset value -2)
@@ -99,7 +100,13 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
         w.id(Id::NULL); // +1928..+3416, three ID arrays (Season 3: 31 each)
     }
     w.empty(); // +3416
-    w.empties(layout.collections_3432); // +3432 .. +3480
+    // Full profile entries initialize the custom slots and their selectable UIDs. Op 1
+    // alone creates slots with null UIDs; op 5/6 deliberately preserve that null UID.
+    w.uint(u32::try_from(loadouts.len()).expect("custom loadout count")); // S3 +3432, standard category
+    for (index, entry) in loadouts.iter().enumerate() {
+        loadout::write_entry(w, entry, loadout::custom_id(index));
+    }
+    w.empties(layout.collections_3432 - 1); // Other custom categories.
     w.boolean(false); // +3496
     w.int(layout.int_3500); // +3500 (reset value; native 184b20 zigzag serializer)
     w.id(Id::NULL); // +3504
@@ -134,7 +141,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.empty(); // +3960
     w.empty(); // +3976
     w.empty(); // +3992
-    feature_rollout(w, layout.collections_4008, menu); // S3 +4008 / S2 +3240
+    feature_rollout(w, layout, menu); // S3 +4008 / S2 +3240
     w.empty(); // +4480
     w.boolean(false); // +4496
     for _ in 0..3 {
@@ -164,15 +171,22 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
-/// The frontend reads current switches from WorldInfo, separately from UbiServices.
-fn feature_rollout(w: &mut Writer, collection_count: usize, menu: bool) {
+/// The frontend reads current switches from WorldInfo, separately from UbiServices: the
+/// seasonal menu video and the store ownership checks that let the inventory decide.
+fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
+    // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
+    let switches: Vec<(&String, i32)> = if menu {
+        layout.menu_switches.iter().map(|switch| (switch, 1)).chain(layout.menu_hidden_switches.iter().map(|switch| (switch, 3))).collect()
+    } else {
+        layout.game_disabled_switches.iter().map(|switch| (switch, 2)).collect()
+    };
     w.string(""); // Configuration name.
-    w.uint(u32::from(menu)); // First collection: switch name -> KillSwitchState.
-    if menu {
-        w.string("homeScreenTakeoverTexture");
-        w.int(1); // Enabled; this enum uses ZigZag in both native codecs.
+    w.uint(switches.len() as u32); // First collection: switch name -> KillSwitchState.
+    for (switch, state) in switches {
+        w.string(switch);
+        w.int(state);
     }
-    w.empties(collection_count - 1);
+    w.empties(layout.collections_4008 - 1);
 }
 
 fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
@@ -262,10 +276,10 @@ mod tests {
         for build in all() {
             let (normal, training) = (world(WorldKind::Match), world(WorldKind::Practice));
             let ids = table(build, &normal);
-            let normal = event(build, normal.map, &normal.player(build), false, &ids);
+            let normal = event(build, normal.map, &normal.player(build), false, &[], &ids);
             let mut player = training.player(build);
             player.initial_spawn = None;
-            let training = event(build, training.map, &player, false, &ids);
+            let training = event(build, training.map, &player, false, &[], &ids);
             assert_eq!(normal.len(), training.len());
             let changes: Vec<_> = normal.iter().zip(&training).filter(|(before, after)| before != after).collect();
             assert_eq!(changes.len(), 1);
@@ -280,7 +294,7 @@ mod tests {
         for build in all() {
             for (kind, menu) in [(WorldKind::Menu, true), (WorldKind::Match, false), (WorldKind::Practice, false)] {
                 let world = world(kind);
-                let packet = Message::parse(&event(build, world.map, &world.player(build), menu, &table(build, &world))).unwrap();
+                let packet = Message::parse(&event(build, world.map, &world.player(build), menu, &[], &table(build, &world))).unwrap();
                 let mut r = Reader::new(&packet.body);
                 // Decode the native prefix through S3 event+528 / S2 event+416.
                 for _ in 0..4 + 2 * build.world_info.int_array_len {
@@ -314,7 +328,7 @@ mod tests {
             let ids = table(build, &world);
             let announced = super::ids(build, world.map, &world.player(build));
             assert_eq!(announced.contains(&crate::build::season2().player_profile), build.player_profile != Id::NULL);
-            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &ids)).unwrap();
+            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &[], &ids)).unwrap();
             let mut r = Reader::new(&packet.body);
             for _ in 0..4 + 2 * build.world_info.int_array_len {
                 r.varint().unwrap();
@@ -340,8 +354,44 @@ mod tests {
             (&crate::build::season3(), fixture!("season3-menu-feature-rollout")),
         ] {
             let mut w = Writer::default();
-            feature_rollout(&mut w, build.world_info.collections_4008, true);
+            feature_rollout(&mut w, &build.world_info, true);
             assert_eq!(w.into_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn gameplay_disables_the_unimplemented_client_afk_exit_flow() {
+        for (build, expected) in [
+            (&crate::build::season2(), fixture!("season2-game-feature-rollout")),
+            (&crate::build::season3(), fixture!("season3-game-feature-rollout")),
+        ] {
+            let mut w = Writer::default();
+            feature_rollout(&mut w, &build.world_info, false);
+            assert_eq!(w.into_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn world_info_initializes_custom_slots_with_the_native_profile_list() {
+        let native = fixture!("custom-loadout-list-raw");
+        for build in all() {
+            let world = world(WorldKind::Practice);
+            let loadouts = vec![CustomLoadout::new(&build.custom_loadouts.default); build.custom_loadouts.count];
+            let encode = |entries: &[CustomLoadout]| {
+                let mut w = Writer::default();
+                body(&mut w, &build.world_info, world.map, &world.player(build), build.player_profile, false, entries);
+                w.into_bytes()
+            };
+            let empty = encode(&[]);
+            let full = encode(&loadouts);
+            let at = full.windows(native.len()).position(|bytes| bytes == native).expect("original native list bytes");
+            assert_eq!(full[..at], empty[..at]);
+            assert_eq!(empty[at], 0, "the previously empty standard category");
+            assert_eq!(full[at + native.len()..], empty[at + 1..], "other WorldInfo fields retain their bytes");
+            let announced = loadout::ids(&loadouts);
+            for index in 0..loadouts.len() {
+                assert!(announced.contains(&loadout::custom_id(index)));
+            }
         }
     }
 
@@ -349,7 +399,7 @@ mod tests {
     fn world_info_is_one_frame_using_table_indices() {
         for build in all() {
             let world = world(WorldKind::Match);
-            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &table(build, &world))).unwrap();
+            let packet = Message::parse(&event(build, world.map, &world.player(build), false, &[], &table(build, &world))).unwrap();
             assert_eq!(packet.opcode, build.events.world_info);
             assert!(!packet.control);
             assert_eq!(packet.body[0], 1, "map index");

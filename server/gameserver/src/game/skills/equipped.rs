@@ -1,29 +1,65 @@
 //! Ultimates the client equips (mechanic "equipped-timed"), such as Aegis: the server
-//! acknowledges the client's predicted equipment graph, drains its charge and stops it.
+//! acknowledges the client's predicted equipment graph, starts its child graph, confirms
+//! the local object prediction (the Aegis dome), drains the charge and ends the use.
 
 use crate::build::Build;
 use crate::content::{self, EquippedTimed, Mechanic};
+use crate::game::object_state;
 use crate::wire::{Id, IdTable};
 
-use super::StartRequest;
+use super::{ObjectRequest, StartRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EquippedSkill {
     pub item: Id,
     pub instance: Id,
+    child: Id,
+    /// Absent while waiting for the local prediction request.
+    object: Option<Id>,
     started_at: u64,
     last_charge: i32,
     timed: EquippedTimed,
 }
 
 impl EquippedSkill {
-    /// Match the observed graph against the granted ultimate, without executing client scripts.
-    pub fn from_start(request: &StartRequest, skills: [(Id, Id); 2], now: u64) -> Option<Self> {
+    /// The granted ultimate when the observed graph is its equipment graph, without executing
+    /// client scripts.
+    pub fn matches(request: &StartRequest, skills: [(Id, Id); 2]) -> Option<(Id, EquippedTimed)> {
         let (item, item_type) = skills[0];
         let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item_type)?.mechanic else { return None };
         (request.scripts == [timed.equip_script, timed.equip_script, Id::NULL]
             && request.arguments.is_empty() && request.flags == 0 && !request.reused_instance)
-            .then_some(Self { item, instance: request.instance, started_at: now, last_charge: timed.charge, timed })
+            .then_some((item, timed))
+    }
+
+    pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
+        Self { item, instance, child, object: None, started_at: now, last_charge: timed.charge, timed }
+    }
+
+    /// Resources the use's server events reference, in announcement order.
+    pub fn resources(self) -> [Id; 2] {
+        [self.timed.object.script, self.child]
+    }
+
+    /// The client predicts the object after the child starts; on_object confirms its UID.
+    pub fn spawn(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
+        let equip = self.timed.equip_script;
+        // Native child graphs inherit their equipment resource for HUD lookup.
+        StartRequest { actor, scripts: [self.timed.object.script, equip, equip], instance: self.child,
+            arguments: Vec::new(), flags: 0, reused_instance: false }.message(ids, build)
+    }
+
+    /// Adopt the local prediction into persistent state, so expiry removes that same object.
+    pub fn on_object(&mut self, request: &ObjectRequest, actor: Id, ids: &mut IdTable, build: &Build) -> anyhow::Result<Option<Vec<u8>>> {
+        anyhow::ensure!(request.source == self.child && request.node == self.timed.object.spawn_node
+            && request.type_id == self.timed.object.type_id, "skill object does not match the active ultimate");
+        if self.object == Some(request.object) { return Ok(None); }
+        anyhow::ensure!(self.object.is_none(), "the active ultimate already has an object");
+        anyhow::ensure!(ids.index(request.object).is_none(), "predicted skill-object ID is already in use");
+        let mut frames = crate::game::events::announce(build, ids, &[request.object]);
+        frames.extend(object_state::attached_skill_object(build, request.object, &self.timed.object, actor, self.child, ids));
+        self.object = Some(request.object);
+        Ok(Some(frames))
     }
 
     /// The ultimate's full charge.
@@ -41,9 +77,15 @@ impl EquippedSkill {
         Some(charge)
     }
 
-    /// False includes locally created instances in the native graph-cleanup queue.
+    /// Ends the equipment graph. The child graph ends itself: its destroy path (expiry, weapon
+    /// change, death) plays the break effect, and stopping it there left a dome behind in S2.
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
         super::stop(build, actor, self.instance, ids)
+    }
+
+    /// Removes the same object that was spawned or confirmed for this use.
+    pub fn remove_object(self, ids: &IdTable, build: &Build) -> Vec<u8> {
+        self.object.map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object, ids))
     }
 }
 
@@ -53,7 +95,22 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::content::items::{self, AEGIS};
     use crate::game::world::LOCAL_PLAYER;
-    use crate::wire::Message;
+    use crate::wire::{FrameReader, Message};
+
+    fn frames(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut reader = FrameReader::default();
+        reader.push(bytes);
+        std::iter::from_fn(|| reader.next_frame().unwrap()).collect()
+    }
+
+    fn opcodes(frames: &[Vec<u8>]) -> Vec<u16> {
+        frames.iter().map(|frame| Message::parse(frame).unwrap().opcode).collect()
+    }
+
+    fn skill(started_at: u64) -> EquippedSkill {
+        let id = |low| Id { low, high: LOCAL_PLAYER.high };
+        EquippedSkill::accepted(Id::NULL, id(0x220), items::equipped_timed(), started_at, id(0x221))
+    }
 
     #[test]
     fn captured_aegis_graph_requires_the_granted_ultimate_and_exact_resources() {
@@ -61,32 +118,84 @@ mod tests {
         let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
         let item = Id { low: 0x10c, high: LOCAL_PLAYER.high };
         let granted = [(item, AEGIS), (Id::NULL, Id::NULL)];
-        let skill = EquippedSkill::from_start(&request, granted, 1000).unwrap();
-        assert_eq!((skill.item, skill.instance), (item, request.instance));
-        assert!(EquippedSkill::from_start(&request, [(item, Id::NULL), granted[1]], 1000).is_none());
+        assert_eq!(EquippedSkill::matches(&request, granted), Some((item, items::equipped_timed())));
+        assert!(EquippedSkill::matches(&request, [(item, Id::NULL), granted[1]]).is_none());
         request.scripts[1] = Id::NULL;
-        assert!(EquippedSkill::from_start(&request, granted, 1000).is_none());
+        assert!(EquippedSkill::matches(&request, granted).is_none());
         request.scripts[1] = items::equipped_timed().equip_script;
         request.flags = 1;
-        assert!(EquippedSkill::from_start(&request, granted, 1000).is_none());
+        assert!(EquippedSkill::matches(&request, granted).is_none());
         request.flags = 0;
         request.reused_instance = true;
-        assert!(EquippedSkill::from_start(&request, granted, 1000).is_none());
+        assert!(EquippedSkill::matches(&request, granted).is_none());
     }
 
     #[test]
-    fn unconditional_stop_matches_both_original_native_codecs() {
+    fn dome_starts_its_child_graph_without_duplicating_the_local_prediction() {
+        let skill = skill(0);
         let mut ids = IdTable::default();
-        let instance = Id { low: 0x220, high: LOCAL_PLAYER.high };
-        ids.add(&[Id::NULL, LOCAL_PLAYER, instance]);
-        let skill = EquippedSkill { item: Id::NULL, instance, started_at: 0, last_charge: 2000, timed: items::equipped_timed() };
-        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, season2()), fixture!("season2-skill-stop-unconditional"));
-        assert_eq!(skill.stop(LOCAL_PLAYER, &ids, season3()), fixture!("season3-skill-stop-unconditional"));
+        ids.add(&[Id::NULL, LOCAL_PLAYER, items::equipped_timed().equip_script, skill.instance]);
+        ids.add(&skill.resources());
+        for build in [season2(), season3()] {
+            let frames = frames(&skill.spawn(LOCAL_PLAYER, &ids, build));
+            assert_eq!(opcodes(&frames), [build.events.skill_start]);
+            let equip = items::equipped_timed().equip_script;
+            let start = StartRequest { actor: LOCAL_PLAYER, scripts: [items::equipped_timed().object.script, equip, equip],
+                instance: skill.child, arguments: Vec::new(), flags: 0, reused_instance: false };
+            assert_eq!(frames[0], start.message(&ids, build));
+        }
+    }
+
+    #[test]
+    fn stop_and_removal_match_the_original_codecs() {
+        let mut skill = skill(0);
+        let object = Id { low: 0x222, high: LOCAL_PLAYER.high };
+        skill.object = Some(object);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, skill.instance]);
+        ids.add(&[object]);
+        ids.add(&skill.resources());
+        for (build, fixture) in [(season2(), fixture!("season2-skill-stop-unconditional")),
+                                 (season3(), fixture!("season3-skill-stop-unconditional"))] {
+            assert_eq!(skill.stop(LOCAL_PLAYER, &ids, build), fixture);
+            assert_eq!(opcodes(&frames(&skill.remove_object(&ids, build))), [build.events.object_removal]);
+        }
+    }
+
+    #[test]
+    fn a_local_prediction_becomes_the_only_object_that_expiry_removes() {
+        for build in [season2(), season3()] {
+            let mut skill = skill(0);
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, items::equipped_timed().equip_script, skill.instance]);
+            ids.add(&skill.resources());
+            assert_eq!(opcodes(&frames(&skill.spawn(LOCAL_PLAYER, &ids, build))), [build.events.skill_start]);
+            assert!(skill.remove_object(&ids, build).is_empty());
+            let mut request = ObjectRequest::parse(season2(), &fixture!("season2-aegis-object-request-raw"), LOCAL_PLAYER).unwrap();
+            request.source = skill.child;
+            let count = ids.next_index();
+            for bad in [ObjectRequest { source: Id::NULL, ..request }, ObjectRequest { node: 576, ..request },
+                        ObjectRequest { type_id: 1, ..request }, ObjectRequest { object: skill.instance, ..request }] {
+                let before = skill;
+                assert!(skill.on_object(&bad, LOCAL_PLAYER, &mut ids, build).is_err());
+                assert_eq!(skill, before);
+                assert_eq!(ids.next_index(), count);
+            }
+            let reply = skill.on_object(&request, LOCAL_PLAYER, &mut ids, build).unwrap().unwrap();
+            assert_eq!(opcodes(&frames(&reply)), [build.events.id_table, build.events.object_state]);
+            assert_eq!(ids.next_index(), count + 1);
+            assert!(skill.on_object(&request, LOCAL_PLAYER, &mut ids, build).unwrap().is_none());
+            let expected = object_state::remove_skill_object(build, request.object, &ids);
+            assert_eq!(skill.remove_object(&ids, build), expected);
+            let other = ObjectRequest { object: Id { low: request.object.low + 1, ..request.object }, ..request };
+            assert!(skill.on_object(&other, LOCAL_PLAYER, &mut ids, build).is_err());
+            assert_eq!(ids.next_index(), count + 1, "a second request cannot reserve another object ID");
+        }
     }
 
     #[test]
     fn charge_drains_over_fifteen_seconds_independently_of_input_rate() {
-        let mut skill = EquippedSkill { item: Id::NULL, instance: Id::NULL, started_at: 1000, last_charge: 2000, timed: items::equipped_timed() };
+        let mut skill = skill(1000);
         assert_eq!(skill.update(1000), None);
         assert_eq!(skill.update(8500), Some(1000));
         assert_eq!(skill.update(8501), Some(980));

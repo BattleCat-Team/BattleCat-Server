@@ -128,6 +128,9 @@ const SPACE_GROUPS = {
     "pickUpsUltra", "customizablePlayerCard", "customizableEmojis", "customizableMVPAnimations",
     "weaponMasteryV2", "weaponMasteryChallenges", "weaponMasteryUIParade", "weaponReticleCustomization",
     "prestigeSystem", "privateCustomLoadouts", "customLoadoutRules", "playScreenWithNewModeShortcut",
+    // Without these the client lets players use every store item; with them the inventory
+    // (ubiservices/store.js, server.ini [Unlocks]) decides. S2 has no _Cosmetics switch.
+    "validateStoreItemOwnership", "validateStoreItemOwnership_Cosmetics", "validateStoreItemOwnership_WeaponsAndAttachments",
   ].map((name) => [name, true])),
   "us-sdkClientUrls": SDK_CLIENT_URLS,
   "battlecat-keelSettings": {

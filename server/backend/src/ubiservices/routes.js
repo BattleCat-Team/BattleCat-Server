@@ -15,17 +15,6 @@ const groups = (url) => (url.searchParams.get("parameterGroups") ?? "").split(",
 const LOCALIZATION_FILE = gzipSync(Buffer.from(JSON.stringify({ spaceId: ubi.SPACE_ID, localizedStrings: [] }), "utf8"));
 const LOCALIZATION_PATH = "/revival/localization/file";
 
-/// Catalog data is base64 gzip of an object whose items/offers member is an array.
-function catalog(kind) {
-  const payload = JSON.stringify({ [kind]: [] });
-  return ok({
-    [kind === "items" ? "compressedItems" : "compressedOffers"]: gzipSync(Buffer.from(payload, "utf8")).toString("base64"),
-    lastModified: ubi.ubiTime(),
-    sha256: createHash("sha256").update(payload, "utf8").digest("hex"),
-    md5: createHash("md5").update(payload, "utf8").digest("hex"),
-  });
-}
-
 /// The game's own identity; these endpoints describe the signed-in player.
 function player({ identity }) {
   if (!identity) throw new AuthError(401, "invalid_session", "Connect through the launcher before starting the game.");
@@ -92,10 +81,8 @@ const ROUTES = [
   ["GET", /\/populations?$/u, () => ok({ populations: [] })],
   ["PUT", /\/populations\/data$/u, () => ok({ populations: [] })],
 
-  // Store, inventory and progression.
+  // Store and progression; the catalog and inventory are ubiservices/store.js.
   ["GET", /\/spaces\/[^/]+\/configs\/primarystore$/u, () => ok({ mappings: [] })],
-  ["GET", /\/spaces\/[^/]+\/(items|offers)\/all$/u, ([, kind]) => catalog(kind)],
-  ["GET", /\/profiles\/[^/]+\/inventory$/u, () => ok({ items: [] })],
   ["DELETE", /\/inventory\/expiredDetails$/u, noContent],
   ["GET", /\/spaces\/[^/]+\/battlepasses\/seasons(?:\/all)?$/u, () => ok({ seasons: [] })],
   // A missing progressions array makes the SDK reparse forever and starve later jobs.

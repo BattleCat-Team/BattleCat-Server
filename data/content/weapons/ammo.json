@@ -1,5 +1,5 @@
 {
-  "comment": "Base clip size, starting reserve and maximum reserve per weapon or gadget, without attachments. Only measured items are listed.",
+  "comment": "Base clip size and starting reserve without attachments. maxReserve is informational where measured. Only measured items are listed.",
   "weapons": {
     "6ACD23B05EDFC6A500033109DC46488C": {
       "name": "player_weapon_bc_assaultrifle_m4a1_02",
@@ -48,6 +48,186 @@
       "clipSize": 1,
       "reserve": 1,
       "maxReserve": 2
+    },
+    "F0F399BA62BCC8700002BDDE3A3F63E5": {
+      "name": "player_weapon_bc_assaultrifle_06_item",
+      "clipSize": 36,
+      "reserve": 144
+    },
+    "6945663662559D1C0002BC94AE29C372": {
+      "name": "player_weapon_bc_assaultrifle_ar007_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "6ACD23B05EDFC45A000330FD32B42D10": {
+      "name": "player_weapon_bc_assaultrifle_acr_02",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "DD5C99645E55979300030891AEDA3051": {
+      "name": "player_weapon_bc_assaultrifle_ak47_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "DD5C99645E55AD1200030893AD955D49": {
+      "name": "player_weapon_bc_assaultrifle_lvoa_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "6ACD23B05E44B0A5000813F7AE5F5875": {
+      "name": "player_weapon_bc_assaultrifle_m16_v1",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "DD5C99645E556D540003088E999C6E08": {
+      "name": "player_weapon_bc_assaultrifle_mdr_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "DD5C99645E5575690003088F6EB37A6F": {
+      "name": "player_weapon_bc_dmr_m1a_item",
+      "clipSize": 10,
+      "reserve": 40
+    },
+    "6ACD23B05EDFFA50000331D5DBB8EE54": {
+      "name": "player_weapon_bc_dmr_svd_02",
+      "clipSize": 10,
+      "reserve": 40
+    },
+    "F0F399BA62C488100005804A4CA832E3": {
+      "name": "player_weapon_bc_lmg_05_item",
+      "clipSize": 75,
+      "reserve": 300
+    },
+    "6ACD23B05EDFD86B000331580175F6A9": {
+      "name": "player_weapon_bc_lmg_m60_02",
+      "clipSize": 100,
+      "reserve": 200
+    },
+    "6ACD23B05EDFDA000003316A5C075936": {
+      "name": "player_weapon_bc_lmg_rpk_02",
+      "clipSize": 45,
+      "reserve": 135
+    },
+    "6ACD23B05F5FBB1F0003BA28698632CD": {
+      "name": "player_weapon_bc_lmg_s86_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "1D0A189864A6F5170008BFA9F472FFC8": {
+      "name": "player_weapon_bc_mrk_003_item",
+      "clipSize": 10,
+      "reserve": 40
+    },
+    "DD5C99645E544383000309C60895D950": {
+      "name": "player_weapon_bc_pistol_93r_item",
+      "clipSize": 15,
+      "reserve": 60
+    },
+    "DD5C99645E55AAE500030890C04AA62F": {
+      "name": "player_weapon_bc_pistol_d50_item",
+      "clipSize": 7,
+      "reserve": 28
+    },
+    "6ACD23B05EFA354E00088D259DFE13B9": {
+      "name": "player_weapon_bc_pistol_m1911_02_item",
+      "clipSize": 7,
+      "reserve": 28
+    },
+    "6ACD23B05FA87675000341B9412ECB82": {
+      "name": "player_weapon_bc_pistol_sawedoff_item",
+      "clipSize": 2,
+      "reserve": 10
+    },
+    "6ACD23B05EFA510C000EAE1925F6932D": {
+      "name": "player_weapon_bc_pistol_sw586_item_02",
+      "clipSize": 6,
+      "reserve": 24
+    },
+    "69456636644C4637000FCDFED5554D86": {
+      "name": "player_weapon_bc_shotgun_04_item",
+      "clipSize": 7,
+      "reserve": 28
+    },
+    "6ACD23B05EDFE6F40003319DA6FC7575": {
+      "name": "player_weapon_bc_shotgun_aa12_02",
+      "clipSize": 8,
+      "reserve": 32
+    },
+    "6ACD23B05FA87974000341C5CB55E892": {
+      "name": "player_weapon_bc_shotgun_doublebarrel_item",
+      "clipSize": 2,
+      "reserve": 16
+    },
+    "F0F399BA62C4884A0005804EBCC31E76": {
+      "name": "player_weapon_bc_smg_05_item",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "6945663662BF2FD10002E378F644CE65": {
+      "name": "player_weapon_bc_smg_06_item",
+      "clipSize": 50,
+      "reserve": 150
+    },
+    "6ACD23B05EDFD4340003313AA01992C1": {
+      "name": "player_weapon_bc_smg_mp7_02",
+      "clipSize": 30,
+      "reserve": 120
+    },
+    "6ACD23B05F5FDB5700042E7EA68EBA32": {
+      "name": "player_weapon_bc_smg_p90_item",
+      "clipSize": 50,
+      "reserve": 150
+    },
+    "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
+      "name": "player_weapon_bc_smg_vector_item",
+      "clipSize": 25,
+      "reserve": 100
+    },
+    "6ACD23B05F5FE4ED00042EC058AB59C4": {
+      "name": "player_weapon_bc_sniper_l115_item",
+      "clipSize": 5,
+      "reserve": 20
+    },
+    "6ACD23B05EE02ED30003EAB4FBB06551": {
+      "name": "player_weapon_bc_sniper_tac50_02",
+      "clipSize": 5,
+      "reserve": 20
+    },
+    "5C421F5C5FCDF8210002D8A8C18B3586": {
+      "name": "player_weapon_gadget_c4",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "D81756B161295B4A0002E35C7511A98F": {
+      "name": "player_weapon_gadget_c4_detonator",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "5C421F5C5FCDF5060002D8869C565466": {
+      "name": "player_weapon_gadget_emp_grenade",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "5C421F5C5FCDF5BA0002D89095A8DA37": {
+      "name": "player_weapon_gadget_flashbang_grenade",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "5C421F5C5FCDF9AD0002D8B470659181": {
+      "name": "player_weapon_gadget_proximity_mine",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "5C421F5C5FCDF94F0002D8AE59999EB6": {
+      "name": "player_weapon_gadget_smoke_grenade",
+      "clipSize": 1,
+      "reserve": 1
+    },
+    "5C421F5C5FCDF9F80002D8BA5BA75C52": {
+      "name": "player_weapon_gadget_sticky_grenade",
+      "clipSize": 1,
+      "reserve": 1
     }
   }
 }

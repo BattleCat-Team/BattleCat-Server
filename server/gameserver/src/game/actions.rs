@@ -50,8 +50,11 @@ pub struct FactionRequest {
     pub sequence: u32,
     /// Native enum 73d50. During play the client sends 1 (faction and ability on respawn),
     /// 5 (character on respawn) and 8 (preferred character); 4 and 5 confirm a character.
+    /// The menu sends 9 for a character's preferred outfit.
     pub kind: i32,
     pub character: Id,
+    /// +376: the outfit of a preferred-outfit request.
+    pub outfit: Id,
     /// Native faction enum at +412; its "none" value is in the build layout.
     pub faction: i32,
     /// +416: the ability chosen for the faction (kind 1), a skill weapon item type.
@@ -75,13 +78,44 @@ impl FactionRequest {
         ensure!((0..=build.layout.faction_none).contains(&faction), "invalid faction enum");
         f.boolean()?; // +436
         let ability = f.id()?; // +416
-        f.id()?; // +376
+        let outfit = f.id()?; // +376
         f.id()?; // +392
         f.int()?; // +432
         read_selection_item(&mut f)?; // +168
         read_selection_item(&mut f)?; // +8
         f.boolean()?; // +437
-        Ok(Self { sequence, kind, character, faction, ability, echo: Echo { sequence, fields: f.fields } })
+        Ok(Self { sequence, kind, character, outfit, faction, ability, echo: Echo { sequence, fields: f.fields } })
+    }
+
+    /// A preferred-outfit request: the character and its outfit.
+    pub fn preferred_outfit(&self) -> Option<(Id, Id)> {
+        (self.kind == FactionUpdate::PREFERRED_OUTFIT && self.character != Id::NULL && self.outfit != Id::NULL)
+            .then_some((self.character, self.outfit))
+    }
+
+    /// The faction requests of an action list the client sends itself (event agentActions; the
+    /// menu's outfit choices). Its layout is FactionUpdate::message's, with raw IDs.
+    pub fn read_list(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Vec<Self>> {
+        let mut r = Reader::new(body);
+        ensure!(r.raw_id()? == player, "an action list for another agent");
+        if build.codec == Codec::Season2 {
+            r.uint()?;
+        }
+        r.u64()?;
+        let count = r.byte()?;
+        ensure!(count != 0, "empty action list");
+        let mut requests = Vec::new();
+        for position in 0..count {
+            let index = r.u16()?;
+            // The client also sends lists of other actions; only faction requests matter here.
+            if position == 0 && index != build.actions.faction {
+                return Ok(Vec::new());
+            }
+            ensure!(index == build.actions.faction, "unsupported action {index} in a client action list");
+            requests.push(Self::read(&mut r, player, build)?);
+        }
+        r.finish()?;
+        Ok(requests)
     }
 
     /// A confirmed character change, as distinct from preferred-character updates and
@@ -113,6 +147,8 @@ impl FactionUpdate {
     pub const CHARACTER: i32 = 4;
     /// The worn outfit (component +56).
     pub const OUTFIT: i32 = 7;
+    /// A character's preferred outfit, applied with the kind the menu requests it with.
+    pub const PREFERRED_OUTFIT: i32 = 9;
 
     pub fn new(kind: i32, faction: i32) -> Self {
         Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
@@ -200,10 +236,10 @@ impl<'r, 'a> Recorder<'r, 'a> {
     }
 
     /// A ZigZag int that the native codec stores in 16 bits.
-    fn short(&mut self) -> anyhow::Result<()> {
+    fn short(&mut self) -> anyhow::Result<i16> {
         let value = self.r.i16()?;
         self.fields.push(Field::Int(value.into()));
-        Ok(())
+        Ok(value)
     }
 
     fn long(&mut self) -> anyhow::Result<i64> {
@@ -385,9 +421,10 @@ pub struct WeaponAction {
     pub reload_state: u8,
     pub clip_ammo: i32,
     pub projectiles: usize,
-    /// S2 entity hits, resolved through each projectile's own ID table when flag 11 is set.
-    /// S3 hit retention is not implemented yet.
+    /// Prop contacts resolved through the action's accumulating projectile ID table.
     pub hits: Vec<ProjectileHit>,
+    /// Full reported flight segments and broad-phase NPC candidates. These still need a server hitbox test.
+    pub rays: Vec<ProjectileRay>,
     /// S3 reports ammo transactions separately from its animation/reload requests.
     pub ammo_operations: Option<Vec<AmmoOperation>>,
     pub echo: Echo,
@@ -407,13 +444,13 @@ impl WeaponAction {
                 ammo_operations.push(AmmoOperation::read(&mut f)?);
             }
             let projectiles = f.count()?;
-            for _ in 0..projectiles { read_projectile_season3(&mut f)?; }
+            let (hits, rays) = read_projectiles(&mut f, projectiles)?;
             if f.boolean()? { f.int()?; f.int()?; }
             if f.boolean()? { f.int()?; f.float()?; }
             f.int()?;
             let clip_ammo = ammo_operations.iter().rev().find_map(|operation| operation.clip).unwrap_or(0);
             return Ok(Self { item, item_type, reload_state: 0, clip_ammo, projectiles: projectiles as usize,
-                hits: Vec::new(), ammo_operations: Some(ammo_operations), echo: Echo { sequence, fields: f.fields } });
+                hits, rays, ammo_operations: Some(ammo_operations), echo: Echo { sequence, fields: f.fields } });
         }
         let reload_state = f.byte()?; // +88
         if reload_state == 3 {
@@ -421,12 +458,7 @@ impl WeaponAction {
         }
         let clip_ammo = f.int()?; // +64
         let projectiles = f.count()?;
-        let mut hits = Vec::new();
-        for _ in 0..projectiles {
-            if let Some(hit) = read_projectile(&mut f)? {
-                hits.push(hit);
-            }
-        }
+        let (hits, rays) = read_projectiles(&mut f, projectiles)?;
         if f.boolean()? {
             f.int()?; // +90
             f.int()?; // +91
@@ -436,16 +468,16 @@ impl WeaponAction {
             f.float()?; // +100
         }
         f.int()?; // +104
-        Ok(Self { item, item_type, reload_state, clip_ammo, projectiles: projectiles as usize, hits,
+        Ok(Self { item, item_type, reload_state, clip_ammo, projectiles: projectiles as usize, hits, rays,
             ammo_operations: None, echo: Echo { sequence, fields: f.fields } })
     }
 }
 
-/// S3 ammo transaction (281e950): operation, channel and operation-dependent counts.
+/// S3 ammo transaction (281e950): operation, wrapping transaction counter and operation-dependent counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AmmoOperation {
     pub kind: i32,
-    pub channel: u8,
+    pub counter: u8,
     pub clip: Option<i32>,
     pub reserve: Option<i32>,
 }
@@ -454,10 +486,10 @@ impl AmmoOperation {
     fn read(f: &mut Recorder) -> anyhow::Result<Self> {
         let kind = f.int()?;
         ensure!((0..=7).contains(&kind), "unsupported S3 ammo operation {kind}");
-        let channel = f.byte()?;
+        let counter = f.byte()?;
         let clip = if matches!(kind, 3..=5 | 7) { Some(f.int()?) } else { None };
         let reserve = if matches!(kind, 3 | 4 | 6 | 7) { Some(f.int()?) } else { None };
-        Ok(Self { kind, channel, clip, reserve })
+        Ok(Self { kind, counter, clip, reserve })
     }
 }
 
@@ -486,33 +518,41 @@ impl WeaponStateAction {
 }
 
 /// S3 projectile 2179c80: compressed hit position/normal and no S2 angle tail.
-fn read_projectile_season3(f: &mut Recorder) -> anyhow::Result<()> {
+fn read_projectile_season3(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow::Result<ProjectileContact> {
     let flags = f.uint()?;
     ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
     let set = |bit: u32| flags >> bit & 1 != 0;
     let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
         if set(11) { f.int().map(drop) } else { f.id().map(drop) }
     };
-    if !set(10) { f.vec3()?; f.uint()?; }
-    f.vec3()?;
-    f.ids()?;
-    f.byte()?;
+    let (origin, clock) = if !set(10) { (Some(f.vec3()?), Some(f.uint()?)) } else { (None, None) };
+    let end = f.vec3()?;
+    for _ in 0..f.count()? { references.push(f.id()?); }
+    ensure!(references.len() <= MAX_COLLECTION as usize, "projectile ID table too large");
+    let counter = f.byte()?;
     if !set(12) { f.id()?; f.int()?; f.int()?; }
     if set(6) { f.uint()?; }
+    let mut hit = None;
     if set(0) {
-        for _ in 0..3 { f.short()?; }
-        id_or_int(f)?;
+        let yaw = f32::from(f.short()?.max(-32767)) * (std::f32::consts::PI / 32767.);
+        let pitch = f32::from(f.short()?.max(-32767)) * (std::f32::consts::PI / 32767.);
+        let distance = f32::from(f.short()?) / 1024.;
+        let position = [yaw.sin() * pitch.cos() * distance, pitch.sin() * distance,
+            yaw.cos() * pitch.cos() * distance];
+        let entity = if set(11) {
+            let index = f.int()?;
+            usize::try_from(index).ok().and_then(|index| references.get(index)).copied()
+        } else { Some(f.id()?) };
+        hit = entity.filter(|&entity| entity != Id::NULL).map(|entity| ProjectileHit { entity, position });
         for _ in 0..2 { f.short()?; }
         id_or_int(f)?;
         if set(9) { id_or_int(f)?; }
     }
     f.byte()?;
     f.short()?;
-    if set(1) {
-        if set(11) { for _ in 0..f.count()? { f.int()?; } } else { f.ids()?; }
-    }
+    let agents = read_projectile_agents(f, set(1), set(11), references)?;
     f.int()?;
-    Ok(())
+    Ok(ProjectileContact { hit, origin, end, agents, shot: clock.map(|clock| (clock, counter)) })
 }
 
 fn read_customization(f: &mut Recorder) -> anyhow::Result<()> {
@@ -532,24 +572,79 @@ pub struct ProjectileHit {
     pub position: [f32; 3],
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectileRay {
+    pub origin: Option<[f32; 3]>,
+    pub end: [f32; 3],
+    pub agents: Vec<Id>,
+    pub shot: Option<(u64, u8)>,
+}
+
+struct ProjectileContact {
+    hit: Option<ProjectileHit>,
+    origin: Option<[f32; 3]>,
+    end: [f32; 3],
+    agents: Vec<Id>,
+    shot: Option<(u64, u8)>,
+}
+
+fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<ProjectileHit>, Vec<ProjectileRay>)> {
+    let mut hits = Vec::new();
+    let mut rays: Vec<ProjectileRay> = Vec::new();
+    let mut references = Vec::new();
+    for _ in 0..count {
+        let contact = match f.codec {
+            Codec::Season2 => read_projectile(f, &mut references)?,
+            Codec::Season3 => read_projectile_season3(f, &mut references)?,
+        };
+        if let Some(hit) = contact.hit { hits.push(hit); }
+        // Continuation contacts omit the origin. Their references and flight belong
+        // to the preceding projectile, including entry/exit contacts of a penetration.
+        if contact.origin.is_some() || rays.is_empty() {
+            rays.push(ProjectileRay { origin: contact.origin, end: contact.end, agents: contact.agents, shot: contact.shot });
+        } else {
+            let ray = rays.last_mut().unwrap();
+            ray.end = contact.end;
+            for agent in contact.agents {
+                if !ray.agents.contains(&agent) { ray.agents.push(agent); }
+            }
+        }
+    }
+    Ok((hits, rays))
+}
+
+fn read_projectile_agents(f: &mut Recorder, present: bool, indexed: bool, references: &[Id]) -> anyhow::Result<Vec<Id>> {
+    let mut agents = Vec::new();
+    if present {
+        for _ in 0..f.count()? {
+            let agent = if indexed {
+                usize::try_from(f.int()?).ok().and_then(|index| references.get(index)).copied()
+            } else { Some(f.id()?) };
+            if let Some(agent) = agent.filter(|&id| id != Id::NULL) { agents.push(agent); }
+        }
+    }
+    Ok(agents)
+}
+
 /// Projectile record 177a2b0: a u16 of flag bits selects the optional fields. Bit 11 swaps
 /// the hit IDs for plain integers.
-fn read_projectile(f: &mut Recorder) -> anyhow::Result<Option<ProjectileHit>> {
+fn read_projectile(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow::Result<ProjectileContact> {
     let flags = f.uint()?;
     ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
     let set = |bit: u32| flags >> bit & 1 != 0;
     let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
         if set(11) { f.int().map(drop) } else { f.id().map(drop) }
     };
-    if !set(10) {
-        f.vec3()?; // +8 origin
-        f.uint()?; // +184
+    let (origin, clock) = if !set(10) {
+        let origin = f.vec3()?; // +8 origin
+        let clock = f.uint()?; // +184
         f.uint()?; // +192
-    }
-    f.vec3()?; // +32 direction
-    let mut references = Vec::new();
-    for _ in 0..f.count()? { references.push(f.id()?); } // +64: projectile-local ID table.
-    f.byte()?; // +80
+        (Some(origin), Some(clock))
+    } else { (None, None) };
+    let end = f.vec3()?; // +32 endpoint
+    for _ in 0..f.count()? { references.push(f.id()?); } // +64: additions to this action's projectile ID table.
+    ensure!(references.len() <= MAX_COLLECTION as usize, "projectile ID table too large");
+    let counter = f.byte()?; // +80
     if !set(12) {
         f.id()?; // +216
         f.int()?; // +232
@@ -578,17 +673,9 @@ fn read_projectile(f: &mut Recorder) -> anyhow::Result<Option<ProjectileHit>> {
     f.short()?; // +252, scaled by 1024
     f.short()?; // +240 angle
     f.short()?; // +244 angle
-    if set(1) {
-        if set(11) {
-            for _ in 0..f.count()? {
-                f.int()?;
-            }
-        } else {
-            f.ids()?;
-        }
-    }
+    let agents = read_projectile_agents(f, set(1), set(11), references)?;
     f.int()?; // +208
-    Ok(hit)
+    Ok(ProjectileContact { hit, origin, end, agents, shot: clock.map(|clock| (clock, counter)) })
 }
 
 /// NavigationAction: mantling, vaulting and ladders. The navigation-action event confirms it.
@@ -653,6 +740,21 @@ mod tests {
     use crate::build::season2;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn the_menus_outfit_choice_is_a_preferred_outfit_request() {
+        // Captured in the Season 3 menu: De Rosa's outfit Holograph.
+        let build = crate::build::season3();
+        let message = Message::parse(&fixture!("season3-menu-outfit-request")).unwrap();
+        assert_eq!(message.opcode, build.events.agent_actions);
+        let requests = FactionRequest::read_list(build, &message.body, LOCAL_PLAYER).unwrap();
+        let de_rosa = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        let holograph = Id::from_guid("841B42A264B04FFC00031AAD7F671BAF").unwrap();
+        assert_eq!(requests.iter().map(FactionRequest::preferred_outfit).collect::<Vec<_>>(), [Some((de_rosa, holograph))]);
+        // The list the menu sends on joining carries another action.
+        let other = Message::parse(&crate::wire::hex::decode("180f8080808010010001010010").unwrap()).unwrap();
+        assert!(FactionRequest::read_list(build, &other.body, LOCAL_PLAYER).unwrap().is_empty());
+    }
 
     /// A session table with `id` at `index`, as in the live tests (agent at index 2).
     fn table_with(entries: &[(u32, Id)]) -> IdTable {

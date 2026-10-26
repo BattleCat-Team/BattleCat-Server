@@ -1,8 +1,12 @@
 //! Small server events shared by all worlds.
 
+use crate::backend::Slot;
 use crate::build::Build;
 use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Reader, Writer, message};
+
+use super::actions::FactionUpdate;
+use super::world::LOCAL_PLAYER;
 
 /// Raw IDs for the session table; must precede any event using their indices. The first
 /// field is the table index of the first ID: the client appended correctly whenever it
@@ -24,6 +28,62 @@ pub fn announce(build: &Build, table: &mut IdTable, ids: &[Id]) -> Vec<u8> {
     if added.is_empty() { Vec::new() } else { id_table(build, first_index, &added) }
 }
 
+/// Marks one server-created entity, such as an NPC or skill object, for removal.
+pub fn remove_entity(build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.uint(1); // UID list.
+    w.id(entity);
+    w.into_message(build.events.remove_entity)
+}
+
+/// The local player's owned store items: store UID and quantity pairs the client keeps
+/// (with the store ownership switches, an item is usable only with a positive quantity),
+/// then the store UIDs it removes.
+pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, items);
+    let mut w = Writer::with_ids(ids);
+    w.uint(u32::try_from(items.len()).expect("owned store item count"));
+    for &item in items {
+        w.id(item);
+        w.int(1);
+    }
+    w.uint(0);
+    frames.extend(w.into_message(build.events.owned_store_items));
+    frames
+}
+
+/// A cosmetic request: the local agent and the item UID, both raw. None for other events.
+pub fn equip_request(build: &Build, message: &crate::wire::Message) -> Option<anyhow::Result<(Slot, Id)>> {
+    let slot = Slot::ALL.into_iter().find(|&slot| build.events.equip(slot) == message.opcode)?;
+    let mut r = Reader::new(&message.body);
+    Some((|| {
+        let agent = r.raw_id()?;
+        let item = r.raw_id()?;
+        r.finish()?;
+        anyhow::ensure!(agent == LOCAL_PLAYER, "a cosmetic request names agent {}", agent.to_guid());
+        Ok((slot, item))
+    })())
+}
+
+/// Confirms an equipped cosmetic with the request's own event; the client then applies it to
+/// the agent's cosmetics (S2 506 handler 2ad4d60).
+pub fn equipped(build: &Build, slot: Slot, item: Id, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, &[LOCAL_PLAYER, item]);
+    let mut w = Writer::with_ids(ids);
+    w.id(LOCAL_PLAYER);
+    w.id(item);
+    frames.extend(w.into_message(build.events.equip(slot)));
+    frames
+}
+
+/// Applies a character's preferred outfit (FactionUpdate kind 9, the kind the menu requests it with).
+pub fn preferred_outfit(build: &Build, character: Id, outfit: Id, faction: i32, sequence: u32, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = announce(build, ids, &[LOCAL_PLAYER, character, outfit]);
+    let update = FactionUpdate { character, outfit, ..FactionUpdate::new(FactionUpdate::PREFERRED_OUTFIT, faction) };
+    frames.extend(update.message(build, LOCAL_PLAYER, sequence, ids));
+    frames
+}
+
 /// Lets BC_InGameStage finish its world step.
 pub fn enter_world(build: &Build) -> Vec<u8> {
     message(build.events.enter_world, &[])
@@ -38,6 +98,16 @@ pub fn health_snapshot(build: &Build, agent: Id, clock: i64, health: i32, ids: &
     w.i64(clock);
     w.int(health);
     w.int(0);
+    w.into_message(build.events.health_snapshot)
+}
+
+/// Agent snapshot mask 0x200 assigns the faction used by the native target HUD.
+pub fn faction_snapshot(build: &Build, agent: Id, faction: Id, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(2);
+    w.u64(0x200);
+    w.id(faction);
     w.into_message(build.events.health_snapshot)
 }
 
@@ -68,7 +138,7 @@ pub struct ExitAfterlife {
     pub agent: Id,
     pub position: [f32; 3],
     pub angle: f32,
-    pub value: i32,
+    pub health: i32,
     pub kind: i32,
     pub other: Id,
     pub first: u64,
@@ -76,20 +146,31 @@ pub struct ExitAfterlife {
 }
 
 impl ExitAfterlife {
+    /// Kind 0 performs the positional spawn; kind 1 does not relocate the local player.
+    /// Health is restored separately through a snapshot before this event.
     pub fn spawn(agent: Id, spawn: Spawn) -> Self {
-        Self { agent, position: spawn.position, angle: spawn.angle, value: 0, kind: 0, other: Id::NULL, first: 0, second: 0 }
+        Self { agent, position: spawn.position, angle: spawn.angle, health: 0, kind: 0, other: Id::NULL, first: 0, second: 0 }
+    }
+
+    pub fn request(body: &[u8], player: Id) -> anyhow::Result<Self> {
+        let request = Self::parse(body)?;
+        anyhow::ensure!(request.agent == player, "respawn targets a different player");
+        anyhow::ensure!(request.kind == 0, "a client can only request a respawn");
+        Ok(request)
     }
 
     /// Client requests carry raw IDs.
     pub fn parse(body: &[u8]) -> anyhow::Result<Self> {
         let mut r = Reader::new(body);
         let agent = r.raw_id()?;
-        let position = [r.f32()?, r.f32()?, r.f32()?];
+        let position = r.finite_vec3()?;
+        let angle = r.f32()?;
+        anyhow::ensure!(angle.is_finite(), "non-finite respawn heading");
         let event = Self {
             agent,
             position,
-            angle: r.f32()?,
-            value: r.int()?,
+            angle,
+            health: r.int()?,
             kind: r.int()?,
             other: r.raw_id()?,
             first: r.u64()?,
@@ -106,7 +187,7 @@ impl ExitAfterlife {
             w.float(coordinate);
         }
         w.float(self.angle);
-        w.int(self.value);
+        w.int(self.health);
         w.int(self.kind);
         w.id(self.other);
         w.u64(self.first);
@@ -119,7 +200,6 @@ impl ExitAfterlife {
 mod tests {
     use super::*;
     use crate::build::{all, season2, season3};
-    use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
     fn table() -> IdTable {
@@ -129,11 +209,68 @@ mod tests {
     }
 
     #[test]
+    fn target_faction_snapshot_matches_both_original_codecs_and_validators() {
+        let target = Id { low: 0x10000, high: 0x100000000 };
+        let faction = Id::from_guid("6B33C8FE5B865BE800088955B66C77A8").unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, target, faction]);
+        for (build, expected) in [(season2(), fixture!("season2-target-faction-snapshot")),
+                                  (season3(), fixture!("season3-target-faction-snapshot"))] {
+            let event = Message::parse(&faction_snapshot(build, target, faction, &ids)).unwrap();
+            assert_eq!(event.body, expected);
+        }
+    }
+
+    #[test]
     fn empty_id_table_is_a_complete_frame() {
         for build in all() {
             let event = Message::parse(&id_table(build, 0, &[])).unwrap();
             assert_eq!((event.opcode, event.body), (build.events.id_table, vec![0, 0]));
         }
+    }
+
+    #[test]
+    fn owned_store_items_are_announced_index_and_quantity_pairs() {
+        // Live in Season 3: three player cards sent this way became usable in the menu.
+        let cards = [Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap(), Id::from_guid("E467B5646271939C0002BCDA44C4275D").unwrap()];
+        for build in all() {
+            let mut ids = table();
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&owned_store_items(build, &cards, &mut ids));
+            let announcement = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!((announcement.opcode, &announcement.body[..2]), (build.events.id_table, &[3, 2][..]));
+            let event = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            // Two entries (indices 3 and 4, quantity 1 as ZigZag), then no removals.
+            assert_eq!((event.opcode, event.body), (build.events.owned_store_items, vec![2, 3, 2, 4, 2, 0]));
+            assert!(reader.next_frame().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn cosmetic_requests_are_confirmed_with_the_same_event() {
+        // Captured in Season 3: the player card request for Reboot.
+        let request = Message::parse(&fixture!("season3-equip-player-card")).unwrap();
+        let reboot = Id::from_guid("D6785269612E868B0002CDDF42B517B7").unwrap();
+        assert_eq!(equip_request(season3(), &request).unwrap().unwrap(), (Slot::PlayerCard, reboot));
+        assert!(equip_request(season3(), &Message::parse(&empty_id_table()).unwrap()).is_none());
+        let mut forged = Writer::default();
+        forged.raw_id(Id { low: 42, high: 0 });
+        forged.raw_id(reboot);
+        let forged = Message::parse(&forged.into_message(season3().events.equip_player_card)).unwrap();
+        assert!(equip_request(season3(), &forged).unwrap().is_err(), "only the local agent's cosmetics");
+
+        let mut ids = table();
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&equipped(season3(), Slot::PlayerCard, reboot, &mut ids));
+        let announcement = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((announcement.opcode, &announcement.body[..2]), (season3().events.id_table, &[3, 1][..]));
+        // Live in Season 3: the local agent's and the card's table indices equipped the card.
+        let event = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((event.opcode, event.body), (511, vec![2, 3]));
+    }
+
+    fn empty_id_table() -> Vec<u8> {
+        id_table(season3(), 0, &[])
     }
 
     #[test]
@@ -186,7 +323,7 @@ mod tests {
         assert_eq!(message.opcode, season3().events.exit_afterlife);
         let event = ExitAfterlife::parse(&message.body).unwrap();
         assert_eq!(event.agent, LOCAL_PLAYER);
-        assert_eq!((event.value, event.kind, event.other), (100, 0, Id::NULL));
+        assert_eq!((event.health, event.kind, event.other), (100, 0, Id::NULL));
         assert_eq!((event.first, event.second), (30_000_000, 130_696));
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
@@ -211,7 +348,7 @@ mod tests {
         raw.u64(0);
         raw.u64(0);
         let event = ExitAfterlife::parse(&raw.into_bytes()).unwrap();
-        assert_eq!((event.value, event.kind), (-1, 2));
+        assert_eq!((event.health, event.kind), (-1, 2));
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         for build in all() {
@@ -223,12 +360,36 @@ mod tests {
     }
 
     #[test]
-    fn practice_spawn_matches_the_original_season2_codec() {
+    fn practice_positional_spawn_matches_both_original_codecs() {
         let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
         let spawn = crate::content::get().practice_zone.spawn;
-        let event = Message::parse(&ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(season2(), &ids)).unwrap();
-        assert_eq!(event.opcode, season2().events.exit_afterlife);
-        assert_eq!(event.body, fixture!("season2-practice-spawn"));
+        let raw = fixture!("practice-spawn-raw");
+        let event = ExitAfterlife::parse(&raw).unwrap();
+        assert_eq!(event, ExitAfterlife::spawn(LOCAL_PLAYER, spawn));
+        for build in all() {
+            let message = Message::parse(&event.message(build, &ids)).unwrap();
+            assert_eq!(message.opcode, build.events.exit_afterlife);
+            assert_eq!(message.body[0], 1);
+            // The player's raw UID is six bytes; the null UID is two. Each becomes one index.
+            assert_eq!(&message.body[1..message.body.len() - 3], &raw[6..raw.len() - 4]);
+            assert_eq!(&message.body[message.body.len() - 3..], &[0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn respawn_requests_reject_server_completions_foreign_players_and_non_finite_positions() {
+        let mut complete = fixture!("practice-spawn-raw");
+        complete[23] = 2; // kind 1, after the one-byte health field.
+        assert!(ExitAfterlife::request(&complete, LOCAL_PLAYER).is_err());
+        let mut request = complete.clone();
+        request[23] = 0;
+        assert!(ExitAfterlife::request(&request, LOCAL_PLAYER).is_ok());
+        assert!(ExitAfterlife::request(&request, Id::NULL).is_err());
+        for (offset, value) in [(6, f32::NAN), (18, f32::INFINITY)] {
+            let mut bad = request.clone();
+            bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(ExitAfterlife::request(&bad, LOCAL_PLAYER).is_err());
+        }
     }
 }

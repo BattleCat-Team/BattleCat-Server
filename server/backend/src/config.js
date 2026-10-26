@@ -4,6 +4,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { publicEndpoints } from "./endpoints.js";
 import buildPolicy from "./build-policy.cjs";
+import storeItems from "./store-items.cjs";
 
 const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
 export const projectDirectory = path.resolve(moduleDirectory, "..");
@@ -67,6 +68,12 @@ export function loadConfig(overrides = {}) {
     authDataDirectory: resolveFromProject(process.env.AUTH_DATA_DIRECTORY ?? "./data"),
     authMode: process.env.AUTH_MODE ?? "open",
     allowedBuilds: process.env.XD_ALLOWED_BUILDS ?? "all",
+    // Store item categories every player owns (server.ini [Unlocks]).
+    unlocks: process.env.XD_UNLOCKS ?? "",
+    // Whether those include unreleased placeholder items (server.ini [Developer]).
+    unreleasedStoreItems: booleanValue("XD_UNRELEASED_STORE_ITEMS", false),
+    // Loopback console for the game server and the panel (src/console.js); empty disables it.
+    consoleAddress: process.env.XD_BACKEND_CONSOLE ?? "",
     serverName: process.env.SERVER_NAME ?? "XDefiant Revival",
     publicBackendUrl: process.env.PUBLIC_BACKEND_URL ?? "",
     publicWebSocketUrl: process.env.PUBLIC_WEBSOCKET_URL ?? "",
@@ -87,6 +94,7 @@ export function loadConfig(overrides = {}) {
   };
   if (!["open", "accounts"].includes(config.authMode)) throw new Error("AUTH_MODE must be 'open' or 'accounts'");
   config.allowedBuilds = buildPolicy.parseAllowedBuilds(config.allowedBuilds);
+  config.unlocks = storeItems.parseUnlocks(config.unlocks);
   config.endpoints = publicEndpoints(config);
 
   if (config.useTls) {

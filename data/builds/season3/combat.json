@@ -1,0 +1,1638 @@
+{
+  "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict.",
+  "weapons": {
+    "6ACD23B05EDFC6A500033109DC46488C": {
+      "name": "player_weapon_bc_assaultrifle_m4a1_02",
+      "damage": [
+        18.0,
+        16.0,
+        14.0
+      ],
+      "ranges": [
+        38.0,
+        50.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "694566366196C7620002DF68CCF14EE3": {
+      "name": "player_weapon_bc_pistol_06_bc_item",
+      "damage": [
+        24.0,
+        20.0,
+        15.0
+      ],
+      "ranges": [
+        10.0,
+        20.0,
+        100.0
+      ],
+      "multipliers": [
+        1.600000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFD209000331287BAEF969": {
+      "name": "player_weapon_bc_smg_mp5_02",
+      "damage": [
+        18.0,
+        14.0,
+        10.0
+      ],
+      "ranges": [
+        18.0,
+        27.0,
+        200.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05F5FB90F0003BA1A95C668C2": {
+      "name": "player_weapon_bc_lmg_m249_item",
+      "damage": [
+        23.0,
+        20.0,
+        18.0
+      ],
+      "ranges": [
+        31.0,
+        42.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFE3910003318967A52504": {
+      "name": "player_weapon_bc_shotgun_870_02",
+      "damage": [
+        14.0,
+        8.0,
+        6.0
+      ],
+      "ranges": [
+        13.0,
+        18.0,
+        50.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 12
+    },
+    "6ACD23B05EDFFC8A000331EA89FF2EC6": {
+      "name": "player_weapon_bc_sniper_m44_02",
+      "damage": [
+        70.0,
+        70.0,
+        70.0
+      ],
+      "ranges": [
+        30.0,
+        50.0,
+        300.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.600000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFEACD000331C139446B47": {
+      "name": "player_weapon_bc_dmr_mk20_ssr_02",
+      "damage": [
+        49.0,
+        43.0,
+        41.0
+      ],
+      "ranges": [
+        40.0,
+        60.0,
+        300.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "F0F399BA62BCC8700002BDDE3A3F63E5": {
+      "name": "player_weapon_bc_assaultrifle_06_item",
+      "damage": [
+        18.0,
+        16.0,
+        14.0
+      ],
+      "ranges": [
+        30.0,
+        47.0,
+        300.0
+      ],
+      "multipliers": [
+        1.5,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6945663662559D1C0002BC94AE29C372": {
+      "name": "player_weapon_bc_assaultrifle_ar007_item",
+      "damage": [
+        19.0,
+        17.0,
+        15.0
+      ],
+      "ranges": [
+        27.0,
+        38.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFC45A000330FD32B42D10": {
+      "name": "player_weapon_bc_assaultrifle_acr_02",
+      "damage": [
+        21.0,
+        19.0,
+        17.0
+      ],
+      "ranges": [
+        33.0,
+        45.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E55979300030891AEDA3051": {
+      "name": "player_weapon_bc_assaultrifle_ak47_item",
+      "damage": [
+        22.0,
+        20.0,
+        18.0
+      ],
+      "ranges": [
+        29.0,
+        43.0,
+        300.0
+      ],
+      "multipliers": [
+        1.5,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E55AD1200030893AD955D49": {
+      "name": "player_weapon_bc_assaultrifle_lvoa_item",
+      "damage": [
+        18.0,
+        16.0,
+        14.0
+      ],
+      "ranges": [
+        32.0,
+        44.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05E44B0A5000813F7AE5F5875": {
+      "name": "player_weapon_bc_assaultrifle_m16_v1",
+      "damage": [
+        24.0,
+        21.0,
+        17.0
+      ],
+      "ranges": [
+        34.0,
+        45.0,
+        300.0
+      ],
+      "multipliers": [
+        1.5499999523162842,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E556D540003088E999C6E08": {
+      "name": "player_weapon_bc_assaultrifle_mdr_item",
+      "damage": [
+        19.0,
+        16.0,
+        14.0
+      ],
+      "ranges": [
+        23.0,
+        35.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E5575690003088F6EB37A6F": {
+      "name": "player_weapon_bc_dmr_m1a_item",
+      "damage": [
+        49.0,
+        43.0,
+        41.0
+      ],
+      "ranges": [
+        25.0,
+        35.0,
+        300.0
+      ],
+      "multipliers": [
+        2.200000047683716,
+        1.0,
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.6000000238418579,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFFA50000331D5DBB8EE54": {
+      "name": "player_weapon_bc_dmr_svd_02",
+      "damage": [
+        49.0,
+        47.0,
+        45.0
+      ],
+      "ranges": [
+        45.0,
+        70.0,
+        300.0
+      ],
+      "multipliers": [
+        1.9500000476837158,
+        1.0,
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "F0F399BA62C488100005804A4CA832E3": {
+      "name": "player_weapon_bc_lmg_05_item",
+      "damage": [
+        23.0,
+        21.0,
+        19.0
+      ],
+      "ranges": [
+        36.0,
+        48.0,
+        300.0
+      ],
+      "multipliers": [
+        1.25,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFD86B000331580175F6A9": {
+      "name": "player_weapon_bc_lmg_m60_02",
+      "damage": [
+        25.0,
+        23.0,
+        20.0
+      ],
+      "ranges": [
+        38.0,
+        50.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFDA000003316A5C075936": {
+      "name": "player_weapon_bc_lmg_rpk_02",
+      "damage": [
+        24.0,
+        21.0,
+        20.0
+      ],
+      "ranges": [
+        36.0,
+        48.0,
+        300.0
+      ],
+      "multipliers": [
+        1.5,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05F5FBB1F0003BA28698632CD": {
+      "name": "player_weapon_bc_lmg_s86_item",
+      "damage": [
+        21.0,
+        19.0,
+        17.0
+      ],
+      "ranges": [
+        35.0,
+        46.0,
+        300.0
+      ],
+      "multipliers": [
+        1.399999976158142,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "1D0A189864A6F5170008BFA9F472FFC8": {
+      "name": "player_weapon_bc_mrk_003_item",
+      "damage": [
+        46.0,
+        38.0,
+        33.0
+      ],
+      "ranges": [
+        36.0,
+        80.0,
+        300.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.2999999523162842,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E544383000309C60895D950": {
+      "name": "player_weapon_bc_pistol_93r_item",
+      "damage": [
+        17.0,
+        15.0,
+        13.0
+      ],
+      "ranges": [
+        10.0,
+        20.0,
+        100.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "DD5C99645E55AAE500030890C04AA62F": {
+      "name": "player_weapon_bc_pistol_d50_item",
+      "damage": [
+        45.0,
+        33.0,
+        24.0
+      ],
+      "ranges": [
+        10.0,
+        30.0,
+        100.0
+      ],
+      "multipliers": [
+        2.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EFA354E00088D259DFE13B9": {
+      "name": "player_weapon_bc_pistol_m1911_02_item",
+      "damage": [
+        30.0,
+        24.0,
+        18.0
+      ],
+      "ranges": [
+        10.0,
+        20.0,
+        100.0
+      ],
+      "multipliers": [
+        1.600000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05FA87675000341B9412ECB82": {
+      "name": "player_weapon_bc_pistol_sawedoff_item",
+      "damage": [
+        12.0,
+        9.0,
+        7.0
+      ],
+      "ranges": [
+        8.0,
+        12.0,
+        50.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 12
+    },
+    "6ACD23B05EFA510C000EAE1925F6932D": {
+      "name": "player_weapon_bc_pistol_sw586_item_02",
+      "damage": [
+        48.0,
+        44.0,
+        34.0
+      ],
+      "ranges": [
+        15.0,
+        30.0,
+        100.0
+      ],
+      "multipliers": [
+        2.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "69456636644C4637000FCDFED5554D86": {
+      "name": "player_weapon_bc_shotgun_04_item",
+      "damage": [
+        17.0,
+        10.0,
+        7.0
+      ],
+      "ranges": [
+        12.0,
+        16.0,
+        50.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 9
+    },
+    "6ACD23B05EDFE6F40003319DA6FC7575": {
+      "name": "player_weapon_bc_shotgun_aa12_02",
+      "damage": [
+        8.0,
+        5.0,
+        4.0
+      ],
+      "ranges": [
+        10.0,
+        13.0,
+        50.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 12
+    },
+    "6ACD23B05FA87974000341C5CB55E892": {
+      "name": "player_weapon_bc_shotgun_doublebarrel_item",
+      "damage": [
+        15.0,
+        10.0,
+        7.0
+      ],
+      "ranges": [
+        15.0,
+        19.0,
+        50.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 12
+    },
+    "F0F399BA62C4884A0005804EBCC31E76": {
+      "name": "player_weapon_bc_smg_05_item",
+      "damage": [
+        19.0,
+        16.0,
+        13.0
+      ],
+      "ranges": [
+        17.0,
+        26.0,
+        200.0
+      ],
+      "multipliers": [
+        1.350000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6945663662BF2FD10002E378F644CE65": {
+      "name": "player_weapon_bc_smg_06_item",
+      "damage": [
+        20.0,
+        14.0,
+        12.0
+      ],
+      "ranges": [
+        19.0,
+        28.0,
+        200.0
+      ],
+      "multipliers": [
+        1.2000000476837158,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EDFD4340003313AA01992C1": {
+      "name": "player_weapon_bc_smg_mp7_02",
+      "damage": [
+        19.0,
+        11.0,
+        8.0
+      ],
+      "ranges": [
+        17.0,
+        22.0,
+        200.0
+      ],
+      "multipliers": [
+        1.2000000476837158,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05F5FDB5700042E7EA68EBA32": {
+      "name": "player_weapon_bc_smg_p90_item",
+      "damage": [
+        18.0,
+        13.0,
+        10.0
+      ],
+      "ranges": [
+        18.0,
+        24.0,
+        200.0
+      ],
+      "multipliers": [
+        1.350000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
+      "name": "player_weapon_bc_smg_vector_item",
+      "damage": [
+        18.0,
+        11.0,
+        8.0
+      ],
+      "ranges": [
+        12.0,
+        18.0,
+        200.0
+      ],
+      "multipliers": [
+        1.2000000476837158,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05F5FE4ED00042EC058AB59C4": {
+      "name": "player_weapon_bc_sniper_l115_item",
+      "damage": [
+        80.0,
+        80.0,
+        80.0
+      ],
+      "ranges": [
+        30.0,
+        50.0,
+        300.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.600000023841858,
+        1.600000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929
+      ],
+      "bulletsPerRound": 1
+    },
+    "6ACD23B05EE02ED30003EAB4FBB06551": {
+      "name": "player_weapon_bc_sniper_tac50_02",
+      "damage": [
+        90.0,
+        90.0,
+        90.0
+      ],
+      "ranges": [
+        30.0,
+        50.0,
+        300.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.600000023841858,
+        1.600000023841858,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929
+      ],
+      "bulletsPerRound": 1
+    }
+  },
+  "modifiers": {
+    "6ACD23B05FCEBD360003B4823C85F1E3": {
+      "name": "w_mod_ammo_ar_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD610003B4923FBE7029": {
+      "name": "w_mod_ammo_dmr_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD490003B48A00800F1B": {
+      "name": "w_mod_ammo_lmg_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD800003B49EC7E72EDE": {
+      "name": "w_mod_ammo_magnum_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD760003B49AEB5CE98E": {
+      "name": "w_mod_ammo_pistol_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD570003B48EB8E1E6D4": {
+      "name": "w_mod_ammo_shotgun_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD400003B48652E05F37": {
+      "name": "w_mod_ammo_smg_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FCEBD6C0003B496EEF94410": {
+      "name": "w_mod_ammo_sniper_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "D678526960946698000628EAE247517B": {
+      "name": "w_mod_ammo_sw686_frangible_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "D678526960946822000628F112307549": {
+      "name": "w_mod_ammo_sw686_incendiary_bc_01",
+      "ranges": [
+        -0.20000000298023224,
+        -0.20000000298023224,
+        0.0
+      ]
+    },
+    "9C126B6B66A94BE50002C4430B4C13EC": {
+      "name": "w_mod_barrel_005_ar003_bc",
+      "headMod": -0.09999999403953552,
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B3B2B0002BB8AF6BC0463": {
+      "name": "w_mod_barrel_005_ar_bc",
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B405800057A46FDB76F9A": {
+      "name": "w_mod_barrel_005_dmr_bc",
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B3FC700057A3C625F42B2": {
+      "name": "w_mod_barrel_005_lmg_bc",
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B409C00057A5068E7DACE": {
+      "name": "w_mod_barrel_005_shotgun_bc",
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B3F5200057A2B43FA912F": {
+      "name": "w_mod_barrel_005_smg_bc",
+      "ranges": [
+        -0.25,
+        -0.25,
+        0.0
+      ]
+    },
+    "1C727621623B963D00047EA17FBC7609": {
+      "name": "w_mod_barrel_008_ar_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "1C727621623B98320006112D9E75A1D1": {
+      "name": "w_mod_barrel_008_dmr_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "1C727621623B97EE0006111B55DFAB58": {
+      "name": "w_mod_barrel_008_lmg_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "1C727621623B984F00061135A13E005C": {
+      "name": "w_mod_barrel_008_shotgun_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "1C727621623B98140006112566BB50DA": {
+      "name": "w_mod_barrel_008_smg_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05FB81F9C00031FFB28D4B741": {
+      "name": "w_mod_barrel_aa12_choke_bc_01",
+      "ranges": [
+        0.15000000596046448,
+        0.15000000596046448,
+        0.0
+      ]
+    },
+    "69456636618EF45F0009798BB38B3F4B": {
+      "name": "w_mod_barrel_aa12_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "6ACD23B05FB81BF700031F88C175ADAA": {
+      "name": "w_mod_barrel_aa12_lightweight_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "9C126B6B66A9552F0002C42204306000": {
+      "name": "w_mod_barrel_ar003_chrome_bc_01",
+      "headMod": -0.09999999403953552,
+      "ranges": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FB81E8E00031FD97D316184": {
+      "name": "w_mod_barrel_ar_chrome_bc_01",
+      "ranges": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.0
+      ]
+    },
+    "6ACD23B05FB81D8700031FABA41BCE56": {
+      "name": "w_mod_barrel_ar_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "69456636618C4E0800110942562C1973": {
+      "name": "w_mod_barrel_dmr_chrome_bc_01",
+      "ranges": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.0
+      ]
+    },
+    "69456636618EF45F00097986F120577B": {
+      "name": "w_mod_barrel_dmr_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "6945663660E4DB140006A9DA088AFDCA": {
+      "name": "w_mod_barrel_doublebarrel_choke_bc_01",
+      "ranges": [
+        0.15000000596046448,
+        0.15000000596046448,
+        0.0
+      ]
+    },
+    "69456636618C4E08001109439C2A17FD": {
+      "name": "w_mod_barrel_lmg_chrome_bc_01",
+      "ranges": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.0
+      ]
+    },
+    "69456636618EF45F00097987DF9A0600": {
+      "name": "w_mod_barrel_lmg_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "6ACD23B05FB81FB000032000A85D4AB1": {
+      "name": "w_mod_barrel_m870_choke_bc_01",
+      "ranges": [
+        0.15000000596046448,
+        0.15000000596046448,
+        0.0
+      ]
+    },
+    "69456636618EF45F0009798ABC2E84C8": {
+      "name": "w_mod_barrel_m870_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "6ACD23B05FB81C0D00031F8D50607DB8": {
+      "name": "w_mod_barrel_m870_lightweight_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "69456636618C4E08001109440B3D2587": {
+      "name": "w_mod_barrel_smg_chrome_bc_01",
+      "ranges": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.0
+      ]
+    },
+    "69456636618EF45F00097988A23E3BBA": {
+      "name": "w_mod_barrel_smg_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "69456636618EF45F000979894F4699D4": {
+      "name": "w_mod_barrel_sniper_heavy_bc_01",
+      "damage": 0.04999999701976776
+    },
+    "69456636663BE23E00050A99AFB9F1AD": {
+      "name": "w_mod_muzzle_001_shotgun_004_bc",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "2C7562666650D572000A978162F71B7C": {
+      "name": "w_mod_muzzle_001_stg001_bc",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "69456636663BE29800050A9DC42E29B1": {
+      "name": "w_mod_muzzle_003_shotgun_004_bc",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "9C126B6B66A94FC90002C451D06A7CD9": {
+      "name": "w_mod_muzzle_004_ar003_bc",
+      "headMod": -0.09999999403953552,
+      "ranges": [
+        -0.125,
+        -0.125,
+        0.0
+      ]
+    },
+    "1C727621623BA51500047743F38108CD": {
+      "name": "w_mod_muzzle_004_bc",
+      "ranges": [
+        -0.125,
+        -0.125,
+        0.0
+      ]
+    },
+    "1C727621623BBC7D000618C593851DDA": {
+      "name": "w_mod_muzzle_006_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "694566366488CE5400086A3CDEEC1488": {
+      "name": "w_mod_muzzle_006_pistol_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "69456636663BE20900050A97EE23D522": {
+      "name": "w_mod_muzzle_006_shotgun_004_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "1CF680AA6489FB3B00030489CC02E282": {
+      "name": "w_mod_muzzle_006_stg001_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B060B7D706000306A077176371": {
+      "name": "w_mod_muzzle_ak47_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8157200031EE3C018DCD4": {
+      "name": "w_mod_muzzle_ar_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8125300031E7F0A1B7A47": {
+      "name": "w_mod_muzzle_ar_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB8141A00031EB181522A36": {
+      "name": "w_mod_muzzle_ar_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05ED5747F00042F1935AF4FDC": {
+      "name": "w_mod_muzzle_compensator_bc_01",
+      "damage": -0.03999999910593033
+    },
+    "6ACD23B06054E4AD0003D8B1CE0EA282": {
+      "name": "w_mod_muzzle_dmr_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8132100031E93CB43D3E7": {
+      "name": "w_mod_muzzle_dmr_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB8147800031EC5F857E9E3": {
+      "name": "w_mod_muzzle_dmr_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B060B7DBB1000306C293E06C0D": {
+      "name": "w_mod_muzzle_dmr_suppressor_bc_02",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8159D00031EEDFED083B6": {
+      "name": "w_mod_muzzle_lmg_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8128600031E89E2830EA2": {
+      "name": "w_mod_muzzle_lmg_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB8144B00031EBB037CFCDB": {
+      "name": "w_mod_muzzle_lmg_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B060B7D9EA000306B269283EEE": {
+      "name": "w_mod_muzzle_lmg_suppressor_bc_02",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05ED81A2B0005208C3CC5C5E6": {
+      "name": "w_mod_muzzle_muzzlebrake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB815F400031F01AE766CE7": {
+      "name": "w_mod_muzzle_pistol_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8134F00031E9D246B633A": {
+      "name": "w_mod_muzzle_pistol_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB814AD00031ECF77EBB332": {
+      "name": "w_mod_muzzle_pistol_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05ED81A0000052068A02B0728": {
+      "name": "w_mod_muzzle_pistolmuzzlebrake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB815B300031EF233D7AE2C": {
+      "name": "w_mod_muzzle_shotgun_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8129D00031E8E3DC4F76D": {
+      "name": "w_mod_muzzle_shotgun_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB8146300031EC0BDECA468": {
+      "name": "w_mod_muzzle_shotgun_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8158800031EE8B8F76C55": {
+      "name": "w_mod_muzzle_smg_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8126B00031E84FA7BC105": {
+      "name": "w_mod_muzzle_smg_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05FB8143200031EB6D8688F19": {
+      "name": "w_mod_muzzle_smg_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05FB8133900031E981CB3B4BD": {
+      "name": "w_mod_muzzle_sniper_light_suppressor_bc_01",
+      "damage": -0.02499999850988388
+    },
+    "6ACD23B05ECF1C2C0003688FA8E57A37": {
+      "name": "w_mod_muzzle_suppressor_pistol_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05ED14D8E000330FC511837A1": {
+      "name": "w_mod_muzzle_suppressor_pistol_bc_nomodel_test",
+      "damage": -0.8999999761581421
+    },
+    "6ACD23B05DDDCF9F00045B0A6D2992D1": {
+      "name": "w_mod_muzzle_supressor_acr_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6945663660D3AB460005BF5AE8A3D856": {
+      "name": "w_mod_muzzle_vector_muzzle_brake_bc_01",
+      "ranges": [
+        -0.05000000074505806,
+        -0.05000000074505806,
+        0.0
+      ]
+    },
+    "6ACD23B060B7D93E000306AA53911525": {
+      "name": "w_mod_muzzle_vector_suppressor_bc_01",
+      "ranges": [
+        -0.10000000149011612,
+        -0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B0601210AE000398BF7BFDA1BC": {
+      "name": "w_mod_optic_acog_acr_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    },
+    "6ACD23B05E9A528300032FF145CB9DB1": {
+      "name": "w_mod_optic_long_3x_bc",
+      "headFlat": 0.29999998211860657
+    },
+    "4CDCE5B25B7D7DDB0001EBF57BF28CAE": {
+      "name": "w_mod_optic_long_mk5_01",
+      "headFlat": 0.3999999761581421
+    },
+    "6ACD23B05ED85C6900043CE03BB27C88": {
+      "name": "w_mod_optic_long_svd_bc_01",
+      "headFlat": 0.29999998211860657
+    },
+    "4CDCE5B25B7D7DE40001EBF7CDC1B9C9": {
+      "name": "w_mod_optic_long_vx1_01",
+      "headFlat": 0.29999998211860657
+    },
+    "1CF680AA642F5997000301D42FCFCE67": {
+      "name": "w_mod_smg004_muzzle_006_bc",
+      "ranges": [
+        0.10000000149011612,
+        0.10000000149011612,
+        0.0
+      ]
+    }
+  }
+}

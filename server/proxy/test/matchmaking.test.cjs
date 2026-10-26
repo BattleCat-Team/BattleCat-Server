@@ -43,9 +43,9 @@ test("the captured native practice request decodes completely", () => {
 
 test("match tickets bind purpose, client build, login session and server key", () => {
   const now = 1791590000;
-  const rustFixture = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c.a0303d7cc954526fbaf161b1e9e3fed5679bdbac7d22ec893a89d09f1f78a200";
+  const rustFixture = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c...0514e0256967f8f04d73b423d8b7ff6ba5d85e59c8441d0ea63e0edd18621c02";
   assert(verifyTicket(key, rustFixture, "mm", "main_1963", "test-authentication", now));
-  const ticket = issueTicket(key, "mm", "main_1963", "authentication", now);
+  const ticket = issueTicket(key, "mm", "main_1963", "authentication", undefined, now);
   assert(verifyTicket(key, ticket, "mm", "main_1963", "authentication", now));
   assert(!verifyTicket(key, ticket, "practice", "main_1963", "authentication", now));
   assert(!verifyTicket(key, ticket, "mm", "s02_65", "authentication", now));
@@ -63,7 +63,8 @@ function requestWithTicket(ticket) {
 }
 
 function setup() {
-  const claims = { appBuildId: "main_1963", sessionId: "test-session", profileId: "12345678-1234-5678-9012-345678901234" };
+  const claims = { appBuildId: "main_1963", sessionId: "test-session", profileId: "12345678-1234-5678-9012-345678901234",
+    nameOnPlatform: "Local test" };
   const session = { claims, expires: Date.now() + 3600000 };
   const tokens = new Map([["A".repeat(43), session]]);
   const ticket = issueTicket(key, "mm", claims.appBuildId, "A".repeat(43));

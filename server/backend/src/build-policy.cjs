@@ -13,7 +13,8 @@ function readBuilds(directory) {
     .reverse() // Highest folder name first: season3 before season2.
     .map(name => {
       const profile = JSON.parse(fs.readFileSync(path.join(folder, name, "build.json"), "utf8"));
-      return Object.freeze({ name, appBuildId: profile.appBuildId, codec: profile.codec, defaultPort: profile.defaultPort });
+      return Object.freeze({ name, appBuildId: profile.appBuildId, codec: profile.codec, defaultPort: profile.defaultPort,
+        customLoadouts: profile.customLoadouts });
     });
 }
 

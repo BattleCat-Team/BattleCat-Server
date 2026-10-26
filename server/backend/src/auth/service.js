@@ -224,13 +224,26 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     },
     gameIdentity(ticket) {
       const { account, claims } = authenticated(ticket, "revival-game");
-      return { userId: account.id, name: account.username, sessionId: claims.sid };
+      return { userId: account.id, name: account.username, sessionId: claims.sid, appBuildId: claims.appBuildId };
     },
     /// Per-profile saves of the SDK (UbiServices profile entities).
     listEntities: (profileId, spaceId) => store.listEntities(profileId, spaceId),
     saveEntity: (entity) => store.saveEntity(entity, now()),
     updateEntity: (id, profileId, changes) => store.updateEntity(id, profileId, changes, now()),
     deleteEntity: (id, profileId) => store.deleteEntity(id, profileId),
+    /// Per-profile store inventory, equipped cosmetics and custom loadouts; src/inventory.js keeps their rules.
+    listAccounts: () => store.listAccounts(),
+    findAccount: (id) => store.findById(id),
+    inventory: (profileId) => store.inventory(profileId),
+    grantItems: (profileId, stores) => store.grantItems(profileId, stores),
+    revokeItems: (profileId, stores) => store.revokeItems(profileId, stores),
+    cosmetics: (profileId, build) => store.cosmetics(profileId, build),
+    equip: (profileId, build, slot, item) => store.equip(profileId, build, slot, item),
+    loadouts: (profileId, build) => store.loadouts(profileId, build),
+    loadoutWeapon: (profileId, build, slot, role, item) => store.loadoutWeapon(profileId, build, slot, role, item),
+    saveLoadout: (profileId, build, slot, loadout) => store.saveLoadout(profileId, build, slot, loadout),
+    resetPlayer: (profileId) => store.resetPlayer(profileId),
+    deleteAccount: (accountId) => store.deleteAccount(accountId),
     setAccountBanned(accountId, banned) {
       if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
       return store.setBanned(accountId, banned, now());

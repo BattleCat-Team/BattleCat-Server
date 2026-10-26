@@ -42,7 +42,7 @@ fn golden_bootstrap_announcements() {
     for build in all() {
         for (kind, name) in [(WorldKind::Menu, "menu"), (WorldKind::Match, "match"), (WorldKind::Practice, "practice")] {
             let mut out = String::new();
-            lines("announce", &world(kind).bootstrap(build, &token()).unwrap().1, &mut out);
+            lines("announce", &world(kind).bootstrap(build, &token(), &crate::backend::PlayerData::default()).unwrap().1, &mut out);
             check(&format!("{}-bootstrap-{name}", build.name), &out);
         }
     }
@@ -60,7 +60,7 @@ fn golden_practice_flow() {
     let season3_inputs = [hex::decode(
         "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap()];
     for build in all() {
-        let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token()).unwrap();
+        let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token(), &crate::backend::PlayerData::default()).unwrap();
         let inputs: &[Vec<u8>] = if build.codec == Codec::Season2 { &season2_inputs } else { &season3_inputs };
         let body = |frame: &[u8]| crate::wire::Message::parse(frame).unwrap().body;
         let mut practice = Practice::default();
@@ -75,8 +75,8 @@ fn golden_practice_flow() {
         lines("ready", &practice.on_player_ready(build, &ids, 2100).unwrap(), &mut out);
         assert!(practice.on_player_ready(build, &ids, 2200).is_none());
         let loadout = Id { low: 17029637830952058408, high: 844462955212494 };
-        lines("loadout", &practice.on_loadout(build, loadout, &mut ids).unwrap(), &mut out);
-        assert!(practice.on_loadout(build, loadout, &mut ids).is_none());
+        lines("loadout", &practice.on_loadout(build, loadout.into(), &mut ids).unwrap().unwrap(), &mut out);
+        assert!(practice.on_loadout(build, loadout.into(), &mut ids).unwrap().is_none());
         for (index, input) in inputs.iter().enumerate() {
             for repeat in 0..2 {
                 let result = practice.on_input(build, &body(input), &mut ids, 3000 + 100 * index as u64);

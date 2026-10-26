@@ -15,9 +15,9 @@ function fixture(t) {
   const messages = [];
   const logger = Object.fromEntries(["info", "warn", "error"].map(level => [level, (event, fields) => messages.push({ event, ...fields })]));
   const config = { newsFile: file, newsAssetsDirectory: directory, useTls: false,
-    host: "127.0.0.1", port: 0, maxBodyBytes: 8192, discoveryMode: false };
+    host: "127.0.0.1", port: 0, maxBodyBytes: 8192, discoveryMode: false, unlocks: [] };
   const active = { id: "1", title: "Community update", body: "Hello players.", image: "welcome.png",
-    publishedAt: "2020-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z" };
+    publishedAt: "2020-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z", placements: ["Main menu"] };
   const write = news => fs.writeFileSync(file, JSON.stringify({ news }));
   write([active]);
   return { config, logger, messages, active, write, image, service: createNewsService(config, logger) };
@@ -39,6 +39,18 @@ test("news has the native SDK contract, correct locale and active menu placement
   assert.equal(item.title, f.active.title);
   assert.deepEqual(item.links, []);
   assert.deepEqual(f.service.match("GET", new URL("https://local/v1/news?spaceId=other"), {}).body.news, []);
+});
+
+test("each placement is its own news item with a stable ID", t => {
+  const f = fixture(t);
+  f.write([{ ...f.active, id: "7", placements: ["Popup", "Main menu"] }]);
+  const news = f.service.match("GET", new URL("https://local/v1/news"), {}).body.news;
+  assert.deepEqual(news.map(item => [item.placement, item.newsId]), [["Popup", "71"], ["Main menu", "70"]]);
+  for (const placements of [[], ["Lobby"], ["Popup", "Popup"], undefined]) {
+    f.write([{ ...f.active, placements }]);
+    assert.equal(f.service.match("GET", new URL("https://local/v1/news"), {}).body.news[0].placement, "Popup");
+  }
+  assert.equal(f.messages.length, 1, "a repeated error is logged once");
 });
 
 test("news edits take effect immediately and invalid edits retain the last valid feed", t => {

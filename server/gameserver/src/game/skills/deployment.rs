@@ -3,7 +3,7 @@
 //! Combat damage is not simulated here.
 
 use super::{Argument, StartRequest};
-use crate::build::{Build, Codec};
+use crate::build::Build;
 use crate::content::DeployedNpc;
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::game::events;
@@ -75,10 +75,7 @@ impl Deployment {
 
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if self.phase == Phase::Flying { return Vec::new(); }
-        let mut w = Writer::with_ids(ids);
-        w.uint(1);
-        w.id(self.entity);
-        w.into_message(build.events.remove_entity)
+        events::remove_entity(build, self.entity, ids)
     }
 
     fn start(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
@@ -104,32 +101,9 @@ impl Deployment {
 
     /// Original common-agent factory defaults followed by NPC ownership.
     fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
-        let mut w = Writer::with_ids(ids);
-        for coordinate in self.end.position { w.float(coordinate); }
-        w.float(self.heading);
-        w.id(Id::NULL);
-        w.empty(); w.int(0); w.id(Id::NULL); w.empty(); w.int(0);
-        w.boolean(false);
-        // Agent state counters and the initial attribute map, not hit points.
-        for _ in 0..build.layout.npc_state_counters { w.int(0); }
-        w.empty();
-        w.id(self.entity);
-        w.uint(u32::try_from(self.entity.low).expect("server NPC handle"));
-        w.int(-1);
-        if build.codec == Codec::Season3 { w.uint(0); }
-        w.boolean(true);
-        w.int(2); // NPC agent role; the template supplies the archetype.
-        for _ in 0..3 { w.int(0); }
-        w.id(Id::NULL); w.float(0.); w.int(0);
-        w.empties(9);
-        w.int(-2); w.boolean(false);
-        w.id(actor); w.uint(u32::MAX); w.boolean(false);
-        w.id(Id::NULL); w.id(self.npc.npc_template);
-        w.byte(0); w.int(58);
-        w.id(Id::NULL); w.id(self.instance); w.id(Id::NULL);
-        w.boolean(false); w.boolean(false); w.boolean(false);
-        w.string("");
-        w.into_message(build.events.create_npc)
+        crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
+            spawn: crate::content::Spawn { position: self.end.position, angle: self.heading },
+            owner: actor, instance: self.instance }.create(build, ids)
     }
 
     fn spawn_result(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {

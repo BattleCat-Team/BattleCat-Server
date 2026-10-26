@@ -3,6 +3,9 @@ import path from "node:path";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+// Bound saved weapon setups in each Primary/Secondary slot of a custom loadout.
+const MAX_WEAPON_SETUPS = 64;
+
 export function openAccountStore(directory) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const filename = path.join(directory, "accounts.sqlite");
@@ -13,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 3) throw new Error("The account database was created by a newer server version");
+    if (version > 6) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -44,6 +47,35 @@ export function openAccountStore(directory) {
         revision INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         UNIQUE (profile_id, space_id, type, name)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS inventory (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        store_uid TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        PRIMARY KEY (profile_id, store_uid)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cosmetics (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        slot TEXT NOT NULL,
+        item TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build, slot)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS loadouts (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        slot INTEGER NOT NULL CHECK (slot >= 0),
+        loadout TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build, slot)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS loadout_weapons (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        slot INTEGER NOT NULL CHECK (slot >= 0),
+        role TEXT NOT NULL CHECK (role IN ('primary', 'secondary')),
+        item TEXT NOT NULL,
+        configuration TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build, slot, role, item)
       ) STRICT;`);
     if (version === 1) {
       db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
@@ -52,7 +84,15 @@ export function openAccountStore(directory) {
         UPDATE sessions SET revoked_at = 0 WHERE revoked_at IS NULL;
         PRAGMA user_version = 2;`);
     }
-    if (version < 3) db.exec("PRAGMA user_version = 3");
+    if (version < 6) {
+      for (const role of ["primary", "secondary"]) {
+        db.exec(`INSERT INTO loadout_weapons (profile_id, build, slot, role, item, configuration)
+          SELECT profile_id, build, slot, '${role}', json_extract(loadout, '$.loadout.${role}.item'),
+            json_extract(loadout, '$.loadout.${role}') FROM loadouts
+          WHERE json_extract(loadout, '$.loadout.${role}.item') != '00000000000000000000000000000000'`);
+      }
+      db.exec("PRAGMA user_version = 6");
+    }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -179,6 +219,70 @@ export function openAccountStore(directory) {
       },
       deleteEntity: (id, profileId) => db.prepare("DELETE FROM profile_entities WHERE id = ? AND profile_id = ?")
         .run(id, profileId).changes !== 0,
+      listAccounts: () => db.prepare("SELECT id, username, kind, banned FROM accounts ORDER BY username_key").all(),
+      /// Store UIDs the profile owns, with their quantities.
+      inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
+      grantItems(profileId, stores) {
+        transaction(() => {
+          const grant = db.prepare("INSERT OR IGNORE INTO inventory (profile_id, store_uid, quantity) VALUES (?, ?, 1)");
+          for (const store of stores) grant.run(profileId, store);
+        });
+      },
+      revokeItems(profileId, stores) {
+        transaction(() => {
+          const revoke = db.prepare("DELETE FROM inventory WHERE profile_id = ? AND store_uid = ?");
+          for (const store of stores) revoke.run(profileId, store);
+        });
+      },
+      /// Equipped cosmetics of one client build: slot -> item UID.
+      cosmetics: (profileId, build) => db.prepare("SELECT slot, item FROM cosmetics WHERE profile_id = ? AND build = ?")
+        .all(profileId, build),
+      equip: (profileId, build, slot, item) => db.prepare(`INSERT INTO cosmetics (profile_id, build, slot, item)
+        VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build, slot) DO UPDATE SET item = excluded.item`)
+        .run(profileId, build, slot, item),
+      /// Custom loadouts of one client build: slot -> loadout JSON.
+      loadouts: (profileId, build) => db.prepare("SELECT slot, loadout FROM loadouts WHERE profile_id = ? AND build = ? ORDER BY slot")
+        .all(profileId, build),
+      loadoutWeapon: (profileId, build, slot, role, item) => db.prepare(`SELECT configuration FROM loadout_weapons
+        WHERE profile_id = ? AND build = ? AND slot = ? AND role = ? AND item = ?`)
+        .get(profileId, build, slot, role, item)?.configuration,
+      saveLoadout(profileId, build, slot, loadout) {
+        const entry = JSON.parse(loadout);
+        return transaction(() => {
+          db.prepare(`INSERT INTO loadouts (profile_id, build, slot, loadout)
+            VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build, slot) DO UPDATE SET loadout = excluded.loadout`)
+            .run(profileId, build, slot, loadout);
+          for (const role of ["primary", "secondary"]) {
+            const weapon = entry.loadout[role];
+            if (weapon.item === "00000000000000000000000000000000") continue;
+            const key = [profileId, build, slot, role];
+            const exists = db.prepare(`SELECT 1 FROM loadout_weapons
+              WHERE profile_id = ? AND build = ? AND slot = ? AND role = ? AND item = ?`).get(...key, weapon.item);
+            if (!exists && db.prepare(`SELECT count(*) AS count FROM loadout_weapons
+              WHERE profile_id = ? AND build = ? AND slot = ? AND role = ?`).get(...key).count >= MAX_WEAPON_SETUPS)
+              throw new Error("too many saved weapon setups in this loadout slot");
+            db.prepare(`INSERT INTO loadout_weapons (profile_id, build, slot, role, item, configuration)
+              VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (profile_id, build, slot, role, item)
+              DO UPDATE SET configuration = excluded.configuration`).run(...key, weapon.item, JSON.stringify(weapon));
+          }
+        });
+      },
+      /// Empties the profile's inventory, equipped cosmetics and custom loadouts, as on a new profile.
+      resetPlayer(profileId) {
+        transaction(() => {
+          for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons"])
+            db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
+        });
+      },
+      /// Removes the account with everything that refers to it.
+      deleteAccount(accountId) {
+        transaction(() => {
+          for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons", "profile_entities"])
+            db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
+          db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);
+          db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId);
+        });
+      },
       close: () => db.close(),
     });
   } catch (error) { db.close(); throw error; }

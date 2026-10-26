@@ -17,10 +17,16 @@
     "matchInfo": 264,
     "gameModeState": 269,
     "profileOperation": 187,
+    "ownedStoreItems": 553,
+    "equipPose": 505,
+    "equipPlayerCard": 506,
+    "equipEmojiPack": 508,
     "genericCommand": 127,
     "inputBatch": 2,
     "inputAck": 33,
     "healthSnapshot": 14,
+    "damageFeedback": 19,
+    "scoreFeedback": 4,
     "agentAction": 205,
     "navmeshSync": 332,
     "navigationAction": 220,
@@ -29,10 +35,13 @@
     "inventoryEquip": 536,
     "inventoryDestroy": 534,
     "agentActions": 12,
-    "propState": 40,
+    "objectState": 40,
+    "objectRemoval": 398,
     "throwConfirmation": 543,
     "skillStart": 37,
     "skillStop": 34,
+    "skillObjectRequest": 365,
+    "dataStorage": 513,
     "spawnResult": 36,
     "createNpc": 24,
     "removeEntity": 76
@@ -54,6 +63,9 @@
   "factionMaxHealth": {
     "8": 120
   },
+  "eventSources": {
+    "headshotKill": 4
+  },
   "worldInfo": {
     "intArrayLength": 29,
     "byte1440": false,
@@ -63,7 +75,10 @@
     "collections4008": 26,
     "member4784ThirdPart": false,
     "matchSettingsExtraFields": false,
-    "map5360": false
+    "map5360": false,
+    "menuSwitches": ["homeScreenTakeoverTexture", "validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"],
+    "menuHiddenSwitches": [],
+    "gameDisabledSwitches": ["kickAFK"]
   },
   "native": {
     "eventRegistry": "0x71d0f30",
@@ -148,5 +163,7 @@
       "4CC2B4481C57A93E7F249A608FA029CD"
     ]
   },
-  "playerProfile": "6994C4B6534699A60000001372FEB686"
+  "playerProfile": "6994C4B6534699A60000001372FEB686",
+  "defaultCosmetics": {"pose": "06A7E8C3614217E90002CDE672267FBB", "playerCard": "DD301E9561CB4F140002E3433DC1E1B9", "emojiPack": "77CAF215622A9CE80002F95881685FAF"},
+  "customLoadouts": {"count": 10, "default": {"primary": "6ACD23B05EDFC6A500033109DC46488C", "primaryTexture": "", "secondary": "694566366196C7620002DF68CCF14EE3", "secondaryTexture": "", "skill": "F34855CA5A9D5DDC00024A64CE37E5EB", "gadget": "5C421F5C5FCDF4600002D876115C6466"}}
 }

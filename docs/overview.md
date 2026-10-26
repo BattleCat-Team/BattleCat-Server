@@ -11,6 +11,7 @@
 | `server/backend` | HTTPS UbiServices endpoints (login, profile, news, menu data) and the launcher's sign-in API. |
 | `server/proxy` | Ubisoft's proxy services: proof-of-work TLS, proxy list and the channel multiplexer (group, matchmaking). Sends a join to the game server of the client's build with a signed ticket. |
 | `server/gameserver` | Our Rust game server. Speaks the game's QUIC/Keel protocol. |
+| `server/panel` | BattleCat server panel (Rust, egui): starts and stops the services, manages sessions and their players, edits the settings; developer tools (console, event log, packets) under Advanced. |
 | `sdk` | C++ protocol library used by the client parts. Its tables are generated from `data/`. |
 | `data` | Facts about the game, read by every part (see below). |
 | `docs` | This documentation. |
@@ -39,6 +40,12 @@ Layers, from bytes to gameplay:
 
 **IDs.** Events reference GUIDs by their index in a per-connection ID table. Announce every new GUID before the event that uses it.
 
+**Admin console.** `admin.rs` listens on loopback (`XD_GAMESERVER_ADMIN`, default `127.0.0.1:20099`) for one command per line; `help` lists them and each answer is `ok <json>` or `error <message>`. Session commands take a session ID or `all` and run in that session's game task (`game/admin.rs`), so they use its build and ID table: named events resolve to the build's delimiter and GUID fields are announced first. `watch` streams the event log. The panel and `tools/gs-admin.py` are clients of this console; the panel's buttons send the same commands its Advanced console accepts.
+
+**Player data.** The backend keeps each player's store inventory, equipped cosmetics and custom loadouts ([store.md](store.md)). The game server asks the backend console (`XD_BACKEND_CONSOLE`, loopback) for them at join and saves changes there before it confirms them.
+
+**Players.** The proxy's join tickets (menu and Practice) carry the verified player's profile ID and name under the ticket's HMAC, so sessions show who is connected. Joins without a proxy ticket keep working but stay anonymous.
+
 ## Supporting several builds
 
 The client numbers its events by registration order, and the names are obfuscated per build. When a new event is added, all numbers after it shift. Each build therefore has a folder `data/builds/<name>/`:
@@ -51,11 +58,15 @@ The client numbers its events by registration order, and the names are obfuscate
   - `actions`: action-registry indices
   - `layout`: counts that differ
   - `factionMaxHealth`: maximum health of factions whose talent changes it
+  - `eventSources`: values of the client's event-source enum (score popup icons)
   - `worldInfo`: the WorldInfo layout
+  - `customLoadouts`: slot count and initial equipment
   - `native`: client addresses for Trust
+- `store-items.json`: the store items behind cosmetics, characters, factions and weapons ([store.md](store.md)).
 - `events.tsv`: the client's complete event registry.
 - `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
 - `feature-switches.txt`: the switch names the client knows.
+- `combat.json`: reconstructed weapon damage, ranges, body-part multipliers, projectile limits and attachment bonuses; an empty table marks combat values not yet reconstructed for that build.
 
 Encodings whose structure differs (not just a number or a count) branch on the codec family (`Codec::Season2` / `Codec::Season3` in Rust). A new build either names an existing family or needs a new one.
 
@@ -75,7 +86,7 @@ To add a build:
 
 `data/content/` holds:
 
-- `maps.json`: map names and the Practice Zone's map, entry spawn and native refill script
+- `maps.json`: map names and the Practice Zone's entry spawn, station volumes, target NPCs, collision boxes and native refill script
 - `factions.json`: each faction's abilities and ultimate
 - `characters.json`: characters and their default outfits
 - `practice-loadouts.json`: the Practice presets
@@ -94,4 +105,5 @@ The game server reads `data/` once at startup (`XD_DATA_DIR`, set by the service
 - Never write game memory. Use read-only inspection and offline execution of copied code.
 - Never echo scripts or script arguments chosen by the client. The server builds them.
 - A feature is done only after a live test in each supported build.
-- Local analysis material (IDA dumps, captures) stays in the ignored `build/` folder and is not needed to build.
+- Local analysis material (dumps, analysis databases, captures) stays in the ignored `build/` folder and is not needed to build.
+- `XDefiant.exe` is packed; its code exists only in the running process. `tools/dump-client.py` writes that image in mapped layout with the runtime base, as `tools/test.ps1 -ClientDumps` and `tools/find-client-protocol.py --dump` read it.

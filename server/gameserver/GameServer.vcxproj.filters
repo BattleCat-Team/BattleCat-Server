@@ -110,6 +110,9 @@
     <None Include="src\admin.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\backend.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\build.rs">
       <Filter>src</Filter>
     </None>
@@ -134,7 +137,16 @@
     <None Include="src\game\actions\thrown.rs">
       <Filter>src\game\actions</Filter>
     </None>
+    <None Include="src\game\admin.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\clock.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\damage_feedback.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\data_storage.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\events.rs">
@@ -158,6 +170,12 @@
     <None Include="src\game\navmesh.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\npc.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\object_state.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\playlists.rs">
       <Filter>src\game</Filter>
     </None>
@@ -167,7 +185,10 @@
     <None Include="src\game\practice_stations.rs">
       <Filter>src\game</Filter>
     </None>
-    <None Include="src\game\props.rs">
+    <None Include="src\game\practice_targets.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\score_feedback.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\skills.rs">
@@ -236,10 +257,46 @@
     <None Include="src\wire\mod.rs">
       <Filter>src\wire</Filter>
     </None>
+    <None Include="test\fixtures\aegis-dome-create.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\aegis-dome-remove.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\custom-loadout-camo-change-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\custom-loadout-default-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\custom-loadout-list-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\custom-loadout-select-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\custom-loadout-weapon-change-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\practice-refill-start-indexed.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\practice-spawn-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\practice-storage-values-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-ack-correction-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-aegis-equip-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-aegis-object-request-empty-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-aegis-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-aegis-return-weapon-input.hex">
@@ -293,6 +350,9 @@
     <None Include="test\fixtures\season2-frag-throw-retransmit-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-game-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-initial-health.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -303,6 +363,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-landing-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-loadout-acr.json">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-m4a1-reload-complete-input.hex">
@@ -329,13 +392,13 @@
     <None Include="test\fixtures\season2-practice-layer.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-practice-magazine-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-practice-match.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-practice-navmesh.hex">
-      <Filter>test\fixtures</Filter>
-    </None>
-    <None Include="test\fixtures\season2-practice-spawn.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-practice-target-shot-input.hex">
@@ -347,10 +410,19 @@
     <None Include="test\fixtures\season2-practice-targets-state.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-practice-zone-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-range-target-create-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-respawn-loadout.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-selected-loadout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-silhouette-prop-state-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-skill-inventory.hex">
@@ -365,6 +437,27 @@
     <None Include="test\fixtures\season2-skill-stop-unconditional.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-target-damage-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-faction-snapshot.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-headshot-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-kill-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-score-empty-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-score-two-kills-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-ultimate-charge.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -372,6 +465,15 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-weapon-input-two-projectiles.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-ack-correction-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-aegis-object-request-empty-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-aegis-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-barrier-npc-create.hex">
@@ -387,6 +489,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-barrier-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-equip-player-card.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-faction-input.hex">
@@ -428,7 +533,25 @@
     <None Include="test\fixtures\season3-frag-throw-menu-epoch.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-game-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-initial-health.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-loadout-acr.json">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-loadout-add-camo.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-loadout-add-gadget.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-loadout-famas.json">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-loadout-select-g36k.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-locomotion-input.hex">
@@ -440,13 +563,37 @@
     <None Include="test\fixtures\season3-menu-feature-rollout.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-menu-outfit-request.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-practice-five-targets-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-practice-match.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-npc-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-target-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-target-state-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-practice-zone-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-range-target-create-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-silhouette-prop-state-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-skill-inventory.hex">
@@ -459,6 +606,27 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-damage-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-faction-snapshot.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-headshot-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-kill-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-score-empty-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-score-two-kills-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\golden\season2-bootstrap-match.txt">

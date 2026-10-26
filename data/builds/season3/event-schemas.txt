@@ -4,7 +4,7 @@
 3	80	s2c	sub_r180cbe0	ser=217bde0	id:16 i64:72 input_records:32 (2433480)
 4	24	c2s?	-	ser=2247200	int@16
 5	168	c2s?	-	ser=22470a0	u16@160 u16@162 {call 2fad80@16 ?call:1d1670() } {call 64d870@104 } int@16 u16@104
-6	80	-	-	-
+6	80	s2c	sub_r17f07c0	ser=22452d0	score_records:32 (120-byte records, 21d2eb0 -> 2249300); score_type_enum:48; i32@64 type_score; i32@68 total_score; i32@72 type_count; bonus_totals:16. Record: enum@8; bonus_list@24; string@40; target_uid@56; i32@76 score; i32@72 count; bool@96; source_enum@80; i64@104; bool@112.
 7	48	c2s?	-	ser=21775b0	id@16 {call 2126690@32(s,o) count@?&v21 struct@?v5 {call 2175cb0@32 } struct@?v18 }
 8	40	c2s?	-	ser=21775f0	id@16 int@32 f32@36
 9	56	-	-	-
@@ -384,7 +384,7 @@
 364	64	s2c	sub_r180b1f0	ser=2781d40	id@16 id@32 id@48
 365	96	s2c	sub_r1809550	ser=fb3070	int@8 id@16 id@32 int@48
 366	96	s2c	sub_r1809550	ser=fb3070	int@8 id@16 id@32 int@48
-367	264	c2s?	-	ser=fb3070	int@8 id@16 id@32 int@48
+367	264	c2s	-	ser=281ee30 -> inner281ee60	outer actor-count int@24 (1), raw actor id@32, source id@48, zigzag node@64, packed bool@72 false; nested raw actor id@88, source id@112 and node@128 must match outer header; parameter pin/value collections@136; bound bool@200 shares the header bool byte, finite vec3@228, zigzag bone@224 and owner id@208; predicted object id@176; uint type@256. Original encoder/decoder/IsValid fixture season3-aegis-object-request-empty-raw; typed-parameter capture season3-aegis-object-request-raw. Confirm the local UID through objectState.
 368	144	s2c	sub_r1809550	ser=281eed0	?call:26f2bf0() {struct@80 vt=4c19428 ser=1f58e10 int@88 id@96 id@112 vec3@128 f32@140 }
 369	104	c2s?	-	ser=1f590f0	?call:26f2bf0() int@80 id@88
 370	120	s2c	sub_r1809550	ser=281ef00	?call:26f2bf0() {struct@80 vt=4cbb268 ser=217aa30 id@88 vec3@104 }
@@ -539,7 +539,7 @@
 515	48	c2s?	-	ser=21782e0	id@16 u64@32 int@40
 516	56	c2s?	-	ser=21779f0	{struct@16 vt=46fc800 ser=fb29d0 uint@24 string@32 f32@48 }
 517	32	c2s?	-	ser=2247f10	{call 21d25b0@16(s,o) count@?&v24 struct@?v5 {call 2241a40@16 ?call:fc9f00(v14, v14 + v7 - v8) ?call:fc9f00(v8, v12 + v8) } ?call:2e7d710(v14 + 8) ?call:2e7d710(v14 + 24) ?call:2e3b580(v14 + 40) struct@?v20 }
-518	48	-	-	-
+518	48	s2c	0x180cb90	ser=232a6a0	owner-scoped data storage: count, indexed owner UID, item count; each item has signed kind, property count; each property has name string and variant tag byte (0 packed bool, 1 signed32, 3 f64 little-endian, 5 string, 6 indexed UID); outer packed bool false merges properties. Original encoder/decoder/IsValid fixture practice-storage-values-raw.
 519	16	c2s?	-	ser=2248ee0
 520	32	c2s?	-	ser=232a230	id@16
 521	40	c2s?	-	ser=232a1b0	int@16 {call 22754d0@24(s,o) count@?&v20 struct@?v5 {call 2323590@24 } struct@?v17 }

@@ -17,10 +17,16 @@
     "matchInfo": 267,
     "gameModeState": 272,
     "profileOperation": 190,
+    "ownedStoreItems": 557,
+    "equipPose": 510,
+    "equipPlayerCard": 511,
+    "equipEmojiPack": 513,
     "genericCommand": 131,
     "inputBatch": 2,
     "inputAck": 36,
     "healthSnapshot": 17,
+    "damageFeedback": 22,
+    "scoreFeedback": 6,
     "agentAction": 208,
     "navmeshSync": 335,
     "navigationAction": 223,
@@ -29,10 +35,13 @@
     "inventoryEquip": 541,
     "inventoryDestroy": 539,
     "agentActions": 15,
-    "propState": null,
+    "objectState": 43,
+    "objectRemoval": 401,
     "throwConfirmation": 547,
     "skillStart": 40,
     "skillStop": 37,
+    "skillObjectRequest": 367,
+    "dataStorage": 518,
     "spawnResult": 39,
     "createNpc": 27,
     "removeEntity": 79
@@ -54,6 +63,9 @@
   "factionMaxHealth": {
     "8": 115
   },
+  "eventSources": {
+    "headshotKill": 4
+  },
   "worldInfo": {
     "intArrayLength": 43,
     "byte1440": true,
@@ -63,7 +75,17 @@
     "collections4008": 28,
     "member4784ThirdPart": true,
     "matchSettingsExtraFields": true,
-    "map5360": true
+    "map5360": true,
+    "menuSwitches": [
+      "homeScreenTakeoverTexture",
+      "validateStoreItemOwnership",
+      "validateStoreItemOwnership_Cosmetics",
+      "validateStoreItemOwnership_WeaponsAndAttachments"
+    ],
+    "menuHiddenSwitches": [
+      "battlePass"
+    ],
+    "gameDisabledSwitches": ["kickAFK"]
   },
   "native": {
     "eventRegistry": "0x75996b0",
@@ -152,7 +174,29 @@
         "stage": 16
       }
     ],
-    "rangeTargetProps": []
+    "rangeTargetProps": [
+      "4CC2B4481C57A93EA55EB082BA0AC7F5",
+      "4CC2B4481C57A93E336B4721B70C515C",
+      "4CC2B4481C57A93EE84A3E2D27204DCE",
+      "4CC2B4481C57A93ECE4A0AB83188654A",
+      "4CC2B4481C57A93E7F249A608FA029CD"
+    ]
   },
-  "playerProfile": "6994C4B6534699A60000001372FEB686"
+  "playerProfile": "6994C4B6534699A60000001372FEB686",
+  "defaultCosmetics": {
+    "pose": "06A7E8C3614217E90002CDE672267FBB",
+    "playerCard": "DD301E9561CB4F140002E3433DC1E1B9",
+    "emojiPack": "77CAF215622A9CE80002F95881685FAF"
+  },
+  "customLoadouts": {
+    "count": 10,
+    "default": {
+      "primary": "6ACD23B05EDFC6A500033109DC46488C",
+      "primaryTexture": "",
+      "secondary": "694566366196C7620002DF68CCF14EE3",
+      "secondaryTexture": "",
+      "skill": "F34855CA5A9D5DDC00024A64CE37E5EB",
+      "gadget": "5C421F5C5FCDF4600002D876115C6466"
+    }
+  }
 }

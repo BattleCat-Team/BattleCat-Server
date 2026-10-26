@@ -1,12 +1,13 @@
 //! The world a connection joins and its bootstrap, sent first on runtime stream 2.
 
 use crate::build::{Build, Codec};
+use crate::backend::PlayerData;
 use crate::content::{self, Spawn};
 use crate::config::Config;
 use crate::tickets::MatchmakingToken;
 use crate::wire::{Id, IdTable};
 
-use super::{events, match_info, playlists, world_info};
+use super::{events, match_info, playlists, world_info, loadout::{self, CustomLoadout}};
 
 /// The local player's entity in every world.
 pub const LOCAL_PLAYER: Id = Id { low: 1, high: 0x0000_0001_0000_0000 };
@@ -65,10 +66,12 @@ impl World {
 
     /// The ID table announcement, WorldInfo, the menu's playlists and a matchmaking token.
     /// Returns the session's ID table and the bootstrap frames.
-    pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken) -> anyhow::Result<(IdTable, Vec<u8>)> {
+    pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData) -> anyhow::Result<(IdTable, Vec<u8>)> {
         let player = self.player(build);
         let menu = self.kind == WorldKind::Menu;
         let playlists = menu.then(playlists::local);
+        let loadouts: Vec<_> = (0..build.custom_loadouts.count).map(|index| profile.loadouts.get(&index).cloned()
+            .unwrap_or_else(|| CustomLoadout::new(&build.custom_loadouts.default))).collect();
         let mut wanted = world_info::ids(build, self.map, &player);
         if let Some(lists) = &playlists {
             wanted.extend(playlists::ids(lists));
@@ -76,10 +79,11 @@ impl World {
         if self.kind == WorldKind::Practice {
             wanted.extend(match_info::practice_ids());
         }
+        wanted.extend(loadout::ids(&loadouts));
         let mut ids = IdTable::default();
         let added = ids.add(&wanted);
         let mut frames = events::id_table(build, 0, &added);
-        frames.extend(world_info::event(build, self.map, &player, menu, &ids));
+        frames.extend(world_info::event(build, self.map, &player, menu, &loadouts, &ids));
         if let Some(lists) = &playlists {
             frames.extend(playlists::event(build.events.playlists, build.codec, lists, &ids));
         }

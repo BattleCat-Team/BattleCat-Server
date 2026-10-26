@@ -4,6 +4,7 @@
 use anyhow::{Context, bail, ensure};
 
 use crate::build::{Build, Codec};
+use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Reader, Writer};
 
 use super::actions::{BasicAction, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction, WeaponStateAction};
@@ -26,6 +27,8 @@ pub struct Record {
 #[derive(Debug, Default, PartialEq)]
 pub struct Batch {
     pub records: Vec<Record>,
+    /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
+    pub positions: Vec<(i32, [f32; 3])>,
     pub baseline: u64,
     pub actions: Vec<BasicAction>,
     pub faction_requests: Vec<FactionRequest>,
@@ -38,6 +41,16 @@ pub struct Batch {
 }
 
 impl Batch {
+    pub fn world_position(&self, codec: Codec, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
+        self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
+            && latest.is_none_or(|latest| *sequence > latest.sequence))
+            .max_by_key(|(sequence, _)| sequence)
+            .map(|(_, position)| match codec {
+                Codec::Season2 => *position,
+                Codec::Season3 => std::array::from_fn(|axis| origin[axis] + position[axis]),
+            })
+    }
+
     /// The first record with the highest sequence newer than `latest`, as a checkpoint.
     pub fn newest(&self, latest: Option<Checkpoint>) -> Option<Checkpoint> {
         let newer = self.records.iter().filter(|record| latest.is_none_or(|latest| record.sequence > latest.sequence));
@@ -99,8 +112,10 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
         }
         if flags != 0 {
             let alternate_position = r.boolean()?;
-            if alternate_position || flags & 4 != 0 {
+            if alternate_position {
                 r.finite_vec3()?;
+            } else if flags & 4 != 0 {
+                batch.positions.push((sequence, r.finite_vec3()?));
             }
             if flags & 128 != 0 {
                 r.int()?;
@@ -155,11 +170,8 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
             r.i16()?;
             r.u16()?;
         }
-        for flag in [4, 16] {
-            if flags & flag != 0 {
-                r.finite_vec3()?;
-            }
-        }
+        let position = if flags & 4 != 0 { Some(r.finite_vec3()?) } else { None };
+        if flags & 16 != 0 { r.finite_vec3()?; }
         if flags & 128 != 0 {
             r.int()?;
         }
@@ -177,6 +189,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         }
         r.byte()?; // Record tag.
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
+            if let Some(position) = position { batch.positions.push((sequence, position)); }
             newest = Some(Checkpoint { sequence, clock });
             batch.records.push(Record { sequence, offset: i32::try_from(clock - base)? });
         }
@@ -205,24 +218,31 @@ fn season3_sequence(encoded: u32, previous: Option<i32>) -> anyhow::Result<i32> 
 
 /// Input acknowledgement. S2 also carries the server clock as a signed32 difference from the
 /// input clock, which the client samples separately.
-pub fn ack(build: &Build, player: Id, checkpoint: Checkpoint, server_clock: u64, ids: &IdTable) -> Vec<u8> {
+pub fn ack(build: &Build, player: Id, checkpoint: Checkpoint, server_clock: u64, correction: Option<Spawn>, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.id(player);
     w.int(checkpoint.sequence);
     w.i64(checkpoint.clock);
     w.byte(0); // Frame delta.
-    let flags = match build.codec {
+    let correct = correction.is_some();
+    let flags: &[bool] = match build.codec {
         Codec::Season2 => {
             w.int(server_clock.wrapping_sub(checkpoint.clock as u64) as i32);
-            6
+            // Native fields 76 (apply correction), 77, 75, 74 (position), 73, 78.
+            &[correct, false, false, correct, false, false]
         }
         Codec::Season3 => {
             w.int(0);
-            5
+            // Native fields 75 (position), 74, 76 (apply correction), 77, 78.
+            &[correct, false, correct, false, false]
         }
     };
-    for _ in 0..flags {
-        w.boolean(false);
+    for &flag in flags {
+        w.boolean(flag);
+    }
+    if let Some(spawn) = correction {
+        for coordinate in spawn.position { w.float(coordinate); }
+        w.float(spawn.angle);
     }
     w.into_message(build.events.input_ack)
 }
@@ -292,6 +312,49 @@ mod tests {
     }
 
     #[test]
+    fn season3_practice_target_hits_are_retained() {
+        let frame = Message::parse(&fixture!("season3-practice-target-shot-input")).unwrap();
+        let batch = decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        let shot = &batch.weapon_actions[0];
+        // One shot entered and exited the target, then entered and exited scenery.
+        // Later contact records append IDs to the same action-local table.
+        assert_eq!((shot.echo.sequence, shot.projectiles, shot.hits.len()), (55, 4, 4));
+        assert_eq!(shot.hits[0].entity, season3().practice.range_targets[4]);
+        assert_eq!(shot.hits[1].entity, shot.hits[0].entity);
+        assert_eq!(shot.hits[2].entity, Id::from_guid("EBD034BB617A4B1D000641F8B9BA680E").unwrap());
+        assert_eq!(shot.hits[3].entity, shot.hits[2].entity);
+        let expected = [0.3598911, 1.5089877, 0.0372424];
+        for (actual, expected) in shot.hits[0].position.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.00001);
+        }
+        for length in 0..frame.body.len() {
+            assert!(decode(season3(), &frame.body[..length], LOCAL_PLAYER, None).is_err(), "truncated at {length}");
+        }
+    }
+
+    #[test]
+    fn npc_candidates_and_penetration_segments_are_retained_separately_from_prop_hits() {
+        let frame = Message::parse(&fixture!("season3-practice-npc-shot-input")).unwrap();
+        let batch = decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        let shot = &batch.weapon_actions[0];
+        assert_eq!(shot.projectiles, 4);
+        assert_eq!(shot.rays.len(), 1);
+        let ray = &shot.rays[0];
+        assert_eq!(ray.origin, Some([-779.8528, 26.55476, 276.31927]));
+        assert_eq!(ray.end, [-811.3965, 25.071924, 281.2927]);
+        assert_eq!(ray.agents, [Id { low: 0x10000, high: 0x100000000 }]);
+        // An NPC candidate is not an exact hit. The other records are the entry/exit
+        // of a prop farther downrange and a later scenery contact.
+        assert_eq!(shot.hits.len(), 3);
+        assert_eq!(shot.hits[0].entity, season3().practice.range_targets[1]);
+        assert_eq!(shot.hits[1].entity, shot.hits[0].entity);
+        assert_eq!(shot.hits[2].entity, Id::from_guid("EBD034BB617A4B1D00064211F9C82A96").unwrap());
+        for length in 0..frame.body.len() {
+            assert!(decode(season3(), &frame.body[..length], LOCAL_PLAYER, None).is_err(), "truncated at {length}");
+        }
+    }
+
+    #[test]
     fn season2_live_full_flags_match_the_native_decoder() {
         let frame = crate::wire::hex::decode(
             "5a020001ef00000a0000000000000000000000206e6f40f83f7f3f00000000006131e6bd0535013e00007f008000").unwrap();
@@ -313,7 +376,7 @@ mod tests {
     fn season2_clock_reconstruction_preserves_signed_bits() {
         let batch = decode(season2(), &[0, 1, 0, 0, 0, 23, 0, 0], LOCAL_PLAYER, None).unwrap();
         assert_eq!(batch.newest(None), Some(Checkpoint { sequence: 0, clock: -12 }));
-        let ack = Message::parse(&ack(season2(), LOCAL_PLAYER, batch.newest(None).unwrap(), 0, &ids())).unwrap();
+        let ack = Message::parse(&ack(season2(), LOCAL_PLAYER, batch.newest(None).unwrap(), 0, None, &ids())).unwrap();
         let mut r = Reader::new(&ack.body);
         assert_eq!((r.varint().unwrap(), r.int().unwrap(), r.i64().unwrap()), (1, 0, -12));
     }
@@ -331,15 +394,65 @@ mod tests {
     }
 
     #[test]
+    fn station_positions_only_advance_with_a_fresh_acknowledged_record() {
+        let batch = Batch { positions: vec![(4, [1.; 3]), (9, [2.; 3]), (12, [3.; 3])], ..Batch::default() };
+        let checkpoint = Checkpoint { sequence: 9, clock: 100 };
+        let origin = [-750., 25., 290.];
+        assert_eq!(batch.world_position(Codec::Season3, Some(Checkpoint { sequence: 4, clock: 0 }), checkpoint, origin), Some([-748., 27., 292.]));
+        assert_eq!(batch.world_position(Codec::Season3, Some(checkpoint), checkpoint, origin), None);
+    }
+
+    #[test]
+    fn captured_firing_range_movement_is_relative_to_the_initial_network_transform() {
+        let frame = Message::parse(&fixture!("season3-practice-zone-input")).unwrap();
+        let batch = decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        let checkpoint = batch.newest(None).unwrap();
+        assert_eq!(checkpoint.sequence, 1080);
+        assert_eq!(batch.positions, [(1080, [-23.032043, -0.00083732605, -24.906311])]);
+        let zone = &crate::content::get().practice_zone;
+        let position = batch.world_position(Codec::Season3, None, checkpoint, zone.spawn.position).unwrap();
+        assert_eq!(position, [-773.5116, 25.001505, 265.47852]);
+        assert!(zone.stations[0].volume.contains(position));
+        assert!(!zone.stations[0].volume.contains(batch.positions[0].1));
+    }
+
+    #[test]
+    fn captured_season2_movement_already_contains_world_coordinates() {
+        let frame = Message::parse(&fixture!("season2-practice-zone-input")).unwrap();
+        let batch = decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        let checkpoint = batch.newest(None).unwrap();
+        let position = batch.world_position(Codec::Season2, None, checkpoint,
+            crate::content::get().practice_zone.spawn.position).unwrap();
+        assert_eq!(position, [-779.84766, 25.0017, 277.0682]);
+        assert_eq!(position, batch.positions[0].1);
+        assert!(crate::content::get().practice_zone.stations[0].volume.contains(position));
+        assert_eq!(batch.world_position(Codec::Season2, Some(checkpoint), checkpoint, [0.; 3]), None);
+    }
+
+    #[test]
     fn season2_ack_matches_the_native_encoder() {
         // Distinct-clock fixture: frame 10, input clock 1988, server clock 2100.
         let mut table = IdTable::default();
         table.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
-        let event = Message::parse(&ack(season2(), LOCAL_PLAYER, Checkpoint { sequence: 10, clock: 1988 }, 2100, &table)).unwrap();
+        let event = Message::parse(&ack(season2(), LOCAL_PLAYER, Checkpoint { sequence: 10, clock: 1988 }, 2100, None, &table)).unwrap();
         assert_eq!(event.opcode, 33);
         assert_eq!(event.body, fixture!("season2-distinct-clock-checkpoint"));
-        let event = Message::parse(&ack(season2(), LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 199 }, 199, &table)).unwrap();
+        let event = Message::parse(&ack(season2(), LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 199 }, 199, None, &table)).unwrap();
         assert_eq!(event.body, fixture!("season2-checkpoint"));
+    }
+
+    #[test]
+    fn spawn_corrections_match_both_native_encoders_decoders_and_validators() {
+        let spawn = crate::content::get().practice_zone.spawn;
+        for (build, raw) in [(season2(), fixture!("season2-ack-correction-raw")),
+                             (season3(), fixture!("season3-ack-correction-raw"))] {
+            let event = Message::parse(&ack(build, LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 199 },
+                199, Some(spawn), &ids())).unwrap();
+            assert_eq!(event.opcode, build.events.input_ack);
+            assert_eq!(event.body[0], 1);
+            // The original codecs wrote a six-byte raw player UID instead of its table index.
+            assert_eq!(&event.body[1..], &raw[6..]);
+        }
     }
 
     #[test]
@@ -406,7 +519,7 @@ mod tests {
         let checkpoint = newest_season3(&season3_capture(), None).unwrap().unwrap();
         assert_eq!(checkpoint, Checkpoint { sequence: 897, clock: 52105 });
         assert_eq!(newest_season3(&season3_capture(), Some(checkpoint)).unwrap(), None);
-        let event = Message::parse(&ack(season3(), LOCAL_PLAYER, checkpoint, 0, &ids())).unwrap();
+        let event = Message::parse(&ack(season3(), LOCAL_PLAYER, checkpoint, 0, None, &ids())).unwrap();
         assert_eq!(event.opcode, 36);
         assert_eq!(event.body, [1, 0x82, 0x0e, 0x92, 0xae, 0x06, 0, 0, 0]);
     }

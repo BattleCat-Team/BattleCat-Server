@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::backend::Slot;
 use crate::wire::Id;
 
 /// Codec family. Selects the encodings whose structure differs between builds, beyond
@@ -20,7 +21,7 @@ pub enum Codec {
     Season3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Events {
     pub id_table: u16,
@@ -33,6 +34,12 @@ pub struct Events {
     pub match_info: u16,
     pub game_mode_state: u16,
     pub profile_operation: u16,
+    /// Store UID and quantity pairs the client keeps as the local player's owned store items.
+    pub owned_store_items: u16,
+    /// Cosmetic requests (local agent, item UID), confirmed by sending them back.
+    pub equip_pose: u16,
+    pub equip_player_card: u16,
+    pub equip_emoji_pack: u16,
     pub generic_command: u16,
     /// Menu playlists.
     pub playlists: u16,
@@ -42,6 +49,10 @@ pub struct Events {
     pub input_ack: u16,
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
+    /// Native damage notification for the existing hit HUD and audio.
+    pub damage_feedback: u16,
+    /// Native per-player score records for the kill-score HUD.
+    pub score_feedback: u16,
     /// Server echo of an accepted agent input action.
     pub agent_action: u16,
     /// NavMesh MultiState activation.
@@ -55,16 +66,41 @@ pub struct Events {
     pub inventory_destroy: u16,
     /// Agent action list: the server applies replicated actions such as FactionUpdateAction.
     pub agent_actions: u16,
-    /// Persistent object state (props, skill objects); None until the build's codec is verified.
-    pub prop_state: Option<u16>,
+    /// Persistent object state: prop graph inputs (mask 4) and skill objects (mask 0x2000).
+    pub object_state: u16,
+    /// Removes persistent objects by UID, with the same masks and state group.
+    pub object_removal: u16,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,
     pub skill_stop: u16,
+    /// Local skill-object prediction requests.
+    pub skill_object_request: u16,
+    /// Owner-scoped native data storage, including Practice zone and challenge HUD state.
+    pub data_storage: u16,
     /// Result returned to a SpawnNPC graph node.
     pub spawn_result: u16,
     pub create_npc: u16,
     pub remove_entity: u16,
+}
+
+impl Events {
+    /// The request and confirmation event of a cosmetic slot.
+    pub fn equip(&self, slot: Slot) -> u16 {
+        match slot {
+            Slot::Pose => self.equip_pose,
+            Slot::PlayerCard => self.equip_player_card,
+            Slot::EmojiPack => self.equip_emoji_pack,
+        }
+    }
+
+    /// The named events (build.json keys) of this build with their delimiters, for the admin console.
+    pub fn named(&self) -> Vec<(String, u16)> {
+        let serde_json::Value::Object(events) = serde_json::to_value(self).expect("event table") else {
+            unreachable!("the event table serializes as an object")
+        };
+        events.into_iter().filter_map(|(name, delimiter)| Some((name, u16::try_from(delimiter.as_u64()?).ok()?))).collect()
+    }
 }
 
 /// Indices in the client's action registry, used by input records and agent action lists.
@@ -92,7 +128,7 @@ pub struct Layout {
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldInfoLayout {
     #[serde(rename = "intArrayLength")]
@@ -112,6 +148,13 @@ pub struct WorldInfoLayout {
     pub match_settings_extra_fields: bool,
     #[serde(rename = "map5360")]
     pub map_5360: bool,
+    /// Feature switches the menu enables through WorldInfo; the frontend ignores their
+    /// UbiServices values. Names the build does not know are left out.
+    pub menu_switches: Vec<String>,
+    /// Feature switches the menu hides, such as Season 3's battle pass tab.
+    pub menu_hidden_switches: Vec<String>,
+    /// Client features disabled in gameplay worlds until their server flow exists.
+    pub game_disabled_switches: Vec<String>,
 }
 
 /// Numeric NavMesh state ID and stage; independent of the visual mutex-layer indices.
@@ -150,10 +193,80 @@ pub struct Build {
     /// Maximum health of factions whose talent changes the base health, as the build's
     /// client computes it. The talent script raises only the maximum.
     pub faction_max_health: HashMap<i32, i32>,
+    pub event_sources: EventSources,
     pub world_info: WorldInfoLayout,
     /// The "Player" archetype resource referenced by WorldInfo.
     pub player_profile: Id,
     pub practice: Practice,
+    /// What a player without a saved choice wears; the client leaves an unconfirmed slot empty
+    /// (a pose-less character stands in a T-pose). Cosmetics manager +0x658 pose, +0x668 player
+    /// card (S3 221e430's fallback), +0x678 emoji pack; S2 keeps the same three side by side.
+    pub default_cosmetics: HashMap<Slot, Id>,
+    pub custom_loadouts: CustomLoadouts,
+    #[serde(skip)]
+    pub combat: Combat,
+}
+
+/// Values of the data-defined `BCShared_EventSourceType` enum (`tracked_statistics.fruit`),
+/// which gains entries between builds. A score record's source selects its HUD icon.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSources {
+    pub headshot_kill: i32,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+pub struct Combat {
+    pub weapons: HashMap<Id, WeaponCombat>,
+    pub modifiers: HashMap<Id, CombatBonus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponCombat {
+    pub damage: [f32; 3],
+    pub ranges: [f32; 3],
+    pub multipliers: [f32; 13],
+    pub bullets_per_round: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CombatBonus {
+    pub damage: f32,
+    pub head_flat: f32,
+    pub head_mod: f32,
+    pub ranges: [f32; 3],
+}
+
+impl CombatBonus {
+    pub fn add(&mut self, other: Self) {
+        self.damage += other.damage;
+        self.head_flat += other.head_flat;
+        self.head_mod += other.head_mod;
+        for (range, other) in self.ranges.iter_mut().zip(other.ranges) { *range += other; }
+    }
+}
+
+/// The client's PlayerLoadoutSettings (S3 [[game+0x1a8]+0x310]).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomLoadouts {
+    /// myStandardCustomLoadoutCount: the "UNRANKED" custom loadouts a player has.
+    pub count: usize,
+    /// myDefaultCustomLoadout: what a custom loadout holds before the player edits it.
+    pub default: DefaultLoadout,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultLoadout {
+    pub primary: Id,
+    pub primary_texture: String,
+    pub secondary: Id,
+    pub secondary_texture: String,
+    pub skill: Id,
+    pub gadget: Id,
 }
 
 static BUILDS: OnceLock<Vec<Build>> = OnceLock::new();
@@ -172,6 +285,19 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let path = folder.join("build.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let mut build: Build = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        let path = folder.join("combat.json");
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        build.combat = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        for weapon in build.combat.weapons.values() {
+            anyhow::ensure!(weapon.damage.iter().chain(&weapon.multipliers).all(|n| n.is_finite() && *n >= 0.)
+                && weapon.ranges.iter().all(|n| n.is_finite() && *n > 0.)
+                && weapon.ranges.windows(2).all(|n| n[0] <= n[1])
+                && (1..=64).contains(&weapon.bullets_per_round), "invalid weapon combat data in {}", path.display());
+        }
+        for bonus in build.combat.modifiers.values() {
+            anyhow::ensure!([bonus.damage, bonus.head_flat, bonus.head_mod].iter().chain(&bonus.ranges)
+                .all(|n| n.is_finite()), "non-finite weapon modifier in {}", path.display());
+        }
         build.name = folder.file_name().context("build folder name")?.to_string_lossy().into_owned();
         builds.push(build);
     }

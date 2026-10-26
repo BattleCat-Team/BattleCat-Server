@@ -1,0 +1,84 @@
+// Loopback console for the game server and the panel: one command per line, answered with
+// `ok <json>` or `error <message>`, like the game server's admin console. It reads and changes
+// the players' store inventories, equipped cosmetics and custom loadouts (src/inventory.js).
+import net from "node:net";
+import { createInventory } from "./inventory.js";
+
+const HELP = [
+  "help | players",
+  "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
+  "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
+  "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
+  "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
+  "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
+  "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
+  "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
+  "The last argument takes the rest of the line.",
+];
+/// A custom loadout's JSON stays below this.
+const MAX_LINE = 16384;
+
+/// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
+/// may contain spaces.
+function argumentsOf(line, count) {
+  let rest = /^\S*\s*(.*)$/su.exec(line.trim())[1];
+  const args = [];
+  while (rest && args.length < count - 1) {
+    const [, word, after] = /^(\S+)\s*(.*)$/su.exec(rest);
+    args.push(word);
+    rest = after;
+  }
+  if (rest) args.push(rest);
+  return args;
+}
+
+/// `address`: host:port on the loopback interface.
+export function createConsole({ address, auth, config, logger }) {
+  const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
+  if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
+  const inventory = createInventory(auth, config);
+  const commands = {
+    help: () => HELP,
+    players: () => inventory.players(),
+    summary: (profile) => inventory.summary(profile),
+    grant: (profile, category) => (inventory.grant(profile, category), {}),
+    revoke: (profile, category) => (inventory.revoke(profile, category), {}),
+    reset: (profile) => (inventory.reset(profile), {}),
+    delete: (profile) => (inventory.remove(profile), {}),
+    player: (profile, build) => inventory.player(profile, build),
+    equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
+    loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
+  };
+
+  function run(line) {
+    const verb = /^\S*/u.exec(line.trim())[0];
+    const command = Object.hasOwn(commands, verb) ? commands[verb] : null;
+    if (!command) throw new Error(`unknown command ${JSON.stringify(verb)}; see help`);
+    const args = argumentsOf(line, command.length);
+    if (args.length !== command.length) throw new Error(`${verb} takes ${command.length} arguments; see help`);
+    const result = command(...args);
+    if (["grant", "revoke", "equip", "loadout", "reset", "delete"].includes(verb)) logger.info("console.changed", { command: verb, args });
+    return result;
+  }
+
+  const server = net.createServer((socket) => {
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => socket.destroy());
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, end);
+        if (Buffer.byteLength(line) > MAX_LINE) { socket.destroy(); return; }
+        buffer = buffer.slice(end + 1);
+        let answer;
+        try { answer = `ok ${JSON.stringify(run(line))}\n`; }
+        catch (error) { answer = `error ${error.message}\n`; }
+        socket.write(answer);
+      }
+      if (Buffer.byteLength(buffer) > MAX_LINE) socket.destroy();
+    });
+  });
+  return { server, host, port };
+}

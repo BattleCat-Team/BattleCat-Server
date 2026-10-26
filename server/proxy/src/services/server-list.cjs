@@ -3,6 +3,7 @@
 // out the game-server endpoint with the grant the client presents to the game server.
 const { Reader, varint, string, packet } = require("../wire.cjs");
 const { isProfileToken } = require("./profile.cjs");
+const { issueTicket, ticketPlayer } = require("../tickets.cjs");
 const {
   gameServerEndpoint,
   resolveGameServer,
@@ -17,13 +18,19 @@ const BAD_SERVER_PING_DIFF_LIMIT = 50;
 // Meaning unknown; the join job resets this ID to zero, so use a nonzero local ID.
 const LOCAL_SERVER_ID = 1;
 
+/// The menu join ticket names the verified player for the game server.
+function menuTicket(key, channel) {
+  const { claims } = channel.serverListSession;
+  return issueTicket(key, "menu", claims.appBuildId, channel.serverListToken, ticketPlayer(claims));
+}
+
 // Request/response pairs: 0/1, 3/4, 5/6, 7/8.
 function handleServerList(
   opcode,
   body,
   channel,
   issuedTokens,
-  { gameServer = DEFAULT_GAME_SERVER, matches = new Map() } = {},
+  { key, gameServer = DEFAULT_GAME_SERVER, matches = new Map() } = {},
 ) {
   const r = new Reader(body);
   if (opcode === 0) {
@@ -81,7 +88,7 @@ function handleServerList(
         Buffer.from([1]),
         varint(LOCAL_SERVER_ID),
         string(instance),
-        localGrant(match?.ticket ?? "revival-local-gameserver-ticket"),
+        localGrant(match?.ticket ?? menuTicket(key, channel)),
         locationInstance(instance),
         gameServerEndpoint(gameServer),
       ]),

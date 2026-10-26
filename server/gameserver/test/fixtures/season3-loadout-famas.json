@@ -1,0 +1,45 @@
+{
+  "name": "",
+  "unknown": [
+    -1,
+    -1
+  ],
+  "loadout": {
+    "title": {
+      "id": "00000000000000000000000000000000",
+      "text": "",
+      "number": 0
+    },
+    "description": {
+      "id": "00000000000000000000000000000000",
+      "text": "",
+      "number": 0
+    },
+    "primary": {
+      "item": "F0F399BA62BCC8700002BDDE3A3F63E5",
+      "attachments": [
+        "6ACD23B05FB8141A00031EB181522A36",
+        "1D0A18986515E090000762B377661D22",
+        "1D0A18986516F0AF000755B83E68C6E7",
+        "6ACD23B05FCE7DD10003210DA8CCB4BE",
+        "6ACD23B05FB823540003201837336015",
+        "FF2B9A2D6616DCBB0004A44068543053"
+      ],
+      "mods": [],
+      "texture": ""
+    },
+    "secondary": {
+      "item": "694566366196C7620002DF68CCF14EE3",
+      "attachments": [
+        "6ACD23B05ED6C69A0005AB816708A5BF",
+        "6945663662F2CE0A0002D3A52A5E63DD",
+        "69456636627936700002BF93E21BB56B",
+        "6945663664B02C170009B980D6E4B8D7"
+      ],
+      "mods": [],
+      "texture": ""
+    },
+    "skill": "F34855CA5A9D5DDC00024A64CE37E5EB",
+    "gadget": "5C421F5C5FCDF4600002D876115C6466"
+  }
+}

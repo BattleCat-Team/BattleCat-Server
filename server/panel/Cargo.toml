@@ -1,0 +1,8 @@
+[package]
+name = "xdefiant-panel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow"] }
+serde_json = "1.0.151"
