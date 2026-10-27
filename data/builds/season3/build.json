@@ -10,6 +10,7 @@
     "clientPlayerReady": 99,
     "enterWorld": 438,
     "exitAfterlife": 155,
+    "leaveMatch": 230,
     "teleport": 411,
     "playlists": 502,
     "matchmakingToken": 550,
@@ -76,12 +77,12 @@
     "member4784ThirdPart": true,
     "matchSettingsExtraFields": true,
     "map5360": true,
-    "menuSwitches": [
-      "homeScreenTakeoverTexture",
+    "enabledSwitches": [
       "validateStoreItemOwnership",
       "validateStoreItemOwnership_Cosmetics",
       "validateStoreItemOwnership_WeaponsAndAttachments"
     ],
+    "menuSwitches": ["homeScreenTakeoverTexture"],
     "menuHiddenSwitches": [
       "battlePass"
     ],

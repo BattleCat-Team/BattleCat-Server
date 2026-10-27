@@ -18,8 +18,7 @@ pub struct LocalPlayer {
     pub archetype: &'static str,
     /// Client-side health prediction; Practice relies on server health snapshots instead.
     pub predict_health: bool,
-    /// Applied during player construction. The frontend constructs a player too: zero
-    /// health starts a Dead camera beneath the menu camera that survives the next world switch.
+    /// Zero initial health creates a Dead camera that survives world changes, even from the menu.
     pub initial_health: i32,
     /// Initial transform used by S3 when constructing the local player.
     pub initial_spawn: Option<Spawn>,

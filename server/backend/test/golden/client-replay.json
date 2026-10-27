@@ -8,7 +8,7 @@
       "body": {
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
-        "name": "XDefiant Revival",
+        "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
           "main_1963",
@@ -530,7 +530,7 @@
             },
             "displayValues": {
               "name": "Local access",
-              "description": "Enabled by the local revival server"
+              "description": "Enabled by BattleCat"
             },
             "lastModifiedAt": "<time>",
             "reasons": [
@@ -538,7 +538,7 @@
                 "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
                 "displayValues": {
                   "name": "Local access",
-                  "description": "Enabled by the local revival server"
+                  "description": "Enabled by BattleCat"
                 },
                 "isDefault": true,
                 "isGranted": true,
@@ -931,7 +931,7 @@
       "body": {
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
-        "name": "XDefiant Revival",
+        "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
           "main_1963",
@@ -1453,7 +1453,7 @@
             },
             "displayValues": {
               "name": "Local access",
-              "description": "Enabled by the local revival server"
+              "description": "Enabled by BattleCat"
             },
             "lastModifiedAt": "<time>",
             "reasons": [
@@ -1461,7 +1461,7 @@
                 "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
                 "displayValues": {
                   "name": "Local access",
-                  "description": "Enabled by the local revival server"
+                  "description": "Enabled by BattleCat"
                 },
                 "isDefault": true,
                 "isGranted": true,

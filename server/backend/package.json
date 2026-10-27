@@ -1,8 +1,8 @@
 {
-  "name": "xdefiant-revival-backend",
+  "name": "battlecat-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Local community preservation backend for XDefiantRevival",
+  "description": "Local community preservation backend for BattleCat",
   "type": "module",
   "engines": {
     "node": ">=24"

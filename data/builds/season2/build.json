@@ -10,6 +10,7 @@
     "clientPlayerReady": 95,
     "enterWorld": 437,
     "exitAfterlife": 151,
+    "leaveMatch": 227,
     "teleport": 408,
     "playlists": 499,
     "matchmakingToken": 546,
@@ -76,7 +77,8 @@
     "member4784ThirdPart": false,
     "matchSettingsExtraFields": false,
     "map5360": false,
-    "menuSwitches": ["homeScreenTakeoverTexture", "validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"],
+    "enabledSwitches": ["validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"],
+    "menuSwitches": ["homeScreenTakeoverTexture"],
     "menuHiddenSwitches": [],
     "gameDisabledSwitches": ["kickAFK"]
   },

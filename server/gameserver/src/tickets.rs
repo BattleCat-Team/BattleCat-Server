@@ -20,23 +20,20 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock").as_secs()
 }
 
-/// The player a proxy ticket names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Player {
-    /// The profile ID, a lowercase UUID.
     pub profile: String,
     pub name: String,
 }
 
-/// A verified game-server join.
 pub struct Admission {
     key: hmac::Key,
     binding: String,
     build: &'static str,
+    authentication: String,
     /// The proxy assigned this connection to a Practice instance.
     pub practice: bool,
-    /// The player the proxy verified; absent for joins without a proxy ticket.
-    pub player: Option<Player>,
+    pub player: Player,
 }
 
 /// A native lease: token string, remaining seconds, two flag words.
@@ -54,7 +51,7 @@ struct Verified<'a> {
     player: Option<Player>,
 }
 
-fn profile_id(text: &str) -> bool {
+pub fn profile_id(text: &str) -> bool {
     text.is_empty() || (text.len() == 36 && text.bytes().enumerate().all(|(index, byte)| match index {
         8 | 13 | 18 | 23 => byte == b'-',
         _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
@@ -62,32 +59,34 @@ fn profile_id(text: &str) -> bool {
 }
 
 impl Admission {
-    fn new(key: &[u8], build: &'static str, authentication: &str) -> Self {
+    #[cfg(test)]
+    pub fn new(key: &[u8], build: &'static str, authentication: &str) -> Self {
         Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key),
             binding: hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref()),
             build,
+            authentication: authentication.to_owned(),
             practice: false,
-            player: None,
+            player: Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "Test player".into() },
         }
     }
 
-    /// The join request starts with the login authentication lease and the server
-    /// ticket lease. Proxy tickets (menu or practice) must verify and name the player; any
-    /// other ticket joins the configured world, as with the original server-list join.
+    pub fn authentication(&self) -> &str { &self.authentication }
+
+    /// Both leases are required; only a signed menu or Practice grant can enter a world.
     pub fn verify(build: &'static Build, join: &[u8], key: &[u8; 32]) -> anyhow::Result<Self> {
         let mut reader = Reader::new(join);
         let authentication = lease(&mut reader)?;
-        ensure!(!authentication.is_empty() && authentication.len() <= 1023, "invalid join authentication");
+        ensure!(!authentication.is_empty() && authentication.len() <= 1023 && authentication.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')), "invalid join authentication");
         let ticket = lease(&mut reader)?;
-        let mut admission = Self::new(key, &build.app_build_id, &authentication);
-        if ticket.starts_with("xdr.") {
-            let verified = admission.verify_ticket(&ticket, now()).context("invalid join ticket")?;
-            ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
-            admission.practice = verified.purpose == "practice";
-            admission.player = verified.player;
-        }
-        Ok(admission)
+        let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+        let binding = hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref());
+        let verified = Self::check_ticket(&key, &build.app_build_id, &binding, &ticket, now()).context("invalid join ticket")?;
+        ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
+        let player = verified.player.context("the join ticket has no player")?;
+        ensure!(!player.name.is_empty() && !player.name.chars().any(char::is_control), "invalid join player name");
+        Ok(Self { key, binding, build: &build.app_build_id, authentication, practice: verified.purpose == "practice", player })
     }
 
     pub fn issue_matchmaking_token(&self) -> anyhow::Result<MatchmakingToken> {
@@ -104,12 +103,17 @@ impl Admission {
         format!("{payload}.{}", hex::encode(signature.as_ref()))
     }
 
+    #[cfg(test)]
     fn verify_ticket<'a>(&self, ticket: &'a str, time: u64) -> Option<Verified<'a>> {
+        Self::check_ticket(&self.key, self.build, &self.binding, ticket, time)
+    }
+
+    fn check_ticket<'a>(key: &hmac::Key, build: &str, binding: &str, ticket: &'a str, time: u64) -> Option<Verified<'a>> {
         let parts: Vec<&str> = ticket.split('.').collect();
         let hex_digits = |text: &str, length: usize| text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit());
-        if parts.len() != 9 || parts[0] != "xdr" || parts[2] != self.build
+        if parts.len() != 9 || parts[0] != "xdr" || parts[2] != build
             || parts[3].len() != 10 || !parts[3].bytes().all(|b| b.is_ascii_digit())
-            || !hex_digits(parts[4], 32) || parts[5] != self.binding || !profile_id(parts[6])
+            || !hex_digits(parts[4], 32) || parts[5] != binding || !profile_id(parts[6])
             || parts[7].len() > 2 * MAX_NAME_BYTES || !hex_digits(parts[7], parts[7].len()) || !hex_digits(parts[8], 64) {
             return None;
         }
@@ -118,7 +122,7 @@ impl Admission {
             return None;
         }
         let signature = hex::decode(parts[8]).ok()?;
-        hmac::verify(&self.key, parts[..8].join(".").as_bytes(), &signature).ok()?;
+        hmac::verify(key, parts[..8].join(".").as_bytes(), &signature).ok()?;
         let name = String::from_utf8(hex::decode(parts[7]).ok()?).ok()?;
         let player = (!parts[6].is_empty()).then(|| Player { profile: parts[6].to_owned(), name });
         Some(Verified { purpose: parts[1], player })
@@ -222,13 +226,14 @@ mod tests {
     #[test]
     fn joins_verify_proxy_tickets_and_take_their_player() {
         let key = [0x11; 32];
-        let plain = Admission::verify(season2(), &join("login", "revival-local-gameserver-ticket"), &key).unwrap();
-        assert!(!plain.practice && plain.player.is_none());
+        for ticket in ["", "revival-local-gameserver-ticket", "not-a-ticket"] {
+            assert!(Admission::verify(season2(), &join("login", ticket), &key).is_err(), "unsigned joins must fail");
+        }
         let player = Player { profile: "12345678-1234-5678-9012-345678901299".into(), name: "Local test".into() };
         for (purpose, practice) in [("practice", true), ("menu", false)] {
             let ticket = proxy_ticket(purpose, season2(), "login", &player);
             let admission = Admission::verify(season2(), &join("login", &ticket), &key).unwrap();
-            assert_eq!((admission.practice, admission.player.as_ref()), (practice, Some(&player)));
+            assert_eq!((admission.practice, &admission.player), (practice, &player));
             assert!(Admission::verify(season2(), &join("other-login", &ticket), &key).is_err());
             assert!(Admission::verify(season3(), &join("login", &ticket), &key).is_err());
         }
@@ -236,5 +241,15 @@ mod tests {
         assert!(Admission::verify(season2(), &join("login", &matchmaking.0), &key).is_err(), "matchmaking tokens cannot join");
         assert!(Admission::verify(season2(), &join("login", "xdr.menu.forged"), &key).is_err());
         assert!(Admission::verify(season2(), &join("", "ticket"), &key).is_err());
+        for build in [season2(), season3()] {
+            for player in [Player { profile: "".into(), name: "Player".into() },
+                Player { profile: player.profile.clone(), name: "".into() },
+                Player { profile: player.profile.clone(), name: "Player\nInjected".into() }] {
+                let ticket = proxy_ticket("menu", build, "login", &player);
+                assert!(Admission::verify(build, &join("login", &ticket), &key).is_err());
+            }
+            let ticket = proxy_ticket("menu", build, "login\nInjected", &player);
+            assert!(Admission::verify(build, &join("login\nInjected", &ticket), &key).is_err());
+        }
     }
 }

@@ -1,6 +1,4 @@
-//! Client of the game server's admin console (one connection for commands, one for `watch`)
-//! and of the backend console with the players' inventories. All reconnect on their own, so the
-//! panel works before, during and after a server run.
+//! Reconnecting command and event-log clients for the loopback consoles.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -18,7 +16,6 @@ const BACKEND_ADDRESS: &str = "127.0.0.1:20098";
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Which view an answer belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
     Status,
@@ -73,7 +70,6 @@ impl Admin {
         let _ = self.requests.send((purpose, command.replace(['\r', '\n'], " ")));
     }
 
-    /// Queues a backend console command.
     pub fn send_backend(&self, purpose: Purpose, command: &str) {
         let _ = self.backend.send((purpose, command.replace(['\r', '\n'], " ")));
     }

@@ -1,7 +1,4 @@
-//! BattleCat server control panel: starts and stops the services, manages sessions and
-//! their players through the game server's admin console (server/gameserver/src/admin.rs)
-//! and edits server.ini. Every button sends an admin command; the console under Advanced
-//! accepts the same commands.
+//! BattleCat server panel. Buttons and the Advanced console use the same admin commands.
 #![windows_subsystem = "windows"]
 
 mod admin;

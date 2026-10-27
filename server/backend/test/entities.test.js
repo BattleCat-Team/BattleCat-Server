@@ -26,7 +26,6 @@ test("the first-boot save persists per profile across restarts", async t => {
   const created = entities("POST", url("/v2/profiles/entities"), player, body(save));
   assert.equal(created.status, 200);
   assert.deepEqual(created.body.obj, { has_completed_first_boot: true });
-  // Saving the same type and name again replaces it instead of adding a second save.
   const again = entities("POST", url("/v2/profiles/entities"), player, body(save));
   assert.equal(again.body.entityId, created.body.entityId);
   assert.equal(again.body.revision, 2);

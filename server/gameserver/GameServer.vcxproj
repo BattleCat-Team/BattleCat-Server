@@ -23,7 +23,7 @@
     <NMakeBuildCommandLine>cargo build --locked --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeBuildCommandLine>
     <NMakeReBuildCommandLine>cargo build --locked --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeReBuildCommandLine>
     <NMakeCleanCommandLine>cargo clean --manifest-path &quot;$(MSBuildProjectDirectory)\Cargo.toml&quot; --target-dir &quot;$(RepositoryRoot)build\cargo&quot; $(CargoProfile)</NMakeCleanCommandLine>
-    <NMakeOutput>$(RepositoryRoot)build\cargo\$(CargoOutputProfile)\xdefiant-gameserver.exe</NMakeOutput>
+    <NMakeOutput>$(RepositoryRoot)build\cargo\$(CargoOutputProfile)\battlecat-gameserver.exe</NMakeOutput>
   </PropertyGroup>
   <ItemGroup>
     <None Include="Cargo.toml" />

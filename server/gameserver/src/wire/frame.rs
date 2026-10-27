@@ -4,6 +4,8 @@ use anyhow::{Context, ensure};
 
 use super::{Reader, varint};
 
+pub const MAX_FRAME_BYTES: usize = 1 << 20;
+
 pub fn message(opcode: u16, body: &[u8]) -> Vec<u8> {
     let mut payload = Vec::with_capacity(3 + body.len());
     varint(u64::from(opcode), &mut payload);
@@ -22,7 +24,6 @@ pub struct Message {
 }
 
 impl Message {
-    /// Parses exactly one complete frame.
     pub fn parse(frame: &[u8]) -> anyhow::Result<Self> {
         let mut reader = Reader::new(frame);
         let header = reader.varint()?;
@@ -34,7 +35,6 @@ impl Message {
     }
 }
 
-/// Splits a byte stream into complete frames.
 #[derive(Default)]
 pub struct FrameReader {
     buffer: Vec<u8>,
@@ -57,6 +57,7 @@ impl FrameReader {
         let mut header = 0u64;
         let mut header_len = 0;
         for (index, byte) in pending.iter().enumerate().take(10) {
+            ensure!(index != 9 || *byte <= 1, "message header overflow");
             header |= u64::from(byte & 0x7f) << (7 * index);
             if byte & 0x80 == 0 {
                 header_len = index + 1;
@@ -68,6 +69,7 @@ impl FrameReader {
             return Ok(None);
         }
         let total = header_len + usize::try_from(header >> 1)?;
+        ensure!(total <= MAX_FRAME_BYTES, "message exceeds {MAX_FRAME_BYTES} bytes");
         if pending.len() < total {
             return Ok(None);
         }
@@ -80,6 +82,17 @@ impl FrameReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_frames_and_overflowing_headers_are_rejected_before_their_body_arrives() {
+        let mut oversized = Vec::new();
+        varint(((MAX_FRAME_BYTES + 1) as u64) << 1, &mut oversized);
+        for bytes in [oversized, [vec![0xff; 9], vec![2]].concat(), [vec![0xff; 9], vec![1]].concat()] {
+            let mut frames = FrameReader::default();
+            frames.push(&bytes);
+            assert!(frames.next_frame().is_err());
+        }
+    }
 
     #[test]
     fn frames_split_across_and_within_chunks() {

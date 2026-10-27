@@ -236,6 +236,9 @@
     <None Include="src\main.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\proxy.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\session.rs">
       <Filter>src</Filter>
     </None>
@@ -365,6 +368,9 @@
     <None Include="test\fixtures\season2-landing-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-leave-match.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-loadout-acr.json">
       <Filter>test\fixtures</Filter>
     </None>
@@ -375,6 +381,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-m4a1-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-m870-shot-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-menu-feature-rollout.hex">
@@ -537,6 +546,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-initial-health.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-leave-match.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-loadout-acr.json">

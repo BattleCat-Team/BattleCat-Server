@@ -1,6 +1,4 @@
-//! Thrown grenades (mechanic "thrown-impact"): the native impact graph keeps the grenade on
-//! the ground and explodes it. Flight is still the client's predicted trajectory; this
-//! module does not resolve collisions or apply authoritative blast damage.
+//! Native grenade impact graphs. Flight is client-predicted; blast damage is not simulated.
 
 use super::{Argument, StartRequest};
 use crate::build::Build;

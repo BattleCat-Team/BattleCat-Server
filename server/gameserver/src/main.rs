@@ -1,9 +1,5 @@
-//! XDefiant Revival game server: one Keel/QUIC listener per supported client build.
-//!
-//! Layers: `wire` (Snowdrop codec) -> `keel` (QUIC transport and handshake) -> `session`
-//! (per-connection streams and tasks) -> `game` (worlds, events and game rules).
+//! BattleCat game server: one Keel/QUIC listener per supported client build.
 
-/// Decodes `test/fixtures/<name>.hex`.
 #[cfg(test)]
 macro_rules! fixture {
     ($name:literal) => {
@@ -22,6 +18,7 @@ mod game;
 #[cfg(test)]
 mod golden_tests;
 mod keel;
+mod proxy;
 mod session;
 mod tickets;
 mod wire;
@@ -37,18 +34,17 @@ use serde_json::json;
 use crate::config::Config;
 use crate::eventlog::{BackgroundLog, EventLog};
 
-/// State shared by every listener and connection.
 pub struct Server {
     pub config: Config,
     pub backend: backend::Backend,
+    pub proxy: proxy::Proxy,
     pub log: EventLog,
     pub sessions: admin::Sessions,
     pub started: Instant,
-    /// Each client build's listener address.
     pub listeners: Vec<(&'static build::Build, SocketAddr)>,
 }
 
-const USAGE: &str = "usage: xdefiant-gameserver <log-dir> <build>=<address> ...";
+const USAGE: &str = "usage: battlecat-gameserver <log-dir> <build>=<address> ...";
 
 fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
     let (name, address) = arg.split_once('=').with_context(|| format!("{arg}: {USAGE}"))?;
@@ -76,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let server = Arc::new(Server { backend: backend::Backend::new(config.backend.clone()), config,
+    let server = Arc::new(Server { backend: backend::Backend::new(config.backend.clone()), proxy: proxy::Proxy::new(config.proxy), config,
         log: EventLog::open(&log_dir)?, sessions: Default::default(),
         started: Instant::now(), listeners: listeners.clone() });
 

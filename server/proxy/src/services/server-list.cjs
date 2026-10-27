@@ -1,6 +1,5 @@
 "use strict";
-// server_list service: joins the instance assigned by group (or matchmaking) and hands
-// out the game-server endpoint with the grant the client presents to the game server.
+// Resolves an assigned instance to its game-server endpoint and join grant.
 const { Reader, varint, string, packet } = require("../wire.cjs");
 const { isProfileToken } = require("./profile.cjs");
 const { issueTicket, ticketPlayer } = require("../tickets.cjs");
@@ -73,7 +72,7 @@ function handleServerList(
     const flags = [];
     for (let i = 0; i < 5; i++) flags.push(r.number(1));
     r.done();
-    if (!isProfileToken(token)) throw Error("Invalid game-profile grant");
+    if (!isProfileToken(token, channel.serverListSession.claims.userId)) throw Error("Invalid game-profile grant");
     const match = matches.get(channel.serverListSession.claims.gameSessionId);
     if (match && match.expires <= Date.now())
       throw Error("Expired matchmaking assignment");

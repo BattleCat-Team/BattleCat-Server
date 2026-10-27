@@ -1,5 +1,4 @@
-// UbiServices configuration: the SDK's URL registry and the application and space
-// parameter groups. Comments record why a value is required by the client.
+// UbiServices URL registry and application/space parameter groups.
 import ubi from "../ubi.cjs";
 
 const HTTP_BASE = "https://{env}public-ubiservices.ubi.com/{version}";

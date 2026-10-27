@@ -36,7 +36,6 @@ const SESSION_PATH = /^\/v[23]\/profiles\/sessions$/u;
 const GAME_PATH = /^\/v\d+\//u;
 const AUTH_BODY_LIMIT = 8192;
 
-/// Writes a JSON or binary response and returns what was written, for the log.
 function write(response, status, body, headers = {}) {
   const binary = Buffer.isBuffer(body);
   const text = binary || body === null || body === undefined ? "" : JSON.stringify(body);
@@ -69,11 +68,10 @@ function describeBody(buffer, includeText) {
   return result;
 }
 
-/// The launcher's server discovery (client/launcher/src/backend.cpp).
 function discovery(config, auth) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
-    protocol: "xdefiant-revival", protocolVersion: 1, name: config.serverName ?? "XDefiant Revival", ...auth.info(),
+    protocol: "xdefiant-revival", protocolVersion: 1, name: config.serverName ?? "BattleCat", ...auth.info(),
     gameClientReady: auth.mode === "open",
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",
@@ -90,7 +88,6 @@ export function createRequestHandler({ config, logger, auth }) {
   const entityService = createEntityService(auth);
   const storeService = createStoreService(config, auth && createInventory(auth, config));
 
-  /// UbiServices: news, parties, profile entities, the store, the endpoint table, then discovery mode.
   async function ubiservices(context) {
     const { method, url, headers, body, identity } = context;
     const isConnection = /\/connections(\/|$)/u.test(url.pathname) || url.pathname.includes("/websocket");
@@ -140,7 +137,7 @@ export function createRequestHandler({ config, logger, auth }) {
       return gameSessionResponse(auth, method, headers, request.socket.remoteAddress);
     }
     if (method === "GET" && url.pathname === "/healthz")
-      return { status: 200, body: { status: "ok", service: "xdefiant-revival-backend",
+      return { status: 200, body: { status: "ok", service: "battlecat-backend",
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) } };
     if (method === "GET" && url.pathname === "/readyz") return { status: 200, body: { status: "ready" } };
     if (method === "GET" && String(headers.host ?? "").startsWith("avatars.ubisoft.com") && url.pathname.endsWith(".png"))

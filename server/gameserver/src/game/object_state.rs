@@ -5,10 +5,8 @@ use crate::build::Build;
 use crate::content::SkillObject;
 use crate::wire::{Id, IdTable, Writer};
 
-/// Prop records (mask 4). Each graph input is a native typed value serialized as a type
-/// name and JSON text, followed by its pin ID. The client retains this state and also
-/// applies it if the prop finishes loading later. This verified subset leaves fragment
-/// state and the optional owner at their defaults.
+/// Prop records (mask 4): type name, JSON value and pin ID. Retained for props still loading.
+/// Fragment state and optional owner keep their native defaults.
 pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &IdTable) -> Vec<u8> {
     if props.is_empty() { return Vec::new(); }
     let mut w = Writer::with_ids(ids);

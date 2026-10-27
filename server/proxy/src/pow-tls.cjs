@@ -36,7 +36,6 @@ function solves(challenge, solution, difficulty = DIFFICULTY) {
   return leadingZeroBits(crypto.createHash("sha256").update(challenge).update(solution).digest()) >= difficulty;
 }
 
-/// Listens on `port`; `onSecure(socket)` receives each TLS socket after a valid solution.
 function listen({ port, host, secureContext, connections, maxConnections, log, onSecure }) {
   const server = net.createServer((socket) => {
     if (connections.size >= maxConnections) {

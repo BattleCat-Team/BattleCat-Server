@@ -44,7 +44,6 @@ pub enum Command {
     Refill,
     /// Respawns the player, at the Practice entry spawn unless a position is given.
     Spawn(Option<Spawn>),
-    /// Sets the time left of the session's match.
     TimeLeft(Duration),
 }
 
@@ -157,7 +156,6 @@ fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> any
 }
 
 impl Game {
-    /// Runs an admin command; returns its answer and the frames to send to the client.
     pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
         let Game { build, ids, practice, in_game_since, .. } = self;
         if let Command::State = command {

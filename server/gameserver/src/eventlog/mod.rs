@@ -33,7 +33,6 @@ impl EventLog {
         self.watchers.subscribe()
     }
 
-    /// Records an event; object fields are merged into the record.
     pub fn event(&self, event: &str, fields: Value) {
         let mut record = Map::new();
         record.insert("utc".into(), humantime::format_rfc3339_millis(SystemTime::now()).to_string().into());

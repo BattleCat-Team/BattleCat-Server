@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   handleGroup,
+  returnToMenu,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   gameServerEndpoint,
@@ -283,6 +284,56 @@ test("configured local party GUID is serialized as a native UUID struct", () => 
   assert.deepEqual(r.bytes(16), party);
   assert.throws(() => guid("not-a-guid"), /Invalid UUID/);
 });
+test("returning to the menu pushes to the latest active game channel and completes a fresh token pair", () => {
+  for (const port of [20002, 20003]) {
+    const profile = "local-player", game = "local-game", assignments = new Map();
+    const session = { expires: Date.now() + 60000, claims: { profileId: profile, gameSessionId: game } };
+    const tokens = new Map([["local-test", session]]), channels = new Set();
+    const matches = new Map([[game, { profile, ticket: "practice-ticket", instance: "practice_zone" }],
+      ["other-game", { profile: "another-player" }]]);
+    const endpoint = { address: "127.0.0.1", port, connectionType: 1 };
+    const options = { matches, assignments, gameServer: () => endpoint };
+    const request = Buffer.concat([Buffer.alloc(16, 1), Buffer.alloc(16, 2)]);
+    const pushed = [];
+    const open = (id, authentication = session) => {
+      const channel = { channel: id, push: (response) => pushed.push({ id, response }) };
+      handleGroup(0, hello(), channel, new Map([["local-test", authentication]]));
+      channels.add(channel);
+      return channel;
+    };
+    const ask = (channel, latestChannel) => handleGroup(42, request, channel, tokens, { ...options, latestChannel });
+    assert.ok(ask(open(4), 5).response);
+    assert.ok(ask(open(5), 5).response);
+    assert.equal(ask(open(6), 6).response, undefined);
+    const expired = open(7);
+    expired.playTokenRequest = request;
+    expired.groupSession = { ...session, expires: 0 };
+    const unrelated = open(8, { ...session, claims: { gameSessionId: "other-game" } });
+    unrelated.playTokenRequest = request;
+
+    assert.deepEqual(returnToMenu(profile, { matches, groupChannels: channels, gameServer: options.gameServer }), { games: 1, channel: 6 });
+    assert.equal(matches.has(game), false);
+    assert.equal(matches.has("other-game"), true);
+    const expected = serverPlayTokenResponse(request, request.subarray(0, 16), endpoint);
+    assert.deepEqual(pushed, [{ id: 6, response: expected }]);
+    assert.deepEqual(ask(open(9), 9).response, expected);
+    assert.deepEqual(ask(open(10), 10).response, expected);
+    assert.equal(ask(open(11), 11).response, undefined);
+  }
+});
+
+test("a menu command without a receiving channel or build endpoint preserves Practice", () => {
+  const match = { profile: "local-player" }, matches = new Map([["local-game", match]]);
+  assert.throws(() => returnToMenu("unknown", { matches, groupChannels: new Set() }), /No Practice assignment/);
+  assert.throws(() => returnToMenu("local-player", { matches, groupChannels: new Set() }), /no group channel/);
+  const channel = { playTokenRequest: Buffer.alloc(32), groupSession: {
+    expires: Date.now() + 60000, claims: { gameSessionId: "local-game" },
+  } };
+  assert.throws(() => returnToMenu("local-player", { matches, groupChannels: new Set([channel]),
+    gameServer: () => { throw Error("No game server for client build"); } }), /No game server/);
+  assert.equal(matches.get("local-game"), match);
+});
+
 test("reject unknown and expired session tokens", () => {
   assert.throws(
     () => handleGroup(0, hello(), {}, new Map()),

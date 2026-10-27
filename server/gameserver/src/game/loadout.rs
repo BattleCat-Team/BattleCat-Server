@@ -1,6 +1,4 @@
-//! Profile operations: the loadout menus' selections and custom loadout edits. Both builds
-//! share the layout (S3 codec 1848000, S2 1a6bcb0): operation, loadout UID, index, slot, item,
-//! key, a flag, category and a custom loadout entry.
+//! Profile loadout selections and edits; accepted edits are confirmed back to the client.
 
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -223,7 +221,6 @@ impl Edit {
         })())
     }
 
-    /// The loadout after the edit, as the client computes it.
     pub fn apply(&self, current: &CustomLoadout) -> anyhow::Result<CustomLoadout> {
         let mut result = current.clone();
         let loadout = &mut result.loadout;
@@ -288,7 +285,6 @@ impl Edit {
             },
             PASTE => *loadout = self.entry.loadout.clone(),
             _ => {
-                // SET.
                 if (1..=MAX_NAME).contains(&self.entry.name.len()) {
                     result.name.clone_from(&self.entry.name);
                 }
@@ -310,7 +306,6 @@ impl Edit {
         }
     }
 
-    /// Serializes one native operation.
     pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let mut referenced = vec![Id::NULL, self.item, self.key];
         entry_ids(&self.entry, &mut referenced);

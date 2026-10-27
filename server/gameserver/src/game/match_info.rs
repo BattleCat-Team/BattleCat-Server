@@ -61,13 +61,8 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.match_info)
 }
 
-/// GameModeState (S2 serializer 1b20c40, applied by 2f811a0): the state, then signed ZigZag
-/// (1a713d0) milliseconds of duration, time left and the time already played in the state
-/// (state +56, which 1b1c9b0 extends at each pause), and a pause flag. The client counts the time left
-/// down from arrival (3b1630); a zero duration disables the state's timer (1b09e30). With no
-/// time left the state is already over: the Practice HUD showed "SESSION ENDS IN 00:00", and
-/// the full time made it disappear live. A repeated state keeps the client's played time, so
-/// a new time left needs the duration of played time plus time left.
+/// GameModeState: state, duration, remaining/played milliseconds (ZigZag), paused.
+/// Zero duration disables the timer. Repeated states retain played time, so duration = played + remaining.
 pub fn game_mode_state(build: &Build, state: GameModeState, duration: Duration, played: Duration) -> Vec<u8> {
     let milliseconds = |time: Duration| i64::try_from(time.as_millis()).expect("state time");
     let mut w = Writer::default();

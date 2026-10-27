@@ -15,10 +15,9 @@ function profileToken(profile, now = Date.now()) {
     remaining: Math.floor((profile.tokenExpires - now) / 1000),
   };
 }
-function isProfileToken(token, now = Date.now()) {
-  for (const profile of profiles.values())
-    if (profile.token === token && profile.tokenExpires > now) return true;
-  return false;
+function isProfileToken(token, userId, now = Date.now()) {
+  const profile = profiles.get(userId);
+  return !!profile && profile.token === token && profile.tokenExpires > now;
 }
 // Descriptor order: GPID, uint, bool, uint64 x2, strings x2, bools x2, optional grant.
 function descriptor(profile) {

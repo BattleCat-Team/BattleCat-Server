@@ -219,9 +219,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
-    /// UbiServices extends a game session with PUT before its ticket expires: the session
-    /// slides forward by its lifetime and a new game ticket is issued. Without it a session
-    /// ended after a day of play, and the SDK's fallback sign-in was rejected.
+    /// PUT renews the game ticket and extends the existing session.
     refreshGameSession(ticket, appBuildId) {
       const { claims } = authenticated(ticket, "revival-game");
       const time = now();
@@ -232,12 +230,17 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const { account, claims } = authenticated(ticket, "revival-game");
       return { userId: account.id, name: account.username, sessionId: claims.sid, appBuildId: claims.appBuildId };
     },
-    /// Per-profile saves of the SDK (UbiServices profile entities).
+    /// Internal game-server checks use the session verified by the proxy at admission.
+    checkGameSession(sessionId, profileId, appBuildId) {
+      requireBuild(appBuildId);
+      const account = store.findSession(sessionId, now());
+      if (!account || account.id !== profileId || account.kind !== (mode === "open" ? "open" : "account"))
+        throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
+    },
     listEntities: (profileId, spaceId) => store.listEntities(profileId, spaceId),
     saveEntity: (entity) => store.saveEntity(entity, now()),
     updateEntity: (id, profileId, changes) => store.updateEntity(id, profileId, changes, now()),
     deleteEntity: (id, profileId) => store.deleteEntity(id, profileId),
-    /// Per-profile store inventory, equipped cosmetics and custom loadouts; src/inventory.js keeps their rules.
     listAccounts: () => store.listAccounts(),
     findAccount: (id) => store.findById(id),
     inventory: (profileId) => store.inventory(profileId),

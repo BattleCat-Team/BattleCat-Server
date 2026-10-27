@@ -1,7 +1,4 @@
-// Store ownership, equipped cosmetics and custom loadouts per player, as the original services
-// kept them: each profile has an inventory of store items; the host can grant whole categories
-// to one player or unlock them for every player (server.ini [Unlocks]). Unreleased placeholders
-// count only with server.ini [Developer] UnreleasedStoreItems. docs/store.md.
+// Per-player store ownership, cosmetics and custom loadouts. See docs/store.md.
 import fs from "node:fs";
 import path from "node:path";
 import storeItems from "./store-items.cjs";
@@ -15,7 +12,6 @@ export const SLOTS = Object.freeze({ pose: "Poses", playerCard: "PlayerCards", e
 /// A character's preferred outfit is kept under this prefix and the character's GUID.
 const OUTFIT = "outfit.";
 
-/// The store category of a cosmetic slot.
 function slotCategory(slot) {
   if (Object.hasOwn(SLOTS, slot)) return SLOTS[slot];
   if (slot.startsWith(OUTFIT) && /^[0-9A-F]{32}$/u.test(slot.slice(OUTFIT.length))) return "Outfits";
@@ -104,7 +100,6 @@ function validateLoadout(entry) {
   }
 }
 
-/// `auth`: the account store; `config.unlocks`: categories every player owns.
 export function createInventory(auth, config) {
   const counts = (item) => config.unreleasedStoreItems || !item.unreleased;
   const builds = new Map(Object.entries(storeItems.STORE_ITEMS).map(([build, items]) => [build, {
@@ -157,9 +152,7 @@ export function createInventory(auth, config) {
       });
     },
     grant: (profileId, name) => auth.grantItems(account(profileId).id, categoryStores(category(name))),
-    /// Back to a new profile's state: no own items and only default cosmetics.
     reset: (profileId) => auth.resetPlayer(account(profileId).id),
-    /// Deletes the player; signing in again with the name creates a new profile.
     remove: (profileId) => auth.deleteAccount(account(profileId).id),
     revoke: (profileId, name) => auth.revokeItems(account(profileId).id, categoryStores(category(name))),
     /// What the game server needs at join: owned store UIDs, the equipped cosmetics and the

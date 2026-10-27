@@ -53,7 +53,6 @@ function loadSettings(env = process.env) {
     certDirectory: path.resolve(env.XD_CERT_DIR || path.join(SERVER_DIRECTORY, "certs")),
     /// Records each connection's decrypted bytes to <port>-<id>.bin (diagnostics only).
     capture: env.XD_PROXY_CAPTURE === "1",
-    // Loopback console through which the game server returns players to the menu.
     consoleAddress: env.XD_PROXY_CONSOLE || null,
   });
 }

@@ -1,6 +1,4 @@
-//! Loopback admin console for the control panel (server/panel) and tools/gs-admin.py.
-//! One command per line (`help` lists them); each answer is one line, `ok <json>` or
-//! `error <message>`. After `watch`, the connection streams every event-log record as NDJSON.
+//! Loopback admin console: `ok <json>` or `error <message>`; `watch` streams NDJSON events.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
+use tokio::sync::mpsc::{Sender, WeakSender};
 use tokio::sync::oneshot;
 
 use crate::Server;
@@ -45,39 +43,35 @@ const HELP: &[&str] = &[
     "close <session|all> <code>: close the connection with this QUIC application error code",
 ];
 
-/// A connected session as the admin console reaches it.
 #[derive(Clone)]
 pub struct Session {
     pub build: &'static Build,
-    /// The player the proxy's join ticket named.
-    pub player: Option<Player>,
+    pub player: Player,
     pub address: SocketAddr,
     pub world: WorldKind,
     pub since: Instant,
     pub connection: quinn::Connection,
     /// Server event frames for runtime stream 2.
-    pub outgoing: UnboundedSender<Outgoing>,
-    /// The game task, which ends with the connection.
-    pub game: WeakUnboundedSender<Input>,
+    pub outgoing: Sender<Outgoing>,
+    pub game: WeakSender<Input>,
 }
 
 impl Session {
     fn describe(&self, id: usize) -> Value {
         json!({"id": id, "build": self.build.name, "appBuildId": self.build.app_build_id, "address": self.address.to_string(),
-            "player": self.player.as_ref().map(|player| json!({"profile": player.profile, "name": player.name})),
+            "player": {"profile": self.player.profile, "name": self.player.name},
             "world": format!("{:?}", self.world).to_lowercase(), "connectedSeconds": self.since.elapsed().as_secs()})
     }
 
     async fn run(&self, command: Command) -> anyhow::Result<Value> {
         let game = self.game.upgrade().context("session closed")?;
         let (answer, reply) = oneshot::channel();
-        game.send(Input::Admin(command, answer)).ok().context("session closed")?;
+        game.try_send(Input::Admin(command, answer)).map_err(|error| anyhow::anyhow!("session unavailable: {error}"))?;
         drop(game);
         reply.await.context("session closed")?
     }
 }
 
-/// Live sessions by connection ID.
 #[derive(Default)]
 pub struct Sessions(Mutex<HashMap<usize, Session>>);
 
@@ -179,7 +173,6 @@ enum Action {
     Game(Command),
 }
 
-/// The frames of `send` and `raw`.
 fn frames(verb: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
     Ok(match (verb, args) {
         ("send", [delimiter, body @ ..]) if body.len() <= 1 => {
@@ -208,7 +201,7 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
     match action {
         Action::Frames(frames) => {
             for (id, session) in &targets {
-                session.outgoing.send(("admin", frames.clone())).ok().with_context(|| format!("session {id} closed"))?;
+                session.outgoing.try_send(("admin", frames.clone())).map_err(|error| anyhow::anyhow!("session {id} unavailable: {error}"))?;
             }
             Ok(json!({"bytes": frames.len(), "sessions": ids}))
         }

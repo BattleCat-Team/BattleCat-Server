@@ -1,7 +1,4 @@
-//! Server-granted inventory. Items reach the player through the native AddItem and EquipItem
-//! inventory actions, both carrying an item description. The client requests weapon changes,
-//! while the server grants and confirms inventory items. Ammunition is server state too: the
-//! agent snapshot's mask 0x400000 sets the clip and reserve of each weapon instance.
+//! Server-owned inventory and ammunition, replicated through native inventory actions.
 
 use std::collections::HashSet;
 
@@ -18,20 +15,13 @@ use super::events;
 const ADD_ITEM: i32 = 4;
 const EQUIP: i32 = 1;
 const DESTROY: i32 = 3;
-/// Equipped item slots (+92), enum "Invalid, PrimaryWeaponSlot, SecondaryWeaponSlot,
-/// SidearmSlot, ..." from -1. The local client draws a weapon equipped into slot 0 or 2
-/// (2acd870 tests `(slot & ~2) == 0`); slot 1 is gated (2b6f780) and its weapon is neither
-/// selectable nor shown in the ammo HUD. Live, the client switched between an M9 in slot 0
-/// and an M4A1 in slot 2, requesting each weapon with its slot.
+/// Weapon slots 0 and 2 are selectable; the native client gates slot 1.
 const PRIMARY_SLOT: i32 = 0;
 const SECONDARY_SLOT: i32 = 2;
 /// Equip action flags (payload +184) as the client's own equip request (2b9d8c0) sets them.
 const EQUIP_FLAGS: u32 = 2;
-/// EquipItem action types (payload +188, receiver 2acfb30). 0 equips a weapon and draws it
-/// (2acd870). For armor items (kind 2), 0 uses the normal equipment-slot path
-/// (2a143b0) without drawing a weapon; 8 equips a skill item into slot 3 or 4 without drawing it and registers it with
-/// the skill component (1c4a2e0). Live: an ability equipped with 0 was drawn as a weapon and
-/// locked firing, switching and reloading until the client restarted.
+/// Equip type 0 draws weapons and equips armor; type 8 registers skills without drawing them.
+/// Using type 0 for a skill locks weapon controls.
 const EQUIP_ITEM: i32 = 0;
 const EQUIP_SKILL: i32 = 8;
 /// Skill slots: SkillWeaponSlotLeft holds the chosen ability (skill index 1),
@@ -40,9 +30,7 @@ const ABILITY_SLOT: i32 = 3;
 const ULTIMATE_SLOT: i32 = 4;
 /// InventoryItemPouchType for skill weapons; pouch 0 rejects these items.
 pub(super) const SKILL_POUCH: i32 = 5;
-/// GrenadeWeaponSlot. Only weapon equips (0..2) fill it, and each of them may draw the item;
-/// the gadget is equipped before the weapons so that the primary ends up in hand. Live: a
-/// gadget equipped last stayed drawn and locked firing, switching and reloading.
+/// Equip the gadget before weapons so the primary is drawn last and controls stay usable.
 const GADGET_SLOT: i32 = 5;
 
 /// A loadout weapon with its attachment sockets and ammunition, before item instances exist.
@@ -50,7 +38,6 @@ const GADGET_SLOT: i32 = 5;
 struct Fitted {
     item_type: Id,
     slot: i32,
-    /// Attachment item type and socket index.
     modifiers: Vec<(Id, i32)>,
     ammo: Ammo,
 }
@@ -80,10 +67,8 @@ pub struct Inventory {
     next_instance: u64,
     next_sequence: u32,
     weapons: [Option<Weapon>; 2],
-    /// The loadout's gadget (GrenadeWeaponSlot).
     gadget: Option<Item>,
     gadget_ammo: Option<Ammo>,
-    /// The granted ability and ultimate.
     skills: Option<[Item; 2]>,
     skill_modules: [Option<Modifier>; 2],
     /// The worn character outfit, separate from its faction-selection ID.
@@ -111,9 +96,7 @@ impl Inventory {
         sequence
     }
 
-    /// Adds the loadout's weapons with their attachments, equips the sidearm and then the
-    /// primary, which the client draws, destroys the weapons of a previous grant and sets the
-    /// new ammunition: the ID announcement, then the actions.
+    /// Grant the new loadout before removing old items; equip the primary last.
     pub fn grant(&mut self, build: &Build, agent: Id, loadout: &Loadout, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
         let events = &build.events;
         let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
@@ -166,9 +149,7 @@ impl Inventory {
         Ok(frames)
     }
 
-    /// Grants a faction's ability and ultimate: AddItem with the slot as add value, then
-    /// EquipItem with the skill action. Previously granted skills leave the inventory last.
-    /// Live: both appeared in the HUD and weapons kept working.
+    /// Add and equip new skills before removing the previous skill instances.
     pub fn grant_skills(&mut self, build: &Build, agent: Id, ability: Id, ultimate: Id, ids: &mut IdTable)
         -> Vec<u8> {
         let events = &build.events;
@@ -216,7 +197,6 @@ impl Inventory {
         frames
     }
 
-    /// The granted skill items as (instance, item type): the ultimate, then the ability.
     pub fn skill_items(&self) -> Option<[(Id, Id); 2]> {
         self.skills.map(|[ability, ultimate]| [(ultimate.instance, ultimate.item_type), (ability.instance, ability.item_type)])
     }
@@ -259,13 +239,8 @@ impl Inventory {
         ammo_snapshot(build, agent, &[(item.instance, ammo)], ids)
     }
 
-    /// Applies one new weapon action. The caller deduplicates action sequences before this
-    /// method: reload completion must transfer reserve rounds only once.
-    /// Some(true) means the client must receive the authoritative ammunition: after any change
-    /// and after every reload end. After a reload the client blocks firing until that snapshot
-    /// arrives; an interrupted reload (live: firing 0.4 s before the end) changes nothing, and
-    /// without it the client waited for a ~10 s timeout.
-    /// None rejects a foreign weapon or an impossible ammunition transition.
+    /// The caller deduplicates actions. None rejects ownership/ammo violations; Some(true) requests
+    /// an ammo snapshot. Every reload end needs that snapshot to release the client's firing gate.
     pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
         let weapon = self.weapons.iter_mut().flatten().find(|weapon|
             weapon.item.instance == action.item && weapon.item.item_type == action.item_type)?;
@@ -314,7 +289,6 @@ impl Inventory {
         Some(confirm)
     }
 
-    /// Each weapon instance and its ammunition.
     pub fn ammunition(&self) -> Vec<(Id, Ammo)> {
         self.weapons.iter().flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
     }
@@ -400,7 +374,6 @@ struct Item {
     slot: i32,
 }
 
-/// An attachment item in a weapon socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Modifier {
     instance: Id,
@@ -483,9 +456,7 @@ fn add_item(route: Route, sequence: u32, item: &Item, modifiers: &[Modifier], ad
     w.into_message(delimiter)
 }
 
-/// DestroyItem payload 168d7d0: owner, item, then two flags. The client (2acfa70) removes the
-/// item from the inventory and, for the flags (true, false), deletes it with its attachments
-/// (183ecb0). It reads only the item and the flags.
+/// DestroyItem: owner, item, delete flag and a second flag. (true, false) also deletes attachments.
 fn destroy_item(codec: Codec, delimiter: u16, agent: Id, sequence: u32, item: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     action(&mut w, agent, sequence, DESTROY, codec);
@@ -749,6 +720,28 @@ mod tests {
         assert_eq!(Fitted::new(&lmg.secondary, SECONDARY_SLOT).unwrap().ammo, Ammo { clip: 30, reserve: 120 });
         assert_eq!(Ammo { clip: 30, reserve: 120 }.with_magazine(-30), None);
         assert_eq!(Ammo { clip: 30, reserve: 100 }.with_magazine(5), None, "no whole number of reserve clips");
+    }
+
+    #[test]
+    fn the_season3_diceros_revolver_is_measured() {
+        // player_weapon_bc_pistol_05_item: offered by the S3 loadout menu without a store item.
+        let diceros = Id::from_guid("F0F399BA62BCA1B20002BD8E3AFC5D1C").unwrap();
+        let weapon = LoadoutWeapon { item_type: diceros, modifiers: Vec::new() };
+        assert_eq!(Fitted::new(&weapon, SECONDARY_SLOT).unwrap().ammo, Ammo { clip: 6, reserve: 24 });
+        assert_eq!(crate::build::season3().combat.weapons[&diceros].damage, [40., 35., 30.]);
+        // Pistol optic, pistol muzzle and a skin each fit exactly one of its live S3 sockets.
+        let modifiers = ["6ACD23B05ED6C69A0005AB816708A5BF", "6945663664B021970006601FCDC3C9C8", "F0F399BA62EACCA40002BDA22BD5DD77"]
+            .map(|guid| Id::from_guid(guid).unwrap()).to_vec();
+        let fitted = Fitted::new(&LoadoutWeapon { item_type: diceros, modifiers }, SECONDARY_SLOT).unwrap();
+        assert_eq!(fitted.modifiers.iter().map(|(_, socket)| *socket).collect::<Vec<_>>(), [1, 3, 4]);
+    }
+
+    #[test]
+    fn season3_g36k_grips_fit_its_grip_socket() {
+        let g36k = Id::from_guid("6945663662559D1C0002BC94AE29C372").unwrap();
+        let grip = Id::from_guid("1D0A189865A008B70004A17174E04DD5").unwrap();
+        let fitted = Fitted::new(&LoadoutWeapon { item_type: g36k, modifiers: vec![grip] }, PRIMARY_SLOT).unwrap();
+        assert_eq!(fitted.modifiers, [(grip, 6)]);
     }
 
     #[test]
@@ -1119,7 +1112,6 @@ mod tests {
         expected.extend(ammo_snapshot(season2(), LOCAL_PLAYER, &[(primary.instance, Ammo { clip: 35, reserve: 140 }),
             (secondary.instance, Ammo { clip: 15, reserve: 60 }), (gadget.instance, Ammo { clip: 1, reserve: 1 })], &ids));
         assert!(frames.ends_with(&expected));
-        // A second grant allocates fresh instances.
         let before = ids.clone();
         inventory.grant(season2(), LOCAL_PLAYER, assault, &mut ids).unwrap();
         assert_ne!(format!("{before:?}"), format!("{ids:?}"));

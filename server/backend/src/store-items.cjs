@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { BUILDS, DATA_DIRECTORY } = require("./build-policy.cjs");
 
-/// appBuildId -> the build's store items.
 const STORE_ITEMS = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.appBuildId, Object.freeze(JSON.parse(
   fs.readFileSync(path.join(DATA_DIRECTORY, "builds", build.name, "store-items.json"), "utf8")).items.map(Object.freeze))])));
 const CATEGORIES = Object.freeze([...new Set(Object.values(STORE_ITEMS).flat().map(item => item.category))].sort());

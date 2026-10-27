@@ -8,9 +8,7 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 mod thrown;
 pub use thrown::{ImpactRequest, ThrowRequest, TrajectoryEnd};
 
-/// Basic locomotion. The agent-action event routes accepted actions back to the native
-/// agent controller. Only verified variants without weapon, damage or extra payload fields
-/// are accepted.
+/// Only payload-free locomotion variants are supported here.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BasicAction {
     pub agent: Id,
@@ -42,9 +40,7 @@ impl BasicAction {
     }
 }
 
-/// FactionUpdateAction requests (faction, character, outfit and ability).
-/// The client never applies them itself; the server applies them with the immediate kinds
-/// (see FactionUpdate). Echoing the request itself is ignored by the client.
+/// The client applies immediate FactionUpdate confirmations, not echoed requests.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactionRequest {
     pub sequence: u32,
@@ -87,7 +83,6 @@ impl FactionRequest {
         Ok(Self { sequence, kind, character, outfit, faction, ability, echo: Echo { sequence, fields: f.fields } })
     }
 
-    /// A preferred-outfit request: the character and its outfit.
     pub fn preferred_outfit(&self) -> Option<(Id, Id)> {
         (self.kind == FactionUpdate::PREFERRED_OUTFIT && self.character != Id::NULL && self.outfit != Id::NULL)
             .then_some((self.character, self.outfit))
@@ -143,9 +138,7 @@ impl FactionUpdate {
     /// RequestChangeImmediate: SetFaction 1643af0 sets the faction and stores the ability
     /// only if the ability's item resolves (1643d70); both items enter the skill presets.
     pub const FACTION: i32 = 0;
-    /// The character (component slot +64, 2210bf0).
     pub const CHARACTER: i32 = 4;
-    /// The worn outfit (component +56).
     pub const OUTFIT: i32 = 7;
     /// A character's preferred outfit, applied with the kind the menu requests it with.
     pub const PREFERRED_OUTFIT: i32 = 9;
@@ -154,9 +147,7 @@ impl FactionUpdate {
         Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
     }
 
-    /// The action list's IsValid needs a non-zero uint and at least one action; an invalid
-    /// list disconnected the client with DELTA-08. Booleans share one byte across the list,
-    /// so each list carries a single action.
+    /// Lists require a nonzero counter and an action. Send one action per list because booleans share a byte.
     pub fn message(&self, build: &Build, agent: Id, sequence: u32, ids: &IdTable) -> Vec<u8> {
         let codec = build.codec;
         let mut w = Writer::with_ids(ids);
@@ -204,7 +195,6 @@ enum Field {
 /// Native collections are capped at 0x2000 entries.
 const MAX_COLLECTION: u64 = 0x2000;
 
-/// Reads fields while recording them.
 struct Recorder<'r, 'a> {
     r: &'r mut Reader<'a>,
     fields: Vec<Field>,
@@ -552,7 +542,7 @@ fn read_projectile_season3(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow
     f.short()?;
     let agents = read_projectile_agents(f, set(1), set(11), references)?;
     f.int()?;
-    Ok(ProjectileContact { hit, origin, end, agents, shot: clock.map(|clock| (clock, counter)) })
+    Ok(ProjectileContact { hit, origin, end, agents, clock, counter })
 }
 
 fn read_customization(f: &mut Recorder) -> anyhow::Result<()> {
@@ -577,6 +567,7 @@ pub struct ProjectileRay {
     pub origin: Option<[f32; 3]>,
     pub end: [f32; 3],
     pub agents: Vec<Id>,
+    /// The round: its clock and first pellet's counter, shared by all of its pellets.
     pub shot: Option<(u64, u8)>,
 }
 
@@ -585,23 +576,31 @@ struct ProjectileContact {
     origin: Option<[f32; 3]>,
     end: [f32; 3],
     agents: Vec<Id>,
-    shot: Option<(u64, u8)>,
+    clock: Option<u64>,
+    /// Each pellet has its own counter; a penetrating pellet's later contacts repeat it.
+    counter: u8,
 }
 
 fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<ProjectileHit>, Vec<ProjectileRay>)> {
     let mut hits = Vec::new();
     let mut rays: Vec<ProjectileRay> = Vec::new();
     let mut references = Vec::new();
+    let mut round = None;
+    let mut counter = None;
     for _ in 0..count {
         let contact = match f.codec {
             Codec::Season2 => read_projectile(f, &mut references)?,
             Codec::Season3 => read_projectile_season3(f, &mut references)?,
         };
         if let Some(hit) = contact.hit { hits.push(hit); }
-        // Continuation contacts omit the origin. Their references and flight belong
-        // to the preceding projectile, including entry/exit contacts of a penetration.
-        if contact.origin.is_some() || rays.is_empty() {
-            rays.push(ProjectileRay { origin: contact.origin, end: contact.end, agents: contact.agents, shot: contact.shot });
+        // Only a round's first pellet carries the muzzle and clock; the round's other pellets
+        // share them. A contact with the previous counter continues a penetrating pellet.
+        if contact.origin.is_some() {
+            round = Some((contact.origin, contact.clock.map(|clock| (clock, contact.counter))));
+        }
+        if contact.origin.is_some() || counter != Some(contact.counter) {
+            let (origin, shot) = round.unwrap_or((None, None));
+            rays.push(ProjectileRay { origin, end: contact.end, agents: contact.agents, shot });
         } else {
             let ray = rays.last_mut().unwrap();
             ray.end = contact.end;
@@ -609,6 +608,7 @@ fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<Project
                 if !ray.agents.contains(&agent) { ray.agents.push(agent); }
             }
         }
+        counter = Some(contact.counter);
     }
     Ok((hits, rays))
 }
@@ -669,13 +669,13 @@ fn read_projectile(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow::Result
             id_or_int(f)?; // +168 / +292
         }
     }
-    f.byte()?; // +256
+    f.byte()?; // +256, the pellet's index within its round
     f.short()?; // +252, scaled by 1024
     f.short()?; // +240 angle
     f.short()?; // +244 angle
     let agents = read_projectile_agents(f, set(1), set(11), references)?;
     f.int()?; // +208
-    Ok(ProjectileContact { hit, origin, end, agents, shot: clock.map(|clock| (clock, counter)) })
+    Ok(ProjectileContact { hit, origin, end, agents, clock, counter })
 }
 
 /// NavigationAction: mantling, vaulting and ladders. The navigation-action event confirms it.
@@ -771,8 +771,7 @@ mod tests {
 
     #[test]
     fn faction_updates_match_the_live_applied_actions() {
-        // Live 2026-10-15: the character action applied the character (+24) and kept the
-        // connection; the faction action stored the ability (+40) with both skill items.
+        // Character is at +24; faction selection stores the ability at +40 and both skill items.
         let character = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
         let ids = table_with(&[(27, character)]);
         let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, 0) };
@@ -814,3 +813,4 @@ mod tests {
         assert!(BasicAction::read(&mut Reader::new(&encode(LOCAL_PLAYER, 3)), LOCAL_PLAYER, Codec::Season2).is_err());
     }
 }
+

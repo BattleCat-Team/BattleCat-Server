@@ -269,7 +269,8 @@
     "93D30865621F8C6A0002FA3C7E0033A4": {"name": "player_weapon_ultimate_ultra005", "sockets": [[90]]},
     "93D3086562A757CD0005BD94011DEAC6": {"name": "player_weapon_ultimate_ultra007", "sockets": [[90]]},
     "F0F399BA62BCC8700002BDDE3A3F63E5": {"name": "player_weapon_bc_assaultrifle_06_item", "sockets": [[17], [38], [45], [57], [58], [60], [59], [61], [345]]},
-    "6945663662559D1C0002BC94AE29C372": {"name": "player_weapon_bc_assaultrifle_ar007_item", "sockets": [[17, 19], [38], [45], [57], [60], [58], [59], [61], [345]]}
+    "6945663662559D1C0002BC94AE29C372": {"name": "player_weapon_bc_assaultrifle_ar007_item", "sockets": [[17, 19], [38], [45], [57], [60], [58], [59], [61], [345]]},
+    "F0F399BA62BCA1B20002BD8E3AFC5D1C": {"name": "player_weapon_bc_pistol_05_item", "sockets": [[35], [20], [59], [57], [345]]}
   },
   "mods": {
     "D67852696089BD210006E51550CB3DE9": {"name": "w_mod_ammo__template", "tags": [61]},
@@ -2346,6 +2347,36 @@
     "D678526960EDCD4400030AA5D3E139F8": {"name": "w_mod_skin_tac50_glam_bc_01", "tags": [345]},
     "D678526960EDEF0B00030B7FBD546EA3": {"name": "w_mod_skin_vector_blackandgold_bc_01", "tags": [345]},
     "D678526960EDCEF500030ABFF85239A9": {"name": "w_mod_skin_vector_r6_bc_01", "tags": [345]},
-    "D678526960EDCE6800030AB3F6A98719": {"name": "w_mod_skin_vector_techsportswear_bc_01", "tags": [345]}
+    "D678526960EDCE6800030AB3F6A98719": {"name": "w_mod_skin_vector_techsportswear_bc_01", "tags": [345]},
+    "1D0A189865A008B70004A17174E04DD5": {"name": "w_mod_grip_001_ar007_bc", "tags": [59]},
+    "1D0A189864D3B06300049E0EC2F623C8": {"name": "w_mod_grip_001_dmr003_bc", "tags": [59]},
+    "1D0A189864DBCB8800049E5D218719F0": {"name": "w_mod_grip_001_lmg005_bc", "tags": [59]},
+    "1D0A1898657878D90005D3EE423E7EBC": {"name": "w_mod_grip_001_smg005_bc", "tags": [59]},
+    "FF2B9A2D65A86ABC0004A1972BB285AF": {"name": "w_mod_grip_001_snp004_bc", "tags": [59]},
+    "1D0A189865A009670004A177B5E68D14": {"name": "w_mod_grip_002_ar007_bc", "tags": [59]},
+    "1D0A189864D3B18500049E14AE8FF11D": {"name": "w_mod_grip_002_dmr003_bc", "tags": [59]},
+    "1D0A189864DCE0AC00049E410FBA648F": {"name": "w_mod_grip_002_lmg005_bc", "tags": [59]},
+    "1D0A1898657877A20005D3E83C06AC68": {"name": "w_mod_grip_002_smg005_bc", "tags": [59]},
+    "FF2B9A2D65A864F30004A15FB4577444": {"name": "w_mod_grip_002_snp004_bc", "tags": [59]},
+    "1D0A189865A00A520004A17D928B3E41": {"name": "w_mod_grip_003_ar007_bc", "tags": [59]},
+    "1D0A189864D3AFAC00049E08C7BA9B9B": {"name": "w_mod_grip_003_dmr003_bc", "tags": [59]},
+    "1D0A189864DBBE0F00049E49247A83DA": {"name": "w_mod_grip_003_lmg005_bc", "tags": [59]},
+    "1D0A1898657879AB0005D3F4EF9C8021": {"name": "w_mod_grip_003_smg005_bc", "tags": [59]},
+    "FF2B9A2D65A869AC0004A18907DDD003": {"name": "w_mod_grip_003_snp004_bc", "tags": [59]},
+    "1D0A189865A00AC00004A183B8D855D7": {"name": "w_mod_grip_004_ar007_bc", "tags": [59]},
+    "1D0A189864D3AF4300049E0271BDB62E": {"name": "w_mod_grip_004_dmr003_bc", "tags": [59]},
+    "1D0A189864DBC82B00049E5365326C85": {"name": "w_mod_grip_004_lmg005_bc", "tags": [59]},
+    "1D0A189865787A230005D3FAD7E629EA": {"name": "w_mod_grip_004_smg005_bc", "tags": [59]},
+    "FF2B9A2D65A8660C0004A1708A7F32E9": {"name": "w_mod_grip_004_snp004_bc", "tags": [59]},
+    "1D0A189865A00B640004A189EFBC2480": {"name": "w_mod_grip_005_ar007_bc", "tags": [59]},
+    "1D0A189864D3AD3900049DFBA96FD32E": {"name": "w_mod_grip_005_dmr003_bc", "tags": [59]},
+    "1D0A189864DB939800049E109AFE131D": {"name": "w_mod_grip_005_lmg005_bc", "tags": [59]},
+    "1D0A189865787AAF0005D400563FB2B5": {"name": "w_mod_grip_005_smg005_bc", "tags": [59]},
+    "FF2B9A2D65A868820004A17E713D6620": {"name": "w_mod_grip_005_snp004_bc", "tags": [59]},
+    "1D0A189865A00C770004A18F8451CF52": {"name": "w_mod_grip_006_ar007_bc", "tags": [59]},
+    "1D0A189864D3AAB500049DF603B66B5A": {"name": "w_mod_grip_006_dmr003_bc", "tags": [59]},
+    "1D0A189864DCDE3F00049E37AE2C4223": {"name": "w_mod_grip_006_lmg005_bc", "tags": [59]},
+    "1D0A189865787B520005D4066F98DF7A": {"name": "w_mod_grip_006_smg005_bc", "tags": [59]},
+    "FF2B9A2D65AEE140000A713BDAFD6E0B": {"name": "w_mod_grip_006_snp004_bc", "tags": [59]}
   }
 }

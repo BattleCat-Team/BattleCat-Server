@@ -28,7 +28,6 @@ const login = auth.connect("ServerTest", "127.0.0.1");
 /// The launcher's bootstrap ticket, which the game presents when it creates its session.
 const bootstrap = () => auth.issueBootstrapTicket(login.accessToken).ticket;
 const game = auth.gameSession(bootstrap(), "s02_65", true);
-/// Headers of an SDK request after the game created its session.
 const signedIn = { authorization: `Ubi_v1 t=${game.ticket}` };
 let baseUrl;
 
@@ -49,7 +48,7 @@ test("health endpoint reports readiness", async () => {
   const body = await response.json();
   assert.equal(response.status, 200);
   assert.equal(body.status, "ok");
-  assert.equal(body.service, "xdefiant-revival-backend");
+  assert.equal(body.service, "battlecat-backend");
   assert.ok(response.headers.get("x-request-id"));
 });
 

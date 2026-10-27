@@ -43,6 +43,38 @@ function denied(action, code = "invalid_session") {
   assert.throws(action, error => error.code === code);
 }
 
+test("game-server session checks enforce ownership, expiry, bans, logout and access-mode changes", async t => {
+  for (const reason of ["logout", "logout-all", "ban", "delete", "mode", "expiry"]) {
+    await t.test(reason, async t => {
+      const f = fixture(t, { sessionSeconds: 60 });
+      const login = await f.auth.login("Alpha", password, "127.0.0.1");
+      const check = () => f.auth.checkGameSession(login.sessionId, login.user.id, "main_1963");
+      check();
+      denied(() => f.auth.checkGameSession(login.sessionId, f.beta.id, "main_1963"));
+      denied(() => f.auth.checkGameSession("missing", login.user.id, "main_1963"));
+      denied(() => f.auth.checkGameSession(login.sessionId, login.user.id, "foreign_build"), "unsupported_build");
+      if (reason === "logout" || reason === "logout-all") f.auth.logout(login.accessToken, reason === "logout-all");
+      else if (reason === "ban") f.auth.setAccountBanned(login.user.id, true);
+      else if (reason === "delete") f.auth.deleteAccount(login.user.id);
+      else if (reason === "mode") await f.restart({ mode: "open" });
+      else f.advance(60);
+      denied(check);
+    });
+  }
+});
+
+test("game-server authorization follows session renewal rather than the old proxy token lifetime", async t => {
+  const f = fixture(t, { sessionSeconds: 60 });
+  const login = await f.auth.login("Alpha", password, "127.0.0.1");
+  const game = f.auth.gameSession(f.auth.issueBootstrapTicket(login.accessToken).ticket, "main_1963");
+  f.advance(50);
+  f.auth.refreshGameSession(game.ticket, "main_1963");
+  f.advance(20);
+  f.auth.checkGameSession(login.sessionId, login.user.id, "main_1963");
+  f.advance(40);
+  denied(() => f.auth.checkGameSession(login.sessionId, login.user.id, "main_1963"));
+});
+
 async function rejected(action, code) {
   await assert.rejects(action, error => error.code === code);
 }

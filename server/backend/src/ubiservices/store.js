@@ -1,6 +1,4 @@
-// UbiServices store: the catalog of the client build's store items and each player's inventory
-// (src/inventory.js). The menu's ownership comes from the game server (docs/store.md); the
-// inventory lists the same items so the SDK's view agrees.
+// Store catalog and inventory for the authenticated client build.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import storeItems from "../store-items.cjs";
@@ -31,7 +29,6 @@ function catalog(kind, entries) {
   } };
 }
 
-/// `config.unreleasedStoreItems`: whether unreleased placeholder items are listed.
 export function createStoreService(config, inventory) {
   const catalogs = new Map(Object.entries(storeItems.STORE_ITEMS).map(([build, items]) => [build,
     catalog("items", items.filter((item) => config.unreleasedStoreItems || !item.unreleased).map(catalogItem))]));

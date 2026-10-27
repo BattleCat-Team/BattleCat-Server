@@ -155,6 +155,23 @@ test("an unrelated login for the same profile keeps its own menu assignment", ()
   assert.deepEqual([player[6], Buffer.from(player[7], "hex").toString()], ["12345678-1234-5678-9012-345678901299", "Local test"]);
 });
 
+test("a server-list join cannot use another player's profile grant", () => {
+  const value = session("main_1963"), other = session("main_1963"), channel = {};
+  const foreign = { ...other.tokens.get(other.token).claims,
+    userId: "00000000-0000-4000-8000-000000000032",
+    profileId: "12345678-1234-5678-9012-345678901298" };
+  const profileChannel = {};
+  other.tokens.set(other.token, { claims: foreign, expires: Date.now() + 60000 });
+  handleProfile(0, Buffer.concat([string(other.token), varint(3600), Buffer.from([0, 0, 0])]), profileChannel, other.tokens);
+  const { profileToken } = require("../src/services/profile.cjs");
+  const foreignGrant = profileToken(profileChannel.profile).token;
+  handleServerList(0, hello(value.token), channel, value.tokens);
+  assert.throws(() => handleServerList(5, join(foreignGrant), channel, value.tokens), /Invalid game-profile grant/);
+  assert.equal(readJoin(handleServerList(5, join(value.profileToken), channel, value.tokens, {
+    key: ticketKey("11".repeat(32)),
+  }).response).instance, "pvp_zone");
+});
+
 test("expired assignments and revoked logins cannot silently fall back to the menu", () => {
   const value = trainingAssignment(), channel = {};
   handleServerList(0, hello(value.token), channel, value.tokens);

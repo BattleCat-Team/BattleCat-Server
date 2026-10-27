@@ -1,5 +1,4 @@
-//! The BattleCat server panel: start and stop the server, watch and manage sessions and
-//! their players, and change the common settings. Developer tools sit under Advanced.
+//! BattleCat server controls and developer tools.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -92,7 +91,6 @@ pub struct App {
 
     health: i32,
     minutes_left: u32,
-    /// The session whose disconnect awaits confirmation.
     disconnect: Option<u64>,
 
     /// Backend players, the one shown and its store item categories.
@@ -206,7 +204,6 @@ impl App {
         self.activity.push_front((clock(), text));
     }
 
-    /// Runs a command for a button; its result appears as feedback and in the activity list.
     fn act(&mut self, command: String, description: String) {
         self.feedback = None;
         self.admin.send(Purpose::Action(description), &command);
@@ -621,8 +618,7 @@ impl App {
                     });
                 });
             }
-            // The game shows no kick message yet: a closed connection is a network error to it,
-            // and in the main menu it then loads endlessly (docs/protocol.md).
+            // A disconnect appears as a network error; in the menu it can leave an endless loader.
             if practice {
                 if self.disconnect == Some(id) {
                     ui.label(format!("Disconnect {name}? The game shows a connection error (DELTA-24)."));
@@ -783,7 +779,6 @@ impl App {
     fn players_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Players");
         ui.label(RichText::new("The store items each player owns. Categories unlocked for every player (Settings) count on top.").weak());
-        // Above the list, which takes the page's whole height.
         if let Some((ok, text)) = &self.feedback {
             ui.colored_label(if *ok { GREEN } else { RED }, text);
         }
@@ -904,7 +899,6 @@ impl App {
         }
     }
 
-    /// Save, discard and restart, shared by the pages that edit server.ini.
     fn settings_actions(&mut self, ui: &mut egui::Ui) {
         let changed = self.form.as_ref().ok() != self.saved_form.as_ref();
         ui.horizontal(|ui| {
@@ -1249,7 +1243,6 @@ fn duration(seconds: u64) -> String {
     format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
-/// The local time of day, for the activity list.
 fn clock() -> String {
     #[repr(C)]
     #[derive(Default)]

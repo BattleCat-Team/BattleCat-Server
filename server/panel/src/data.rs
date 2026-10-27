@@ -1,6 +1,4 @@
-//! What the panel knows about the game, read from the server's data folder: each client
-//! build's profile and event layouts, the names of loadouts and abilities, and the store
-//! item categories a host can unlock.
+//! Build profiles, event schemas and content names used by the panel.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -13,7 +11,6 @@ pub struct Build {
     /// "Season 3" for the folder season3.
     pub season: String,
     pub default_port: u16,
-    /// Named events (build.json keys) by name.
     pub events: BTreeMap<String, u16>,
     pub names: HashMap<u16, String>,
     /// The serializer's field layout of each event, one line per delimiter.
@@ -53,7 +50,6 @@ fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Builds by folder name.
 pub fn builds(data: &Path) -> Result<BTreeMap<String, Build>, String> {
     let folders = fs::read_dir(data.join("builds")).map_err(|error| format!("{}: {error}", data.join("builds").display()))?;
     let mut builds = BTreeMap::new();

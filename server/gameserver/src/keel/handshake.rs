@@ -38,7 +38,6 @@ impl GameStream {
         Ok(Self { send, recv, frames: FrameReader::default(), _skipped: skipped, log, conn })
     }
 
-    /// Runs the handshake up to the join request and returns the request body.
     pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<Vec<u8>> {
         let mut challenge = [0u8; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut challenge)
@@ -59,8 +58,7 @@ impl GameStream {
         let join = self.receive().await?;
         ensure!(join.opcode == opcode::CONNECT_GAME_SERVER,
             "expected the game-server join request, got opcode {}", join.opcode);
-        self.log.event("join-request", json!({"conn": self.conn, "bytes": join.body.len(),
-            "body": hex::encode(&join.body)}));
+        self.log.event("join-request", json!({"conn": self.conn, "bytes": join.body.len()}));
         Ok(join.body)
     }
 
@@ -68,7 +66,6 @@ impl GameStream {
         self.send(&connect_game_server_result(false), "join-result").await
     }
 
-    /// Reads (and logs) the game stream until the client closes it or the connection ends.
     pub async fn drain(mut self) -> anyhow::Result<()> {
         loop {
             self.receive().await?;
@@ -85,7 +82,7 @@ impl GameStream {
         loop {
             if let Some(frame) = self.frames.next_frame()? {
                 let message = Message::parse(&frame);
-                self.log.event("received", json!({"conn": self.conn, "bytes": frame.len(), "hex": hex::encode(&frame),
+                self.log.event("received", json!({"conn": self.conn, "bytes": frame.len(),
                     "opcode": message.as_ref().ok().map(|m| m.opcode),
                     "control": message.as_ref().ok().map(|m| m.control)}));
                 return message;

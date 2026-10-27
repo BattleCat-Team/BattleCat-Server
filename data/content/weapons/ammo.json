@@ -228,6 +228,11 @@
       "name": "player_weapon_gadget_sticky_grenade",
       "clipSize": 1,
       "reserve": 1
+    },
+    "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
+      "name": "player_weapon_bc_pistol_05_item",
+      "clipSize": 6,
+      "reserve": 24
     }
   }
 }

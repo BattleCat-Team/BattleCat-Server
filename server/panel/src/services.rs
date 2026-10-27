@@ -1,6 +1,4 @@
-//! The server's services, started with the server folder's start script and stopped by
-//! closing its input (server/start_services.cjs, XDR_STOP_ON_STDIN_END). Closing the panel
-//! therefore stops the services it started, like closing the Start-Server window.
+//! Starts the supervisor; closing its stdin stops the services.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
@@ -40,7 +38,7 @@ impl Services {
         let script = ["Start-Server.bat", "start_services.bat"].iter().map(|name| server.join(name)).find(|path| path.is_file())
             .ok_or_else(|| format!("no start script in {}", server.display()))?;
         let mut child = Command::new("cmd").arg("/d").arg("/c").arg(&script).current_dir(server)
-            .env("XDR_NO_PAUSE", "1").env("XDR_STOP_ON_STDIN_END", "1")
+            .env("BATTLECAT_NO_PAUSE", "1").env("BATTLECAT_STOP_ON_STDIN_END", "1")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW).spawn().map_err(|error| format!("{}: {error}", script.display()))?;
         self.output.lock().expect("service output").clear();
@@ -62,7 +60,6 @@ impl Services {
         self.child.is_some()
     }
 
-    /// Notices that the start script ended.
     pub fn poll(&mut self) {
         let Some(child) = &mut self.child else { return };
         if let Ok(Some(status)) = child.try_wait() {

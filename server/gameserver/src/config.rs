@@ -1,5 +1,6 @@
 //! Process settings, read once from the environment at startup (server/config.cjs sets them).
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
@@ -9,24 +10,16 @@ use crate::game::practice::{LoadoutChange, Settings};
 use crate::wire::Id;
 
 pub struct Config {
-    /// Map of non-Practice worlds (XD_GAMESERVER_MAP): the menu, or a plain match world.
     pub world_map: Id,
-    /// Non-Practice joins enter the main-menu world (XD_GAMESERVER_WORLD=menu).
     pub menu_world: bool,
-    /// Delay between the join result and the runtime streams (XD_GAMESERVER_RUNTIME_DELAY_MS).
     pub runtime_delay: Duration,
-    /// Delay after opening runtime stream 2 (XD_GAMESERVER_SECONDARY_STREAM_DELAY_MS).
     pub secondary_stream_delay: Duration,
-    /// HMAC key shared with the proxy for join and matchmaking tickets (XD_MATCHMAKING_KEY).
     pub matchmaking_key: [u8; 32],
-    /// Loopback address of the admin console (XD_GAMESERVER_ADMIN).
     pub admin: Option<String>,
-    /// tracing filter for transport diagnostics on stderr (XD_GAMESERVER_TRACE).
     pub trace: Option<String>,
-    /// Practice sessions (XD_GAMESERVER_PRACTICE_SESSION_MINUTES, _LOADOUT_CHANGE; server.ini [Practice]).
     pub practice: Settings,
-    /// Loopback address of the backend console with the players' inventories (XD_BACKEND_CONSOLE).
     pub backend: String,
+    pub proxy: SocketAddr,
 }
 
 impl Config {
@@ -50,8 +43,16 @@ impl Config {
             trace: text("XD_GAMESERVER_TRACE"),
             practice: practice_settings(&text)?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
+            proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
     }
+}
+
+fn proxy_address(text: Option<&str>) -> anyhow::Result<SocketAddr> {
+    let address: SocketAddr = text.context("XD_PROXY_CONSOLE is not set; start the server with Start-Server.bat")?
+        .parse().context("XD_PROXY_CONSOLE must be a loopback host:port")?;
+    ensure!(address.ip().is_loopback() && address.port() != 0, "XD_PROXY_CONSOLE must be a loopback host:port");
+    Ok(address)
 }
 
 fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Settings> {
@@ -88,6 +89,15 @@ mod tests {
     use std::time::Duration;
 
     use crate::game::practice::{LoadoutChange, Settings};
+
+    #[test]
+    fn proxy_console_requires_a_loopback_address() {
+        assert_eq!(super::proxy_address(Some("127.0.0.1:20097")).unwrap().port(), 20097);
+        assert!(super::proxy_address(Some("[::1]:20097")).is_ok());
+        for value in [None, Some(""), Some("127.0.0.1:0"), Some("0.0.0.0:20097"), Some("192.0.2.1:20097")] {
+            assert!(super::proxy_address(value).is_err());
+        }
+    }
 
     fn practice(values: &[(&str, &str)]) -> anyhow::Result<Settings> {
         let values: HashMap<String, String> = values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

@@ -1,8 +1,5 @@
 "use strict";
-// End-to-end check of the proxy process: PoW-gated TLS on every port, the proxy list,
-// the ping service and the LZ4 channel multiplexer with its services. The client below is
-// deliberately independent of the proxy's modules. Deterministic server output is frozen in
-// test/golden/proxy-e2e.json; regenerate only for an intended wire change (XD_UPDATE_GOLDEN=1).
+// Independent PoW/TLS client. Update the golden file only for intentional wire changes.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -137,7 +134,6 @@ async function connect(port) {
   return { socket: secured, verdict, challengeLength: challenge.length };
 }
 
-/// Collects decoded application messages of one connection.
 function inbox(socket, compressed) {
   const state = { messages: [], pending: Buffer.alloc(0), blocks: Buffer.alloc(0), history: Buffer.alloc(0), closed: false };
   socket.on("data", (chunk) => {
@@ -226,6 +222,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
     XD_MATCHMAKING_KEY: "11".repeat(32),
     XD_GAMESERVER_ENDPOINTS: "main_1963=127.0.0.1:20002,s02_65=127.0.0.1:20003",
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "0",
+    XD_PROXY_CONSOLE: "127.0.0.1:31374",
   };
   proxy = spawn(process.execPath, [path.join(SERVER, "proxy/src/main.cjs"), path.join(root, "proxy"),
     "--proxy-list", "--pow-tls", "--compressed-main", "--persistent"], { env, stdio: ["ignore", "ignore", "pipe"] });
@@ -239,6 +236,17 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const golden = {};
+
+  const control = net.connect(31374, "127.0.0.1");
+  await once(control, "connect");
+  try {
+    const answer = once(control, "data");
+    control.write("help\n");
+    const [line] = await answer;
+    assert.ok(JSON.parse(line.toString().slice(3)).some(command => command.startsWith("menu <profile>")));
+  } finally {
+    control.destroy();
+  }
 
   // Key store: PoW and TLS, then silence.
   const keyStore = await connect(ports.keyStore);
@@ -260,7 +268,6 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   golden.pingReply = hexOf(await pingInbox.next());
   ping.socket.destroy();
 
-  // Main channel multiplexer.
   const main = await connect(ports.main);
   const box = inbox(main.socket, true);
   const send = (payload) => main.socket.write(lz4Block(frame(payload)));

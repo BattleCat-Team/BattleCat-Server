@@ -59,6 +59,10 @@ certs/
 **/out/build/
 x64/
 Debug/
+!client/debug/
+!client/debug/**
+!tests/debug/
+!tests/debug/**
 Release/
 *.obj
 *.o

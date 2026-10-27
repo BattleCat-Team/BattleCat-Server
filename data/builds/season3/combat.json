@@ -1044,6 +1044,35 @@
         0.800000011920929
       ],
       "bulletsPerRound": 1
+    },
+    "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
+      "name": "player_weapon_bc_pistol_05_item",
+      "damage": [
+        40.0,
+        35.0,
+        30.0
+      ],
+      "ranges": [
+        13.0,
+        25.0,
+        100.0
+      ],
+      "multipliers": [
+        2.0,
+        1.0,
+        1.25,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1
     }
   },
   "modifiers": {

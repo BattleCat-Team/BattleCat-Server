@@ -400,6 +400,11 @@ test("the console answers one command per line on loopback", async (t) => {
     socket.once("error", reject);
   });
   assert.match(await ask("players"), new RegExp(`^ok .*"id":"${profile}","name":"StoreTester"`, "u"));
+  const admitted = auth.connect("StoreTester", "127.0.0.1");
+  assert.equal(await ask(`session ${admitted.sessionId} ${profile} main_1963`), "ok {}\n");
+  assert.match(await ask(`session ${admitted.sessionId} foreign main_1963`), /^error Your session has ended/u);
+  auth.logout(admitted.accessToken);
+  assert.match(await ask(`session ${admitted.sessionId} ${profile} main_1963`), /^error Your session has ended/u);
   await new Promise((resolve, reject) => {
     const socket = net.connect(backendConsole.server.address().port, "127.0.0.1", () =>
       socket.end(`grant ${profile} PlayerCards${" ".repeat(17000)}\n`));

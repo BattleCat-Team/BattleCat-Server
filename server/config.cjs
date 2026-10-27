@@ -30,6 +30,17 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     if (!/^\d+$/.test(text) || number < 1 || number > 65535) throw new Error(`${name} must be a port from 1 to 65535`);
     return number;
   };
+  const whole = (name, env, fallback, min, max) => {
+    const text = String(value(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const flag = (name, env, fallback) => {
+    const setting = String(value(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
   const mode = value("Mode", "AUTH_MODE", "open");
   if (!["open", "accounts"].includes(mode)) throw new Error("Mode must be 'open' or 'accounts'");
   const listenAddress = value("ListenAddress", "XD_LISTEN_ADDRESS", "127.0.0.1");
@@ -54,12 +65,6 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const proxyPort = port("ProxyPort", "XD_PROXY_PORT", 11005);
   if (proxyPort === 65535) throw new Error("ProxyPort must leave room for its ping port");
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
-  const whole = (name, env, fallback, min, max) => {
-    const text = String(value(name, env, fallback));
-    const number = Number(text);
-    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`${name} must be a whole number from ${min} to ${max}`);
-    return number;
-  };
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
   // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
@@ -89,11 +94,47 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     return setting.toLowerCase() === "true";
   };
   const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
-  return Object.freeze({ name: value("Name", "SERVER_NAME", "XDefiant Revival"), mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
-    publicBackendUrl, backendPort, wsPort: port("WebSocketPort", "WS_PORT", 8443),
-    keyStorePort: port("KeyStorePort", "XD_KEY_STORE_PORT", 11000),
-    proxyListPort: port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001),
-    proxyPort, gamePorts, practice });
+  const name = value("Name", "SERVER_NAME", "BattleCat");
+  const wsPort = port("WebSocketPort", "WS_PORT", 8443);
+  const keyStorePort = port("KeyStorePort", "XD_KEY_STORE_PORT", 11000);
+  const proxyListPort = port("ProxyListPort", "XD_PROXY_LIST_PORT", 11001);
+  const publicWebSocketUrl = value("PublicWebSocketURL", "PUBLIC_WEBSOCKET_URL", "");
+  if (publicWebSocketUrl) {
+    const parsed = new URL(publicWebSocketUrl);
+    if (parsed.protocol !== "wss:" || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash)
+      throw new Error("PublicWebSocketURL must be a WSS origin without a path or credentials");
+  }
+  const certDirectory = path.resolve(directory, value("CertificateDirectory", "XD_CERT_DIR", "certs"));
+  const logDirectory = path.resolve(directory, value("LogDirectory", "XD_LOG_DIR", "logs"));
+  const logLevel = value("Level", "LOG_LEVEL", "info");
+  if (!["debug", "info", "warn", "error"].includes(logLevel)) throw new Error("Level must be debug, info, warn or error");
+  const backend = Object.freeze({
+    host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks,
+    unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name,
+    publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort,
+    tlsCert: path.resolve(certDirectory, value("Certificate", "TLS_CERT", "probe-server.pem")),
+    tlsKey: path.resolve(certDirectory, value("PrivateKey", "TLS_KEY", "probe-server-key.pem")),
+    authDataDirectory: path.resolve(directory, value("DataDirectory", "AUTH_DATA_DIRECTORY", "backend/data")),
+    registrationEnabled: flag("RegistrationEnabled", "REGISTRATION_ENABLED", true),
+    sessionSeconds: whole("SessionSeconds", "SESSION_SECONDS", 86400, 60, 604800),
+    maxBodyBytes: whole("MaxBodyBytes", "MAX_BODY_BYTES", 1_048_576, 1, 16_777_216),
+    responseLatencyMs: whole("ResponseLatencyMs", "RESPONSE_LATENCY_MS", 250, 0, 5000),
+    discoveryMode: flag("DiscoveryMode", "DISCOVERY_MODE", true),
+    discoveryStatus: whole("DiscoveryStatus", "DISCOVERY_STATUS", 200, 100, 599),
+    logFile: path.resolve(directory, environment.LOG_FILE ?? path.join(logDirectory, "backend.ndjson")),
+    logLevel,
+    logRequestBodies: flag("RequestBodies", "LOG_REQUEST_BODIES", true),
+    logResponseBodies: flag("ResponseBodies", "LOG_RESPONSE_BODIES", true),
+    consoleAddress: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
+    useTls: true,
+  });
+  const logging = Object.freeze({
+    proxyCapture: flag("ProxyCapture", "XD_PROXY_CAPTURE", false),
+    gameServerTrace: value("GameServerTrace", "XD_GAMESERVER_TRACE", ""),
+  });
+  return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
+    publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
+    proxyPort, gamePorts, practice, certDirectory, logDirectory, backend, logging });
 }
 
 const settings = loadServerConfig();
@@ -102,7 +143,11 @@ const listenAddress = settings.listenAddress;
 const gameServerBuilds = BUILDS.filter(build => settings.allowedBuilds.includes(build.appBuildId))
   .map(build => ({ name: build.name, appBuildId: build.appBuildId, port: settings.gamePorts[build.name] }));
 
-function sessionEnvironment(logs, environment = process.env) {
+function sessionEnvironment(logs, environment = process.env, config = settings) {
+  const settings = config;
+  const { backend } = settings;
+  const endpoints = BUILDS.filter(build => settings.allowedBuilds.includes(build.appBuildId));
+  const gameAddress = environment.XD_GAMESERVER_ADDRESS || settings.publicAddress;
   return {
     ...environment,
     HOST: settings.listenAddress,
@@ -114,6 +159,17 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_UNRELEASED_STORE_ITEMS: String(settings.developer.unreleasedStoreItems),
     SERVER_NAME: settings.name,
     PUBLIC_BACKEND_URL: settings.publicBackendUrl,
+    PUBLIC_WEBSOCKET_URL: settings.publicWebSocketUrl,
+    TLS_CERT: backend.tlsCert,
+    TLS_KEY: backend.tlsKey,
+    XD_CERT_DIR: settings.certDirectory,
+    AUTH_DATA_DIRECTORY: backend.authDataDirectory,
+    REGISTRATION_ENABLED: String(backend.registrationEnabled),
+    SESSION_SECONDS: String(backend.sessionSeconds),
+    MAX_BODY_BYTES: String(backend.maxBodyBytes),
+    RESPONSE_LATENCY_MS: String(backend.responseLatencyMs),
+    DISCOVERY_MODE: String(backend.discoveryMode),
+    DISCOVERY_STATUS: String(backend.discoveryStatus),
     XD_LISTEN_ADDRESS: settings.listenAddress,
     XD_PUBLIC_ADDRESS: settings.publicAddress,
     XD_KEY_STORE_PORT: String(settings.keyStorePort),
@@ -121,8 +177,8 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_PROXY_PORT: String(settings.proxyPort),
     XD_PROXY_MAX_CONNECTIONS: String(settings.maxConnections),
     XD_PROXY_ID: "0",
-    XD_GAMESERVER_ENDPOINTS: gameServerBuilds
-      .map((b) => `${b.appBuildId}=${address}:${b.port}`)
+    XD_GAMESERVER_ENDPOINTS: endpoints
+      .map((b) => `${b.appBuildId}=${gameAddress}:${settings.gamePorts[b.name]}`)
       .join(","),
     // Byte-symmetric UUID avoids REST/native UUID byte-order differences.
     XD_LOCAL_PARTY_ID: "11111111-1111-1111-1111-111111111111",
@@ -137,14 +193,17 @@ function sessionEnvironment(logs, environment = process.env) {
       environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
     // Player inventories and equipped cosmetics, for the game server and the panel.
-    XD_BACKEND_CONSOLE: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
+    XD_BACKEND_CONSOLE: backend.consoleAddress,
     // Returns players to the menu, for the game server's Leave Match.
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
-    LOG_REQUEST_BODIES: "true",
-    LOG_RESPONSE_BODIES: "true",
+    LOG_LEVEL: backend.logLevel,
+    LOG_REQUEST_BODIES: String(backend.logRequestBodies),
+    LOG_RESPONSE_BODIES: String(backend.logResponseBodies),
+    XD_PROXY_CAPTURE: settings.logging.proxyCapture ? "1" : "0",
+    XD_GAMESERVER_TRACE: settings.logging.gameServerTrace,
     LOG_FILE: path.join(logs, "backend.ndjson"),
   };
 }

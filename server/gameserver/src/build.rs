@@ -29,6 +29,7 @@ pub struct Events {
     pub client_player_ready: u16,
     pub enter_world: u16,
     pub exit_afterlife: u16,
+    pub leave_match: u16,
     pub matchmaking_token: u16,
     pub request_matchmaking_token: u16,
     pub match_info: u16,
@@ -41,26 +42,18 @@ pub struct Events {
     pub equip_player_card: u16,
     pub equip_emoji_pack: u16,
     pub generic_command: u16,
-    /// Menu playlists.
     pub playlists: u16,
-    /// Client input batch (movement records and input actions).
     pub input_batch: u16,
-    /// Server acknowledgement of the newest input record.
     pub input_ack: u16,
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
-    /// Native damage notification for the existing hit HUD and audio.
     pub damage_feedback: u16,
-    /// Native per-player score records for the kill-score HUD.
     pub score_feedback: u16,
-    /// Server echo of an accepted agent input action.
     pub agent_action: u16,
-    /// NavMesh MultiState activation.
     pub navmesh_sync: u16,
     /// Server confirmations of navigation (mantle, vault, ladder) and weapon input actions.
     pub navigation_action: u16,
     pub weapon_action: u16,
-    /// Server inventory actions AddItem, EquipItem and DestroyItem.
     pub inventory_add: u16,
     pub inventory_equip: u16,
     pub inventory_destroy: u16,
@@ -74,18 +67,15 @@ pub struct Events {
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,
     pub skill_stop: u16,
-    /// Local skill-object prediction requests.
     pub skill_object_request: u16,
     /// Owner-scoped native data storage, including Practice zone and challenge HUD state.
     pub data_storage: u16,
-    /// Result returned to a SpawnNPC graph node.
     pub spawn_result: u16,
     pub create_npc: u16,
     pub remove_entity: u16,
 }
 
 impl Events {
-    /// The request and confirmation event of a cosmetic slot.
     pub fn equip(&self, slot: Slot) -> u16 {
         match slot {
             Slot::Pose => self.equip_pose,
@@ -148,6 +138,8 @@ pub struct WorldInfoLayout {
     pub match_settings_extra_fields: bool,
     #[serde(rename = "map5360")]
     pub map_5360: bool,
+    /// Enabled in menu and gameplay worlds.
+    pub enabled_switches: Vec<String>,
     /// Feature switches the menu enables through WorldInfo; the frontend ignores their
     /// UbiServices values. Names the build does not know are left out.
     pub menu_switches: Vec<String>,
@@ -181,7 +173,6 @@ pub struct Practice {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Build {
-    /// The build's folder name under data/builds.
     #[serde(skip)]
     pub name: String,
     pub app_build_id: String,
@@ -198,9 +189,7 @@ pub struct Build {
     /// The "Player" archetype resource referenced by WorldInfo.
     pub player_profile: Id,
     pub practice: Practice,
-    /// What a player without a saved choice wears; the client leaves an unconfirmed slot empty
-    /// (a pose-less character stands in a T-pose). Cosmetics manager +0x658 pose, +0x668 player
-    /// card (S3 221e430's fallback), +0x678 emoji pack; S2 keeps the same three side by side.
+    /// Missing cosmetic confirmations leave slots empty, including the pose (T-pose).
     pub default_cosmetics: HashMap<Slot, Id>,
     pub custom_loadouts: CustomLoadouts,
     #[serde(skip)]

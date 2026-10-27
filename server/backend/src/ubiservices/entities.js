@@ -1,6 +1,4 @@
-// UbiServices profile entities: the SDK's per-profile saves. The game stores
-// GeneralProfileSave { has_completed_first_boot } here; without it every start shows the
-// first-boot accessibility setup again.
+// Profile saves, including the first-boot accessibility flag.
 import ubi from "../ubi.cjs";
 
 const ENTITIES = /^\/v\d+\/profiles\/entities(?:\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}))?$/u;
@@ -26,7 +24,6 @@ function count(value, fallback, maximum) {
   return Number.isSafeInteger(number) && number >= 0 ? Math.min(number, maximum) : null;
 }
 
-/// `auth` stores the entities with the signed-in account.
 export function createEntityService(auth) {
   return function entityService(method, url, identity, rawBody) {
     const match = ENTITIES.exec(url.pathname);
@@ -60,7 +57,6 @@ export function createEntityService(auth) {
     }
     if (input.profileId !== identity.userId) return { status: 403, body: { error: "foreign_profile" } };
     if (!text(input.spaceId) || !text(input.type) || !text(input.name)) return { status: 400, body: { error: "invalid_entity" } };
-    // A repeated save of the same type and name replaces the earlier one.
     const row = auth.saveEntity({ profileId: identity.userId, spaceId: input.spaceId, type: input.type, name: input.name, tags, obj });
     return { status: 200, body: view(row) };
   };

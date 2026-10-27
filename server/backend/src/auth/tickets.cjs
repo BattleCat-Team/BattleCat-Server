@@ -1,5 +1,6 @@
 const { createPrivateKey, createPublicKey, sign, verify } = require("node:crypto");
 
+// Persisted ticket identifiers stay stable across branding changes.
 const ISSUER = "xdefiant-revival";
 const types = Object.freeze({ "revival-api": "xdr-session+jwt", "revival-upc": "xdr-upc+jwt", "revival-game": "xdr-game+jwt" });
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;

@@ -1,11 +1,10 @@
-// Loopback console for the game server and the panel: one command per line, answered with
-// `ok <json>` or `error <message>`, like the game server's admin console. It reads and changes
-// the players' store inventories, equipped cosmetics and custom loadouts (src/inventory.js).
+// Loopback inventory console: one command per line; replies are `ok <json>` or `error <message>`.
 import net from "node:net";
 import { createInventory } from "./inventory.js";
 
 const HELP = [
   "help | players",
+  "session <sessionId> <profile> <appBuildId>: checks whether an admitted game session is still authorized",
   "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
   "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
@@ -15,7 +14,6 @@ const HELP = [
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
   "The last argument takes the rest of the line.",
 ];
-/// A custom loadout's JSON stays below this.
 const MAX_LINE = 16384;
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
@@ -32,7 +30,6 @@ function argumentsOf(line, count) {
   return args;
 }
 
-/// `address`: host:port on the loopback interface.
 export function createConsole({ address, auth, config, logger }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
@@ -41,6 +38,7 @@ export function createConsole({ address, auth, config, logger }) {
   const commands = {
     help: () => HELP,
     players: () => inventory.players(),
+    session: (sessionId, profile, build) => (auth.checkGameSession(sessionId, profile, build), {}),
     summary: (profile) => inventory.summary(profile),
     grant: (profile, category) => (inventory.grant(profile, category), {}),
     revoke: (profile, category) => (inventory.revoke(profile, category), {}),

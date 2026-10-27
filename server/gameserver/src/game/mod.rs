@@ -40,7 +40,6 @@ use loadout::{CustomLoadout, Edit, Selection};
 use practice::Practice;
 use world::{World, WorldKind};
 
-/// A client event read from one of the runtime streams.
 pub struct ClientEvent {
     pub stream_type: u16,
     pub frame: Vec<u8>,
@@ -71,6 +70,7 @@ pub struct Game {
     practice: Option<Practice>,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    returning_to_menu: bool,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -85,16 +85,32 @@ impl Game {
             practice.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, ids, admission, practice, in_game_since: None, player, log, conn }
+        Self { build, ids, admission, practice, in_game_since: None, returning_to_menu: false, player, log, conn }
     }
 
-    /// The verified player's profile ID; anonymous joins have none.
-    pub fn profile(&self) -> Option<&str> {
-        self.admission.player.as_ref().map(|player| player.profile.as_str())
+    pub fn profile(&self) -> &str {
+        &self.admission.player.profile
     }
 
     pub fn build(&self) -> &'static Build {
         self.build
+    }
+
+    pub fn leave_match_request(&self, event: &ClientEvent) -> Option<anyhow::Result<i32>> {
+        if event.message.opcode != self.build.events.leave_match || self.returning_to_menu { return None; }
+        Some((|| {
+            anyhow::ensure!(self.practice.is_some(), "only Practice can return to the menu");
+            let mut reader = crate::wire::Reader::new(&event.message.body);
+            let reason = reader.int()?;
+            reader.finish()?;
+            anyhow::ensure!((0..=5).contains(&reason), "invalid match exit reason {reason}");
+            Ok(reason)
+        })())
+    }
+
+    pub fn menu_return_requested(&mut self, reason: i32) {
+        self.returning_to_menu = true;
+        self.log.event("leave-match-menu-requested", json!({"conn": self.conn, "reason": reason, "profile": self.profile()}));
     }
 
     /// A cosmetic, preferred-outfit or custom loadout request, which the session checks and saves
@@ -119,7 +135,6 @@ impl Game {
         events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
     }
 
-    /// Confirms a saved choice, so the client applies it.
     pub fn confirm(&mut self, choice: Choice) -> Outgoing {
         match choice {
             Choice::Cosmetic(slot, item) => {
@@ -153,7 +168,7 @@ impl Game {
         self.player.loadouts.get(&index).cloned().unwrap_or_else(|| CustomLoadout::new(&self.build.custom_loadouts.default))
     }
 
-    pub fn choice_refused(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
+    pub fn request_refused(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
         self.rejected(event, error)
     }
 
@@ -320,11 +335,7 @@ mod tests {
     fn a_client_respawn_completes_at_the_server_spawn_instead_of_the_death_position() {
         use crate::wire::{FrameReader, Writer};
         for build in crate::build::all() {
-            let mut join = Writer::default();
-            for lease in ["test-auth", "test-ticket"] {
-                join.string(lease); join.u64(60); join.uint(0); join.uint(0);
-            }
-            let admission = Admission::verify(build, &join.into_bytes(), &[0; 32]).unwrap();
+            let admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
             let zone = &crate::content::get().practice_zone;
             let world = World { kind: WorldKind::Practice, map: zone.map };
             let mut ids = IdTable::default();

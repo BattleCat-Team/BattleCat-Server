@@ -1,7 +1,5 @@
 "use strict";
-// Local stand-in for Ubisoft's proxy: key store, proxy list, main channel multiplexer and
-// ping service, each behind the proxy's proof of work and TLS.
-// Usage: node main.cjs [<log directory>]
+// PoW/TLS key store, proxy list, channel multiplexer and ping services.
 const path = require("node:path");
 const { createGameAuthority } = require("../../backend/src/auth/game-authority.cjs");
 const { loadSettings, SERVER_DIRECTORY } = require("./settings.cjs");

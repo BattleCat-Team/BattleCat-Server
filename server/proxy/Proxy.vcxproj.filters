@@ -19,6 +19,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="package.json" />
+    <None Include="src\console.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\log.cjs">
       <Filter>src</Filter>
     </None>
@@ -63,6 +66,9 @@
     </None>
     <None Include="src\wire.cjs">
       <Filter>src</Filter>
+    </None>
+    <None Include="test\console.test.cjs">
+      <Filter>test</Filter>
     </None>
     <None Include="test\fixtures\season2-practice-request.hex">
       <Filter>test\fixtures</Filter>

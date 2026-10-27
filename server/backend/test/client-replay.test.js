@@ -1,7 +1,4 @@
-// Replays the requests the real clients send (taken from live session logs of both builds)
-// against the backend with production authentication, and compares the normalized
-// responses with test/golden/client-replay.json. Regenerate only for an intended contract
-// change: XD_UPDATE_GOLDEN=1 node --test test/client-replay.test.js
+// Replay captured S2/S3 requests. Update the golden file only for intentional API changes.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -152,7 +149,7 @@ test("both client builds receive the recorded UbiServices contract", { timeout: 
   const config = {
     host: "127.0.0.1", port: 0, useTls: false, maxBodyBytes: 1_048_576, discoveryMode: true, discoveryStatus: 200,
     responseLatencyMs: 0, diagnosticSessionDelayMs: 0, logRequestBodies: false, logResponseBodies: false,
-    serverName: "XDefiant Revival", publicBackendUrl: "", newsFile, unlocks: [],
+    serverName: "BattleCat", publicBackendUrl: "", newsFile, unlocks: [],
     newsAssetsDirectory: fileURLToPath(new URL("../assets/news/", import.meta.url)),
     endpoints: publicEndpoints({ publicBackendUrl: "", wsPort: 8443, publicAddress: "127.0.0.1", proxyListPort: 11001, keyStorePort: 11000 }),
   };

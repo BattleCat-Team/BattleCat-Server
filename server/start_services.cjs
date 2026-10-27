@@ -16,8 +16,7 @@ const {
 } = require(path.join(serverDirectory, "config.cjs"));
 // Channel IDs restart each launch; separate captures to avoid mixing connections.
 const logs = path.join(
-  serverDirectory,
-  "logs",
+  settings.logDirectory,
   `session-${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}`,
 );
 const children = new Set();
@@ -31,7 +30,7 @@ function stop(code = 0) {
 process.on("SIGINT", () => stop());
 process.on("SIGTERM", () => stop());
 // The control panel (server/panel) stops the services by closing this process's input.
-if (process.env.XDR_STOP_ON_STDIN_END === "1") process.stdin.on("end", () => stop()).resume();
+if (process.env.BATTLECAT_STOP_ON_STDIN_END === "1") process.stdin.on("end", () => stop()).resume();
 function launch(name, args, cwd, env, executable = process.execPath) {
   const out = fs.openSync(path.join(logs, `${name}.stdout`), "a");
   const err = fs.openSync(path.join(logs, `${name}.stderr`), "a");
@@ -66,7 +65,7 @@ function portAvailable(port) {
     listener.listen(port, listenAddress, () => listener.close(resolve));
   });
 }
-const binaryName = process.platform === "win32" ? "xdefiant-gameserver.exe" : "xdefiant-gameserver";
+const binaryName = process.platform === "win32" ? "battlecat-gameserver.exe" : "battlecat-gameserver";
 const packagedBinary = path.join(serverDirectory, "bin", binaryName);
 const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.join(
   root,

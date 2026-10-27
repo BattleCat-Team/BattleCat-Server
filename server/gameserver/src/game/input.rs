@@ -68,7 +68,6 @@ pub fn decode(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>
     }
 }
 
-/// Dispatches one input action by its index in the build's action registry.
 fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64, batch: &mut Batch) -> anyhow::Result<()> {
     let (actions, codec) = (&build.actions, build.codec);
     match index {

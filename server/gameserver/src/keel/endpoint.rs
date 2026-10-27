@@ -11,7 +11,7 @@ pub const ALPN: &str = "ubisoft.harbour.keel/1.0";
 const CONNECTION_ID_LENGTH: usize = 16;
 
 pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endpoint> {
-    let certified = rcgen::generate_simple_self_signed(vec!["xdefiant-revival-gameserver".to_string()]).context("generate game-server certificate")?;
+    let certified = rcgen::generate_simple_self_signed(vec!["battlecat-gameserver".to_string()]).context("generate game-server certificate")?;
     let cert = CertificateDer::from(certified.cert.der().to_vec());
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
 

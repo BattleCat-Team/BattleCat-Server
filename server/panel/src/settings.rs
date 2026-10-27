@@ -1,5 +1,4 @@
-//! server.ini, edited line by line so its comments and order survive, and the settings
-//! form the panel shows. server/config.cjs validates the values when the services start.
+//! Edits server.ini while preserving comments and order. config.cjs validates it at startup.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,7 +8,6 @@ use crate::data::Build;
 
 pub enum Line {
     Section(String),
-    /// A setting and the comment lines above it.
     Entry { key: String, value: String, help: String },
     Other(String),
 }
@@ -39,7 +37,6 @@ impl Settings {
         })
     }
 
-    /// Changes a setting, or adds it at the end of its section.
     pub fn set(&mut self, section: &str, wanted: &str, new: String) {
         for line in &mut self.lines {
             if let Line::Entry { key, value, .. } = line
@@ -100,7 +97,6 @@ fn render(lines: &[Line], newline: &str) -> String {
 pub struct Form {
     pub name: String,
     pub accounts: bool,
-    /// Build folder -> allowed.
     pub seasons: BTreeMap<String, bool>,
     pub max_connections: u32,
     pub listen_address: String,
@@ -112,7 +108,6 @@ pub struct Form {
     pub change_on_respawn: bool,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
-    /// [Developer] UnreleasedStoreItems: unlocks include unreleased placeholder items.
     pub unreleased_store_items: bool,
 }
 
@@ -146,7 +141,7 @@ impl Form {
             ports.push((key.clone(), number(settings, &key, build.default_port)?));
         }
         Ok(Self {
-            name: text("Name", "XDefiant Revival"),
+            name: text("Name", "BattleCat"),
             accounts: text("Mode", "open").eq_ignore_ascii_case("accounts"),
             seasons: builds.iter().map(|(folder, build)| (folder.clone(),
                 allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),

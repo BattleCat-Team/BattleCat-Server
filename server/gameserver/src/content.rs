@@ -65,9 +65,7 @@ pub struct Ammo {
 }
 
 impl Ammo {
-    /// Ammunition with attachments: the magazine bonus changes the clip, and the reserve keeps
-    /// its number of clips. Live: an M4A1 with Quick Mag (+5) reloads to 35 rounds, and the
-    /// client's own preview of that weapon holds 35 / 140 instead of 30 / 120.
+    /// Magazine bonuses change clip capacity; reserve retains its number of clips.
     pub fn with_magazine(self, bonus: i32) -> Option<Self> {
         let clip = self.clip.checked_add(bonus).filter(|clip| *clip > 0)?;
         (self.clip > 0 && self.reserve % self.clip == 0)
@@ -80,7 +78,6 @@ impl Ammo {
 #[derive(Debug, Deserialize)]
 pub struct Attachment {
     tags: HashSet<u32>,
-    /// Flat magazine-capacity bonus.
     #[serde(default)]
     pub magazine: i32,
 }
@@ -130,7 +127,6 @@ pub struct DeployedNpc {
 pub struct EquippedTimed {
     pub equip_script: Id,
     pub duration_ms: u64,
-    /// Native ultimate charge capacity.
     pub charge: i32,
     pub object: SkillObject,
 }
@@ -512,7 +508,6 @@ pub fn get() -> &'static Content {
     CONTENT.get().expect("game content is loaded at startup")
 }
 
-/// Item types the tests refer to by name.
 #[cfg(test)]
 pub mod items {
     use crate::wire::Id;
@@ -623,7 +618,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        // Every faction ability with a known module is listed.
         assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 12);
     }
 }

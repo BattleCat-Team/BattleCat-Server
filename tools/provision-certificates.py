@@ -45,7 +45,7 @@ def provision(directory):
 
     now = dt.datetime.now(dt.timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'XDefiant Revival Local CA')])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'BattleCat Local CA')])
     ca = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
           .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=3650))

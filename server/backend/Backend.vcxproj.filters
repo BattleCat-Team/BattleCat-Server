@@ -18,7 +18,6 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <None Include=".env.example" />
     <None Include="config\news.json">
       <Filter>config</Filter>
     </None>
@@ -103,6 +102,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\client-replay.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\config.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\endpoints.test.js">

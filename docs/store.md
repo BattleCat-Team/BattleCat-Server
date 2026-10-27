@@ -21,7 +21,7 @@ Cosmetics, characters, factions, weapons and boosters are UbiServices store item
 - The SDK's item parser requires `itemId` (UUID string), `spaceId` (the game's space), `type` (`Durable` or `Consumable`), `nameId`, `duration` (number or null), `revision`, `lastModified`, `tags`, `localizations`, `assets` and `obj` (object or null). `maximumQuantity` and the visibility dates are optional.
 - `GET /v1/profiles/{id}/inventory?spaceId=…` returns `{"items": [...]}`; every inventory field is optional. The backend sends `itemId`, `spaceId`, `profileId`, `quantity` and `lastModified`.
 - The client parses item IDs as Windows GUIDs (first three groups little-endian) and compares the bytes with `myStoreUID` as it lies in memory (high, then low qword, little-endian). Store UID `071A892D671A9BB30002BAC9AB3B4207` is item `671a9bb3-892d-071a-0742-3babc9ba0200`. Dead end: the plain `8-4-4-4-12` split of the 32 digits leaves every item locked.
-- The ownership checks are feature switches the menu WorldInfo enables (see [protocol.md](protocol.md#main-menu)); the backend sends them as base switches too.
+- WorldInfo enables the ownership checks in menu and gameplay worlds (see [protocol.md](protocol.md#main-menu)); the backend sends them as base switches too.
 
 ## Ownership and equipped cosmetics
 

@@ -8,9 +8,7 @@ use crate::wire::{Id, IdTable, Reader, Writer, message};
 use super::actions::FactionUpdate;
 use super::world::LOCAL_PLAYER;
 
-/// Raw IDs for the session table; must precede any event using their indices. The first
-/// field is the table index of the first ID: the client appended correctly whenever it
-/// matched the current table length, so announcements always start there.
+/// Announce IDs at the current table length before any event references their indices.
 pub fn id_table(build: &Build, first_index: u32, ids: &[Id]) -> Vec<u8> {
     let mut w = Writer::default();
     w.uint(first_index);
@@ -21,14 +19,12 @@ pub fn id_table(build: &Build, first_index: u32, ids: &[Id]) -> Vec<u8> {
     w.into_message(build.events.id_table)
 }
 
-/// Adds the IDs a following event references and announces the new ones, if any.
 pub fn announce(build: &Build, table: &mut IdTable, ids: &[Id]) -> Vec<u8> {
     let first_index = table.next_index();
     let added = table.add(ids);
     if added.is_empty() { Vec::new() } else { id_table(build, first_index, &added) }
 }
 
-/// Marks one server-created entity, such as an NPC or skill object, for removal.
 pub fn remove_entity(build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.uint(1); // UID list.

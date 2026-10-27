@@ -28,7 +28,6 @@
   <ItemGroup>
     <None Include="package.json" />
     <None Include="package-lock.json" />
-    <None Include=".env.example" />
     <None Include="config\*.json" />
     <None Include="src\**\*.js;src\**\*.cjs" />
     <None Include="test\**\*.js" />

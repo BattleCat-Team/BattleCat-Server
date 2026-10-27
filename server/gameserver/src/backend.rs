@@ -1,12 +1,9 @@
-//! The backend console (XD_BACKEND_CONSOLE): each player's owned store items, equipped
-//! cosmetics and custom loadouts, which the backend keeps and checks
-//! (server/backend/src/inventory.js). One command per connection; the answer is `ok <json>` or
-//! `error <message>`.
+//! Loads and saves player inventories through the backend loopback console.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -14,7 +11,6 @@ use tokio::net::TcpStream;
 use crate::game::loadout::CustomLoadout;
 use crate::wire::Id;
 
-/// A cosmetic the client equips through the game server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Slot {
@@ -43,16 +39,13 @@ pub fn outfit_key(character: Id) -> String {
     format!("{OUTFIT}{}", character.to_guid())
 }
 
-/// What a player brings into a session.
 #[derive(Debug, Default)]
 pub struct PlayerData {
     /// Owned store UIDs of the session's build.
     pub owned: Vec<Id>,
     /// Item UID of each equipped cosmetic.
     pub cosmetics: Vec<(Slot, Id)>,
-    /// Character -> its preferred outfit.
     pub outfits: HashMap<Id, Id>,
-    /// Index -> the custom loadout the player saved there.
     pub loadouts: HashMap<usize, CustomLoadout>,
 }
 
@@ -74,6 +67,10 @@ pub struct Backend {
 impl Backend {
     pub fn new(address: String) -> Self {
         Self { address }
+    }
+
+    pub async fn check_session(&self, session: &str, profile: &str, app_build_id: &str) -> anyhow::Result<()> {
+        self.ask(&format!("session {session} {profile} {app_build_id}")).await.map(drop)
     }
 
     pub async fn player(&self, profile: &str, app_build_id: &str) -> anyhow::Result<PlayerData> {
@@ -114,7 +111,8 @@ impl Backend {
             let mut stream = TcpStream::connect(&self.address).await?;
             stream.write_all(format!("{command}\n").as_bytes()).await?;
             let mut line = String::new();
-            BufReader::new(stream.take(MAX_ANSWER as u64)).read_line(&mut line).await?;
+            BufReader::new(stream.take(MAX_ANSWER as u64 + 1)).read_line(&mut line).await?;
+            ensure!(line.len() <= MAX_ANSWER && line.ends_with('\n'), "incomplete or oversized backend answer");
             anyhow::Ok(line)
         };
         let line = tokio::time::timeout(TIMEOUT, exchange).await
@@ -185,5 +183,15 @@ mod tests {
         let error = Backend::new(address).equip("p", "main_1963", Slot::PlayerCard.name(), card).await.unwrap_err();
         assert_eq!(error.to_string(), "1C860E0F62D8894E000302642074F906 is not owned");
         assert_eq!(command.await.unwrap(), "equip p main_1963 playerCard 1C860E0F62D8894E000302642074F906\n");
+    }
+
+    #[tokio::test]
+    async fn session_checks_reject_truncated_and_invalid_console_answers() {
+        for (answer, succeeds) in [("ok {}\n", true), ("ok {}", false),
+            ("error Your session has ended\n", false), ("unexpected\n", false)] {
+            let (address, command) = console(answer).await;
+            assert_eq!(Backend::new(address).check_session("session", "profile", "main_1963").await.is_ok(), succeeds);
+            assert_eq!(command.await.unwrap(), "session session profile main_1963\n");
+        }
     }
 }

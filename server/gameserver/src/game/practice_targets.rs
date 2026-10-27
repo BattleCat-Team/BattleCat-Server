@@ -402,6 +402,22 @@ mod tests {
     }
 
     #[test]
+    fn every_pellet_of_a_captured_m870_round_damages_the_target() {
+        let (mut targets, mut ids) = setup(season2());
+        let frame = Message::parse(&fixture!("season2-m870-shot-input")).unwrap();
+        let action = input::decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        // Fifteen contacts: twelve pellets, two of which penetrated and reported more contacts.
+        assert_eq!(action.projectiles, 15);
+        assert_eq!(action.rays.len(), 12);
+        assert!(action.rays.iter().all(|ray| ray.origin == action.rays[0].origin && ray.shot == Some((1110650, 49))));
+        ids.add(&[action.item_type]); // Announced when the loadout granted it.
+        targets.on_shot(season2(), &action, 1, CombatBonus::default(), true, &mut ids, 100, 100);
+        let hit = targets.targets.iter().find(|target| target.health < target.definition.max_health as f32).unwrap();
+        assert_eq!(hit.health, 0., "the round's pellets together kill at close range");
+        assert_eq!((targets.stats.shots, targets.stats.hits, hit.bullets), (1, 1, 1), "statistics count rounds, not pellets");
+    }
+
+    #[test]
     fn the_original_range_and_attachment_formulas_change_damage() {
         let weapon = &season3().combat.weapons[&Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap()];
         assert_eq!(damage(weapon, CombatBonus::default(), 38., TargetPart::Body), 18.);

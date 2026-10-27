@@ -1,6 +1,4 @@
-//! Byte-exact snapshots of everything the server sends. They were frozen before the
-//! refactoring; regenerate only for an intended wire change:
-//! `XD_UPDATE_GOLDEN=1 cargo test golden`.
+//! Byte-exact wire fixtures. Regenerate only for intentional protocol changes.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;

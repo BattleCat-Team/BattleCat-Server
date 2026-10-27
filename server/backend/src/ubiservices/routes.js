@@ -1,6 +1,4 @@
-// UbiServices endpoints the game's SDK requests. Each route returns { status, body, headers? };
-// comments record client requirements found while reconstructing them. Unknown requests are
-// answered by the router (discovery mode).
+// UbiServices handlers return { status, body, headers? }; the router handles unknown routes.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { AuthError } from "../auth/service.js";
@@ -15,7 +13,6 @@ const groups = (url) => (url.searchParams.get("parameterGroups") ?? "").split(",
 const LOCALIZATION_FILE = gzipSync(Buffer.from(JSON.stringify({ spaceId: ubi.SPACE_ID, localizedStrings: [] }), "utf8"));
 const LOCALIZATION_PATH = "/revival/localization/file";
 
-/// The game's own identity; these endpoints describe the signed-in player.
 function player({ identity }) {
   if (!identity) throw new AuthError(401, "invalid_session", "Connect through the launcher before starting the game.");
   return identity;
@@ -42,7 +39,6 @@ const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
-  // Configuration.
   ["GET", /\/applications\/[^/]+\/parameters$/u, (_, { url }) => ok(applicationParameters(groups(url)))],
   ["GET", /\/spaces\/[^/]+\/parameters$/u, (_, { url }) => ok(spaceParameters(groups(url)))],
   ["GET", /\/spaces\/[^/]+\/eventsDefinitions$/u, () => ok(EVENT_DEFINITIONS)],
@@ -58,7 +54,6 @@ const ROUTES = [
   })],
   ["GET", new RegExp(`^${LOCALIZATION_PATH}$`, "u"), () => ok(LOCALIZATION_FILE, { "content-type": "application/octet-stream" })],
 
-  // Player profile.
   ["GET", new RegExp(`/users/(${UUID})$`, "u"), ([, userId], request) => {
     // A single-user lookup returns user fields directly, not a profiles envelope.
     const { name } = player(request);
@@ -71,7 +66,7 @@ const ROUTES = [
       .map((value) => value.trim()).filter((value) => new RegExp(`^${UUID}$`, "u").test(value));
     const lastModifiedAt = ubi.ubiTime();
     const reasonId = "7a0c7a33-51d7-4630-89cf-9fdc4b80c624";
-    const displayValues = { name: "Local access", description: "Enabled by the local revival server" };
+    const displayValues = { name: "Local access", description: "Enabled by BattleCat" };
     return ok({ privileges: Object.fromEntries([...new Set(ids)].map((id) => [id, {
       computedValue: { isGranted: true, reasonId }, displayValues, lastModifiedAt,
       reasons: [{ reasonId, displayValues, isDefault: true, isGranted: true, lastModifiedAt }],
@@ -81,7 +76,6 @@ const ROUTES = [
   ["GET", /\/populations?$/u, () => ok({ populations: [] })],
   ["PUT", /\/populations\/data$/u, () => ok({ populations: [] })],
 
-  // Store and progression; the catalog and inventory are ubiservices/store.js.
   ["GET", /\/spaces\/[^/]+\/configs\/primarystore$/u, () => ok({ mappings: [] })],
   ["DELETE", /\/inventory\/expiredDetails$/u, noContent],
   ["GET", /\/spaces\/[^/]+\/battlepasses\/seasons(?:\/all)?$/u, () => ok({ seasons: [] })],

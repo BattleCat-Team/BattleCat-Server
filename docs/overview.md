@@ -1,13 +1,13 @@
-# How XDefiant Revival works
+# How BattleCat works
 
 ## Components
 
 | Folder | What it is |
 | --- | --- |
-| `client/launcher` | Signs in at the chosen backend, starts `XDefiant.exe` and injects Trust. |
-| `client/trust` | DLL inside the game. Makes the game accept the revival certificate, routes Ubisoft host names to the chosen backend and recovers a stuck world load. Finds the code it needs by pattern scan. |
-| `client/upc` | Replacement for Ubisoft Connect (`uplay_r2`), based on Goldberg. |
-| `client/recon` | Optional passive network tracer. |
+| `client/launcher` | Signs in at the chosen backend, starts `XDefiant.exe` and injects BattleCatCore. |
+| `client/core` | BattleCatCore (`BattleCat.dll`): connects the game to the BattleCat services, handles certificates and recovers stuck world loads. |
+| `client/upc` | Our R2 ABI adapter: authenticated backend profile and game tickets, installation language, asynchronous callbacks and local profile saves. |
+| `client/debug` | ClientDebug (`BattleCatDebug.dll`): optional network logging for debugging. |
 | `server/backend` | HTTPS UbiServices endpoints (login, profile, news, menu data) and the launcher's sign-in API. |
 | `server/proxy` | Ubisoft's proxy services: proof-of-work TLS, proxy list and the channel multiplexer (group, matchmaking). Sends a join to the game server of the client's build with a signed ticket. |
 | `server/gameserver` | Our Rust game server. Speaks the game's QUIC/Keel protocol. |
@@ -18,10 +18,18 @@
 
 ## What happens when you play
 
-1. `run-revival.bat` starts the launcher. It signs in with a free profile and starts the game with Trust and the UPC runtime.
+1. `run-battlecat.bat` starts the launcher. It signs in with a free profile and starts the game with BattleCatCore and the R2 adapter. R2 verifies that session directly with the backend and requests its game ticket there; it renews tickets before expiry.
 2. The game talks HTTPS to the backend: login, profile, news, playlists.
 3. The game connects to the proxy. The proxy picks the game-server listener for the client's build.
 4. The game connects to the game server. First it joins the **menu world**. In XDefiant even the main menu is a game-server world. Opening Practice makes a new join into a **Practice world**.
+
+The adapter implements the R2 calls used for identity, tickets, callbacks and local
+saves. The game imports `upc_r2_loader64.dll`, while UbiServices separately loads
+`uplay_r264.dll` by name. Both paths reach one implementation through the loader's
+forwarded exports, sharing their contexts and callbacks. Unsupported Ubisoft
+Connect services return `Unavailable`. Installation
+language is read from `uplay_install.state` (or an explicit `InstallLanguage` in
+`launcher.ini`); store language is separate. The former emulator INI is unused.
 
 ## The game server
 
@@ -44,9 +52,13 @@ Layers, from bytes to gameplay:
 
 **Player data.** The backend keeps each player's store inventory, equipped cosmetics and custom loadouts ([store.md](store.md)). The game server asks the backend console (`XD_BACKEND_CONSOLE`, loopback) for them at join and saves changes there before it confirms them.
 
-**Players.** The proxy's join tickets (menu and Practice) carry the verified player's profile ID and name under the ticket's HMAC, so sessions show who is connected. Joins without a proxy ticket keep working but stay anonymous.
+**Players.** Every join requires a signed proxy ticket (menu or Practice) carrying the player's profile ID and name. The game server asks the proxy to verify the ticket's login authentication and obtains its backend session ID. The backend checks that session before joining and every 30 seconds while connected; logout, bans, expiry or an access-mode change end the connection. Backend profile data must load before the join is accepted.
+
+**Limits.** Runtime input and output queues each hold at most 32 messages and apply backpressure. Incoming frames are limited to 1 MiB, including their header; malformed headers and oversized messages close the connection. Session-owned tasks stop when the connection ends.
 
 **Assignments.** Every game start opens its own UbiServices game session (`gameSessionId` in the game ticket); GET and PUT refreshes keep it. The proxy keeps a Practice assignment under that game session for the configured Practice session length. The client logs in to the proxy again with new tokens about once an hour and asks for its play token again; a play token naming another instance makes it leave its world.
+
+**Proxy console.** `XD_PROXY_CONSOLE` (default `127.0.0.1:20097` through the service launcher) accepts `help`, `admit <authentication> <profile> <appBuildId>` and `menu <profile>` with the same line/answer format as the game-server console. `admit` resolves a currently valid proxy authentication to its backend session, checking profile and build. `menu` removes the player's Practice assignments and pushes a menu play token to their newest authenticated group channel. Without a receiving channel it reports an error and preserves the assignments. Leave Match calls it from the game server using the player from the signed join ticket.
 
 ## Supporting several builds
 
@@ -63,7 +75,7 @@ The client numbers its events by registration order, and the names are obfuscate
   - `eventSources`: values of the client's event-source enum (score popup icons)
   - `worldInfo`: the WorldInfo layout
   - `customLoadouts`: slot count and initial equipment
-  - `native`: client addresses for Trust
+  - `native`: client addresses for BattleCatCore
 - `store-items.json`: the store items behind cosmetics, characters, factions and weapons ([store.md](store.md)).
 - `events.tsv`: the client's complete event registry.
 - `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
@@ -85,6 +97,15 @@ To add a build:
 | How a build speaks | `data/builds/` | we (later a finder tool) |
 | What exists in the game | `data/content/` | we |
 | What the host wants | `server.ini` | the server operator |
+
+`server/server.ini` is the source checkout's host configuration; the runnable server
+uses the file in its own folder. `server/config.cjs` validates it and the service
+launcher passes resolved settings to the child processes. The backend also uses
+this reader when started directly. It does not load `.env`. Account storage and
+certificate directories are resolved once so backend and proxy share the same paths.
+Environment overrides are available for tests and process launchers; they are not
+additional configuration files. `[Backend]`, `[TLS]` and `[Logging]` contain the
+backend settings alongside the common addresses and ports in `[Server]`.
 
 `data/content/` holds:
 

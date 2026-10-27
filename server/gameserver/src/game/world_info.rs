@@ -171,14 +171,15 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
-/// The frontend reads current switches from WorldInfo, separately from UbiServices: the
-/// seasonal menu video and the store ownership checks that let the inventory decide.
+// Current world switches override the UbiServices base values.
 fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
     // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
     let switches: Vec<(&String, i32)> = if menu {
-        layout.menu_switches.iter().map(|switch| (switch, 1)).chain(layout.menu_hidden_switches.iter().map(|switch| (switch, 3))).collect()
+        layout.menu_switches.iter().chain(&layout.enabled_switches).map(|switch| (switch, 1))
+            .chain(layout.menu_hidden_switches.iter().map(|switch| (switch, 3))).collect()
     } else {
-        layout.game_disabled_switches.iter().map(|switch| (switch, 2)).collect()
+        layout.enabled_switches.iter().map(|switch| (switch, 1))
+            .chain(layout.game_disabled_switches.iter().map(|switch| (switch, 2))).collect()
     };
     w.string(""); // Configuration name.
     w.uint(switches.len() as u32); // First collection: switch name -> KillSwitchState.
@@ -360,14 +361,35 @@ mod tests {
     }
 
     #[test]
-    fn gameplay_disables_the_unimplemented_client_afk_exit_flow() {
-        for (build, expected) in [
-            (&crate::build::season2(), fixture!("season2-game-feature-rollout")),
-            (&crate::build::season3(), fixture!("season3-game-feature-rollout")),
+    fn gameplay_keeps_ownership_checks_and_the_native_disabled_switches() {
+        fn switches(bytes: &[u8], collections: usize) -> std::collections::BTreeMap<String, i32> {
+            let mut r = Reader::new(bytes);
+            assert_eq!(r.string(64).unwrap(), "");
+            let mut switches = std::collections::BTreeMap::new();
+            for _ in 0..r.uint().unwrap() {
+                let name = r.string(128).unwrap().to_owned();
+                let state = r.int().unwrap();
+                assert!(switches.insert(name, state).is_none());
+            }
+            for _ in 1..collections {
+                assert_eq!(r.uint().unwrap(), 0);
+            }
+            r.finish().unwrap();
+            switches
+        }
+        for (build, menu, game) in [
+            (&crate::build::season2(), fixture!("season2-menu-feature-rollout"), fixture!("season2-game-feature-rollout")),
+            (&crate::build::season3(), fixture!("season3-menu-feature-rollout"), fixture!("season3-game-feature-rollout")),
         ] {
+            let collections = build.world_info.collections_4008;
+            let mut expected = switches(&game, collections);
+            expected.extend(switches(&menu, collections).into_iter().filter(|(name, _)| name.starts_with("validateStoreItemOwnership")));
+            assert_eq!(expected["validateStoreItemOwnership"], 1);
+            assert_eq!(expected["validateStoreItemOwnership_WeaponsAndAttachments"], 1);
+            assert_eq!(expected["kickAFK"], 2);
             let mut w = Writer::default();
             feature_rollout(&mut w, &build.world_info, false);
-            assert_eq!(w.into_bytes(), expected);
+            assert_eq!(switches(&w.into_bytes(), collections), expected);
         }
     }
 

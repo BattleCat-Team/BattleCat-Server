@@ -1,6 +1,5 @@
 "use strict";
-// pvp_match service: solo Practice Zone matchmaking. A verified request is assigned to a
-// "practice_zone" instance on the client build's game server with a signed ticket.
+// Solo Practice matchmaking issues a signed ticket for the client build.
 const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGrant, localGameInfo, resolveGameServer } = require("./group.cjs");
 const { issueTicket, ticketPlayer, verifyTicket } = require("../tickets.cjs");

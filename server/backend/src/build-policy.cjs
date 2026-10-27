@@ -2,7 +2,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 // XD_DATA_DIR is set by the service launcher; running from source uses the repository's data folder.
-const DATA_DIRECTORY = path.resolve(process.env.XD_DATA_DIR || path.join(__dirname, "../../../data"));
+const serverDirectory = path.resolve(__dirname, "../..");
+const packagedData = path.join(serverDirectory, "data");
+const DATA_DIRECTORY = path.resolve(process.env.XD_DATA_DIR ||
+  (fs.existsSync(packagedData) ? packagedData : path.join(serverDirectory, "../data")));
 
 function readBuilds(directory) {
   const folder = path.join(directory, "builds");

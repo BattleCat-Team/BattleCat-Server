@@ -37,7 +37,6 @@ const GADGET_REFILL_MS: u64 = 5000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
-    /// Waiting for the client's PlayerReady.
     #[default]
     AwaitingPlayer,
     /// The faction/loadout menu is open.
@@ -49,17 +48,14 @@ enum Phase {
 /// (server.ini [Practice] LoadoutChange).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LoadoutChange {
-    /// At once, without waiting for a respawn.
     #[default]
     Immediate,
     /// At the next respawn, as the client announces ("Changes apply on respawn").
     Respawn,
 }
 
-/// Host settings of Practice sessions (server.ini [Practice]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
-    /// Time limit of the session.
     pub session: Duration,
     pub loadout_change: LoadoutChange,
 }
@@ -143,12 +139,10 @@ impl Practice {
         self.clock.origin()
     }
 
-    /// The character the player confirmed last, applied with its default outfit.
     pub fn character(&self) -> Option<Id> {
         self.character.map(|(character, _)| character)
     }
 
-    /// A skill graph the client started for its own prediction.
     pub fn on_skill_start(&mut self, build: &Build, request: &StartRequest, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
         if self.phase != Phase::Playing {
             return None;
@@ -183,11 +177,8 @@ impl Practice {
         Some(reply)
     }
 
-    /// The first loadout confirmation starts the session. MatchInfo needs the loaded PvP
-    /// manager; sending ShootingRange at PlayerReady auto-equips the current loadout and
-    /// skips the visible faction menu, so the mode is applied only now. The client confirms
-    /// its current loadout when the menu opens and the chosen one afterwards: a later
-    /// selection replaces the granted weapons.
+    /// Start at the first loadout confirmation. Sending ShootingRange at PlayerReady skips the
+    /// faction menu; later selections replace the initial grant.
     pub fn on_loadout(&mut self, build: &Build, loadout: LoadoutId, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if self.phase == Phase::AwaitingPlayer {
             return Ok(None);
@@ -261,10 +252,8 @@ impl Practice {
         Ok(frames)
     }
 
-    /// Applies the newest faction, ability and character choice. The client only requests
-    /// them (kinds 1 and 5); the server grants the faction's skills, then sets the faction with
-    /// both skill items, the character and its default outfit with immediate FactionUpdateActions.
-    /// Unchanged parts are not resent.
+    /// Grant skills before confirming faction, character and outfit with immediate actions.
+    /// Only changed selections are sent.
     fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
         let Some((faction, requested, _)) = self.faction else { return Vec::new() };
         let Some(data) = content::get().faction(faction) else { return Vec::new() };
@@ -438,7 +427,6 @@ impl Practice {
     }
 }
 
-/// Admin commands (game/admin.rs).
 impl Practice {
     pub fn admin_state(&self) -> serde_json::Value {
         serde_json::json!({
@@ -490,7 +478,6 @@ fn max_health(build: &Build, faction: Option<i32>) -> i32 {
     faction.and_then(|faction| build.faction_max_health.get(&faction).copied()).unwrap_or(INITIAL_HEALTH)
 }
 
-/// Advances `newest` when `sequence` is newer.
 fn newer(newest: &mut Option<u32>, sequence: u32) -> bool {
     let advanced = newest.is_none_or(|newest| sequence > newest);
     if advanced {
@@ -544,7 +531,6 @@ mod tests {
         messages(frames).iter().map(|message| message.opcode).collect()
     }
 
-    /// Body of the first frame.
     fn body(frames: &[u8]) -> Vec<u8> {
         messages(frames).swap_remove(0).body
     }
@@ -1048,7 +1034,6 @@ mod tests {
         assert_eq!(opcodes(&reply)[..7], [23, 533, 533, 533, 536, 536, 536]);
         assert_eq!(practice.loadout, Some(smg.into()));
         assert!(practice.on_respawn(season2(), &mut table, 0).unwrap().is_empty());
-        // Changing back to the granted loadout leaves nothing to apply.
         practice.on_respawn_loadout(season2(), assault.into(), &mut table, 0).unwrap();
         practice.on_respawn_loadout(season2(), smg.into(), &mut table, 0).unwrap();
         assert!(practice.on_respawn(season2(), &mut table, 0).unwrap().is_empty());

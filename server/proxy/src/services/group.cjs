@@ -1,6 +1,5 @@
 "use strict";
-// group service: the party's server play token, which assigns the game server instance
-// (the main menu world, or a matchmaking assignment such as the Practice Zone).
+// Group play tokens assign the menu or a match instance.
 const { Reader, varint, zigzag, string, lease, packet } = require("../wire.cjs");
 
 const ZERO_GUID = Buffer.alloc(16);
@@ -150,9 +149,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     gameServer: `${gameServer.address}:${gameServer.port}/type${gameServer.connectionType}`,
     instance: match?.instance ?? LOCAL_INSTANCE_NAME,
   };
-  // Push once to each channel open at assignment time; a replay starts another join job.
-  // A channel opened later still gets it while fewer than two hold it: after the hourly
-  // re-login the client asked on one channel first and on the other two only after leaving.
+  // Replays start another join job. Only replay to late channels until two hold the token.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
   let assignment = assignments.get(key);
   if (!assignment || assignment.ticket !== match?.ticket)
@@ -181,18 +178,18 @@ function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
   else processRequest();
 }
 
-/// Sends a player in Practice back to the menu: forgets the game's Practice assignment and
-/// pushes the menu play token to its newest group channel. Like the token after a re-login,
-/// it makes the client leave its world and ask its group channels for the next join.
+/// Clears the Practice assignment and sends a menu token through the newest group channel.
 function returnToMenu(profile, { matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
   const games = [...matches].filter(([, match]) => match.profile === profile).map(([game]) => game);
   if (!games.length) throw Error("No Practice assignment for this player");
-  for (const game of games) matches.delete(game);
   const channel = [...groupChannels]
-    .filter((opened) => opened.playTokenRequest && games.includes(opened.groupSession.claims.gameSessionId)).at(-1);
+    .filter((opened) => opened.playTokenRequest && opened.groupSession.expires > Date.now() &&
+      games.includes(opened.groupSession.claims.gameSessionId)).at(-1);
   if (!channel) throw Error("The player has no group channel to receive the menu");
   const request = channel.playTokenRequest;
-  channel.push(serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession)));
+  const response = serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession));
+  for (const game of games) matches.delete(game);
+  channel.push(response);
   return { games: games.length, channel: channel.channel };
 }
 

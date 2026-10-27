@@ -85,3 +85,10 @@ test("[Developer] switches are off by default and reject unknown keys and values
   for (const developer of ["UnreleasedMaps=true", "UnreleasedStoreItems=yes"])
     assert.throws(() => loadServerConfig(directory(t, `[Developer]\n${developer}\n`), {}));
 });
+
+test("backend settings reject malformed limits, flags, logging levels and public WebSocket URLs", t => {
+  for (const setting of ["SessionSeconds=30", "SessionSeconds=3600seconds", "MaxBodyBytes=0", "ResponseLatencyMs=5001",
+    "RegistrationEnabled=maybe", "DiscoveryMode=maybe", "DiscoveryStatus=600", "RequestBodies=maybe", "Level=verbose",
+    "PublicWebSocketURL=https://example.com", "PublicWebSocketURL=wss://example.com/path"])
+    assert.throws(() => loadServerConfig(directory(t, setting), {}), setting);
+});

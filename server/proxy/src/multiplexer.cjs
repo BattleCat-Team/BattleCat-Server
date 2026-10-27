@@ -1,7 +1,5 @@
 "use strict";
-// Main proxy connection: LZ4 blocks carrying proxy messages. The proxy announces its
-// services; the client opens a channel per service and exchanges that service's frames
-// inside channel data messages.
+// LZ4-framed proxy messages with service channels inside the main connection.
 const { Reader, varint, string, packet, splitFrames } = require("./wire.cjs");
 const { lz4Literal, lz4Decode } = require("./lz4.cjs");
 const { parseLogin, authResponse, PROFILE_PROCESS_GUID } = require("./services/auth.cjs");
@@ -23,7 +21,6 @@ const MAX_CHANNEL_DATA = 65536;
 const MAX_MESSAGE = MAX_CHANNEL_DATA + 16;
 const BLOCK_LENGTH_MASK = 0x1fff;
 
-/// Announced channel names, in announcement order.
 const SERVICES = Object.freeze(["auth", "profile_client", "messaging", "pvp_match", "group", "server_list"]);
 const serviceName = (name) => (name === "profile_client" ? "revival-local-profile" : `revival-local-${name}`);
 
@@ -52,7 +49,6 @@ const HANDLERS = Object.freeze({
       matches: state.matches, practiceSessionMs: settings.practiceSessionMs }),
 });
 
-/// Serves one main connection. `context`: { settings, authority, state, log, port, id }.
 function serveMain(socket, context) {
   const { settings, state, log, port, id } = context;
   const write = (frame) => socket.write(lz4Literal(frame));

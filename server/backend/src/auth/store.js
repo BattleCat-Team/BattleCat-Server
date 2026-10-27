@@ -177,7 +177,6 @@ export function openAccountStore(directory) {
         });
       },
       findSession: (id, now) => activeSession.get(id, now),
-      /// Moves an active session's end forward; it never shortens a session.
       extendSession: (id, now, expiresAt) => db.prepare(`UPDATE sessions SET expires_at = MAX(expires_at, ?)
         WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`).run(expiresAt, id, now).changes === 1,
       revokeSession: (id, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id),
@@ -220,7 +219,6 @@ export function openAccountStore(directory) {
       deleteEntity: (id, profileId) => db.prepare("DELETE FROM profile_entities WHERE id = ? AND profile_id = ?")
         .run(id, profileId).changes !== 0,
       listAccounts: () => db.prepare("SELECT id, username, kind, banned FROM accounts ORDER BY username_key").all(),
-      /// Store UIDs the profile owns, with their quantities.
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       grantItems(profileId, stores) {
         transaction(() => {
@@ -234,13 +232,11 @@ export function openAccountStore(directory) {
           for (const store of stores) revoke.run(profileId, store);
         });
       },
-      /// Equipped cosmetics of one client build: slot -> item UID.
       cosmetics: (profileId, build) => db.prepare("SELECT slot, item FROM cosmetics WHERE profile_id = ? AND build = ?")
         .all(profileId, build),
       equip: (profileId, build, slot, item) => db.prepare(`INSERT INTO cosmetics (profile_id, build, slot, item)
         VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build, slot) DO UPDATE SET item = excluded.item`)
         .run(profileId, build, slot, item),
-      /// Custom loadouts of one client build: slot -> loadout JSON.
       loadouts: (profileId, build) => db.prepare("SELECT slot, loadout FROM loadouts WHERE profile_id = ? AND build = ? ORDER BY slot")
         .all(profileId, build),
       loadoutWeapon: (profileId, build, slot, role, item) => db.prepare(`SELECT configuration FROM loadout_weapons
@@ -267,14 +263,12 @@ export function openAccountStore(directory) {
           }
         });
       },
-      /// Empties the profile's inventory, equipped cosmetics and custom loadouts, as on a new profile.
       resetPlayer(profileId) {
         transaction(() => {
           for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons"])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
         });
       },
-      /// Removes the account with everything that refers to it.
       deleteAccount(accountId) {
         transaction(() => {
           for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons", "profile_entities"])

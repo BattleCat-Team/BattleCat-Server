@@ -7,8 +7,8 @@ import { createBackendServer, listen, close } from "../src/server.js";
 import { createWebSocketServer, listenWebSocket, closeWebSocket } from "../src/websocket.js";
 
 const logger = { info() {}, warn() {}, error() {} };
-const oldClose = process.env.REVIVAL_TEST_OLD_CLOSE === "1";
-// REVIVAL_TEST_OLD_CLOSE=1 reproduces the old teardown failure on the same TLS transports.
+const oldClose = process.env.BATTLECAT_TEST_OLD_CLOSE === "1";
+// BATTLECAT_TEST_OLD_CLOSE=1 reproduces the old teardown failure on the same TLS transports.
 const closeRest = oldClose ? async (server) => {
   if (server.listening) await new Promise((resolve) => server.close(resolve));
 } : close;

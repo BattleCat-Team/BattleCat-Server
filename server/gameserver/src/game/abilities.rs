@@ -1,6 +1,4 @@
-//! Ability, ultimate and gadget use of one player in any game mode: acceptance, the native
-//! graphs the server starts, object lifetimes and refills. Each item's mechanic comes from
-//! data/content (docs/abilities.md); the game mode supplies its refill timing.
+//! Ability uses, object lifetimes and refills; mechanics come from data/content.
 
 use crate::build::Build;
 use crate::content::{self, Ammo, DeployedNpc, Mechanic};
@@ -86,7 +84,6 @@ impl Abilities {
             .on_object(request, LOCAL_PLAYER, ids, build)
     }
 
-    /// Ends an active or refilling ultimate and restores its full charge.
     pub fn stop_ultimate(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let skill = self.equipped.take();
         let refill = self.ultra_refill.take();
@@ -101,7 +98,6 @@ impl Abilities {
         frames
     }
 
-    /// The granted ability or ultimate is replaced: end their uses and pending refills.
     pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames = self.stop_ultimate(build, ids);
         if let Some(deployment) = self.deployment.take() {
@@ -111,7 +107,6 @@ impl Abilities {
         frames
     }
 
-    /// A new loadout replaces the gadget and its ammunition.
     pub fn end_gadget_refill(&mut self) {
         self.gadget_refill_at = None;
     }
@@ -182,7 +177,6 @@ impl Abilities {
         frames
     }
 
-    /// An accepted selection of another item ends the active ultimate.
     pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64) -> Vec<u8> {
         let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {

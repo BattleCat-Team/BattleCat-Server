@@ -1,6 +1,5 @@
 "use strict";
-// auth service: the game's login with its revival session ticket. The reply carries the
-// session tokens every other service channel authenticates with.
+// Auth exchanges the game ticket for tokens used by the other service channels.
 const { randomBytes } = require("node:crypto");
 const { Reader, varint, string, lease, packet } = require("../wire.cjs");
 

@@ -1,6 +1,4 @@
-//! Deployed devices (mechanic "deployed-npc"), such as Mag Barrier: a thrown device starts
-//! its native deployment graph, becomes an owned NPC and is removed after its lifetime.
-//! Combat damage is not simulated here.
+//! Deployable devices: native graph, owned NPC and timed removal. Combat damage is not simulated.
 
 use super::{Argument, StartRequest};
 use crate::build::Build;
