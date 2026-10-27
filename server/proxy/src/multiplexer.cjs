@@ -57,6 +57,9 @@ function serveMain(socket, context) {
   const { settings, state, log, port, id } = context;
   const write = (frame) => socket.write(lz4Literal(frame));
   const channels = new Map();
+  socket.on("close", () => {
+    for (const opened of channels.values()) state.groupChannels.delete(opened);
+  });
   const assignments = new Map();
   let nextChannel = 1;
   let blocks = Buffer.alloc(0);
@@ -109,7 +112,18 @@ function serveMain(socket, context) {
     const accepted = SERVICES.includes(name) && service === serviceName(name);
     if (channels.size >= MAX_CHANNELS) throw Error("Channel count limit");
     const channel = accepted ? nextChannel++ : 0;
-    if (accepted) channels.set(channel, { requestId, name, service, channel, pending: Buffer.alloc(0) });
+    if (accepted) {
+      const opened = { requestId, name, service, channel, pending: Buffer.alloc(0) };
+      channels.set(channel, opened);
+      if (name === "group") {
+        // Players are sent to another world through their open group channels.
+        opened.push = (response) => {
+          write(packet(MESSAGE.data, Buffer.concat([varint(channel), varint(response.length), response])));
+          log("group-play-token-pushed", { port, id, channel, bytes: response.length });
+        };
+        state.groupChannels.add(opened);
+      }
+    }
     write(packet(MESSAGE.openResult, Buffer.concat([varint(requestId), varint(channel), Buffer.from([accepted ? 1 : 0])])));
     log("channel-open-replied", { port, id, requestId, name, service, channel, accepted });
   };
@@ -134,7 +148,9 @@ function serveMain(socket, context) {
 
   const close = (payload) => {
     const r = new Reader(payload.subarray(1));
-    channels.delete(r.number());
+    const channel = r.number();
+    state.groupChannels.delete(channels.get(channel));
+    channels.delete(channel);
     r.done();
   };
 

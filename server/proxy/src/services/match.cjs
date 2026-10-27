@@ -87,7 +87,7 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
     // Keyed by the game session, which outlives the hourly refresh of the login tokens; the
     // Practice world itself ends after its configured session length.
     matches.set(authentication.claims.gameSessionId, {
-      ticket, gameInfo, endpoint, instance: "practice_zone",
+      ticket, gameInfo, endpoint, instance: "practice_zone", profile: authentication.claims.profileId,
       expires: Date.now() + practiceSessionMs,
     });
   }

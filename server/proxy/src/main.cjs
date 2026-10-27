@@ -9,12 +9,13 @@ const { createLog, createCapture } = require("./log.cjs");
 const { createSecureContext, listen } = require("./pow-tls.cjs");
 const { proxyList } = require("./proxy-list.cjs");
 const { serveMain, servePing } = require("./multiplexer.cjs");
+const { createConsole } = require("./console.cjs");
 
 const settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
-const state = { issuedTokens: new Map(), matches: new Map() };
+const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set() };
 const secureContext = createSecureContext(settings.certDirectory);
 const connections = new Set();
 let sequence = 0;
@@ -55,12 +56,17 @@ const servers = roles.map(([port, serve]) => listen({
   },
 }));
 
+const proxyConsole = settings.consoleAddress ? createConsole({ address: settings.consoleAddress, state, settings, log }) : null;
+proxyConsole?.server.listen(proxyConsole.port, proxyConsole.host, () =>
+  log("console-started", { host: proxyConsole.host, port: proxyConsole.port }));
+
 let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
   for (const socket of connections) socket.destroy();
-  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  await Promise.all([...servers, ...(proxyConsole ? [proxyConsole.server] : [])]
+    .map((server) => new Promise((resolve) => server.close(resolve))));
   authority.close();
   await log.close();
 }

@@ -138,6 +138,8 @@ function sessionEnvironment(logs, environment = process.env) {
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
     // Player inventories and equipped cosmetics, for the game server and the panel.
     XD_BACKEND_CONSOLE: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
+    // Returns players to the menu, for the game server's Leave Match.
+    XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.

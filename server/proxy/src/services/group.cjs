@@ -140,6 +140,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   if (!channel.groupSession || channel.groupSession.expires <= Date.now()) throw Error("Group channel is unauthenticated");
   if (opcode !== 42) return { event: "group-operation-pending", fields: { opcode, bytes: body.length } };
   if (!Buffer.isBuffer(body) || body.length !== 32) throw Error("Invalid server-token request");
+  channel.playTokenRequest = body;
   const match = matches.get(channel.groupSession.claims.gameSessionId);
   if (match && match.expires <= Date.now()) return { event: "group-match-assignment-expired", fields: {} };
   gameServer = match?.endpoint ?? resolveGameServer(gameServer, channel.groupSession);
@@ -180,8 +181,24 @@ function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
   else processRequest();
 }
 
+/// Sends a player in Practice back to the menu: forgets the game's Practice assignment and
+/// pushes the menu play token to its newest group channel. Like the token after a re-login,
+/// it makes the client leave its world and ask its group channels for the next join.
+function returnToMenu(profile, { matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
+  const games = [...matches].filter(([, match]) => match.profile === profile).map(([game]) => game);
+  if (!games.length) throw Error("No Practice assignment for this player");
+  for (const game of games) matches.delete(game);
+  const channel = [...groupChannels]
+    .filter((opened) => opened.playTokenRequest && games.includes(opened.groupSession.claims.gameSessionId)).at(-1);
+  if (!channel) throw Error("The player has no group channel to receive the menu");
+  const request = channel.playTokenRequest;
+  channel.push(serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession)));
+  return { games: games.length, channel: channel.channel };
+}
+
 module.exports = {
   handleGroup,
+  returnToMenu,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   gameServerEndpoint,
