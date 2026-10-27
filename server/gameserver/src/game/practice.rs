@@ -537,6 +537,9 @@ mod tests {
         result
     }
 
+    /// The five classic range targets and the eleven challenge silhouettes.
+    const TARGETS: usize = 16;
+
     fn opcodes(frames: &[u8]) -> Vec<u16> {
         messages(frames).iter().map(|message| message.opcode).collect()
     }
@@ -557,7 +560,7 @@ mod tests {
         practice.on_loadout(season2(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
         let previous_ids = table.next_index();
         let reply = practice.on_input(season2(), &body, &mut table, 4000).unwrap().unwrap();
-        assert_eq!(opcodes(&reply), [33, 14, 14, 14, 14, 14, 14]); // Five initial target-health snapshots.
+        assert_eq!(opcodes(&reply), [[33].as_slice(), &[14; TARGETS + 1]].concat()); // Initial health snapshots.
         assert_eq!(table.next_index(), previous_ids, "hit IDs are not needed for local ammo replication");
         let before = practice.clone();
         assert!(practice.on_input(season2(), &body, &mut table, 4100).unwrap().is_none());
@@ -751,7 +754,7 @@ mod tests {
         practice.on_player_ready(season3(), &table, 0).unwrap();
         practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
         let reply = practice.on_input(season3(), &frame.body, &mut table, 100).unwrap().unwrap();
-        assert_eq!(opcodes(&reply), [36, 17, 17, 17, 17, 17, 26, 547]); // Initial target health precedes the throw.
+        assert_eq!(opcodes(&reply), [[36].as_slice(), &[17; TARGETS], &[26, 547]].concat()); // Initial target health precedes the throw.
         let state = practice.clone();
         assert!(practice.on_input(season3(), &frame.body, &mut table, 101).unwrap().is_none());
         assert_eq!(practice, state, "retransmissions neither consume twice nor postpone resupply");
@@ -787,7 +790,7 @@ mod tests {
         for (index, capture) in captures.iter().enumerate() {
             let frame = Message::parse(capture).unwrap();
             let reply = practice.on_input(season3(), &frame.body, &mut table, 100 + index as u64).unwrap().unwrap();
-            let expected: &[u16] = if index == 0 { &[36, 17, 17, 17, 17, 17, 26, 547] } else { &[36, 26, 547] };
+            let expected = if index == 0 { [[36].as_slice(), &[17; TARGETS], &[26, 547]].concat() } else { vec![36, 26, 547] };
             assert_eq!(opcodes(&reply), expected, "target health is initialized only once");
             let before = practice.clone();
             assert!(practice.on_input(season3(), &frame.body, &mut table, 200 + index as u64).unwrap().is_none());
@@ -1375,7 +1378,7 @@ mod tests {
         // names slot 0. This server equips it in slot 2: acknowledged, but not confirmed.
         let stale = Message::parse(&fixture!("season2-equip-input-m9")).unwrap();
         let reply = practice.on_input(season2(), &stale.body, &mut ids, 200).unwrap().unwrap();
-        assert_eq!(opcodes(&reply), [33, 14, 14, 14, 14, 14]); // Initial target health.
+        assert_eq!(opcodes(&reply), [[33].as_slice(), &[14; TARGETS]].concat()); // Initial target health.
         // The diagnostic M4A1 clone was never granted by this server session: its input
         // is acknowledged, but must not create or equip an unsolicited item.
         let clone = Message::parse(&fixture!("season2-equip-input-m4a1-mods")).unwrap();

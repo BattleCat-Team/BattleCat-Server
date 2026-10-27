@@ -6,6 +6,22 @@ use crate::wire::IdTable;
 
 use super::{data_storage::{self, Item, Value}, events, practice_targets::Targets};
 
+/// The original movement-course script (`scr_trainingfield_movementzone`) writes all of its
+/// zone values with every update. Free mode, no run: its initial best time is 1800 s and its
+/// target list holds 18 props.
+const MOVEMENT_IDLE: [(&str, Value<'static>); 10] = [
+    ("myIsStartingCountdownRun", Value::Bool(false)),
+    ("myIsChallengeRun", Value::Bool(false)),
+    ("myTutorialCrouch", Value::Bool(true)),
+    ("myCountdownTime", Value::Float(0.)),
+    ("myIsFailingChallengeMZ", Value::Bool(false)),
+    ("myTimer", Value::Float(0.)),
+    ("myBestTimer", Value::Float(1800.)),
+    ("myTargetsKilled", Value::Int(0)),
+    ("myTargetsCount", Value::Int(18)),
+    ("myPenaltyTime", Value::Int(0)),
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stations {
     inside: Vec<bool>,
@@ -42,13 +58,13 @@ impl Stations {
             let inside = station.volume.contains(position);
             if !initial && inside == *previous { continue; }
             *previous = inside;
-            if station.kind == 3 && inside {
-                frames.extend(self.targets.activate_challenge_range(build, ids));
-            }
             frames.extend(events::announce(build, ids, &[station.owner]));
             let mut fields = vec![("myIsPlayerInsideZone", Value::Bool(inside))];
             if station.kind == 3 {
                 fields.push(("myButtonAction", Value::Text("UIScoreboardInGame")));
+            }
+            if station.kind == 0 {
+                fields.extend(MOVEMENT_IDLE);
             }
             frames.extend(data_storage::update(build, station.owner,
                 &[Item { kind: station.kind, fields: &fields }], ids));

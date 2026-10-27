@@ -53,46 +53,37 @@ impl Targets {
         })
     }
 
+    /// Spawns the classic range and the challenge-range silhouettes; both stand from the start.
     pub fn initialize(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let zone = &content::get().practice_zone;
-        self.targets = build.practice.range_targets.iter().enumerate().map(|(index, &prop)| {
+        let classic = build.practice.range_targets.iter().enumerate().map(|(index, &prop)| {
             let definition = zone.range_targets[&prop];
             Target { prop, entity: Id { low: 0x10000 + index as u64, high: 0x100000000 }, definition,
                 hitboxes: zone.range_hitboxes.clone(), classic: true, health_pending: true,
                 health: definition.max_health as f32, reset_at: None, first_hit: None, bullets: 0 }
-        }).collect();
+        });
+        let silhouettes = zone.challenge_targets.iter().enumerate().map(|(index, entry)| {
+            let definition = entry.definition;
+            Target { prop: entry.prop, entity: Id { low: 0x11000 + index as u64, high: 0x100000000 }, definition,
+                hitboxes: zone.silhouette_hitboxes[&definition.npc].clone(), classic: false, health_pending: true,
+                health: definition.max_health as f32, reset_at: None, first_hit: None, bullets: 0 }
+        });
+        self.targets = classic.chain(silhouettes).collect();
         self.stats = Stats::default();
         self.kills = 0;
         self.popup.clear();
         self.score_expires_at = None;
         let mut frames = events::announce(build, ids, &build.practice.range_targets);
         for target in &self.targets {
-            frames.extend(events::announce(build, ids, &[target.entity, target.definition.npc, target.definition.faction]));
+            frames.extend(events::announce(build, ids, &[target.entity, target.definition.npc, target.definition.faction, target.prop]));
             frames.extend(Npc { entity: target.entity, template: target.definition.npc, spawn: target.definition.spawn,
                 owner: Id::NULL, instance: Id::NULL }.create(build, ids));
             frames.extend(events::faction_snapshot(build, target.entity, target.definition.faction, ids));
         }
         frames.extend(object_state::prop_inputs(build, &build.practice.range_targets,
             &[(102, true), (103, true), (104, true)], ids));
-        frames
-    }
-
-    pub fn activate_challenge_range(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        if self.targets.iter().any(|target| !target.classic) { return Vec::new(); }
-        let mut frames = Vec::new();
-        for (index, entry) in content::get().practice_zone.challenge_targets.iter().enumerate() {
-            let definition = entry.definition;
-            let target = Target { prop: entry.prop, entity: Id { low: 0x11000 + index as u64, high: 0x100000000 },
-                definition, hitboxes: content::get().practice_zone.silhouette_hitboxes[&definition.npc].clone(),
-                classic: false, health_pending: true,
-                health: definition.max_health as f32, reset_at: None, first_hit: None, bullets: 0 };
-            frames.extend(events::announce(build, ids, &[target.entity, definition.npc, definition.faction, target.prop]));
-            frames.extend(Npc { entity: target.entity, template: definition.npc, spawn: definition.spawn,
-                owner: Id::NULL, instance: Id::NULL }.create(build, ids));
-            frames.extend(events::faction_snapshot(build, target.entity, definition.faction, ids));
-            frames.extend(object_state::prop_inputs(build, &[target.prop], &[(107, true)], ids));
-            self.targets.push(target);
-        }
+        let silhouettes: Vec<Id> = self.targets.iter().filter(|target| !target.classic).map(|target| target.prop).collect();
+        frames.extend(object_state::prop_inputs(build, &silhouettes, &[(107, true)], ids));
         frames
     }
 
@@ -293,15 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn silhouette_targets_use_the_original_head_shapes_and_spawn_once_in_each_build() {
+    fn silhouette_targets_stand_from_the_start_with_the_original_head_shapes_in_each_build() {
         for build in [season2(), season3()] {
             let (mut targets, mut ids) = setup(build);
-            assert!(!targets.activate_challenge_range(build, &mut ids).is_empty());
             assert_eq!(targets.targets.len(), 16);
-            let id_count = ids.next_index();
-            assert!(targets.activate_challenge_range(build, &mut ids).is_empty());
-            assert_eq!(ids.next_index(), id_count);
-            targets.tick(build, &ids, 0, 0);
             for index in 5..16 {
                 let target = &targets.targets[index];
                 let center = target.hitboxes.iter().find(|hitbox| hitbox.part == TargetPart::Head).unwrap().center;
@@ -330,7 +316,7 @@ mod tests {
         assert!(intersect(&action.rays[0], targets.targets[0].definition.spawn).is_none());
         targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, &mut ids, 100, 100);
         assert_eq!((targets.stats.shots, targets.stats.hits), (1, 0));
-        assert!(targets.targets.iter().all(|target| target.health == 100.));
+        assert!(targets.targets.iter().all(|target| target.health == target.definition.max_health as f32));
     }
 
     #[test]

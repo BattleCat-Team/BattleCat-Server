@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(total_rounds, 107);
         assert_eq!(total_hits, 38);
         assert_eq!(state["bulletsToKill"], 4);
-        assert!(state["targets"].as_array().unwrap().iter().all(|target| target["health"].as_f64() == Some(100.)));
+        assert!(state["targets"].as_array().unwrap().iter().all(|target| target["health"].as_f64() == target["maxHealth"].as_f64()));
     }
 
     #[test]
