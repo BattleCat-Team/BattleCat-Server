@@ -54,7 +54,7 @@ function parseMatchRequest(body, build) {
     developer, target, timeout, options, first, second, map, mode, mapVariant, modeVariant, custom };
 }
 
-function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, matches }) {
+function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, matches, practiceSessionMs }) {
   if (opcode !== 0) {
     return { event: "match-operation-pending", fields: { opcode, bytes: body.length } };
   }
@@ -82,11 +82,13 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
   const ticket = issueTicket(key, "practice", build, request.authentication.token, ticketPlayer(authentication.claims));
   const gameInfo = localGameInfo(nativeUuid(authentication.claims.profileId), endpoint, "practice_zone");
   if (matches) {
-    for (const [token, entry] of matches)
-      if (entry.expires <= Date.now() || !issuedTokens.has(token)) matches.delete(token);
-    matches.set(request.authentication.token, {
+    for (const [gameSession, entry] of matches)
+      if (entry.expires <= Date.now()) matches.delete(gameSession);
+    // Keyed by the game session, which outlives the hourly refresh of the login tokens; the
+    // Practice world itself ends after its configured session length.
+    matches.set(authentication.claims.gameSessionId, {
       ticket, gameInfo, endpoint, instance: "practice_zone",
-      expires: Math.min(authentication.expires, Date.now() + 3600000),
+      expires: Date.now() + practiceSessionMs,
     });
   }
   const assignment = packet(3, Buffer.concat([

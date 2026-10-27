@@ -46,6 +46,8 @@ Layers, from bytes to gameplay:
 
 **Players.** The proxy's join tickets (menu and Practice) carry the verified player's profile ID and name under the ticket's HMAC, so sessions show who is connected. Joins without a proxy ticket keep working but stay anonymous.
 
+**Assignments.** Every game start opens its own UbiServices game session (`gameSessionId` in the game ticket); GET and PUT refreshes keep it. The proxy keeps a Practice assignment under that game session for the configured Practice session length. The client logs in to the proxy again with new tokens about once an hour and asks for its play token again; a play token naming another instance makes it leave its world.
+
 ## Supporting several builds
 
 The client numbers its events by registration order, and the names are obfuscated per build. When a new event is added, all numbers after it shift. Each build therefore has a folder `data/builds/<name>/`:

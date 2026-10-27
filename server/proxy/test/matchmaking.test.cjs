@@ -63,12 +63,12 @@ function requestWithTicket(ticket) {
 }
 
 function setup() {
-  const claims = { appBuildId: "main_1963", sessionId: "test-session", profileId: "12345678-1234-5678-9012-345678901234",
-    nameOnPlatform: "Local test" };
+  const claims = { appBuildId: "main_1963", sessionId: "test-session", gameSessionId: "game-session-a",
+    profileId: "12345678-1234-5678-9012-345678901234", nameOnPlatform: "Local test" };
   const session = { claims, expires: Date.now() + 3600000 };
   const tokens = new Map([["A".repeat(43), session]]);
   const ticket = issueTicket(key, "mm", claims.appBuildId, "A".repeat(43));
-  return { tokens, body: requestWithTicket(ticket), options: { key,
+  return { tokens, body: requestWithTicket(ticket), options: { key, practiceSessionMs: 3600000,
     gameServer: { address: "192.0.2.10", port: 20002, connectionType: 1 } } };
 }
 
@@ -181,14 +181,14 @@ test("group channels reopened after matchmaking receive the same authenticated t
     match.string(32768); match.number(); match.number(); match.number();
   }
   const expectedGameInfo = match.bytes(match.data.length - match.offset);
-  assert.deepEqual(expectedGameInfo, matches.get("A".repeat(43)).gameInfo);
+  assert.deepEqual(expectedGameInfo, matches.get("game-session-a").gameInfo);
   for (const id of [9, 10]) {
     const result = ask(id, 10);
     assert.equal(result.fields.instance, "practice_zone");
     const group = frame(new Reader(result.response), 44);
     assert.deepEqual(group.bytes(16), request.subarray(0, 16));
     for (let i = 0; i < 2; i++) {
-      assert.equal(group.string(32768), matches.get("A".repeat(43)).ticket);
+      assert.equal(group.string(32768), matches.get("game-session-a").ticket);
       group.number(); group.number(); group.number();
     }
     assert.deepEqual(group.bytes(group.data.length - group.offset), expectedGameInfo);
@@ -196,8 +196,11 @@ test("group channels reopened after matchmaking receive the same authenticated t
   }
   assert.equal(ask(10, 11).response, undefined);
   assert.equal(ask(11, 11).response, undefined);
-  value.tokens.set("another-login", { claims: {}, expires: Date.now() + 60000 });
-  assert.equal(ask(12, 12, "another-login").fields.instance, "pvp_zone");
-  matches.get("A".repeat(43)).expires = 0;
-  assert.equal(ask(13, 13).event, "group-match-assignment-expired");
+  // The hourly refresh logs the running game in again with a new token but the same game session.
+  value.tokens.set("refreshed-login", { claims: { gameSessionId: "game-session-a" }, expires: Date.now() + 60000 });
+  assert.equal(ask(12, 12, "refreshed-login").fields.instance, "practice_zone");
+  value.tokens.set("another-login", { claims: { gameSessionId: "game-session-b" }, expires: Date.now() + 60000 });
+  assert.equal(ask(14, 14, "another-login").fields.instance, "pvp_zone");
+  matches.get("game-session-a").expires = 0;
+  assert.equal(ask(15, 15).event, "group-match-assignment-expired");
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { hashPassword, validPassword, verifyPassword } from "./passwords.js";
 import { openAccountStore } from "./store.js";
 import tickets from "./tickets.cjs";
@@ -206,9 +207,14 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const time = now();
       const session = store.findSession(claims.sid, time);
       const expiresAt = session.session_expires_at;
+      // Each game start opens its own UbiServices session; GET and PUT keep its ID, so the
+      // proxy recognizes the game after the hourly refresh of its login tokens.
+      const gameSessionId = create ? randomUUID() : claims.gameSessionId;
+      if (typeof gameSessionId !== "string")
+        throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
       const gameTicket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch, userId: account.id, profileId: account.id,
-        idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid,
+        idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid, gameSessionId,
         appId: ubi.APP_ID, spaceId: ubi.SPACE_ID,
         platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };

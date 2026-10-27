@@ -42,6 +42,7 @@ const HELP: &[&str] = &[
     "spawn <session|all> [x y z [heading]]: respawn with full health and fresh equipment, at the Practice entry by default",
     "timeleft <session|all> <seconds>: the match's time left",
     "kick <session|all> [reason]",
+    "close <session|all> <code>: close the connection with this QUIC application error code",
 ];
 
 /// A connected session as the admin console reaches it.
@@ -174,6 +175,7 @@ fn status(server: &Server) -> Value {
 enum Action {
     Frames(Vec<u8>),
     Kick(String),
+    Close(u32),
     Game(Command),
 }
 
@@ -216,6 +218,12 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
             }
             Ok(json!({"sessions": ids}))
         }
+        Action::Close(code) => {
+            for (_, session) in &targets {
+                session.connection.close(code.into(), &[]);
+            }
+            Ok(json!({"sessions": ids, "code": code}))
+        }
         Action::Game(command) => {
             if target != "all" {
                 return targets[0].1.run(command).await;
@@ -239,6 +247,10 @@ fn session_command<'a>(verb: &str, words: &[&'a str]) -> anyhow::Result<(&'a str
     let action = match verb {
         "send" | "raw" => Action::Frames(frames(verb, args)?),
         "kick" => Action::Kick(args.join(" ")),
+        "close" => match args {
+            [code] => Action::Close(code.parse().with_context(|| format!("invalid close code {code:?}"))?),
+            _ => bail!("close needs one code; see help"),
+        },
         _ => Action::Game(Command::parse(verb, args)?.with_context(|| format!("unknown command {verb:?}; see help"))?),
     };
     Ok((target.with_context(|| format!("{verb} needs a session ID or all; see help"))?, action))

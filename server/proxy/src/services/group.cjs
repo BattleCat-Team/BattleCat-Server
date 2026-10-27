@@ -116,7 +116,7 @@ function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DE
 }
 
 /// Opcode 0 authenticates the channel; opcode 42 (party GUID, profile GUID) requests the
-/// server play token. Matchmaking assignments (`matches`, keyed by the login token) take
+/// server play token. Matchmaking assignments (`matches`, keyed by the game session) take
 /// precedence over the default instance.
 function handleGroup(opcode, body, channel, issuedTokens, {
   gameServer = DEFAULT_GAME_SERVER,
@@ -138,7 +138,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   if (!channel.groupSession || channel.groupSession.expires <= Date.now()) throw Error("Group channel is unauthenticated");
   if (opcode !== 42) return { event: "group-operation-pending", fields: { opcode, bytes: body.length } };
   if (!Buffer.isBuffer(body) || body.length !== 32) throw Error("Invalid server-token request");
-  const match = matches.get(channel.groupToken);
+  const match = matches.get(channel.groupSession.claims.gameSessionId);
   if (match && match.expires <= Date.now()) return { event: "group-match-assignment-expired", fields: {} };
   gameServer = match?.endpoint ?? resolveGameServer(gameServer, channel.groupSession);
   const fields = {

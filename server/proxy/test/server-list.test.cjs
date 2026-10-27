@@ -20,6 +20,7 @@ const CAPTURED_HELLO_TAIL = Buffer.from("f61b0000", "hex");
 const CAPTURED_JOIN_HEAD = Buffer.from("00000000", "hex");
 const CAPTURED_JOIN_TAIL = Buffer.from("fc1b000000000000000000", "hex");
 
+let gameSessions = 0;
 function session(appBuildId) {
   const tokens = new Map();
   authResponse(
@@ -29,6 +30,7 @@ function session(appBuildId) {
         userId: "00000000-0000-4000-8000-000000000031",
         profileId: "12345678-1234-5678-9012-345678901299",
         sessionId: "00000000-0000-4000-8000-000000000002",
+        gameSessionId: `game-session-${++gameSessions}`,
         nameOnPlatform: "Local test",
         ...(appBuildId ? { appBuildId } : {}),
       },
@@ -89,7 +91,7 @@ function trainingAssignment() {
   }
   const endpoint = { address: "192.0.2.10", port: 20002, connectionType: 1 };
   const matches = new Map();
-  const allocation = handleMatch(0, request, {}, value.tokens, { key, gameServer: endpoint, matches });
+  const allocation = handleMatch(0, request, {}, value.tokens, { key, gameServer: endpoint, matches, practiceSessionMs: 3600000 });
   assert.equal(allocation.event, "practice-match-assigned");
   return { ...value, key, endpoint, matches };
 }
@@ -115,7 +117,7 @@ function readJoin(response) {
 
 test("matchmaking, reopened group and server_list preserve the same training grant", () => {
   const value = trainingAssignment(), { token, tokens, matches } = value;
-  const assignment = matches.get(token);
+  const assignment = matches.get(tokens.get(token).claims.gameSessionId);
   const groupChannel = { channel: 9 };
   handleGroup(0, Buffer.concat([string(token), varint(3600), Buffer.from([0, 0, 0])]), groupChannel, tokens);
   const group = body(handleGroup(42, Buffer.alloc(32), groupChannel, tokens, {
@@ -156,7 +158,7 @@ test("an unrelated login for the same profile keeps its own menu assignment", ()
 test("expired assignments and revoked logins cannot silently fall back to the menu", () => {
   const value = trainingAssignment(), channel = {};
   handleServerList(0, hello(value.token), channel, value.tokens);
-  const assignment = value.matches.get(value.token), expiry = assignment.expires;
+  const assignment = value.matches.get(value.tokens.get(value.token).claims.gameSessionId), expiry = assignment.expires;
   assignment.expires = 0;
   assert.throws(() => handleServerList(5, join(value.profileToken), channel, value.tokens, { matches: value.matches }), /Expired matchmaking assignment/);
   assignment.expires = expiry;

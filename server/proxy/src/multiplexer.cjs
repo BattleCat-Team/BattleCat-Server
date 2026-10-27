@@ -48,7 +48,8 @@ const HANDLERS = Object.freeze({
   server_list: (opcode, body, channel, { settings, state }) =>
     handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
   pvp_match: (opcode, body, channel, { settings, state }) =>
-    handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
+    handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer,
+      matches: state.matches, practiceSessionMs: settings.practiceSessionMs }),
 });
 
 /// Serves one main connection. `context`: { settings, authority, state, log, port, id }.

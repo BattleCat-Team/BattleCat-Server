@@ -27,7 +27,8 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
         FROM sessions s JOIN accounts a ON a.id = s.user_id
         WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0`).get(claims.sid, time);
       if (!account || account.id !== claims.sub || account.id !== claims.userId || account.id !== claims.profileId ||
-          claims.sessionId !== claims.sid || claims.nameOnPlatform !== account.username ||
+          claims.sessionId !== claims.sid || typeof claims.gameSessionId !== "string" ||
+          claims.nameOnPlatform !== account.username ||
           account.kind !== (values.auth_mode === "open" ? "open" : "account") || account.epoch !== claims.epoch ||
           claims.iat < account.created_at || claims.exp > account.expires_at ||
           claims.appId !== APP_ID || claims.platformType !== "uplay") return null;

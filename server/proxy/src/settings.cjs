@@ -43,6 +43,8 @@ function loadSettings(env = process.env) {
     maxConnections: integer(env, "XD_PROXY_MAX_CONNECTIONS", 256, 8, 10000),
     /// Wait for the startup group channels before assigning (see services/group.cjs).
     groupTokenDelayMs: integer(env, "XD_GROUP_TOKEN_RESPONSE_DELAY_MS", 0, 0, 5000),
+    // A Practice assignment lives as long as the Practice world it names.
+    practiceSessionMs: integer(env, "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440) * 60000,
     matchKey: ticketKey(env.XD_MATCHMAKING_KEY),
     gameServer: gameServerForSession(parseGameServerEndpoints(env.XD_GAMESERVER_ENDPOINTS, connectionType),
       fallbackGameServer),

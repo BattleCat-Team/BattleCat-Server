@@ -79,6 +79,21 @@ test("a launcher profile supplies both client builds with verified SDK and nativ
   }
 });
 
+test("each game start opens its own game session, which GET and PUT keep", t => {
+  const f = fixture(t);
+  const connected = f.auth.connect("Friend", "test");
+  const gameSession = ticket => JSON.parse(Buffer.from(ticket.split(".")[1], "base64url")).gameSessionId;
+  const start = () => gameSessionResponse(f.auth, "POST", {
+    authorization: `UplayPc_v1 t=${f.auth.issueBootstrapTicket(connected.accessToken).ticket}`, "ubi-appbuildid": "s02_65",
+  }, "127.0.0.1").body.ticket;
+  const first = start();
+  const headers = { authorization: `Ubi_v1 t=${first}`, "ubi-appbuildid": "s02_65" };
+  assert.equal(typeof gameSession(first), "string");
+  assert.equal(gameSession(gameSessionResponse(f.auth, "PUT", headers, "127.0.0.1").body.ticket), gameSession(first));
+  assert.equal(gameSession(gameSessionResponse(f.auth, "GET", headers, "127.0.0.1").body.ticket), gameSession(first));
+  assert.notEqual(gameSession(start()), gameSession(first));
+});
+
 test("PUT extends a game session that would otherwise end with its launcher session", t => {
   const f = fixture(t);
   const connected = f.auth.connect("Friend", "test");

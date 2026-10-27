@@ -74,7 +74,7 @@ function handleServerList(
     for (let i = 0; i < 5; i++) flags.push(r.number(1));
     r.done();
     if (!isProfileToken(token)) throw Error("Invalid game-profile grant");
-    const match = matches.get(channel.serverListToken);
+    const match = matches.get(channel.serverListSession.claims.gameSessionId);
     if (match && match.expires <= Date.now())
       throw Error("Expired matchmaking assignment");
     gameServer = match?.endpoint ?? resolveGameServer(gameServer, channel.serverListSession);
