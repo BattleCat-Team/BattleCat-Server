@@ -9,6 +9,8 @@ const ZERO_GUID = Buffer.alloc(16);
 const DEFAULT_GAME_SERVER = { address: "127.0.0.1", port: 20002, connectionType: 1 };
 /// Group and server_list must name the same instance or the client queues another join.
 const LOCAL_INSTANCE_NAME = "pvp_zone";
+/// Every join opens three group channels and proceeds once two of them hold the play token.
+const JOIN_TOKEN_CHANNELS = 2;
 
 function rawString(value) {
   const bytes = Buffer.from(value, "utf8");
@@ -148,11 +150,14 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     instance: match?.instance ?? LOCAL_INSTANCE_NAME,
   };
   // Push once to each channel open at assignment time; a replay starts another join job.
+  // A channel opened later still gets it while fewer than two hold it: after the hourly
+  // re-login the client asked on one channel first and on the other two only after leaving.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
   let assignment = assignments.get(key);
   if (!assignment || assignment.ticket !== match?.ticket)
     assignments.set(key, (assignment = { latestChannel, delivered: new Set(), ticket: match?.ticket }));
-  if (!(channel.channel <= assignment.latestChannel) || assignment.delivered.has(channel.channel))
+  const cohort = channel.channel <= assignment.latestChannel || assignment.delivered.size < JOIN_TOKEN_CHANNELS;
+  if (!cohort || assignment.delivered.has(channel.channel))
     return { event: "group-server-play-token-already-assigned", fields: { ...fields, assignedThroughChannel: assignment.latestChannel } };
   assignment.delivered.add(channel.channel);
   const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match);

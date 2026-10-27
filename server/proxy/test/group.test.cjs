@@ -82,6 +82,16 @@ test("an assignment reaches each group channel open when it was made, not a late
   assert.equal(later.event, "group-server-play-token-already-assigned");
   assert.equal(later.response, undefined);
   assert.equal(ask(5, 6).response, undefined);
+  // After the hourly re-login one channel asked alone; the next one completes the pair.
+  const relogin = new Map();
+  const askAgain = (id) => {
+    const channel = { channel: id };
+    handleGroup(0, hello(), channel, new Map([["local-test", session]]));
+    return handleGroup(42, request, channel, new Map(), { serverPlayToken: true, assignments: relogin, latestChannel: id });
+  };
+  assert.ok(askAgain(2).response);
+  assert.ok(askAgain(3).response);
+  assert.equal(askAgain(4).response, undefined);
   const fresh = { channel: 1 };
   handleGroup(0, hello(), fresh, new Map([["local-test", session]]));
   assert.ok(
