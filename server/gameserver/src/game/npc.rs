@@ -19,7 +19,7 @@ const NPC_ROLE: i32 = 2;
 impl Npc {
     pub fn create(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None);
+        write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None, -1);
         w.id(self.owner); w.uint(u32::MAX); w.boolean(false);
         w.id(Id::NULL); w.id(self.template);
         w.byte(0); w.int(58);
@@ -31,7 +31,9 @@ impl Npc {
 }
 
 /// The creation base that NPC and player creation share (S3 232b370).
-pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role: i32, initial_health: Option<i32>) {
+/// `input_sequence` (+888) seeds a remote soldier's input playback (S3 fdfde0): it plays relayed
+/// records that build on it, or a stream starting at sequence 0. -1 waits for that start.
+pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role: i32, initial_health: Option<i32>, input_sequence: i32) {
     for coordinate in spawn.position { w.float(coordinate); }
     w.float(spawn.angle);
     w.id(Id::NULL);
@@ -42,7 +44,7 @@ pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role:
     w.empty();
     w.id(entity);
     w.uint(u32::try_from(entity.low).expect("server agent handle"));
-    w.int(-1);
+    w.int(input_sequence);
     if build.codec == Codec::Season3 { w.uint(0); }
     w.boolean(true);
     w.int(role);

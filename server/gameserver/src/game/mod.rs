@@ -61,6 +61,14 @@ pub enum Choice {
     Loadout(Box<(Edit, CustomLoadout)>),
 }
 
+/// A stand-in replaying the player's own input: its entity, the newest relayed sequence and its
+/// distance from the player.
+pub struct Mirror {
+    entity: Id,
+    relayed: Option<i32>,
+    offset: [f32; 3],
+}
+
 /// What a session's connection task handles, in arrival order.
 pub enum Input {
     Client(ClientEvent),
@@ -80,9 +88,8 @@ pub struct Member {
     in_game_since: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
     bots: u64,
-    /// A stand-in that replays this player's own input (admin `mirror`), and the newest
-    /// sequence relayed to it.
-    mirror: Option<(Id, Option<i32>)>,
+    /// A stand-in that replays this player's own input (admin `mirror`).
+    mirror: Option<Mirror>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -198,9 +205,13 @@ impl Member {
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let previous = self.practice.as_ref()?.player.input;
-        let mirrored = self.mirror.as_mut().map(|(entity, relayed)| {
-            input::relay(self.build, &event.message.body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, relayed)?
-                .map(|batch| remote_player::relayed_input(self.build, *entity, &batch, &self.ids)).transpose()
+        let mirrored = self.mirror.as_mut().map(|mirror| {
+            // The player's input origin plus the offset, so they see the stand-in copy them.
+            let entry = crate::content::get().practice_zone.spawn.position;
+            let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
+            input::relay(self.build, &event.message.body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH,
+                &mut mirror.relayed, origin)?
+                .map(|batch| remote_player::relayed_input(self.build, mirror.entity, &batch, &self.ids)).transpose()
         });
         let reply = self.on_practice_input(event, server_clock);
         match mirrored {

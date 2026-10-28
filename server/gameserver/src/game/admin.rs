@@ -9,7 +9,7 @@ use crate::build::Build;
 use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Writer, hex};
 
-use super::Member;
+use super::{Member, Mirror};
 use super::events;
 
 /// An event field, written as the native serializers write that type.
@@ -48,8 +48,9 @@ pub enum Command {
     /// Shows a stand-in for another player with this agent kind, beside the Practice entry unless a
     /// position is given.
     Bot(i32, Option<Spawn>),
-    /// Shows a stand-in beside the Practice entry that replays the player's own input.
-    Mirror,
+    /// Shows a stand-in beside the Practice entry that replays the player's own input this far
+    /// from them.
+    Mirror([f32; 3]),
 }
 
 impl Command {
@@ -71,7 +72,8 @@ impl Command {
             ("refill", []) => Self::Refill,
             ("spawn", []) => Self::Spawn(None),
             ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(position(x, y, z, heading)?)),
-            ("mirror", []) => Self::Mirror,
+            ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
+            ("mirror", [x, y, z]) => Self::Mirror([finite(x)?, finite(y)?, finite(z)?]),
             ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
@@ -195,15 +197,17 @@ impl Member {
                 let entry = content::get().practice_zone.spawn;
                 let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
                 *bots += 1;
-                super::remote_player::bot(build, *bots, *role, spawn.unwrap_or(beside), ids, server_clock)?.1
+                super::remote_player::bot(build, *bots, *role, spawn.unwrap_or(beside), -1, ids, server_clock)?.1
             }
-            Command::Mirror => {
+            Command::Mirror(offset) => {
                 practice.player.playing()?;
                 let entry = content::get().practice_zone.spawn;
                 let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
                 *bots += 1;
-                let (entity, frames) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, ids, server_clock)?;
-                *mirror = Some((entity, None));
+                // The mirror's playback starts after the player's newest input.
+                let sequence = practice.player.input.context("the player has sent no input yet")?.sequence;
+                let (entity, frames) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, sequence, ids, server_clock)?;
+                *mirror = Some(Mirror { entity, relayed: Some(sequence), offset: *offset });
                 frames
             }
             Command::State | Command::Event { .. } => unreachable!("answered above"),

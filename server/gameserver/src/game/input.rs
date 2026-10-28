@@ -208,9 +208,10 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
 /// marks a keyframe and the low bits give the distance to the sequence it builds on. Clients
 /// send other values there, so the relay writes each record as a keyframe after the previous
 /// relayed one. `relayed` is the newest sequence already sent; older records are left out.
-/// Returns None when the batch held nothing new.
-pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>)
-    -> anyhow::Result<Option<Vec<u8>>> {
+/// Record positions are offsets from the sender's `origin`, but a remote agent takes them as world
+/// positions, so the relay adds the origin. Returns None when the batch held nothing new.
+pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
+    origin: [f32; 3]) -> anyhow::Result<Option<Vec<u8>>> {
     ensure!(build.codec == Codec::Season3, "input relay is only reconstructed for Season 3");
     let mut r = Reader::new(body);
     let base = r.i64()?;
@@ -228,7 +229,8 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         let clock = base.checked_add(i64::from(r.int()?)).context("input clock overflow")?;
         if flags & 1 != 0 { for _ in 0..4 { r.i16()?; } }
         if flags & 2 != 0 { r.bytes(2)?; r.i16()?; r.u16()?; }
-        if flags & 4 != 0 { r.finite_vec3()?; }
+        let position_at = r.position();
+        let position = if flags & 4 != 0 { Some(r.finite_vec3()?) } else { None };
         if flags & 16 != 0 { r.finite_vec3()?; }
         let before_health = r.position();
         if flags & 128 != 0 { r.int()?; }
@@ -254,7 +256,14 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         written += 1;
         out.push(flags);
         varint(u64::from(sequence as u32) << 1 | 1, &mut out);
+        let record = out.len();
         out.extend_from_slice(&body[fields..before_health]);
+        if let Some(position) = position {
+            let at = record + position_at - fields;
+            for (axis, value) in position.iter().enumerate() {
+                out[at + 4 * axis..at + 4 * axis + 4].copy_from_slice(&(value + origin[axis]).to_le_bytes());
+            }
+        }
         if flags & 128 != 0 {
             varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut out);
         }
@@ -333,7 +342,7 @@ mod tests {
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
         let body = Message::parse(&frame).unwrap().body;
-        let relayed = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None).unwrap().unwrap();
+        let relayed = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None, [0.0; 3]).unwrap().unwrap();
         let (original, copy) = (decode(season3(), &body, LOCAL_PLAYER, None).unwrap(), decode(season3(), &relayed, LOCAL_PLAYER, None).unwrap());
         assert_eq!(copy.records, original.records);
         assert_eq!(copy.positions, original.positions);
@@ -342,12 +351,12 @@ mod tests {
         assert_eq!(relayed[2], body[2], "record flags");
         // A compressed sequence resolves against the sender's checkpoint and leaves as an absolute one.
         let latest = Some(Checkpoint { sequence: original.records[0].sequence - 1, clock: 0 });
-        assert_eq!(relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None).unwrap().unwrap(), relayed);
+        assert_eq!(relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None, [0.0; 3]).unwrap().unwrap(), relayed);
         // A record is relayed once, as a keyframe one sequence after the previous one.
         let mut sent = Some(original.records[0].sequence - 1);
-        let once = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent).unwrap().unwrap();
+        let once = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().unwrap();
         assert_eq!(*once.last().unwrap(), 0x81);
-        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent).unwrap().is_none(), "a retransmission is not relayed again");
+        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().is_none(), "a retransmission is not relayed again");
     }
 
     fn ids() -> IdTable {

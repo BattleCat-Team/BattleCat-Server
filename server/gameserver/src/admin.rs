@@ -40,7 +40,7 @@ const HELP: &[&str] = &[
     "spawn <session|all> [x y z [heading]]: respawn with full health and fresh equipment, at the Practice entry by default",
     "timeleft <session|all> <seconds>: the match's time left",
     "bot <session|all> <agent kind> [x y z [heading]]: show a stand-in for another player (Season 3), beside the Practice entry by default",
-    "mirror <session|all>: show a stand-in beside the Practice entry that replays the player's own input (Season 3)",
+    "mirror <session|all> [x y z]: show a stand-in that replays the player's own input this far from them, 3 0 0 by default (Season 3)",
     "kick <session|all> [reason]",
     "close <session|all> <code>: close the connection with this QUIC application error code",
 ];

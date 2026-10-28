@@ -19,6 +19,8 @@ pub struct RemotePlayer {
     pub role: i32,
     pub spawn: Spawn,
     pub health: i32,
+    /// The newest input sequence before relayed records start, or -1.
+    pub input_sequence: i32,
     /// The player's profile UUID; the client files the player under it.
     pub profile: [u8; 16],
     pub name: String,
@@ -28,7 +30,7 @@ impl RemotePlayer {
     /// Field comments are S3 event offsets.
     pub fn create(&self, build: &Build, delimiter: u16, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(self.health));
+        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(self.health), self.input_sequence);
         w.boolean(false); // +3564
         w.boolean(false); // +3565
         w.int(0); // +3560
@@ -71,7 +73,8 @@ const BOT_LOADOUT: Id = Id { low: 0xEC55_6D61_5F73_7E28, high: 0x0003_0008_DA78_
 /// A stand-in for another player in one client: health at creation, then equipment,
 /// faction, character, outfit and spawn.
 /// Returns its entity.
-pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, ids: &mut IdTable, server_clock: u64) -> anyhow::Result<(Id, Vec<u8>)> {
+pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
+    -> anyhow::Result<(Id, Vec<u8>)> {
     let delimiter = build.events.create_player.context("player creation is not reconstructed for this build")?;
     let content = content::get();
     let character = content.character(BOT_CHARACTER).context("bot character")?;
@@ -82,7 +85,7 @@ pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, ids: &mut IdTable
     let entity = Id { low: FIRST_BOT + index, ..LOCAL_PLAYER };
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
-    let player = RemotePlayer { entity, role, spawn, health: 100, profile, name: format!("Bot {index}") };
+    let player = RemotePlayer { entity, role, spawn, health: 100, input_sequence, profile, name: format!("Bot {index}") };
 
     let mut frames = events::announce(build, ids, &[entity]);
     frames.extend(player.create(build, delimiter, ids));
@@ -122,7 +125,7 @@ mod tests {
     fn player_creation_matches_the_season3_native_codec() {
         // Native encoder, decoder and validator: health at creation.
         let player = RemotePlayer { entity: Id { low: 0x2_0001, high: 0x1_0000_0000 }, role: 1,
-            spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100,
+            spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100, input_sequence: -1,
             profile: [0xb1; 16], name: "Bot 1".into() };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity]);
