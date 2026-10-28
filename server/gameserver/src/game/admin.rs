@@ -1,4 +1,4 @@
-//! Admin commands that run in a session's game task, which owns its world state and ID table.
+//! Admin commands that run in the world task, which owns the player's world state and ID table.
 
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use crate::build::Build;
 use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Writer, hex};
 
-use super::Game;
+use super::Member;
 use super::events;
 
 /// An event field, written as the native serializers write that type.
@@ -155,9 +155,9 @@ fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> any
     Ok(frames)
 }
 
-impl Game {
+impl Member {
     pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
-        let Game { build, ids, practice, in_game_since, .. } = self;
+        let Member { build, ids, practice, in_game_since, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(),
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -168,10 +168,10 @@ impl Game {
         }
         let practice = practice.as_mut().context("only a Practice world has a player to change")?;
         let frames = match command {
-            Command::Health(health) => practice.admin_health(build, *health, ids, server_clock)?,
-            Command::Kill => practice.admin_health(build, 0, ids, server_clock)?,
-            Command::Heal => practice.admin_heal(build, ids, server_clock)?,
-            Command::Refill => practice.admin_refill(build, ids)?,
+            Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
+            Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
+            Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,
+            Command::Refill => practice.player.admin_refill(build, ids)?,
             Command::Spawn(spawn) => {
                 practice.respawn(build, spawn.unwrap_or(content::get().practice_zone.spawn), ids, server_clock)?
             }

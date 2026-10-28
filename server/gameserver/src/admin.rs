@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc::{Sender, WeakSender};
+use tokio::sync::mpsc::WeakSender;
 use tokio::sync::oneshot;
 
 use crate::Server;
@@ -49,10 +49,11 @@ pub struct Session {
     pub player: Player,
     pub address: SocketAddr,
     pub world: WorldKind,
+    pub instance: u64,
     pub since: Instant,
     pub connection: quinn::Connection,
     /// Server event frames for runtime stream 2.
-    pub outgoing: Sender<Outgoing>,
+    pub outgoing: WeakSender<Outgoing>,
     pub game: WeakSender<Input>,
 }
 
@@ -60,7 +61,7 @@ impl Session {
     fn describe(&self, id: usize) -> Value {
         json!({"id": id, "build": self.build.name, "appBuildId": self.build.app_build_id, "address": self.address.to_string(),
             "player": {"profile": self.player.profile, "name": self.player.name},
-            "world": format!("{:?}", self.world).to_lowercase(), "connectedSeconds": self.since.elapsed().as_secs()})
+            "world": format!("{:?}", self.world).to_lowercase(), "instance": self.instance, "connectedSeconds": self.since.elapsed().as_secs()})
     }
 
     async fn run(&self, command: Command) -> anyhow::Result<Value> {
@@ -160,6 +161,7 @@ fn status(server: &Server) -> Value {
         "sessions": server.sessions.0.lock().expect("admin sessions").len(),
         "listeners": server.listeners.iter().map(|(build, address)| json!({"build": build.name,
             "appBuildId": build.app_build_id, "address": address.to_string()})).collect::<Vec<_>>(),
+        "worlds": server.instances.status(),
         "practice": {"sessionMinutes": practice.session.as_secs() / 60, "loadoutChange": format!("{:?}", practice.loadout_change)},
     })
 }
@@ -201,7 +203,7 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
     match action {
         Action::Frames(frames) => {
             for (id, session) in &targets {
-                session.outgoing.try_send(("admin", frames.clone())).map_err(|error| anyhow::anyhow!("session {id} unavailable: {error}"))?;
+                session.outgoing.upgrade().with_context(|| format!("session {id} closed"))?.try_send(("admin", frames.clone())).map_err(|error| anyhow::anyhow!("session {id} unavailable: {error}"))?;
             }
             Ok(json!({"bytes": frames.len(), "sessions": ids}))
         }

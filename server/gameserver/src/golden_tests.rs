@@ -68,7 +68,7 @@ fn golden_practice_flow() {
             Ok(None) => writeln!(out, "{label} none").unwrap(),
             Err(error) => writeln!(out, "{label} error {error:#}").unwrap(),
         };
-        // Input before PlayerReady, then the ready/selection sequence, then live input.
+        // Input before PlayerReady, then the ready/selection sequence, then live input after each tick.
         record("input-before-ready", practice.on_input(build, &body(&inputs[0]), &mut ids, 1000), &mut out);
         lines("ready", &practice.on_player_ready(build, &ids, 2100).unwrap(), &mut out);
         assert!(practice.on_player_ready(build, &ids, 2200).is_none());
@@ -77,11 +77,13 @@ fn golden_practice_flow() {
         assert!(practice.on_loadout(build, loadout.into(), &mut ids).unwrap().is_none());
         for (index, input) in inputs.iter().enumerate() {
             for repeat in 0..2 {
-                let result = practice.on_input(build, &body(input), &mut ids, 3000 + 100 * index as u64);
+                let now = 3000 + 100 * index as u64;
+                lines(&format!("tick{index}.{repeat}"), &practice.tick(build, &mut ids, now), &mut out);
+                let result = practice.on_input(build, &body(input), &mut ids, now);
                 record(&format!("input{index}.{repeat}"), result, &mut out);
             }
         }
-        writeln!(out, "character {:?}", practice.character()).unwrap();
+        writeln!(out, "character {:?}", practice.player.character()).unwrap();
         check(&format!("{}-practice-flow", build.name), &out);
     }
 }

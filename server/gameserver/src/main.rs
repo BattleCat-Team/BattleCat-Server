@@ -40,6 +40,7 @@ pub struct Server {
     pub proxy: proxy::Proxy,
     pub log: EventLog,
     pub sessions: admin::Sessions,
+    pub instances: Arc<game::instance::Instances>,
     pub started: Instant,
     pub listeners: Vec<(&'static build::Build, SocketAddr)>,
 }
@@ -72,7 +73,8 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let server = Arc::new(Server { backend: backend::Backend::new(config.backend.clone()), proxy: proxy::Proxy::new(config.proxy), config,
+    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate));
+    let server = Arc::new(Server { instances, backend: backend::Backend::new(config.backend.clone()), proxy: proxy::Proxy::new(config.proxy), config,
         log: EventLog::open(&log_dir)?, sessions: Default::default(),
         started: Instant::now(), listeners: listeners.clone() });
 

@@ -12,8 +12,9 @@ use crate::admin;
 use crate::backend::outfit_key;
 use crate::build::Build;
 use crate::eventlog::EventLog;
-use crate::game::world::World;
-use crate::game::{Choice, ClientEvent, Game, Input};
+use crate::game::connection::Connection;
+use crate::game::world::{World, WorldKind};
+use crate::game::{Choice, ClientEvent, Input, Member, instance};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
 use crate::tickets::Admission;
 use crate::wire::{FrameReader, Message, hex};
@@ -23,6 +24,8 @@ pub type Outgoing = (&'static str, Vec<u8>);
 
 const RUNTIME_STREAMS: [u16; 3] = [2, 3, 4];
 const QUEUE_CAPACITY: usize = 32;
+/// Room for the replies to a burst of inputs while the stream is briefly blocked.
+const OUTGOING_CAPACITY: usize = 256;
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
 const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
@@ -56,15 +59,22 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
         tokio::time::sleep(config.runtime_delay).await;
     }
 
-    let (outgoing, outgoing_queue) = channel::<Outgoing>(QUEUE_CAPACITY);
+    // The world's member holds the only strong sender: when the world drops the member, the
+    // session ends.
+    let (outgoing, outgoing_queue) = channel::<Outgoing>(OUTGOING_CAPACITY);
     let (events, event_queue) = channel::<Input>(QUEUE_CAPACITY);
-    server.sessions.register(conn, admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
-        world: world.kind, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.clone(), game: events.downgrade() });
     // The full player loadouts, including their UIDs, must be in WorldInfo at construction.
     let (ids, bootstrap) = world.bootstrap(build, &admission.issue_matchmaking_token()?, &player)?;
-    let game = Game::new(build, world, ids, admission, log.clone(), conn, config.practice, player);
+    let admin_session = admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
+        world: world.kind, instance: 0, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.downgrade(),
+        game: events.downgrade() };
+    let player_connection = Connection::new(build, profile.clone(), world.kind == WorldKind::Practice, player.loadouts.clone(),
+        log.clone(), conn);
+    let member = Member::new(build, world, ids, admission, log.clone(), conn, config.practice, player);
+    let (instance, instance_inputs) = server.instances.start(world.kind, member, outgoing, log.clone())?;
+    server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
-    tasks.spawn(run_game(game, event_queue, outgoing, server.clone()));
+    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone()));
 
     let mut outgoing_queue = Some(outgoing_queue);
     for stream_type in RUNTIME_STREAMS {
@@ -110,57 +120,55 @@ async fn watch_session(backend: &crate::backend::Backend, session: &str, profile
     }
 }
 
-async fn run_game(mut game: Game, mut inputs: Receiver<Input>, outgoing: Sender<Outgoing>, server: Arc<Server>) {
-    let started = Instant::now();
+/// Handles requests that need the backend or proxy, in arrival order, and forwards everything
+/// else to the player's world.
+async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>, instance: Sender<instance::Input>,
+    server: Arc<Server>) {
+    let conn = connection.conn();
     while let Some(input) = inputs.recv().await {
-        let server_clock = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let reply = match input {
+        let forward = match input {
             Input::Client(event) => {
-                if let Some(request) = game.leave_match_request(&event) {
-                    match leave_match(&game, request, &server.proxy).await {
-                        Ok(reason) => { game.menu_return_requested(reason); None },
-                        Err(error) => game.request_refused(&event, error),
+                if let Some(request) = connection.leave_match_request(&event) {
+                    match leave_match(&connection, request, &server.proxy).await {
+                        Ok(reason) => connection.menu_return_requested(reason),
+                        Err(error) => connection.refused(&event, error),
+                    }
+                    None
+                } else if let Some(request) = connection.choice_request(&event) {
+                    match save(&connection, request, &server).await {
+                        Ok(choice) => {
+                            connection.saved(&choice);
+                            Some(instance::Input::Choice { conn, choice })
+                        }
+                        Err(error) => {
+                            connection.refused(&event, error);
+                            None
+                        }
                     }
                 } else {
-                    match game.choice_request(&event) {
-                        Some(request) => match save(&game, request, &server).await {
-                            Ok(choice) => Some(game.confirm(choice)),
-                            Err(error) => game.request_refused(&event, error),
-                        },
-                        None => game.handle(&event, server_clock),
-                    }
+                    Some(instance::Input::Client { conn, event })
                 }
-            },
-            Input::Admin(command, answer) => {
-                let (result, frames) = match game.admin(&command, server_clock) {
-                    Ok((value, frames)) => (Ok(value), frames),
-                    Err(error) => (Err(error), Vec::new()),
-                };
-                let _ = answer.send(result);
-                (!frames.is_empty()).then_some(("admin", frames))
             }
+            Input::Admin(command, answer) => Some(instance::Input::Admin { conn, command, answer }),
         };
-        if let Some(reply) = reply
-            && outgoing.send(reply).await.is_err()
-        {
+        if let Some(input) = forward && instance.send(input).await.is_err() {
             return;
         }
     }
 }
 
-async fn leave_match(game: &Game, request: anyhow::Result<i32>, proxy: &crate::proxy::Proxy) -> anyhow::Result<i32> {
+async fn leave_match(connection: &Connection, request: anyhow::Result<i32>, proxy: &crate::proxy::Proxy) -> anyhow::Result<i32> {
     let reason = request?;
-    let profile = game.profile();
-    proxy.return_to_menu(profile).await?;
+    proxy.return_to_menu(connection.profile()).await?;
     Ok(reason)
 }
 
 /// Saves a requested cosmetic, outfit or custom loadout; the backend refuses store items the
 /// player does not own.
-async fn save(game: &Game, request: anyhow::Result<Choice>, server: &Server) -> anyhow::Result<Choice> {
+async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: &Server) -> anyhow::Result<Choice> {
     let mut choice = request?;
-    let profile = game.profile();
-    let build = &game.build().app_build_id;
+    let profile = connection.profile();
+    let build = &connection.build().app_build_id;
     match &mut choice {
         Choice::Cosmetic(slot, item) => server.backend.equip(profile, build, slot.name(), *item).await?,
         Choice::Outfit { character, outfit, .. } => server.backend.equip(profile, build, &outfit_key(*character), *outfit).await?,
@@ -235,21 +243,16 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::PlayerData;
-    use crate::game::{practice, world::WorldKind};
-    use crate::wire::{IdTable, message};
+    use crate::wire::message;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     const PROFILE: &str = "12345678-1234-5678-9012-345678901234";
 
-    fn game(build: &'static Build, kind: WorldKind) -> Game {
-        let mut admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
-        admission.practice = kind == WorldKind::Practice;
+    fn connection(build: &'static Build, kind: WorldKind) -> Connection {
         let folder = std::env::temp_dir().join(format!("battlecat-leave-test-{}-{}", std::process::id(), build.name));
         let log = EventLog::open(&folder).unwrap();
-        let world = World { kind, map: crate::content::get().practice_zone.map };
-        Game::new(build, world, IdTable::default(), admission, log, 1, practice::Settings::default(), PlayerData::default())
+        Connection::new(build, PROFILE.to_owned(), kind == WorldKind::Practice, Default::default(), log, 1)
     }
 
     fn exit(build: &Build, body: &[u8]) -> ClientEvent {
@@ -260,7 +263,7 @@ mod tests {
     #[tokio::test]
     async fn leaving_practice_uses_the_verified_player_once_for_each_build() {
         for build in crate::build::all() {
-            let mut game = game(build, WorldKind::Practice);
+            let mut connection = connection(build, WorldKind::Practice);
             let frame = match build.codec {
                 crate::build::Codec::Season2 => fixture!("season2-leave-match"),
                 crate::build::Codec::Season3 => fixture!("season3-leave-match"),
@@ -277,25 +280,25 @@ mod tests {
                 write.write_all(b"ok {\"games\":1,\"channel\":11}\n").await.unwrap();
                 line
             });
-            let reason = leave_match(&game, game.leave_match_request(&event).unwrap(), &proxy).await.unwrap();
+            let reason = leave_match(&connection, connection.leave_match_request(&event).unwrap(), &proxy).await.unwrap();
             assert_eq!(reason, 3);
             assert_eq!(command.await.unwrap(), format!("menu {PROFILE}\n"));
-            game.menu_return_requested(reason);
-            assert!(game.leave_match_request(&event).is_none(), "duplicate requests cannot move the next world");
+            connection.menu_return_requested(reason);
+            assert!(connection.leave_match_request(&event).is_none(), "duplicate requests cannot move the next world");
         }
     }
 
     #[tokio::test]
     async fn malformed_and_menu_exit_requests_cannot_send_a_menu_command() {
         for build in crate::build::all() {
-            let game = game(build, WorldKind::Practice);
+            let connection = connection(build, WorldKind::Practice);
             for body in [vec![], vec![0x80], vec![1], vec![12], vec![6, 0]] {
-                assert!(game.leave_match_request(&exit(build, &body)).unwrap().is_err());
+                assert!(connection.leave_match_request(&exit(build, &body)).unwrap().is_err());
             }
             let mut other = exit(build, &[6]);
             other.message.opcode = build.events.client_player_ready;
-            assert!(game.leave_match_request(&other).is_none());
-            let menu = self::game(build, WorldKind::Menu);
+            assert!(connection.leave_match_request(&other).is_none());
+            let menu = self::connection(build, WorldKind::Menu);
             assert!(menu.leave_match_request(&exit(build, &[6])).unwrap().is_err());
 
         }

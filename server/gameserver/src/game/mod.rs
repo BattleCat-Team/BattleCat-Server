@@ -1,20 +1,23 @@
-//! Game layer: the world a connection joins and the handling of its client events.
+//! Game layer: the worlds players join and the handling of their client events.
 
 mod abilities;
 mod actions;
 pub mod admin;
 mod clock;
+pub mod connection;
 mod data_storage;
 mod damage_feedback;
 mod score_feedback;
 mod events;
 mod input;
+pub mod instance;
 mod inventory;
 pub mod loadout;
 mod match_info;
 mod navmesh;
 mod npc;
 mod object_state;
+mod player;
 mod playlists;
 pub mod practice;
 mod practice_stations;
@@ -25,6 +28,8 @@ pub mod world;
 mod world_info;
 mod world_layers;
 
+use std::time::Instant;
+
 use serde_json::json;
 
 use crate::backend::{PlayerData, Slot, outfit_key};
@@ -34,7 +39,6 @@ use crate::session::Outgoing;
 use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message, hex};
 
-use actions::FactionRequest;
 use events::ExitAfterlife;
 use loadout::{CustomLoadout, Edit, Selection};
 use practice::Practice;
@@ -56,83 +60,53 @@ pub enum Choice {
     Loadout(Box<(Edit, CustomLoadout)>),
 }
 
-/// What a session's game task handles, in arrival order.
+/// What a session's connection task handles, in arrival order.
 pub enum Input {
     Client(ClientEvent),
     Admin(admin::Command, tokio::sync::oneshot::Sender<anyhow::Result<serde_json::Value>>),
 }
 
-/// Per-connection game state. Events from all runtime streams are handled in order.
-pub struct Game {
+/// A player inside a world: their ID table, admission and state there. The world's task handles
+/// their events from all runtime streams in order.
+pub struct Member {
     build: &'static Build,
     ids: IdTable,
     admission: Admission,
     practice: Option<Practice>,
+    /// Session time is measured from the moment the player joined.
+    started: Instant,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
-    returning_to_menu: bool,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
     conn: usize,
 }
 
-impl Game {
+impl Member {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
         settings: practice::Settings, player: PlayerData) -> Self {
         let practice = (world.kind == WorldKind::Practice).then(|| {
             let mut practice = Practice::new(settings, player.outfits.clone());
-            practice.set_custom_loadouts(player.loadouts.clone());
+            practice.player.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, ids, admission, practice, in_game_since: None, returning_to_menu: false, player, log, conn }
+        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, player, log, conn }
     }
 
-    pub fn profile(&self) -> &str {
-        &self.admission.player.profile
+    pub fn conn(&self) -> usize {
+        self.conn
     }
 
-    pub fn build(&self) -> &'static Build {
-        self.build
+    /// Milliseconds since the player joined.
+    pub fn server_clock(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    pub fn leave_match_request(&self, event: &ClientEvent) -> Option<anyhow::Result<i32>> {
-        if event.message.opcode != self.build.events.leave_match || self.returning_to_menu { return None; }
-        Some((|| {
-            anyhow::ensure!(self.practice.is_some(), "only Practice can return to the menu");
-            let mut reader = crate::wire::Reader::new(&event.message.body);
-            let reason = reader.int()?;
-            reader.finish()?;
-            anyhow::ensure!((0..=5).contains(&reason), "invalid match exit reason {reason}");
-            Ok(reason)
-        })())
-    }
-
-    pub fn menu_return_requested(&mut self, reason: i32) {
-        self.returning_to_menu = true;
-        self.log.event("leave-match-menu-requested", json!({"conn": self.conn, "reason": reason, "profile": self.profile()}));
-    }
-
-    /// A cosmetic, preferred-outfit or custom loadout request, which the session checks and saves
-    /// with the backend first. None for other events.
-    pub fn choice_request(&self, event: &ClientEvent) -> Option<anyhow::Result<Choice>> {
-        if event.message.opcode == self.build.events.profile_operation {
-            let edit = Edit::parse(&event.message.body, self.build.custom_loadouts.count)?;
-            return Some(edit.and_then(|edit| {
-                let loadout = edit.apply(&self.custom_loadout(edit.index))?;
-                Ok(Choice::Loadout(Box::new((edit, loadout))))
-            }));
-        }
-        if event.message.opcode == self.build.events.agent_actions {
-            let requests = match FactionRequest::read_list(self.build, &event.message.body, world::LOCAL_PLAYER) {
-                Ok(requests) => requests,
-                Err(error) => return Some(Err(error)),
-            };
-            // The newest choice in the list counts.
-            return requests.iter().rev().find_map(|request| request.preferred_outfit().map(|(character, outfit)|
-                Ok(Choice::Outfit { character, outfit, faction: request.faction, sequence: request.sequence })));
-        }
-        events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
+    /// Advances the player's time-driven world state.
+    pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
+        let frames = self.practice.as_mut()?.tick(self.build, &mut self.ids, server_clock);
+        (!frames.is_empty()).then_some(("practice-tick", frames))
     }
 
     pub fn confirm(&mut self, choice: Choice) -> Outgoing {
@@ -145,7 +119,7 @@ impl Game {
                 self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": outfit_key(character), "item": outfit.to_guid()}));
                 self.player.outfits.insert(character, outfit);
                 if let Some(practice) = &mut self.practice {
-                    practice.prefer_outfit(character, outfit);
+                    practice.player.prefer_outfit(character, outfit);
                 }
                 ("outfit-preferred", events::preferred_outfit(self.build, character, outfit, faction, sequence, &mut self.ids))
             }
@@ -155,7 +129,7 @@ impl Game {
                 let reply = edit.confirmation(self.build, &mut self.ids, &current, &loadout);
                 self.log.event("custom-loadout-saved", json!({"conn": self.conn, "index": edit.index, "loadout": loadout}));
                 if let Some(practice) = &mut self.practice {
-                    practice.save_loadout(edit.index, loadout.clone());
+                    practice.player.save_loadout(edit.index, loadout.clone());
                 }
                 self.player.loadouts.insert(edit.index, loadout);
                 ("custom-loadout-saved", reply)
@@ -166,10 +140,6 @@ impl Game {
     /// The player's custom loadout at `index`, or the build's default before they edited it.
     fn custom_loadout(&self, index: usize) -> CustomLoadout {
         self.player.loadouts.get(&index).cloned().unwrap_or_else(|| CustomLoadout::new(&self.build.custom_loadouts.default))
-    }
-
-    pub fn request_refused(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
-        self.rejected(event, error)
     }
 
     /// Handles one client event; `server_clock` is the session time in milliseconds.
@@ -197,7 +167,7 @@ impl Game {
                 Ok(request) => request,
                 Err(error) => return self.rejected(event, error),
             };
-            match self.practice.as_mut()?.on_skill_object(self.build, &request, &mut self.ids) {
+            match self.practice.as_mut()?.player.on_skill_object(self.build, &request, &mut self.ids) {
                 Ok(reply) => reply.map(|reply| ("practice-skill-object", reply)),
                 Err(error) => self.rejected(event, error),
             }
@@ -209,7 +179,7 @@ impl Game {
     fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match skills::StartRequest::parse(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) => {
-                let reply = self.practice.as_mut()?.on_skill_start(self.build, &request, &mut self.ids, server_clock);
+                let reply = self.practice.as_mut()?.player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
                 self.log.event(if reply.is_some() { "practice-skill-start-replied" } else { "practice-skill-start-unimplemented" }, json!({"conn": self.conn,
                     "script": request.scripts[0].to_guid(), "instance": request.instance.to_guid(),
                     "argumentTypes": request.arguments.iter().map(|argument| &argument.type_name).collect::<Vec<_>>(),
@@ -222,15 +192,15 @@ impl Game {
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let practice = self.practice.as_mut()?;
-        let before = practice.character();
-        let previous_origin = practice.clock_origin();
+        let before = practice.player.character();
+        let previous_origin = practice.player.clock_origin();
         match practice.on_input(self.build, &event.message.body, &mut self.ids, server_clock) {
             Ok(reply) => {
-                if let Some((input, elapsed)) = practice.clock_origin().filter(|origin| Some(*origin) != previous_origin) {
+                if let Some((input, elapsed)) = practice.player.clock_origin().filter(|origin| Some(*origin) != previous_origin) {
                     self.log.event("practice-clock-origin", json!({"conn": self.conn,
                         "inputClock": input as i64, "connectionElapsed": elapsed}));
                 }
-                if let Some(character) = practice.character().filter(|_| practice.character() != before) {
+                if let Some(character) = practice.player.character().filter(|_| practice.player.character() != before) {
                     self.log.event("practice-character-request", json!({"conn": self.conn, "type": event.stream_type,
                         "character": character.to_guid(), "applied": false}));
                 }
@@ -343,7 +313,7 @@ mod tests {
             ids.add(&crate::game::match_info::practice_ids());
             let folder = std::env::temp_dir().join(format!("battlecat-respawn-test-{}-{}", std::process::id(), build.name));
             let log = EventLog::open(&folder).unwrap();
-            let mut game = Game::new(build, world, ids, admission, log, 1, practice::Settings::default(), PlayerData::default());
+            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), PlayerData::default());
             game.on_player_ready(0).unwrap();
             game.practice.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut game.ids).unwrap().unwrap();
             let requested = ExitAfterlife { position: [1.0, 2.0, 3.0], angle: 1.25, kind: 0,

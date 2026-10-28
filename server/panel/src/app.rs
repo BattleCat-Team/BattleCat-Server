@@ -459,6 +459,10 @@ impl App {
                 ui.label("Running for");
                 ui.label(self.status.as_ref().map_or("-".into(), |status| duration(status["uptimeSeconds"].as_u64().unwrap_or(0))));
                 ui.end_row();
+                ui.label("Worlds");
+                ui.label(self.status.as_ref().map_or("-".into(), |status| worlds(&status["worlds"])))
+                    .on_hover_text("Running main menus, Practice ranges and matches against the server's limit, the tick rate,                         the busiest world's share of one CPU core and its slowest tick in the last second.");
+                ui.end_row();
                 ui.label("Seasons");
                 let seasons: Vec<String> = match &self.status {
                     Some(status) => status["listeners"].as_array().into_iter().flatten()
@@ -1217,6 +1221,15 @@ fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
         add_contents(ui);
     });
     ui.add_space(8.0);
+}
+
+/// Running worlds against the limit, the tick rate and the busiest world's load.
+fn worlds(worlds: &Value) -> String {
+    let running = worlds["running"].as_array().map_or(&[][..], Vec::as_slice);
+    let busiest = running.iter().filter_map(|world| world["loadPercent"].as_f64()).fold(0.0, f64::max);
+    let slowest = running.iter().filter_map(|world| world["slowestTickMicros"].as_u64()).max().unwrap_or(0);
+    format!("{} of {}, {} ticks/s, busiest {busiest:.1} %, slowest tick {:.2} ms", running.len(), worlds["limit"],
+        worlds["tickRate"], slowest as f64 / 1000.0)
 }
 
 /// A status light, drawn instead of a glyph the default fonts may lack.

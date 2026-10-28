@@ -143,6 +143,9 @@
     <None Include="src\game\clock.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\connection.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\damage_feedback.rs">
       <Filter>src\game</Filter>
     </None>
@@ -153,6 +156,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\input.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\inventory.rs">
@@ -174,6 +180,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\object_state.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\player.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\playlists.rs">

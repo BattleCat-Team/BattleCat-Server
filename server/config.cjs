@@ -74,6 +74,10 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
     loadoutChange,
   });
+  const worlds = Object.freeze({
+    maxWorlds: whole("MaxWorlds", "XD_GAMESERVER_MAX_WORLDS", 256, 1, 100_000),
+    tickRate: whole("TickRate", "XD_GAMESERVER_TICK_RATE", 30, 1, 128),
+  });
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -134,7 +138,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, certDirectory, logDirectory, backend, logging });
 }
 
 const settings = loadServerConfig();
@@ -198,6 +202,8 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
+    XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
+    XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_LEVEL: backend.logLevel,
     LOG_REQUEST_BODIES: String(backend.logRequestBodies),

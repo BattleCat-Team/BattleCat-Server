@@ -37,12 +37,10 @@ Layers, from bytes to gameplay:
 
 - `wire`: encoding of values, IDs and event frames.
 - `keel`: QUIC transport and handshake.
-- `session`: one client connection, with its streams and its game task.
+- `session`: one client connection, with its streams; it forwards client events to the player's world.
 - `game`: worlds, game modes (Practice so far), input, inventory and abilities. `abilities.rs` and `skills/` work the same in every mode.
 
-**Worlds.** There are three kinds: menu, Practice and match. Today every connection gets its own world, because multiplayer does not exist yet. Two players never see each other.
-
-**Planned matches.** A match will work like a Fortnite server: one match is one world with its players. A match owns players and world state. Each connection keeps only its transport, its build's codec and its ID table. One process can host several matches; that only saves resources. Joins must be assigned by verified party membership, never by a party ID the client claims. Practice gets a host option: private (default, solo or own party) or global (everyone on that host). Season 2 and Season 3 players never share a world until cross-build replication exists.
+**Worlds.** There are three kinds: menu, Practice and match. Each running world is an instance: one task that owns its state and its members, with a fixed tick. Today every join starts its own instance, so two players never see each other. Layers, limits and the next steps are in [multiplayer.md](multiplayer.md).
 
 **Messages.** The client sends input batches on runtime streams 2–4. A batch holds movement records and actions. Batches are retransmitted, so every action is deduplicated by its sequence number. The server acknowledges the newest record and echoes accepted actions. Everything the server sends goes out on stream 2.
 
