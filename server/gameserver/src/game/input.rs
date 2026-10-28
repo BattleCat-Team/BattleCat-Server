@@ -5,7 +5,7 @@ use anyhow::{Context, bail, ensure};
 
 use crate::build::{Build, Codec};
 use crate::content::Spawn;
-use crate::wire::{Id, IdTable, Reader, Writer};
+use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction, WeaponStateAction};
 
@@ -197,6 +197,81 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
     Ok(batch)
 }
 
+/// An S3 batch re-encoded for another client: a receiver has no baseline for compressed
+/// sequences, so every record's sequence becomes absolute. Action lists are emptied because they
+/// name the sender's items. Clients send zero in the record's health field (flag 0x80); a remote
+/// agent takes its health from it, so the relay writes the sender's `health`. Every other byte is
+/// kept. The receiver's validator (246dba0) requires a record whose delta is zero to keep all
+/// eight field flags.
+///
+/// A receiver plays a remote record once its trailing byte allows it (eeee40, f9f8c0): bit 7
+/// marks a keyframe and the low bits give the distance to the sequence it builds on. Clients
+/// send other values there, so the relay writes each record as a keyframe after the previous
+/// relayed one. `relayed` is the newest sequence already sent; older records are left out.
+/// Returns None when the batch held nothing new.
+pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>)
+    -> anyhow::Result<Option<Vec<u8>>> {
+    ensure!(build.codec == Codec::Season3, "input relay is only reconstructed for Season 3");
+    let mut r = Reader::new(body);
+    let base = r.i64()?;
+    let count_at = r.position();
+    let count = r.byte()?;
+    let mut out = body[..r.position()].to_vec();
+    let mut written = 0u8;
+    let mut newest = latest;
+    let mut scratch = Batch::default();
+    for _ in 0..count {
+        let flags = r.byte()?;
+        let sequence = season3_sequence(r.uint()?, newest.map(|checkpoint| checkpoint.sequence))?;
+        let fields = r.position();
+        r.varint()?;
+        let clock = base.checked_add(i64::from(r.int()?)).context("input clock overflow")?;
+        if flags & 1 != 0 { for _ in 0..4 { r.i16()?; } }
+        if flags & 2 != 0 { r.bytes(2)?; r.i16()?; r.u16()?; }
+        if flags & 4 != 0 { r.finite_vec3()?; }
+        if flags & 16 != 0 { r.finite_vec3()?; }
+        let before_health = r.position();
+        if flags & 128 != 0 { r.int()?; }
+        let after_health = r.position();
+        if flags & 8 != 0 { r.byte()?; }
+        if flags & 32 != 0 { r.byte()?; }
+        let kept = r.position();
+        if flags & 64 != 0 {
+            for _ in 0..r.byte()? {
+                let index = r.u16()?;
+                read_action(build, &mut r, index, player, clock, &mut scratch)?;
+            }
+        }
+        r.byte()?;
+        if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
+            newest = Some(Checkpoint { sequence, clock });
+        }
+        if relayed.is_some_and(|previous| sequence <= previous) {
+            continue;
+        }
+        let distance = relayed.map_or(1, |previous| (sequence - previous).clamp(1, 127));
+        *relayed = Some(sequence);
+        written += 1;
+        out.push(flags);
+        varint(u64::from(sequence as u32) << 1 | 1, &mut out);
+        out.extend_from_slice(&body[fields..before_health]);
+        if flags & 128 != 0 {
+            varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut out);
+        }
+        out.extend_from_slice(&body[after_health..kept]);
+        if flags & 64 != 0 {
+            out.push(0);
+        }
+        out.push(0x80 | distance as u8);
+    }
+    r.finish()?;
+    if written == 0 {
+        return Ok(None);
+    }
+    out[count_at] = written;
+    Ok(Some(out))
+}
+
 /// Odd values carry an absolute sequence; even values carry its low 12 bits, resolved
 /// within the native window around the previous sequence.
 fn season3_sequence(encoded: u32, previous: Option<i32>) -> anyhow::Result<i32> {
@@ -252,6 +327,28 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn relayed_season3_records_keep_their_fields_with_absolute_sequences() {
+        let frame = crate::wire::hex::decode(
+            "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
+        let body = Message::parse(&frame).unwrap().body;
+        let relayed = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None).unwrap().unwrap();
+        let (original, copy) = (decode(season3(), &body, LOCAL_PLAYER, None).unwrap(), decode(season3(), &relayed, LOCAL_PLAYER, None).unwrap());
+        assert_eq!(copy.records, original.records);
+        assert_eq!(copy.positions, original.positions);
+        assert!(copy.actions.is_empty() && copy.weapon_actions.is_empty());
+        // The native event 3 validator accepted this record only with its flags unchanged.
+        assert_eq!(relayed[2], body[2], "record flags");
+        // A compressed sequence resolves against the sender's checkpoint and leaves as an absolute one.
+        let latest = Some(Checkpoint { sequence: original.records[0].sequence - 1, clock: 0 });
+        assert_eq!(relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None).unwrap().unwrap(), relayed);
+        // A record is relayed once, as a keyframe one sequence after the previous one.
+        let mut sent = Some(original.records[0].sequence - 1);
+        let once = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent).unwrap().unwrap();
+        assert_eq!(*once.last().unwrap(), 0x81);
+        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent).unwrap().is_none(), "a retransmission is not relayed again");
+    }
 
     fn ids() -> IdTable {
         let mut ids = IdTable::default();

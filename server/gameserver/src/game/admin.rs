@@ -45,6 +45,11 @@ pub enum Command {
     /// Respawns the player, at the Practice entry spawn unless a position is given.
     Spawn(Option<Spawn>),
     TimeLeft(Duration),
+    /// Shows a stand-in for another player with this agent kind, beside the Practice entry unless a
+    /// position is given.
+    Bot(i32, Option<Spawn>),
+    /// Shows a stand-in beside the Practice entry that replays the player's own input.
+    Mirror,
 }
 
 impl Command {
@@ -65,16 +70,18 @@ impl Command {
             ("heal", []) => Self::Heal,
             ("refill", []) => Self::Refill,
             ("spawn", []) => Self::Spawn(None),
-            ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(Spawn {
-                position: [finite(x)?, finite(y)?, finite(z)?],
-                angle: heading.first().map_or(Ok(0.0), |heading| finite(heading))?,
-            })),
+            ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(position(x, y, z, heading)?)),
+            ("mirror", []) => Self::Mirror,
+            ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
+                let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
+                Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
+            }
             ("timeleft", [seconds]) => {
                 let seconds = seconds.parse::<u64>().ok().filter(|seconds| (1..=86_400).contains(seconds))
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -112,6 +119,10 @@ impl Field {
 }
 
 /// The client rejects non-finite floats.
+fn position(x: &str, y: &str, z: &str, heading: &[&str]) -> anyhow::Result<Spawn> {
+    Ok(Spawn { position: [finite(x)?, finite(y)?, finite(z)?], angle: heading.first().map_or(Ok(0.0), |heading| finite(heading))? })
+}
+
 fn finite(text: &str) -> anyhow::Result<f32> {
     text.parse::<f32>().ok().filter(|value| value.is_finite()).with_context(|| format!("{text:?} is not a finite number"))
 }
@@ -157,7 +168,7 @@ fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> any
 
 impl Member {
     pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
-        let Member { build, ids, practice, in_game_since, .. } = self;
+        let Member { build, ids, practice, in_game_since, bots, mirror, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(),
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -178,6 +189,22 @@ impl Member {
             Command::TimeLeft(time_left) => {
                 let started = in_game_since.context("the session's match has not started")?;
                 practice.admin_time_left(build, *time_left, Duration::from_millis(server_clock.saturating_sub(started)))?
+            }
+            Command::Bot(role, spawn) => {
+                practice.player.playing()?;
+                let entry = content::get().practice_zone.spawn;
+                let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
+                *bots += 1;
+                super::remote_player::bot(build, *bots, *role, spawn.unwrap_or(beside), ids, server_clock)?.1
+            }
+            Command::Mirror => {
+                practice.player.playing()?;
+                let entry = content::get().practice_zone.spawn;
+                let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
+                *bots += 1;
+                let (entity, frames) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, ids, server_clock)?;
+                *mirror = Some((entity, None));
+                frames
             }
             Command::State | Command::Event { .. } => unreachable!("answered above"),
         };

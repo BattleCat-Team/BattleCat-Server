@@ -233,6 +233,11 @@
       "name": "player_weapon_bc_pistol_05_item",
       "clipSize": 6,
       "reserve": 24
+    },
+    "694566366467DE6E0002BFA90B1954CB": {
+      "name": "player_weapon_bc_sniper_004_item",
+      "clipSize": 5,
+      "reserve": 20
     }
   }
 }

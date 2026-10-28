@@ -219,6 +219,11 @@ impl<'a> Reader<'a> {
         Ok(std::str::from_utf8(self.bytes(length)?)?)
     }
 
+    /// Bytes read so far.
+    pub fn position(&self) -> usize {
+        self.offset
+    }
+
     pub fn rest(&mut self) -> &'a [u8] {
         let rest = &self.data[self.offset..];
         self.offset = self.data.len();

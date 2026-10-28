@@ -22,6 +22,7 @@ mod playlists;
 pub mod practice;
 mod practice_stations;
 mod practice_targets;
+mod remote_player;
 mod talents;
 mod skills;
 pub mod world;
@@ -77,6 +78,11 @@ pub struct Member {
     started: Instant,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    /// Stand-ins for other players shown to this player (admin `bot`).
+    bots: u64,
+    /// A stand-in that replays this player's own input (admin `mirror`), and the newest
+    /// sequence relayed to it.
+    mirror: Option<(Id, Option<i32>)>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -91,7 +97,7 @@ impl Member {
             practice.player.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, player, log, conn }
+        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, player, log, conn }
     }
 
     pub fn conn(&self) -> usize {
@@ -191,6 +197,28 @@ impl Member {
     }
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+        let previous = self.practice.as_ref()?.player.input;
+        let mirrored = self.mirror.as_mut().map(|(entity, relayed)| {
+            input::relay(self.build, &event.message.body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, relayed)?
+                .map(|batch| remote_player::relayed_input(self.build, *entity, &batch, &self.ids)).transpose()
+        });
+        let reply = self.on_practice_input(event, server_clock);
+        match mirrored {
+            Some(Ok(None)) => reply,
+            Some(Ok(Some(frames))) => {
+                let (label, mut reply) = reply.unwrap_or(("practice-mirror", Vec::new()));
+                reply.extend(frames);
+                Some((label, reply))
+            }
+            Some(Err(error)) => {
+                self.log.event("practice-mirror-unsupported", json!({"conn": self.conn, "error": format!("{error:#}")}));
+                reply
+            }
+            None => reply,
+        }
+    }
+
+    fn on_practice_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let practice = self.practice.as_mut()?;
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
@@ -215,10 +243,11 @@ impl Member {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        let (label, mut reply) = match &mut self.practice {
+        let (label, enter_world) = match &mut self.practice {
             Some(practice) => ("practice-enter-world", practice.on_player_ready(self.build, &self.ids, server_clock)?),
             None => ("enter-world", events::enter_world(self.build)),
         };
+        let mut reply = Vec::new();
         if !self.player.owned.is_empty() {
             reply.extend(events::owned_store_items(self.build, &self.player.owned, &mut self.ids));
         }
@@ -231,6 +260,8 @@ impl Member {
             let faction = crate::content::get().character(character).map_or(self.build.layout.faction_none, |known| known.faction);
             reply.extend(events::preferred_outfit(self.build, character, outfit, faction, 0, &mut self.ids));
         }
+        // Opening faction selection builds its tiles from the ownership already received.
+        reply.extend(enter_world);
         Some((label, reply))
     }
 
@@ -300,6 +331,31 @@ fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
 mod tests {
     use super::*;
     use crate::build::season3;
+
+    #[test]
+    fn ownership_reaches_the_client_before_practice_opens_faction_selection() {
+        use crate::wire::FrameReader;
+        for build in crate::build::all() {
+            let admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
+            let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, world::LOCAL_PLAYER]);
+            let folder = std::env::temp_dir().join(format!("battlecat-ownership-order-{}-{}", std::process::id(), build.name));
+            let log = EventLog::open(&folder).unwrap();
+            let owned = Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap();
+            let player = PlayerData { owned: vec![owned], ..PlayerData::default() };
+            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), player);
+            let (_, frames) = game.on_player_ready(0).unwrap();
+            let mut reader = FrameReader::default();
+            reader.push(&frames);
+            let messages: Vec<Message> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap()).collect();
+            let at = |opcode| messages.iter().position(|message| message.opcode == opcode).unwrap();
+            assert!(at(build.events.owned_store_items) < at(build.events.enter_world));
+            assert!(at(build.events.owned_store_items) < at(build.events.game_mode_state));
+            assert!(game.on_player_ready(1).is_none(), "a repeated ready event must not reopen selection");
+        }
+    }
 
     #[test]
     fn a_client_respawn_completes_at_the_server_spawn_instead_of_the_death_position() {

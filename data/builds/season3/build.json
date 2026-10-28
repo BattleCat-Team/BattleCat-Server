@@ -45,6 +45,8 @@
     "dataStorage": 518,
     "spawnResult": 39,
     "createNpc": 27,
+    "createPlayer": 32,
+    "relayedInput": 3,
     "removeEntity": 79
   },
   "actions": {

@@ -259,7 +259,7 @@ pub struct Content {
     pub loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
     /// Accepted tags per socket index; an empty set is an untyped socket.
-    sockets: HashMap<Id, Vec<HashSet<u32>>>,
+    sockets: HashMap<Id, SocketEntry>,
     attachments: HashMap<Id, Attachment>,
     abilities: HashMap<Id, Ability>,
 }
@@ -293,10 +293,14 @@ impl Content {
         self.abilities.get(&item_type)
     }
 
+    pub fn default_modifiers(&self, weapon: Id) -> &[Id] {
+        self.sockets.get(&weapon).map_or(&[], |entry| entry.default_modifiers.as_slice())
+    }
+
     /// The attachment's socket index on the weapon, if exactly one socket fits.
     pub fn socket(&self, weapon: Id, modifier: Id) -> Option<(i32, &Attachment)> {
         let attachment = self.attachments.get(&modifier)?;
-        let mut fitting = self.sockets.get(&weapon)?.iter().enumerate()
+        let mut fitting = self.sockets.get(&weapon)?.sockets.iter().enumerate()
             .filter(|(_, tags)| !tags.is_disjoint(&attachment.tags));
         let (socket, _) = fitting.next()?;
         if fitting.next().is_some() {
@@ -392,9 +396,12 @@ struct AttachmentFile {
     mods: HashMap<Id, Attachment>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SocketEntry {
     sockets: Vec<HashSet<u32>>,
+    #[serde(default)]
+    default_modifiers: Vec<Id>,
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
@@ -480,17 +487,26 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     for ability in read_folder::<Ability>(&folder.join("abilities"))?.into_iter().chain(read_folder(&folder.join("gadgets"))?) {
         anyhow::ensure!(abilities.insert(ability.item, ability).is_none(), "{} is described twice", ability.item.to_guid());
     }
-    Ok(Content {
+    let content = Content {
         maps: maps.maps,
         practice_zone,
         factions,
         characters,
         loadouts,
         ammo,
-        sockets: attachments.weapons.into_iter().map(|(weapon, entry)| (weapon, entry.sockets)).collect(),
+        sockets: attachments.weapons,
         attachments: attachments.mods,
         abilities,
-    })
+    };
+    for (&weapon, entry) in &content.sockets {
+        let mut used = HashSet::new();
+        for &modifier in &entry.default_modifiers {
+            let (socket, _) = content.socket(weapon, modifier)
+                .with_context(|| format!("default attachment {} has no unique socket on weapon {}", modifier.to_guid(), weapon.to_guid()))?;
+            anyhow::ensure!(used.insert(socket), "weapon {} has two default attachments in socket {socket}", weapon.to_guid());
+        }
+    }
+    Ok(content)
 }
 
 static CONTENT: OnceLock<Content> = OnceLock::new();
@@ -570,7 +586,7 @@ mod tests {
         assert_eq!(get().ammo(famas), Some(Ammo { clip: 36, reserve: 144 }));
         assert_eq!(get().ammo(g36), Some(Ammo { clip: 30, reserve: 120 }));
         assert_eq!(get().socket(famas, skin).unwrap().0, 8);
-        let tags = &get().sockets[&g36][0];
+        let tags = &get().sockets[&g36].sockets[0];
         assert_eq!(tags, &HashSet::from([17, 19]), "the native G36K optic socket accepts either tag");
         let reflex = guid("6ACD23B05FCE7DD10003210DA8CCB4BE");
         assert_eq!(get().socket(g36, reflex).unwrap().0, 0);

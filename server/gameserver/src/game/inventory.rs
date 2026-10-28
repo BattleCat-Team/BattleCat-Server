@@ -54,6 +54,13 @@ impl Fitted {
             magazine = magazine.checked_add(attachment.magazine).context("magazine bonus overflow")?;
             modifiers.push((modifier, socket));
         }
+        for &modifier in content::get().default_modifiers(weapon.item_type) {
+            let (socket, attachment) = content::get().socket(weapon.item_type, modifier).expect("validated default attachment");
+            if used.insert(socket) {
+                magazine = magazine.checked_add(attachment.magazine).context("magazine bonus overflow")?;
+                modifiers.push((modifier, socket));
+            }
+        }
         let ammo = content::get().ammo(weapon.item_type)
             .with_context(|| format!("no ammunition data for weapon {}", weapon.item_type.to_guid()))?
             .with_magazine(magazine).context("invalid magazine capacity")?;
@@ -80,6 +87,13 @@ impl Default for Inventory {
         // Server actions use their own sequence range, clear of the client's action counter.
         Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None; 2], gadget: None, gadget_ammo: None,
             skills: None, skill_modules: [None; 2], outfit: None }
+    }
+}
+
+impl Inventory {
+    /// Item instances start at `first`, clear of another agent's items in the same client.
+    pub fn starting_at(first: u64) -> Self {
+        Self { next_instance: first, ..Self::default() }
     }
 }
 
@@ -734,6 +748,40 @@ mod tests {
             .map(|guid| Id::from_guid(guid).unwrap()).to_vec();
         let fitted = Fitted::new(&LoadoutWeapon { item_type: diceros, modifiers }, SECONDARY_SLOT).unwrap();
         assert_eq!(fitted.modifiers.iter().map(|(_, socket)| *socket).collect::<Vec<_>>(), [1, 3, 4]);
+    }
+
+    #[test]
+    fn the_season3_srs_and_m1a_take_their_live_sockets() {
+        // player_weapon_bc_sniper_004_item: offered without a store item, like the Diceros.
+        let srs = Id::from_guid("694566366467DE6E0002BFA90B1954CB").unwrap();
+        let weapon = LoadoutWeapon { item_type: srs, modifiers: Vec::new() };
+        assert_eq!(Fitted::new(&weapon, PRIMARY_SLOT).unwrap().ammo, Ammo { clip: 5, reserve: 20 });
+        assert_eq!(crate::build::season3().combat.weapons[&srs].damage, [80., 80., 80.]);
+        // player_weapon_bc_mrk_003_item ("M1A") with fast magazine, suppressor, scope, heavy barrel and stock.
+        let m1a = Id::from_guid("1D0A189864A6F5170008BFA9F472FFC8").unwrap();
+        let modifiers = ["1D0A189864D3C9BB00049E2608F4E356", "69456636618EF45F00097986F120577B", "6ACD23B05FB8147800031EC5F857E9E3",
+            "69456636615627830002CBA235232666", "1D0A189864D3A79800049DEAEC1FC560"].map(|guid| Id::from_guid(guid).unwrap()).to_vec();
+        let fitted = Fitted::new(&LoadoutWeapon { item_type: m1a, modifiers }, PRIMARY_SLOT).unwrap();
+        assert_eq!(fitted.modifiers.len(), 5);
+    }
+
+    #[test]
+    fn stock_snipers_receive_their_native_preattached_scope_and_explicit_optics_replace_it() {
+        let alternative = Id::from_guid("6ACD23B05FCE7E600003214CE43473BA").unwrap();
+        for (weapon, scope) in [
+            ("6ACD23B05EDFFC8A000331EA89FF2EC6", "694566366154EFB200070C46D9EE394A"),
+            ("694566366467DE6E0002BFA90B1954CB", "6945663665C14A3D000307C40E386059"),
+        ] {
+            let item_type = Id::from_guid(weapon).unwrap();
+            let scope = Id::from_guid(scope).unwrap();
+            let stock = Fitted::new(&LoadoutWeapon { item_type, modifiers: Vec::new() }, PRIMARY_SLOT).unwrap();
+            assert_eq!(stock.modifiers, [(scope, 0)]);
+            let fitted = Fitted::new(&LoadoutWeapon { item_type, modifiers: vec![alternative] }, PRIMARY_SLOT).unwrap();
+            assert_eq!(fitted.modifiers, [(alternative, 0)]);
+            let fitted = Fitted::new(&LoadoutWeapon { item_type, modifiers: vec![scope] }, PRIMARY_SLOT).unwrap();
+            assert_eq!(fitted.modifiers, [(scope, 0)], "an explicit standard scope must not be duplicated");
+            assert_eq!(stock.ammo, fitted.ammo);
+        }
     }
 
     #[test]

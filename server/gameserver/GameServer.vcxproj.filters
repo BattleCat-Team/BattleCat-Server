@@ -197,6 +197,9 @@
     <None Include="src\game\practice_targets.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\remote_player.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\score_feedback.rs">
       <Filter>src\game</Filter>
     </None>
@@ -591,6 +594,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-player-create-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-practice-five-targets-shot-input.hex">

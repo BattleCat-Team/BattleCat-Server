@@ -72,6 +72,10 @@ pub struct Events {
     pub data_storage: u16,
     pub spawn_result: u16,
     pub create_npc: u16,
+    /// Another player's agent; not reconstructed for Season 2.
+    pub create_player: Option<u16>,
+    /// Another player's input records, relayed to drive their agent; not reconstructed for Season 2.
+    pub relayed_input: Option<u16>,
     pub remove_entity: u16,
 }
 

@@ -1,4 +1,5 @@
-//! Original NPC creation message shared by training targets and deployed devices.
+//! Original NPC creation message shared by training targets and deployed devices, and the
+//! creation base it shares with other players' agents.
 
 use crate::{build::{Build, Codec}, content::Spawn, wire::{Id, IdTable, Writer}};
 
@@ -10,27 +11,15 @@ pub struct Npc {
     pub instance: Id,
 }
 
+/// The agent kind at creation base +752 (S3 109b150): 1 builds a full soldier, 2 looks up an NPC
+/// template; 4 builds a lighter agent that crashes a gameplay world.
+pub const PLAYER_ROLE: i32 = 1;
+const NPC_ROLE: i32 = 2;
+
 impl Npc {
     pub fn create(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        for coordinate in self.spawn.position { w.float(coordinate); }
-        w.float(self.spawn.angle);
-        w.id(Id::NULL);
-        w.empty(); w.int(0); w.id(Id::NULL); w.empty(); w.int(0);
-        w.boolean(false);
-        // These are agent state counters and attributes, not hit points.
-        for _ in 0..build.layout.npc_state_counters { w.int(0); }
-        w.empty();
-        w.id(self.entity);
-        w.uint(u32::try_from(self.entity.low).expect("server NPC handle"));
-        w.int(-1);
-        if build.codec == Codec::Season3 { w.uint(0); }
-        w.boolean(true);
-        w.int(2); // NPC role; the template supplies the archetype.
-        for _ in 0..3 { w.int(0); }
-        w.id(Id::NULL); w.float(0.); w.int(0);
-        w.empties(9);
-        w.int(-2); w.boolean(false);
+        write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None);
         w.id(self.owner); w.uint(u32::MAX); w.boolean(false);
         w.id(Id::NULL); w.id(self.template);
         w.byte(0); w.int(58);
@@ -39,6 +28,37 @@ impl Npc {
         w.string("");
         w.into_message(build.events.create_npc)
     }
+}
+
+/// The creation base that NPC and player creation share (S3 232b370).
+pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role: i32, initial_health: Option<i32>) {
+    for coordinate in spawn.position { w.float(coordinate); }
+    w.float(spawn.angle);
+    w.id(Id::NULL);
+    w.empty(); w.int(0); w.id(Id::NULL); w.empty(); w.int(0);
+    w.boolean(false);
+    // These are agent state counters and attributes, not hit points.
+    for _ in 0..build.layout.npc_state_counters { w.int(0); }
+    w.empty();
+    w.id(entity);
+    w.uint(u32::try_from(entity.low).expect("server agent handle"));
+    w.int(-1);
+    if build.codec == Codec::Season3 { w.uint(0); }
+    w.boolean(true);
+    w.int(role);
+    for _ in 0..3 { w.int(0); }
+    w.id(Id::NULL); w.float(0.); w.int(0);
+    w.empties(8);
+    match initial_health {
+        Some(health) => {
+            w.u64(0x10); // Initial agent snapshot: health, before the agent's first update.
+            w.i64(0);
+            w.int(health);
+            w.int(0);
+        }
+        None => w.u64(0), // NPC templates provide their initial resources.
+    }
+    w.int(-2); w.boolean(false);
 }
 
 #[cfg(test)]
