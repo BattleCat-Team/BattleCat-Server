@@ -106,6 +106,7 @@ pub struct Form {
     pub ports: Vec<(String, u16)>,
     pub session_minutes: u32,
     pub change_on_respawn: bool,
+    pub practice_players: u32,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
@@ -152,6 +153,7 @@ impl Form {
             ports,
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
+            practice_players: number(settings, "PlayersPerWorld", 1)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
         })
@@ -176,6 +178,7 @@ impl Form {
         }
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
+        settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());
         }

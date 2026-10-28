@@ -86,7 +86,12 @@ fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Se
         Some("respawn") => LoadoutChange::Respawn,
         Some(_) => anyhow::bail!("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE must be Immediate or Respawn"),
     };
-    Ok(Settings { session, loadout_change })
+    let players_per_world = match number("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", 64)? {
+        Some(0) => anyhow::bail!("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD must be at least 1"),
+        Some(players) => players as usize,
+        None => defaults.players_per_world,
+    };
+    Ok(Settings { session, loadout_change, players_per_world })
 }
 
 fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
@@ -121,10 +126,11 @@ mod tests {
     fn practice_settings_default_to_an_hour() {
         assert_eq!(practice(&[]).unwrap(), Settings::default());
         let settings = practice(&[("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"),
-            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn")]).unwrap();
-        assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn });
+            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "16")]).unwrap();
+        assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn, players_per_world: 16 });
         for (name, value) in [("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "0"), ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "1441"),
-            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later")] {
+            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "0"),
+            ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "65")] {
             assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
         }
     }

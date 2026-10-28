@@ -164,7 +164,8 @@ fn status(server: &Server) -> Value {
         "listeners": server.listeners.iter().map(|(build, address)| json!({"build": build.name,
             "appBuildId": build.app_build_id, "address": address.to_string()})).collect::<Vec<_>>(),
         "worlds": server.instances.status(),
-        "practice": {"sessionMinutes": practice.session.as_secs() / 60, "loadoutChange": format!("{:?}", practice.loadout_change)},
+        "practice": {"sessionMinutes": practice.session.as_secs() / 60, "loadoutChange": format!("{:?}", practice.loadout_change),
+            "playersPerWorld": practice.players_per_world},
     })
 }
 

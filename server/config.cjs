@@ -73,6 +73,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const practice = Object.freeze({
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
     loadoutChange,
+    playersPerWorld: whole("PlayersPerWorld", "XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", 1, 1, 64),
   });
   const worlds = Object.freeze({
     maxWorlds: whole("MaxWorlds", "XD_GAMESERVER_MAX_WORLDS", 256, 1, 100_000),
@@ -202,6 +203,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
+    XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),
     XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
     XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.

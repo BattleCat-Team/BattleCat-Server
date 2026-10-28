@@ -734,6 +734,11 @@ impl App {
                             ui.selectable_value(&mut form.change_on_respawn, true, "At the next respawn");
                         });
                     ui.end_row();
+                    ui.label("Players per world");
+                    ui.add(egui::DragValue::new(&mut form.practice_players).range(1..=64))
+                        .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
+                            which serves as a multiplayer test world.");
+                    ui.end_row();
                 });
             });
             card(ui, |ui| {

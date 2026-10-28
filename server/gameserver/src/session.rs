@@ -71,7 +71,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let player_connection = Connection::new(build, profile.clone(), world.kind == WorldKind::Practice, player.loadouts.clone(),
         log.clone(), conn);
     let member = Member::new(build, world, ids, admission, log.clone(), conn, config.practice, player);
-    let (instance, instance_inputs) = server.instances.start(world.kind, member, outgoing, log.clone())?;
+    let capacity = if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 };
+    let (instance, instance_inputs) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
     server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone()));

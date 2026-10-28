@@ -42,11 +42,13 @@ pub enum LoadoutChange {
 pub struct Settings {
     pub session: Duration,
     pub loadout_change: LoadoutChange,
+    /// Players who share one Practice world (server.ini [Practice] PlayersPerWorld).
+    pub players_per_world: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate }
+        Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate, players_per_world: 1 }
     }
 }
 
