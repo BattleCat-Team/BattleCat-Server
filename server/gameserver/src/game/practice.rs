@@ -205,8 +205,9 @@ impl Practice {
                     confirm_ammo = true;
                 }
             }
+            // Only drawing is confirmed; what action 3 changes on the client is not reconstructed.
             for request in &batch.equip_requests {
-                if player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
+                if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
                     echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }

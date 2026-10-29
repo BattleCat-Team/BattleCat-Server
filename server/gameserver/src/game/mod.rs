@@ -84,6 +84,8 @@ pub struct Shared {
     sequence: i32,
     /// Their agent state bits: which are known, and their values.
     state: (u64, u64),
+    /// Their ability uses still running.
+    ongoing: Vec<Shown>,
     name: String,
     profile: String,
 }
@@ -196,6 +198,25 @@ impl Member {
             shown.extend(practice.player.abilities.take_shown());
         }
         shown
+    }
+
+    fn ongoing(&self) -> Vec<Shown> {
+        self.practice.as_ref().map_or_else(Vec::new, |practice| practice.player.abilities.ongoing())
+    }
+
+    /// Uses of other members held back for this tick, and due redresses of their soldiers.
+    fn render_pending(&mut self) -> Vec<u8> {
+        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let Some(practice) = &self.practice else { return Vec::new() };
+        let clock = practice.player.snapshot_clock(self.build, server_clock);
+        let mut frames = Vec::new();
+        for remote in self.remotes.values_mut().flatten() {
+            match remote.render_pending(self.build, &mut self.ids, clock, server_clock) {
+                Ok(rendered) => frames.extend(rendered),
+                Err(error) => self.log.event("remote-redress-failed", json!({"conn": self.conn, "error": format!("{error:#}")})),
+            }
+        }
+        frames
     }
 
     /// Shows another member's use on their soldier in this player's view.

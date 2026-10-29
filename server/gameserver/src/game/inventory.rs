@@ -33,6 +33,11 @@ pub(super) const SKILL_POUCH: i32 = 5;
 /// Equip the gadget before weapons so the primary is drawn last and controls stay usable.
 const GADGET_SLOT: i32 = 5;
 
+/// Whether an item in this slot is an ability, ultimate or gadget rather than a weapon.
+pub(super) fn skill_slot(slot: i32) -> bool {
+    matches!(slot, ABILITY_SLOT | ULTIMATE_SLOT | GADGET_SLOT)
+}
+
 /// A loadout weapon with its attachment sockets and ammunition, before item instances exist.
 #[derive(Debug)]
 struct Fitted {

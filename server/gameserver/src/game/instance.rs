@@ -335,7 +335,7 @@ impl Instance {
             let Some(appearance) = member.appearance() else { continue };
             let Some(sequence) = member.relayed.or_else(|| member.input_checkpoint().map(|checkpoint| checkpoint.sequence)) else { continue };
             member.relayed = Some(sequence);
-            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, state: member.state,
+            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, state: member.state, ongoing: member.ongoing(),
                 name: member.admission.player.name.clone(), profile: member.admission.player.profile.clone() });
         }
         let log = &self.log;
@@ -369,7 +369,15 @@ impl Instance {
                         if known != 0 {
                             frames.extend(remote_player::state_snapshot(seat.member.build, entity, known, values, &seat.member.ids));
                         }
-                        seat.member.remotes.insert(other.conn, Some(Remote::new(entity, inventory, other.appearance.clone(), other.sequence)));
+                        let now = seat.member.server_clock();
+                        seat.member.remotes.insert(other.conn, Some(Remote::new(entity, inventory, other.appearance.clone(), other.sequence, now)));
+                        for ongoing in &other.ongoing {
+                            match seat.member.render_shown(other.conn, ongoing) {
+                                Ok(rendered) => frames.extend(rendered),
+                                Err(error) => log.event("remote-use-unsupported", json!({"conn": seat.member.conn(), "other": other.conn,
+                                    "error": format!("{error:#}")})),
+                            }
+                        }
                         log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
                         seat.send(("remote-player", frames), log);
                     }
@@ -413,6 +421,13 @@ impl Instance {
         }
         for index in 0..self.members.len() {
             self.show(index);
+        }
+        let log = &self.log;
+        for seat in &mut self.members {
+            let frames = seat.member.render_pending();
+            if !frames.is_empty() {
+                seat.send(("remote-use", frames), log);
+            }
         }
         self.share();
     }

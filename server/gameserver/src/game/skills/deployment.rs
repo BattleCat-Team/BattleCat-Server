@@ -86,6 +86,11 @@ impl Deployment {
         }
     }
 
+    /// The deployment as it was created, once it left its flight.
+    pub fn created(&self) -> Option<Self> {
+        (self.phase != Phase::Flying).then_some(Self { phase: Phase::Spawning, ..*self })
+    }
+
     /// The same deployment under another client's graph instance and entity.
     pub fn with_ids(&self, instance: Id, entity: Id) -> Self {
         Self { instance, entity, ..*self }

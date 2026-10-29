@@ -69,6 +69,12 @@ impl EquippedSkill {
 
     pub fn object(self) -> Option<Id> { self.object }
 
+    /// The start this use accepted, as `matches` requires it.
+    pub fn start_request(self, actor: Id) -> StartRequest {
+        StartRequest { actor, scripts: [self.timed.equip_script, self.timed.equip_script, Id::NULL], instance: self.instance,
+            arguments: Vec::new(), flags: 0, reused_instance: false }
+    }
+
     /// The same use under another client's child graph instance, before its object exists.
     pub fn with_child(self, child: Id) -> Self {
         Self { child, object: None, ..self }

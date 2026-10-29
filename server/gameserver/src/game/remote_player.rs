@@ -51,6 +51,10 @@ impl Shown {
     }
 }
 
+/// A new soldier holds its weapon invisibly, also when it gets its loadout again right after its
+/// spawn; the same loadout granted seconds later shows the weapon.
+const REDRESS_DELAY_MS: u64 = 3000;
+
 /// Another member's soldier in one client.
 pub struct Remote {
     pub entity: Id,
@@ -64,12 +68,22 @@ pub struct Remote {
     skills: HashMap<Id, (EquippedSkill, bool)>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
+    /// Uses this client receives with the next tick, in order.
+    pending: Vec<Shown>,
+    /// When the soldier gets its loadout again, in this client's session time.
+    redress_at: Option<u64>,
 }
 
 impl Remote {
-    /// A soldier whose creation seeded its input playback with `sequence`.
-    pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, deployments: HashMap::new(), skills: HashMap::new(), playback: Playback::after(sequence) }
+    /// A soldier whose creation seeded its input playback with `sequence`, shown at `now`.
+    pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32, now: u64) -> Self {
+        Self { entity, inventory, appearance, deployments: HashMap::new(), skills: HashMap::new(), playback: Playback::after(sequence),
+            pending: Vec::new(), redress_at: Some(now + REDRESS_DELAY_MS) }
+    }
+
+    /// Grants the soldier its loadout again, replacing its items.
+    pub fn redress(&mut self, build: &Build, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+        self.inventory.grant(build, self.entity, &self.appearance.loadout, ids)
     }
 
     /// What this client receives of the owner's use, translated for it. `clock` is this client's
@@ -97,6 +111,13 @@ impl Remote {
                         let mut wanted = deployment.npc_resources().to_vec();
                         wanted.extend([view.instance, view.entity]);
                         frames.extend(events::announce(build, ids, &wanted));
+                        // A client that missed the creation gets it first; the later phase follows next tick.
+                        if let Some(created) = view.created().filter(|created| created != &view) {
+                            frames.extend(created.entered(self.entity, clock, build, ids));
+                            self.deployments.insert(deployment.instance, created);
+                            self.pending.push(shown.clone());
+                            return frames;
+                        }
                         view
                     }
                 };
@@ -141,6 +162,16 @@ impl Remote {
                 frames
             }
         }
+    }
+
+    /// Renders the uses held back for this tick and a due redress; `now` is this client's session time.
+    pub fn render_pending(&mut self, build: &Build, ids: &mut IdTable, clock: i64, now: u64) -> anyhow::Result<Vec<u8>> {
+        let mut frames: Vec<u8> = std::mem::take(&mut self.pending).iter().flat_map(|shown| self.render(build, shown, ids, clock)).collect();
+        if self.redress_at.is_some_and(|at| now >= at) {
+            self.redress_at = None;
+            frames.extend(self.redress(build, ids)?);
+        }
+        Ok(frames)
     }
 
     /// Removes the soldier and its objects from this client.
@@ -393,7 +424,7 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
         let appearance = Appearance { faction: 1, ability: Id::NULL, character: None, outfit: None,
             loadout: content::get().loadouts[0].clone(), health: 100 };
-        let mut remote = Remote::new(entity, Inventory::starting_at(0x5_0000), appearance, 0);
+        let mut remote = Remote::new(entity, Inventory::starting_at(0x5_0000), appearance, 0, 0);
         let started = remote.render(season3(), &Shown::SkillStarted { request, skill }, &mut ids, 0);
         assert_eq!(opcodes(&started), [events.id_table, events.skill_start, events.skill_start]);
         // The owner's dome joins this client's persistent state under this client's child graph.
@@ -424,7 +455,7 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
         let appearance = Appearance { faction: 1, ability: Id::NULL, character: None, outfit: None,
             loadout: content::get().loadouts[0].clone(), health: 100 };
-        let mut remote = Remote::new(entity, Inventory::starting_at(0x5_0000), appearance, 0);
+        let mut remote = Remote::new(entity, Inventory::starting_at(0x5_0000), appearance, 0, 0);
         // Creation, then the spawn result in a later step, as the owner receives them.
         assert!(!barrier.update(LOCAL_PLAYER, u64::MAX / 2, 0, season3(), &owner_ids).is_empty());
         let created = remote.render(season3(), &Shown::Deployment(barrier), &mut ids, 0);
@@ -435,6 +466,19 @@ mod tests {
         let linked = remote.render(season3(), &Shown::Deployment(barrier), &mut ids, 0);
         assert_eq!(opcodes(&linked), [events.health_snapshot, events.spawn_result]);
         assert_eq!(opcodes(&remote.remove(season3(), &ids)), [events.remove_entity, events.remove_entity]);
+        // A client that starts seeing the soldier while the barrier stands gets its creation, and
+        // the spawn result with the next tick.
+        let mut late = IdTable::default();
+        late.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let mut joined = Remote::new(entity, Inventory::starting_at(0x5_0000), remote.appearance.clone(), 0, 0);
+        let created = joined.render(season3(), &Shown::Deployment(barrier), &mut late, 0);
+        assert!(opcodes(&created).contains(&events.create_npc) && !opcodes(&created).contains(&events.spawn_result));
+        assert_eq!(opcodes(&joined.render_pending(season3(), &mut late, 0, 0).unwrap()), [events.health_snapshot, events.spawn_result]);
+        assert!(joined.render_pending(season3(), &mut late, 0, 0).unwrap().is_empty());
+        // The soldier gets its loadout again once, seconds after it was shown.
+        let redressed = opcodes(&joined.render_pending(season3(), &mut late, 0, REDRESS_DELAY_MS).unwrap());
+        assert!(redressed.contains(&events.inventory_add) && redressed.contains(&events.inventory_equip));
+        assert!(joined.render_pending(season3(), &mut late, 0, 2 * REDRESS_DELAY_MS).unwrap().is_empty());
         assert_eq!(opcodes(&remote.render(season3(), &Shown::DeploymentRemoved(barrier), &mut ids, 0)), [events.remove_entity]);
         assert!(remote.render(season3(), &Shown::DeploymentRemoved(barrier), &mut ids, 0).is_empty(), "removed once");
     }

@@ -361,6 +361,8 @@ fn write_field(w: &mut Writer, field: Field) {
 /// The item is the client's current description, including modifier socket indices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EquipRequest {
+    /// 0 draws a weapon or equips armor. 3 follows a thrown Mag Barrier with the thrown item.
+    pub action: i32,
     pub item: Id,
     pub item_type: Id,
     pub slot: i32,
@@ -374,7 +376,8 @@ impl EquipRequest {
         let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
         ensure!(f.int()? == 1, "unsupported S2 inventory action kind");
-        ensure!(f.int()? == 0, "unsupported S2 equip action type");
+        let action = f.int()?;
+        ensure!(matches!(action, 0 | 3), "unsupported equip action type {action}");
         ensure!(f.id()? == player, "equip action targets a different player");
         let (item, item_type) = read_item_base(&mut f)?;
         f.int()?; // Item category flags, computed by the client's inventory.
@@ -388,7 +391,7 @@ impl EquipRequest {
         ensure!(f.uint()? == 1, "unsupported S2 equip request flags");
         f.ids()?;
         let counter = f.byte()?;
-        Ok(Self { item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
+        Ok(Self { action, item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
     }
 
     /// Server confirmation uses flags 2 and preserves the counter. The native receiver

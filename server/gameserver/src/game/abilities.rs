@@ -58,6 +58,21 @@ impl Abilities {
         std::mem::take(&mut self.shown)
     }
 
+    /// What a player who starts seeing this one needs of the uses still running.
+    pub fn ongoing(&self) -> Vec<Shown> {
+        let mut shown = Vec::new();
+        if let Some(skill) = self.equipped {
+            shown.push(Shown::SkillStarted { request: skill.start_request(LOCAL_PLAYER), skill });
+            if skill.object().is_some() {
+                shown.push(Shown::SkillObject(skill));
+            }
+        }
+        if let Some(deployment) = self.deployment.filter(|deployment| deployment.created().is_some()) {
+            shown.push(Shown::Deployment(deployment));
+        }
+        shown
+    }
+
     /// Tracks a supported, owned equipment graph. Its prediction already runs in the client.
     pub fn on_skill_start(&mut self, build: &Build, inventory: &mut Inventory, request: &StartRequest, ids: &mut IdTable,
         now: u64) -> Option<Vec<u8>> {

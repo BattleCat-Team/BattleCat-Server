@@ -51,6 +51,8 @@ pub enum Command {
     /// Shows a stand-in beside the Practice entry that replays the player's own input this far
     /// from them.
     Mirror([f32; 3]),
+    /// Grants the other players' soldiers in this player's view their loadout again.
+    Redress,
 }
 
 impl Command {
@@ -74,6 +76,7 @@ impl Command {
             ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(position(x, y, z, heading)?)),
             ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
             ("mirror", [x, y, z]) => Self::Mirror([finite(x)?, finite(y)?, finite(z)?]),
+            ("redress", []) => Self::Redress,
             ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
@@ -83,7 +86,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -170,7 +173,7 @@ fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> any
 
 impl Member {
     pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
-        let Member { build, ids, practice, in_game_since, bots, mirror, .. } = self;
+        let Member { build, ids, practice, in_game_since, bots, mirror, remotes, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(),
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -210,6 +213,13 @@ impl Member {
                     server_clock)?;
                 *mirror = Some(Mirror { entity, relayed: Some(sequence), playback: super::input::Playback::after(sequence), offset: *offset,
                     inventory });
+                frames
+            }
+            Command::Redress => {
+                let mut frames = Vec::new();
+                for remote in remotes.values_mut().flatten() {
+                    frames.extend(remote.redress(build, ids)?);
+                }
                 frames
             }
             Command::State | Command::Event { .. } => unreachable!("answered above"),
