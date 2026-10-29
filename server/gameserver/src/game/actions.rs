@@ -20,6 +20,12 @@ pub struct BasicAction {
 const VERIFIED_LOCOMOTION: [i32; 11] = [1, 2, 7, 8, 9, 10, 16, 18, 19, 20, 21];
 
 impl BasicAction {
+    /// The action's fields in wire order.
+    pub fn echo(&self) -> Echo {
+        Echo { sequence: self.sequence, fields: vec![Field::Id(self.agent), Field::Long(self.clock), Field::Uint(self.sequence.into()),
+            Field::Int(self.kind)] }
+    }
+
     pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
         let agent = if codec == Codec::Season2 { r.raw_id()? } else { player };
         ensure!(agent == player, "input action belongs to a different player");
@@ -312,21 +318,42 @@ impl Echo {
         }).collect()
     }
 
+    /// The same fields with every ID passed through `translate`; None when one has no counterpart.
+    pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Option<Echo> {
+        let fields = self.fields.iter().map(|field| match *field {
+            Field::Id(id) => translate(id).map(Field::Id),
+            other => Some(other),
+        }).collect::<Option<Vec<_>>>()?;
+        Some(Echo { sequence: self.sequence, fields })
+    }
+
+    /// Writes the action as it appears in an S3 input record, where the record supplies the
+    /// actor and the clock.
+    pub fn write_in_record(&self, w: &mut Writer) {
+        for field in &self.fields[2..] {
+            write_field(w, *field);
+        }
+    }
+
     pub fn message(&self, delimiter: u16, ids: &IdTable, codec: Codec) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         for (index, field) in self.fields.iter().enumerate() {
             if codec == Codec::Season3 && index == 1 { continue; }
-            match *field {
-                Field::Uint(value) => w.u64(value),
-                Field::Int(value) => w.int(value),
-                Field::Long(value) => w.i64(value),
-                Field::Byte(value) => w.byte(value),
-                Field::Float(value) => w.float(value),
-                Field::Bool(value) => w.boolean(value),
-                Field::Id(id) => w.id(id),
-            }
+            write_field(&mut w, *field);
         }
         w.into_message(delimiter)
+    }
+}
+
+fn write_field(w: &mut Writer, field: Field) {
+    match field {
+        Field::Uint(value) => w.u64(value),
+        Field::Int(value) => w.int(value),
+        Field::Long(value) => w.i64(value),
+        Field::Byte(value) => w.byte(value),
+        Field::Float(value) => w.float(value),
+        Field::Bool(value) => w.boolean(value),
+        Field::Id(id) => w.id(id),
     }
 }
 

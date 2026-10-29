@@ -42,6 +42,7 @@ use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message, hex};
 
 use events::ExitAfterlife;
+use inventory::Inventory;
 use loadout::{CustomLoadout, Edit, Selection};
 use practice::Practice;
 use world::{World, WorldKind};
@@ -68,6 +69,16 @@ pub struct Mirror {
     entity: Id,
     relayed: Option<i32>,
     offset: [f32; 3],
+    inventory: Inventory,
+}
+
+/// Another member's soldier in this player's view.
+pub struct Remote {
+    entity: Id,
+    /// Its items as granted in this player's client.
+    inventory: Inventory,
+    /// The appearance this player was last sent.
+    appearance: player::Appearance,
 }
 
 /// What other members need to show a playing member.
@@ -104,8 +115,8 @@ pub struct Member {
     mirror: Option<Mirror>,
     /// The newest of this player's input sequences relayed to the other members.
     relayed: Option<i32>,
-    /// Other members shown to this player, by connection, as their entity in this player's view.
-    remotes: HashMap<usize, Id>,
+    /// Other members by connection, as shown to this player; None when this build cannot show them.
+    remotes: HashMap<usize, Option<Remote>>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -141,13 +152,40 @@ impl Member {
         self.practice.as_ref()?.player.input
     }
 
+    fn inventory(&self) -> Option<&Inventory> {
+        Some(&self.practice.as_ref()?.player.inventory)
+    }
+
     /// Another member's soldier in this player's view, playing their input after `sequence`.
-    fn show_remote(&mut self, other: &Shared, entity: Id, items: u64) -> anyhow::Result<Vec<u8>> {
+    fn show_remote(&mut self, other: &Shared, entity: Id, items: u64) -> anyhow::Result<(Vec<u8>, Inventory)> {
         let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: crate::content::get().practice_zone.spawn,
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
             name: other.name.clone() };
         let server_clock = self.server_clock();
         remote_player::show(self.build, &player, &other.appearance, items, &mut self.ids, server_clock)
+    }
+
+    /// The player's input replayed on their mirror, if they have one.
+    fn mirror_input(&mut self, body: &[u8], previous: Option<input::Checkpoint>) -> anyhow::Result<Option<Vec<u8>>> {
+        let (Some(mirror), Some(practice)) = (self.mirror.as_mut(), self.practice.as_ref()) else { return Ok(None) };
+        // The player's input origin plus the offset, so they see the stand-in copy them.
+        let entry = crate::content::get().practice_zone.spawn.position;
+        let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
+        let Some(relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, &mut mirror.relayed,
+            origin)? else { return Ok(None) };
+        let relayed = relayed.translated(|id|
+            remote_player::counterpart(id, mirror.entity, &practice.player.inventory, &mirror.inventory, |_| None));
+        remote_player::relayed_input(self.build, mirror.entity, &relayed, &mut self.ids).map(Some)
+    }
+
+    /// Dresses another member's soldier in their changed appearance. A failed update is not
+    /// repeated; the member's next change tries again.
+    fn update_remote(&mut self, conn: usize, appearance: &player::Appearance) -> anyhow::Result<Vec<u8>> {
+        let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
+        let frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
+            &mut self.ids);
+        remote.appearance = appearance.clone();
+        frames
     }
 
     /// Milliseconds since the player joined.
@@ -244,27 +282,19 @@ impl Member {
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let previous = self.practice.as_ref()?.player.input;
-        let mirrored = self.mirror.as_mut().map(|mirror| {
-            // The player's input origin plus the offset, so they see the stand-in copy them.
-            let entry = crate::content::get().practice_zone.spawn.position;
-            let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
-            input::relay(self.build, &event.message.body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH,
-                &mut mirror.relayed, origin)?
-                .map(|batch| remote_player::relayed_input(self.build, mirror.entity, &batch, &self.ids)).transpose()
-        });
+        let mirrored = self.mirror_input(&event.message.body, previous);
         let reply = self.on_practice_input(event, server_clock);
         match mirrored {
-            Some(Ok(None)) => reply,
-            Some(Ok(Some(frames))) => {
+            Ok(None) => reply,
+            Ok(Some(frames)) => {
                 let (label, mut reply) = reply.unwrap_or(("practice-mirror", Vec::new()));
                 reply.extend(frames);
                 Some((label, reply))
             }
-            Some(Err(error)) => {
+            Err(error) => {
                 self.log.event("practice-mirror-unsupported", json!({"conn": self.conn, "error": format!("{error:#}")}));
                 reply
             }
-            None => reply,
         }
     }
 

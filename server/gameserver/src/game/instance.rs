@@ -17,7 +17,7 @@ use crate::session::Outgoing;
 use crate::wire::Id;
 
 use super::world::{LOCAL_PLAYER, WorldKind};
-use super::{ClientEvent, Choice, Member, Shared, admin, events, input, player, remote_player};
+use super::{ClientEvent, Choice, Member, Remote, Shared, admin, events, input, player, remote_player};
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
@@ -272,25 +272,34 @@ impl Instance {
         // Records hold offsets from the sender's input origin, the Practice entry.
         let origin = crate::content::get().practice_zone.spawn.position;
         let conn = sender.conn();
-        let batch = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, origin) {
-            Ok(Some(batch)) => batch,
+        let relayed = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, origin) {
+            Ok(Some(relayed)) => relayed,
             Ok(None) => return,
             Err(error) => {
                 self.log.event("remote-input-unsupported", json!({"conn": conn, "error": format!("{error:#}")}));
                 return;
             }
         };
+        let items = self.members[index].member.inventory().expect("a relaying member plays").clone();
         let log = &self.log;
         for seat in &mut self.members {
-            let Some(&entity) = seat.member.remotes.get(&conn).filter(|entity| **entity != Id::NULL) else { continue };
-            match remote_player::relayed_input(seat.member.build, entity, &batch, &seat.member.ids) {
+            let Some(Some(remote)) = seat.member.remotes.get(&conn) else { continue };
+            let entity = remote.entity;
+            // In the sender's client this member's soldier is the slot's entity; other soldiers keep their names.
+            let view = relayed.translated(|id| remote_player::counterpart(id, entity, &items, &remote.inventory, |id|
+                if id.low == FIRST_REMOTE + seat.slot {
+                    Some(LOCAL_PLAYER)
+                } else {
+                    seat.member.remotes.values().flatten().any(|remote| remote.entity == id).then_some(id)
+                }));
+            match remote_player::relayed_input(seat.member.build, entity, &view, &mut seat.member.ids) {
                 Ok(frames) => { seat.send(("remote-input", frames), log); }
                 Err(error) => log.event("remote-input-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")})),
             }
         }
     }
 
-    /// Shows every playing member to every other playing member who does not see them yet.
+    /// Shows every playing member to every other playing member, and their changes to those who see them.
     fn share(&mut self) {
         if self.members.len() < 2 {
             return;
@@ -310,19 +319,34 @@ impl Instance {
                 continue;
             }
             for other in &shared {
-                if other.conn == seat.member.conn() || seat.member.remotes.contains_key(&other.conn) {
+                if other.conn == seat.member.conn() {
                     continue;
+                }
+                match seat.member.remotes.get(&other.conn) {
+                    None => {}
+                    Some(Some(remote)) if remote.appearance != other.appearance => {
+                        match seat.member.update_remote(other.conn, &other.appearance) {
+                            Ok(frames) => {
+                                log.event("remote-player-changed", json!({"conn": seat.member.conn(), "other": other.conn}));
+                                seat.send(("remote-player-changed", frames), log);
+                            }
+                            Err(error) => log.event("remote-player-change-failed", json!({"conn": seat.member.conn(), "other": other.conn,
+                                "error": format!("{error:#}")})),
+                        }
+                        continue;
+                    }
+                    Some(_) => continue,
                 }
                 let entity = Id { low: FIRST_REMOTE + other.slot, ..LOCAL_PLAYER };
                 match seat.member.show_remote(other, entity, REMOTE_ITEMS + 0x100 * other.slot) {
-                    Ok(frames) => {
-                        seat.member.remotes.insert(other.conn, entity);
+                    Ok((frames, inventory)) => {
+                        seat.member.remotes.insert(other.conn, Some(Remote { entity, inventory, appearance: other.appearance.clone() }));
                         log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
                         seat.send(("remote-player", frames), log);
                     }
                     Err(error) => {
                         // Without player creation for this build the others stay hidden; trying again would repeat the error.
-                        seat.member.remotes.insert(other.conn, Id::NULL);
+                        seat.member.remotes.insert(other.conn, None);
                         log.event("remote-player-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")}));
                     }
                 }
@@ -334,9 +358,8 @@ impl Instance {
     fn forget(&mut self, conn: usize) {
         let log = &self.log;
         for seat in &mut self.members {
-            let Some(entity) = seat.member.remotes.remove(&conn) else { continue };
-            if entity != Id::NULL {
-                let frames = events::remove_entity(seat.member.build, entity, &seat.member.ids);
+            if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
+                let frames = events::remove_entity(seat.member.build, remote.entity, &seat.member.ids);
                 seat.send(("remote-player-left", frames), log);
             }
         }
@@ -464,6 +487,13 @@ mod tests {
         let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
         instance.handle(Input::Client { conn: 1, event });
         assert_eq!(opcodes(&mut second_queue), [events.relayed_input.unwrap()]);
+        // A new loadout replaces the soldier's items in the other's view, once.
+        instance.members[0].member.practice.as_mut().unwrap().player.loadout_contents = Some(crate::content::get().loadouts[1].clone());
+        instance.share();
+        let changed = opcodes(&mut second_queue);
+        assert!(changed.contains(&events.inventory_add) && changed.contains(&events.inventory_destroy), "{changed:?}");
+        instance.share();
+        assert!(opcodes(&mut second_queue).is_empty(), "a change is sent once");
         // A member who leaves disappears from the other's view.
         drop(instance.members.remove(0));
         instance.forget(1);

@@ -69,7 +69,7 @@ impl Fitted {
 }
 
 /// Allocates item instances and server action sequences for one session.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Inventory {
     next_instance: u64,
     next_sequence: u32,
@@ -85,7 +85,7 @@ pub struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
-        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None; 2], gadget: None, gadget_ammo: None,
+        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], gadget: None, gadget_ammo: None,
             skills: None, skill_modules: [None; 2], outfit: None }
     }
 }
@@ -145,7 +145,7 @@ impl Inventory {
         frames.extend(equip_item(equip, self.sequence(), &secondary.0, &secondary_mods, EQUIP_ITEM, ids));
         frames.extend(equip_item(equip, self.sequence(), &primary.0, &primary_mods, EQUIP_ITEM, ids));
         // The replaced weapons and gadget leave the inventory once the new ones hold their slots.
-        let replaced = self.weapons;
+        let replaced = std::mem::take(&mut self.weapons);
         for weapon in replaced.iter().flatten() {
             for item in weapon.attachments().chain([weapon.item.instance]) {
                 frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), item, ids));
@@ -158,8 +158,8 @@ impl Inventory {
         let mut initial_ammo = vec![(primary.0.instance, primary.1.ammo), (secondary.0.instance, secondary.1.ammo)];
         initial_ammo.extend(gadget.into_iter().filter_map(|item| content::get().ammo(item.item_type).map(|ammo| (item.instance, ammo))));
         frames.extend(ammo_snapshot(build, agent, &initial_ammo, ids));
-        self.weapons = [Some(Weapon::new(build, primary.0, primary.1.ammo, &primary_mods)),
-            Some(Weapon::new(build, secondary.0, secondary.1.ammo, &secondary_mods))];
+        self.weapons = [Some(Weapon::new(build, primary.0, primary.1.ammo, primary_mods)),
+            Some(Weapon::new(build, secondary.0, secondary.1.ammo, secondary_mods))];
         Ok(frames)
     }
 
@@ -231,6 +231,29 @@ impl Inventory {
                 && item.item_type == request.item_type && item.slot == request.slot)
     }
 
+    /// The item in `other` that stands for `instance` here: the same item type at the same place
+    /// among this inventory's items of that type.
+    pub fn counterpart(&self, other: &Inventory, instance: Id) -> Option<Id> {
+        let items = self.items();
+        let position = items.iter().position(|&(item, _)| item == instance)?;
+        let item_type = items[position].1;
+        let rank = items[..position].iter().filter(|&&(_, other_type)| other_type == item_type).count();
+        other.items().into_iter().filter(|&(_, other_type)| other_type == item_type).nth(rank).map(|(item, _)| item)
+    }
+
+    /// Every item instance with its type: weapons with their attachments, gadget, skills,
+    /// skill modules and outfit.
+    fn items(&self) -> Vec<(Id, Id)> {
+        let mut items = Vec::new();
+        for weapon in self.weapons.iter().flatten() {
+            items.push((weapon.item.instance, weapon.item.item_type));
+            items.extend(weapon.modifiers.iter().map(|modifier| (modifier.instance, modifier.item_type)));
+        }
+        items.extend(self.gadget.iter().chain(self.skills.iter().flatten()).chain(&self.outfit).map(|item| (item.instance, item.item_type)));
+        items.extend(self.skill_modules.iter().flatten().map(|modifier| (modifier.instance, modifier.item_type)));
+        items
+    }
+
     pub fn owns(&self, item: Id, item_type: Id) -> bool {
         self.weapons.iter().flatten().any(|weapon| weapon.item.instance == item && weapon.item.item_type == item_type)
     }
@@ -258,7 +281,7 @@ impl Inventory {
     pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
         let weapon = self.weapons.iter_mut().flatten().find(|weapon|
             weapon.item.instance == action.item && weapon.item.item_type == action.item_type)?;
-        let mut next = *weapon;
+        let mut next = weapon.clone();
         if let Some(operations) = &action.ammo_operations {
             // S3 reports the resulting clip/reserve in ammo transactions (281e950).
             // Apply the whole operation list before checking conservation: a reload may
@@ -333,32 +356,28 @@ impl Inventory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Weapon {
     item: Item,
     capacity: i32,
     starting_reserve: i32,
     ammo: Ammo,
     reloading: bool,
-    /// Instance numbers of its attachments, allocated consecutively.
-    attachments: (u64, u64),
+    modifiers: Vec<Modifier>,
     bonus: CombatBonus,
 }
 
 impl Weapon {
-    fn new(build: &Build, item: Item, ammo: Ammo, modifiers: &[Modifier]) -> Self {
-        let first = modifiers.first().map_or(0, |modifier| modifier.instance.low);
+    fn new(build: &Build, item: Item, ammo: Ammo, modifiers: Vec<Modifier>) -> Self {
         let mut bonus = CombatBonus::default();
-        for modifier in modifiers {
+        for modifier in &modifiers {
             if let Some(&value) = build.combat.modifiers.get(&modifier.item_type) { bonus.add(value); }
         }
-        Self { item, capacity: ammo.clip, starting_reserve: ammo.reserve, ammo, reloading: false,
-            attachments: (first, first + modifiers.len() as u64), bonus }
+        Self { item, capacity: ammo.clip, starting_reserve: ammo.reserve, ammo, reloading: false, modifiers, bonus }
     }
 
-    fn attachments(&self) -> impl Iterator<Item = Id> + use<> {
-        let high = self.item.instance.high;
-        (self.attachments.0..self.attachments.1).map(move |low| Id { low, high })
+    fn attachments(&self) -> impl Iterator<Item = Id> + '_ {
+        self.modifiers.iter().map(|modifier| modifier.instance)
     }
 }
 
@@ -549,6 +568,22 @@ mod tests {
     }
 
     #[test]
+    fn counterparts_pair_items_by_type_and_place() {
+        let mut ids = table();
+        let (mut own, mut soldier) = (Inventory::default(), Inventory::starting_at(0x5_0000));
+        for inventory in [&mut own, &mut soldier] {
+            inventory.grant(season3(), LOCAL_PLAYER, preset(ASSAULT), &mut ids).unwrap();
+        }
+        let pairs: Vec<_> = own.items().into_iter().zip(soldier.items()).collect();
+        assert!(pairs.len() > 2, "weapons with attachments");
+        for ((item, item_type), (counterpart, counterpart_type)) in pairs {
+            assert_eq!(item_type, counterpart_type);
+            assert_eq!(own.counterpart(&soldier, item), Some(counterpart));
+        }
+        assert_eq!(own.counterpart(&soldier, Id { low: 0x1_0000, ..LOCAL_PLAYER }), None);
+    }
+
+    #[test]
     fn outfit_replacement_preserves_weapons_skills_and_ammunition() {
         for build in [season2(), season3()] {
             let mut inventory = Inventory::default();
@@ -557,12 +592,12 @@ mod tests {
             let drone = Id::from_guid("2736EF8C5DA75D6200032CAD1A5EE460").unwrap();
             let ultimate = Id::from_guid("EBE060C25ED6282300033CB8C360A908").unwrap();
             inventory.grant_skills(build, LOCAL_PLAYER, drone, ultimate, &mut ids);
-            let original = inventory;
+            let original = inventory.clone();
             let first = Id::from_guid("75CD3A246164C60A0002FE07D651E680").unwrap();
             let second = Id::from_guid("C520FEC0621CE69D000351367CDF8F8D").unwrap();
             inventory.grant_outfit(build, LOCAL_PLAYER, first, &mut ids);
             let old = inventory.outfit.unwrap();
-            let before = inventory;
+            let before = inventory.clone();
             let before_ids = ids.next_index();
             assert!(inventory.grant_outfit(build, LOCAL_PLAYER, first, &mut ids).is_empty());
             assert_eq!(inventory, before, "repeated confirmation must not allocate another item");
@@ -813,7 +848,7 @@ mod tests {
         misfit.secondary.modifiers.push(pistol_optic);
         for loadout in [unmapped, misfit] {
             let mut inventory = Inventory::default();
-            let before = inventory;
+            let before = inventory.clone();
             let mut ids = table();
             let previous = ids.clone();
             assert!(inventory.grant(season2(), LOCAL_PLAYER, &loadout, &mut ids).is_err());
@@ -870,9 +905,9 @@ mod tests {
                 action.reload_state = 1;
                 action.ammo_operations = (build.codec == Codec::Season3).then(Vec::new);
                 assert_eq!(inventory.on_weapon(&action), Some(false));
-                let before = inventory.weapons[0].unwrap();
+                let before = inventory.weapons[0].clone().unwrap();
                 inventory.replenish_reserves();
-                let after = inventory.weapons[0].unwrap();
+                let after = inventory.weapons[0].clone().unwrap();
                 assert_eq!((after.ammo.clip, after.reloading), (7, before.reloading));
                 action.reload_state = 4;
                 action.clip_ammo = 35;
@@ -881,8 +916,8 @@ mod tests {
                 ]);
                 assert_eq!(inventory.on_weapon(&action), Some(true));
                 inventory.replenish_reserves();
-                assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 35, reserve: 140 });
-                assert_eq!(inventory.weapons[1].unwrap().ammo, Ammo { clip: 15, reserve: 60 });
+                assert_eq!(inventory.weapons[0].clone().unwrap().ammo, Ammo { clip: 35, reserve: 140 });
+                assert_eq!(inventory.weapons[1].clone().unwrap().ammo, Ammo { clip: 15, reserve: 60 });
             }
         }
     }
@@ -901,7 +936,7 @@ mod tests {
                 1 => request.variant = 1,
                 _ => unreachable!(),
             }
-            let before = inventory;
+            let before = inventory.clone();
             assert!(inventory.consume_throw(&request).is_none());
             assert_eq!(inventory, before);
         }
@@ -1023,7 +1058,7 @@ mod tests {
             let invalid = WeaponAction { item, item_type,
                 ammo_operations: Some(vec![AmmoOperation { kind: 7, counter: 255, clip: Some(clip), reserve: Some(reserve) }]),
                 ..action.clone() };
-            let before = inventory;
+            let before = inventory.clone();
             assert_eq!(inventory.on_weapon(&invalid), None);
             assert_eq!(inventory, before);
         }
@@ -1039,7 +1074,7 @@ mod tests {
         let mut action = shot();
         action.clip_ammo = 15;
         assert_eq!(inventory.on_weapon(&action), Some(true));
-        let primary = inventory.weapons[0].unwrap();
+        let primary = inventory.weapons[0].clone().unwrap();
         assert_eq!(primary.ammo, Ammo { clip: 15, reserve: 140 });
         action.reload_state = 1;
         assert_eq!(inventory.on_weapon(&action), Some(false));
@@ -1047,11 +1082,11 @@ mod tests {
         // and need the authoritative ammunition, even when nothing changed.
         action.reload_state = 3;
         assert_eq!(inventory.on_weapon(&action), Some(true));
-        assert_eq!(inventory.weapons[0].unwrap().ammo, primary.ammo);
+        assert_eq!(inventory.weapons[0].clone().unwrap().ammo, primary.ammo);
         // A cancelled start cannot authorize a later completion.
         action.reload_state = 4;
         action.clip_ammo = 35;
-        let cancelled = inventory;
+        let cancelled = inventory.clone();
         assert_eq!(inventory.on_weapon(&action), None);
         assert_eq!(inventory, cancelled);
         action.reload_state = 1;
@@ -1063,12 +1098,12 @@ mod tests {
         assert_eq!(inventory.on_weapon(&action), None);
         action.clip_ammo = 35;
         assert_eq!(inventory.on_weapon(&action), Some(true));
-        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 35, reserve: 120 });
+        assert_eq!(inventory.weapons[0].clone().unwrap().ammo, Ammo { clip: 35, reserve: 120 });
         // Completion cannot transfer reserve again without a new reload start.
-        let before = inventory;
+        let before = inventory.clone();
         assert_eq!(inventory.on_weapon(&action), None);
         assert_eq!(inventory, before);
-        assert_eq!(inventory.weapons[1].unwrap().ammo, Ammo { clip: 15, reserve: 60 });
+        assert_eq!(inventory.weapons[1].clone().unwrap().ammo, Ammo { clip: 15, reserve: 60 });
     }
 
     #[test]
@@ -1083,12 +1118,12 @@ mod tests {
         action.reload_state = 4;
         action.clip_ammo = 8;
         assert_eq!(inventory.on_weapon(&action), Some(true));
-        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 8, reserve: 0 });
+        assert_eq!(inventory.weapons[0].clone().unwrap().ammo, Ammo { clip: 8, reserve: 0 });
         action.reload_state = 1;
         assert_eq!(inventory.on_weapon(&action), Some(false));
         action.reload_state = 4;
         assert_eq!(inventory.on_weapon(&action), Some(true));
-        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 8, reserve: 0 });
+        assert_eq!(inventory.weapons[0].clone().unwrap().ammo, Ammo { clip: 8, reserve: 0 });
     }
 
     #[test]
@@ -1098,7 +1133,7 @@ mod tests {
         action.clip_ammo = 10;
         action.projectiles = 2;
         inventory.on_weapon(&action).unwrap();
-        assert_eq!(inventory.weapons[0].unwrap().ammo, Ammo { clip: 10, reserve: 140 });
+        assert_eq!(inventory.weapons[0].clone().unwrap().ammo, Ammo { clip: 10, reserve: 140 });
     }
 
     #[test]
@@ -1114,7 +1149,7 @@ mod tests {
             (original.item, original.item_type, 29, 255),
         ] {
             let action = WeaponAction { item: id, item_type, clip_ammo: clip, reload_state: state, ..original.clone() };
-            let before = inventory;
+            let before = inventory.clone();
             assert_eq!(inventory.on_weapon(&action), None);
             assert_eq!(inventory, before);
         }
@@ -1122,7 +1157,7 @@ mod tests {
         action.clip_ammo = 5;
         inventory.on_weapon(&action).unwrap();
         action.clip_ammo = 29;
-        let before = inventory;
+        let before = inventory.clone();
         assert_eq!(inventory.on_weapon(&action), None);
         assert_eq!(inventory, before);
     }

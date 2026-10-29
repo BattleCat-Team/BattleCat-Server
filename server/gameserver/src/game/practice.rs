@@ -699,7 +699,7 @@ mod tests {
         let mut inventory = Inventory::default();
         let preset = content::get().loadout(Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap()).unwrap();
         inventory.grant(season3(), LOCAL_PLAYER, preset, &mut ids()).unwrap();
-        let before = inventory;
+        let before = inventory.clone();
         for fuse in [-1, 3501, i64::MAX] {
             request.fuse_ms = fuse;
             assert!(inventory.consume_throw(&request).is_none());
@@ -748,7 +748,7 @@ mod tests {
         r.finish().unwrap();
         // An old manual diagnostic instance is not owned by this fresh session.
         let foreign = Message::parse(&fixture!("season2-weapon-input-two-projectiles")).unwrap();
-        let before_inventory = practice.player.inventory;
+        let before_inventory = practice.player.inventory.clone();
         let reply = step(&mut practice, season2(), &foreign.body, &mut table, 202).unwrap().unwrap_or_default();
         assert!(!opcodes(&reply).contains(&541) && !opcodes(&reply).contains(&14));
         assert_eq!(practice.player.inventory, before_inventory);
@@ -877,7 +877,7 @@ mod tests {
             practice.on_player_ready(build, &table, 0).unwrap();
             let first = practice.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap().unwrap();
             assert!(opcodes(&first).contains(&build.events.inventory_add));
-            let before = practice.player.inventory;
+            let before = practice.player.inventory.clone();
             assert!(practice.on_respawn_loadout(build, LoadoutId::Custom(2), &mut table, 0).unwrap().is_none());
             assert_eq!(practice.player.inventory, before);
             let reply = practice.player.on_respawn(build, &mut table, 0).unwrap();
@@ -918,7 +918,7 @@ mod tests {
         practice.on_player_ready(build, &table, 0).unwrap();
         let preset = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
         practice.on_loadout(build, preset.into(), &mut table).unwrap().unwrap();
-        let before = practice.player.inventory;
+        let before = practice.player.inventory.clone();
         let selection = super::super::loadout::selected(&fixture!("custom-loadout-select-raw"), build.custom_loadouts.count).unwrap();
         let Some(super::super::loadout::Selection::OnRespawn(selected)) = selection else { panic!("native custom choice") };
         let frames = practice.on_respawn_loadout(build, selected, &mut table, 0).unwrap().expect("saved custom loadout applies immediately");
@@ -941,7 +941,7 @@ mod tests {
                 practice.player.save_loadout(1, saved.clone());
                 practice.on_player_ready(build, &table, 0).unwrap();
                 practice.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap().unwrap();
-                let before = practice.player.inventory;
+                let before = practice.player.inventory.clone();
                 let selection = super::super::loadout::selected(&fixture!("custom-loadout-select-raw"), build.custom_loadouts.count).unwrap();
                 let Some(super::super::loadout::Selection::OnRespawn(selected)) = selection else { panic!("native custom choice") };
                 let changed = practice.on_respawn_loadout(build, selected, &mut table, 200).unwrap();
@@ -979,7 +979,7 @@ mod tests {
                 let mut conflicting = saved.clone();
                 conflicting.loadout.secondary.attachments.insert(0, Id::from_guid("6ACD23B05FB814AD00031ECF77EBB332").unwrap());
                 practice.player.save_loadout(0, conflicting);
-                let inventory = practice.player.inventory;
+                let inventory = practice.player.inventory.clone();
                 assert!(practice.on_loadout(build, selected, &mut table).unwrap_err().to_string().contains("more than one attachment in socket 3"));
                 assert_eq!(practice.player.inventory, inventory, "a conflicting grant cannot replace the active weapons");
                 practice.player.save_loadout(0, saved.clone());
@@ -1105,7 +1105,7 @@ mod tests {
             practice.player.applied = Some(Applied { faction: 8, ability: items::MAG_BARRIER, character: None });
             let maximum = build.faction_max_health[&8];
             assert_eq!(health(&practice.player.admin_heal(build, &table, 300).unwrap()), maximum);
-            let before = practice.player.inventory;
+            let before = practice.player.inventory.clone();
             let frames = practice.respawn(build, content::get().practice_zone.spawn, &mut table, 400).unwrap();
             assert_eq!(health(&frames), maximum);
             assert_ne!(practice.player.inventory, before, "respawn grants new instances even with the same loadout");

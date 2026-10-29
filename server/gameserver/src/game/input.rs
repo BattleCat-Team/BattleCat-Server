@@ -7,7 +7,8 @@ use crate::build::{Build, Codec};
 use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
-use super::actions::{BasicAction, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction, WeaponStateAction};
+use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
+    WeaponStateAction};
 
 /// The newest acknowledged input record: frame sequence and input clock in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,12 +198,82 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
     Ok(batch)
 }
 
+/// An S3 batch re-encoded for other clients, which play it on the sender's soldier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relayed {
+    /// The batch's base clock as sent.
+    base: Vec<u8>,
+    records: Vec<RelayedRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RelayedRecord {
+    /// Flags, absolute sequence and the fields before the action list.
+    head: Vec<u8>,
+    /// The action list (flag 64) by action registry index.
+    actions: Option<Vec<(u16, Echo)>>,
+    /// Keyframe bit and distance to the previous relayed sequence.
+    playback: u8,
+}
+
+impl Relayed {
+    /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
+    pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
+        let records = self.records.iter().map(|record| RelayedRecord {
+            head: record.head.clone(),
+            actions: record.actions.as_ref().map(|actions| actions.iter()
+                .filter_map(|(index, echo)| Some((*index, echo.translated(&translate)?))).collect()),
+            playback: record.playback,
+        }).collect();
+        Relayed { base: self.base.clone(), records }
+    }
+
+    /// IDs the actions reference; they must be in the receiver's table first.
+    pub fn ids(&self) -> Vec<Id> {
+        self.records.iter().flat_map(|record| record.actions.iter().flatten()).flat_map(|(_, echo)| echo.ids()).collect()
+    }
+
+    /// Booleans inside the actions share the writer's bit-packed bytes, as in the client's batch.
+    pub fn write(&self, w: &mut Writer) {
+        w.raw(&self.base);
+        w.byte(u8::try_from(self.records.len()).expect("at most the batch's records"));
+        for record in &self.records {
+            w.raw(&record.head);
+            if let Some(actions) = &record.actions {
+                w.byte(u8::try_from(actions.len()).expect("at most the record's actions"));
+                for (index, echo) in actions {
+                    w.u16(*index);
+                    echo.write_in_record(w);
+                }
+            }
+            w.byte(record.playback);
+        }
+    }
+}
+
+/// Movement, locomotion, equipment and weapon actions replay on the sender's soldier; throws,
+/// impacts and faction requests act on the sender's own world and stay there.
+fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64) -> anyhow::Result<Option<Echo>> {
+    let (actions, codec) = (&build.actions, build.codec);
+    Ok(match index {
+        _ if index == actions.navigation => Some(NavigationAction::read(r, player, codec)?.echo),
+        _ if index == actions.basic => Some(BasicAction::read(r, player, codec)?.echo()),
+        _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?.echo),
+        _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.echo),
+        _ if Some(index) == actions.weapon_state => Some(WeaponStateAction::read(r, player)?.echo),
+        _ => {
+            read_action(build, r, index, player, clock, &mut Batch::default())?;
+            None
+        }
+    })
+}
+
 /// An S3 batch re-encoded for another client: a receiver has no baseline for compressed
-/// sequences, so every record's sequence becomes absolute. Action lists are emptied because they
-/// name the sender's items. Clients send zero in the record's health field (flag 0x80); a remote
-/// agent takes its health from it, so the relay writes the sender's `health`. Every other byte is
-/// kept. The receiver's validator (246dba0) requires a record whose delta is zero to keep all
-/// eight field flags.
+/// sequences, so every record's sequence becomes absolute. Actions name the sender's IDs; each
+/// receiver gets them through `Relayed::translated`. Clients send zero in the record's health
+/// field (flag 0x80); a remote agent takes its health from it, so the relay writes the sender's
+/// `health`. Every other byte is kept. The receiver's validator (246dba0) requires a record whose
+/// delta is zero to keep all eight field flags.
 ///
 /// A receiver plays a remote record once its trailing byte allows it (eeee40, f9f8c0): bit 7
 /// marks a keyframe and the low bits give the distance to the sequence it builds on. Clients
@@ -211,16 +282,13 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
 /// Record positions are offsets from the sender's `origin`, but a remote agent takes them as world
 /// positions, so the relay adds the origin. Returns None when the batch held nothing new.
 pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
-    origin: [f32; 3]) -> anyhow::Result<Option<Vec<u8>>> {
+    origin: [f32; 3]) -> anyhow::Result<Option<Relayed>> {
     ensure!(build.codec == Codec::Season3, "input relay is only reconstructed for Season 3");
     let mut r = Reader::new(body);
     let base = r.i64()?;
-    let count_at = r.position();
+    let mut out = Relayed { base: body[..r.position()].to_vec(), records: Vec::new() };
     let count = r.byte()?;
-    let mut out = body[..r.position()].to_vec();
-    let mut written = 0u8;
     let mut newest = latest;
-    let mut scratch = Batch::default();
     for _ in 0..count {
         let flags = r.byte()?;
         let sequence = season3_sequence(r.uint()?, newest.map(|checkpoint| checkpoint.sequence))?;
@@ -238,12 +306,18 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         if flags & 8 != 0 { r.byte()?; }
         if flags & 32 != 0 { r.byte()?; }
         let kept = r.position();
-        if flags & 64 != 0 {
+        let actions = if flags & 64 != 0 {
+            let mut actions = Vec::new();
             for _ in 0..r.byte()? {
                 let index = r.u16()?;
-                read_action(build, &mut r, index, player, clock, &mut scratch)?;
+                if let Some(echo) = relayed_action(build, &mut r, index, player, clock)? {
+                    actions.push((index, echo));
+                }
             }
-        }
+            Some(actions)
+        } else {
+            None
+        };
         r.byte()?;
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             newest = Some(Checkpoint { sequence, clock });
@@ -253,32 +327,24 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         }
         let distance = relayed.map_or(1, |previous| (sequence - previous).clamp(1, 127));
         *relayed = Some(sequence);
-        written += 1;
-        out.push(flags);
-        varint(u64::from(sequence as u32) << 1 | 1, &mut out);
-        let record = out.len();
-        out.extend_from_slice(&body[fields..before_health]);
+        let mut head = vec![flags];
+        varint(u64::from(sequence as u32) << 1 | 1, &mut head);
+        let record = head.len();
+        head.extend_from_slice(&body[fields..before_health]);
         if let Some(position) = position {
             let at = record + position_at - fields;
             for (axis, value) in position.iter().enumerate() {
-                out[at + 4 * axis..at + 4 * axis + 4].copy_from_slice(&(value + origin[axis]).to_le_bytes());
+                head[at + 4 * axis..at + 4 * axis + 4].copy_from_slice(&(value + origin[axis]).to_le_bytes());
             }
         }
         if flags & 128 != 0 {
-            varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut out);
+            varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut head);
         }
-        out.extend_from_slice(&body[after_health..kept]);
-        if flags & 64 != 0 {
-            out.push(0);
-        }
-        out.push(0x80 | distance as u8);
+        head.extend_from_slice(&body[after_health..kept]);
+        out.records.push(RelayedRecord { head, actions, playback: 0x80 | distance as u8 });
     }
     r.finish()?;
-    if written == 0 {
-        return Ok(None);
-    }
-    out[count_at] = written;
-    Ok(Some(out))
+    Ok((!out.records.is_empty()).then_some(out))
 }
 
 /// Odd values carry an absolute sequence; even values carry its low 12 bits, resolved
@@ -342,21 +408,52 @@ mod tests {
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
         let body = Message::parse(&frame).unwrap().body;
-        let relayed = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None, [0.0; 3]).unwrap().unwrap();
+        let relayed = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None, [0.0; 3]).unwrap().unwrap());
         let (original, copy) = (decode(season3(), &body, LOCAL_PLAYER, None).unwrap(), decode(season3(), &relayed, LOCAL_PLAYER, None).unwrap());
         assert_eq!(copy.records, original.records);
         assert_eq!(copy.positions, original.positions);
-        assert!(copy.actions.is_empty() && copy.weapon_actions.is_empty());
+        assert_eq!(copy.actions, original.actions);
         // The native event 3 validator accepted this record only with its flags unchanged.
         assert_eq!(relayed[2], body[2], "record flags");
         // A compressed sequence resolves against the sender's checkpoint and leaves as an absolute one.
         let latest = Some(Checkpoint { sequence: original.records[0].sequence - 1, clock: 0 });
-        assert_eq!(relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None, [0.0; 3]).unwrap().unwrap(), relayed);
+        assert_eq!(written(&relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None, [0.0; 3]).unwrap().unwrap()), relayed);
         // A record is relayed once, as a keyframe one sequence after the previous one.
         let mut sent = Some(original.records[0].sequence - 1);
-        let once = relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().unwrap();
+        let once = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().unwrap());
         assert_eq!(*once.last().unwrap(), 0x81);
         assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().is_none(), "a retransmission is not relayed again");
+    }
+
+    /// A relayed batch whose actions name no IDs, as a client receives it.
+    fn written(relayed: &Relayed) -> Vec<u8> {
+        let ids = IdTable::default();
+        let mut w = Writer::with_ids(&ids);
+        relayed.write(&mut w);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn relayed_season3_shots_name_the_receivers_ids_or_are_left_out() {
+        let raw = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap();
+        let shot = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut None, [0.0; 3]).unwrap().unwrap();
+        let actions = |relayed: &Relayed| relayed.records.iter().flat_map(|record| record.actions.iter().flatten()).count();
+        assert_eq!(actions(&relayed), 1);
+        let (soldier, weapon) = (Id { low: 0x3_0001, ..LOCAL_PLAYER }, Id { low: 0x5_0100, ..LOCAL_PLAYER });
+        let view = relayed.translated(|id| match id {
+            LOCAL_PLAYER => Some(soldier),
+            id if id == shot.item => Some(weapon),
+            id => (id.high != LOCAL_PLAYER.high).then_some(id),
+        });
+        assert_eq!(actions(&view), 1);
+        let ids = view.ids();
+        assert!(ids.contains(&soldier) && ids.contains(&weapon) && ids.contains(&shot.item_type));
+        assert!(!ids.contains(&LOCAL_PLAYER) && !ids.contains(&shot.item));
+        // Without a counterpart for the weapon the shot is left out, but the movement stays.
+        let unknown = relayed.translated(|id| (id.high != LOCAL_PLAYER.high).then_some(id));
+        assert_eq!(actions(&unknown), 0);
+        assert_eq!(unknown.records.len(), relayed.records.len());
     }
 
     fn ids() -> IdTable {

@@ -206,8 +206,9 @@ impl Member {
                 *bots += 1;
                 // The mirror's playback starts after the player's newest input.
                 let sequence = practice.player.input.context("the player has sent no input yet")?.sequence;
-                let (entity, frames) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, sequence, ids, server_clock)?;
-                *mirror = Some(Mirror { entity, relayed: Some(sequence), offset: *offset });
+                let (entity, frames, inventory) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, sequence, ids,
+                    server_clock)?;
+                *mirror = Some(Mirror { entity, relayed: Some(sequence), offset: *offset, inventory });
                 frames
             }
             Command::State | Command::Event { .. } => unreachable!("answered above"),
