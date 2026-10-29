@@ -5,6 +5,7 @@ use crate::content::{self, Ammo, DeployedNpc, Mechanic};
 use crate::game::actions::ThrowRequest;
 use crate::game::events;
 use crate::game::inventory::{self, Inventory};
+use crate::game::remote_player::Shown;
 use crate::game::skills::{self, Deployment, EquippedSkill, Grenade, ObjectRequest, StartRequest};
 use crate::game::world::LOCAL_PLAYER;
 use crate::wire::{Id, IdTable};
@@ -43,12 +44,18 @@ pub struct Abilities {
     /// The deployed ability's item instance and the time it is refilled.
     pub(super) deployment_refill: Option<(Id, u64)>,
     pub(super) gadget_refill_at: Option<u64>,
+    /// What other players have yet to see of these uses.
+    shown: Vec<Shown>,
 }
 
 impl Abilities {
     pub fn new(refill: Refill) -> Self {
         Self { refill, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, gadget_refill_at: None }
+            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, shown: Vec::new() }
+    }
+
+    pub fn take_shown(&mut self) -> Vec<Shown> {
+        std::mem::take(&mut self.shown)
     }
 
     /// Tracks a supported, owned equipment graph. Its prediction already runs in the client.
@@ -74,14 +81,20 @@ impl Abilities {
         let skill = EquippedSkill::accepted(item, request.instance, timed, now, child);
         frames.extend(events::announce(build, ids, &skill.resources()));
         frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
+        self.shown.push(Shown::SkillStarted { request: request.clone(), skill });
         self.equipped = Some(skill);
         Some(frames)
     }
 
     pub fn on_object(&mut self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         use anyhow::Context;
-        self.equipped.as_mut().context("no active ultimate for the skill object")?
-            .on_object(request, LOCAL_PLAYER, ids, build)
+        let skill = self.equipped.as_mut().context("no active ultimate for the skill object")?;
+        let frames = skill.on_object(request, LOCAL_PLAYER, ids, build)?;
+        if frames.is_some() {
+            let skill = *skill;
+            self.shown.push(Shown::SkillObject(skill));
+        }
+        Ok(frames)
     }
 
     pub fn stop_ultimate(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -89,8 +102,8 @@ impl Abilities {
         let refill = self.ultra_refill.take();
         let mut frames = self.remove_object(build, ids);
         if let Some(skill) = skill {
-            frames.extend(skill.remove_object(ids, build));
-            frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
+            frames.extend(self.remove_skill_object(skill, build, ids));
+            frames.extend(self.stop_skill(skill, build, ids));
         }
         if let Some(charge) = skill.map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
@@ -102,6 +115,7 @@ impl Abilities {
         let mut frames = self.stop_ultimate(build, ids);
         if let Some(deployment) = self.deployment.take() {
             frames.extend(deployment.remove(build, ids));
+            self.shown.push(Shown::DeploymentRemoved(deployment));
         }
         self.deployment_refill = None;
         frames
@@ -118,17 +132,30 @@ impl Abilities {
         self.ultra_refill = Some(UltraRefill { item: skill.item, charge: skill.charge(), at: now + self.refill.ultimate_ms });
         let mut frames = Vec::new();
         if weapon_changed {
-            frames.extend(skill.remove_object(ids, build));
+            frames.extend(self.remove_skill_object(skill, build, ids));
         } else {
             self.object_removal = Some((skill, now + OBJECT_REMOVAL_DELAY_MS));
         }
-        frames.extend(skill.stop(LOCAL_PLAYER, ids, build));
+        frames.extend(self.stop_skill(skill, build, ids));
         frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
         frames
     }
 
     fn remove_object(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        self.object_removal.take().map_or_else(Vec::new, |(skill, _)| skill.remove_object(ids, build))
+        let Some((skill, _)) = self.object_removal.take() else { return Vec::new() };
+        self.remove_skill_object(skill, build, ids)
+    }
+
+    fn remove_skill_object(&mut self, skill: EquippedSkill, build: &Build, ids: &IdTable) -> Vec<u8> {
+        if skill.object().is_some() {
+            self.shown.push(Shown::SkillObjectRemoved(skill));
+        }
+        skill.remove_object(ids, build)
+    }
+
+    fn stop_skill(&mut self, skill: EquippedSkill, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.shown.push(Shown::SkillStopped(skill));
+        skill.stop(LOCAL_PLAYER, ids, build)
     }
 
     /// Advances timed uses and refills; runs before the batch's own actions.
@@ -152,9 +179,14 @@ impl Abilities {
         if let Some(deployment) = &mut self.deployment {
             if deployment.expired(server_clock) {
                 frames.extend(deployment.remove(build, ids));
+                self.shown.push(Shown::DeploymentRemoved(*deployment));
                 self.deployment = None;
             } else {
-                frames.extend(deployment.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids));
+                let entered = deployment.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids);
+                if !entered.is_empty() {
+                    self.shown.push(Shown::Deployment(*deployment));
+                }
+                frames.extend(entered);
             }
         }
         if let Some((item, _)) = self.deployment_refill.filter(|&(_, at)| server_clock >= at) {
@@ -168,6 +200,7 @@ impl Abilities {
             let instance = inventory.instance();
             frames.extend(events::announce(build, ids, &[grenade.script, instance]));
             frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
+            self.shown.push(Shown::Grenade { grenade: *grenade, server_clock });
             false
         });
         if self.gadget_refill_at.is_some_and(|at| server_clock >= at) {
@@ -218,6 +251,7 @@ impl Abilities {
             }
             frames.extend(events::announce(build, ids, &request.echo.ids()));
             frames.extend(request.confirmation(ids, build, clock));
+            self.shown.push(Shown::Thrown { request: request.clone(), clock });
             self.thrown = Some(request.echo.sequence);
         }
         frames

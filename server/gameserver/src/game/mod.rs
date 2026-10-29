@@ -32,6 +32,7 @@ mod world_layers;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use anyhow::Context;
 use serde_json::json;
 
 use crate::backend::{PlayerData, Slot, outfit_key};
@@ -43,6 +44,7 @@ use crate::wire::{Id, IdTable, Message, hex};
 
 use events::ExitAfterlife;
 use inventory::Inventory;
+use remote_player::{Remote, Shown};
 use loadout::{CustomLoadout, Edit, Selection};
 use practice::Practice;
 use world::{World, WorldKind};
@@ -68,17 +70,9 @@ pub enum Choice {
 pub struct Mirror {
     entity: Id,
     relayed: Option<i32>,
+    playback: input::Playback,
     offset: [f32; 3],
     inventory: Inventory,
-}
-
-/// Another member's soldier in this player's view.
-pub struct Remote {
-    entity: Id,
-    /// Its items as granted in this player's client.
-    inventory: Inventory,
-    /// The appearance this player was last sent.
-    appearance: player::Appearance,
 }
 
 /// What other members need to show a playing member.
@@ -88,6 +82,8 @@ pub struct Shared {
     appearance: player::Appearance,
     /// Their stream plays after this input sequence.
     sequence: i32,
+    /// Their agent state bits: which are known, and their values.
+    state: (u64, u64),
     name: String,
     profile: String,
 }
@@ -117,6 +113,10 @@ pub struct Member {
     relayed: Option<i32>,
     /// Other members by connection, as shown to this player; None when this build cannot show them.
     remotes: HashMap<usize, Option<Remote>>,
+    /// The agent state bits this player reported: which are known, and their values.
+    state: (u64, u64),
+    /// What the other members have yet to see of this player beyond the relayed input.
+    shown: Vec<Shown>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -132,7 +132,7 @@ impl Member {
             practice
         });
         Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
-            remotes: HashMap::new(), player, log, conn }
+            remotes: HashMap::new(), state: (0, 0), shown: Vec::new(), player, log, conn }
     }
 
     pub fn conn(&self) -> usize {
@@ -175,7 +175,8 @@ impl Member {
             origin)? else { return Ok(None) };
         let relayed = relayed.translated(|id|
             remote_player::counterpart(id, mirror.entity, &practice.player.inventory, &mirror.inventory, |_| None));
-        remote_player::relayed_input(self.build, mirror.entity, &relayed, &mut self.ids).map(Some)
+        let Some(played) = relayed.play(&mut mirror.playback) else { return Ok(None) };
+        remote_player::relayed_input(self.build, mirror.entity, &played, &mut self.ids).map(Some)
     }
 
     /// Dresses another member's soldier in their changed appearance. A failed update is not
@@ -186,6 +187,37 @@ impl Member {
             &mut self.ids);
         remote.appearance = appearance.clone();
         frames
+    }
+
+    /// Takes what the other members have yet to see of this player.
+    fn take_shown(&mut self) -> Vec<Shown> {
+        let mut shown = std::mem::take(&mut self.shown);
+        if let Some(practice) = &mut self.practice {
+            shown.extend(practice.player.abilities.take_shown());
+        }
+        shown
+    }
+
+    /// Shows another member's use on their soldier in this player's view.
+    fn render_shown(&mut self, conn: usize, shown: &Shown) -> anyhow::Result<Vec<u8>> {
+        let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
+        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let clock = self.practice.as_ref().context("only Practice shows other players")?.player.snapshot_clock(self.build, server_clock);
+        Ok(remote.render(self.build, shown, &mut self.ids, clock))
+    }
+
+    /// The client reports its own agent's state bits; the other members see them on its soldier.
+    fn on_agent_report(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+        match remote_player::reported_state(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(Some((changed, values))) => {
+                let (known, current) = self.state;
+                self.state = (known | changed, current & !changed | values & changed);
+                self.shown.push(Shown::State { changed, values });
+            }
+            Ok(None) => {}
+            Err(error) => return self.rejected(event, error),
+        }
+        None
     }
 
     /// Milliseconds since the player joined.
@@ -250,6 +282,8 @@ impl Member {
             self.on_profile_operation(event, server_clock)
         } else if opcode == events.exit_afterlife {
             self.on_exit_afterlife(event, server_clock)
+        } else if opcode == events.health_snapshot && self.practice.is_some() {
+            self.on_agent_report(event)
         } else if opcode == events.skill_start && self.practice.is_some() {
             self.on_skill_start(event, server_clock)
         } else if opcode == events.skill_object_request && self.practice.is_some() {

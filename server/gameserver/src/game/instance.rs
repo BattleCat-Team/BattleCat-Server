@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
@@ -17,7 +17,9 @@ use crate::session::Outgoing;
 use crate::wire::Id;
 
 use super::world::{LOCAL_PLAYER, WorldKind};
-use super::{ClientEvent, Choice, Member, Remote, Shared, admin, events, input, player, remote_player};
+use super::inventory::Inventory;
+use super::remote_player::Remote;
+use super::{ClientEvent, Choice, Member, Shared, admin, input, player, remote_player};
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
@@ -263,6 +265,7 @@ impl Instance {
         if let Some((previous, body)) = relayed {
             self.relay(index, previous, &body);
         }
+        self.show(index);
     }
 
     /// Passes a member's input batch to every member who sees them.
@@ -284,17 +287,39 @@ impl Instance {
         let log = &self.log;
         for seat in &mut self.members {
             let Some(Some(remote)) = seat.member.remotes.get(&conn) else { continue };
+            let view = relayed.translated(|id| counterpart(id, seat, remote, &items));
+            let Some(Some(remote)) = seat.member.remotes.get_mut(&conn) else { continue };
             let entity = remote.entity;
-            // In the sender's client this member's soldier is the slot's entity; other soldiers keep their names.
-            let view = relayed.translated(|id| remote_player::counterpart(id, entity, &items, &remote.inventory, |id|
-                if id.low == FIRST_REMOTE + seat.slot {
-                    Some(LOCAL_PLAYER)
-                } else {
-                    seat.member.remotes.values().flatten().any(|remote| remote.entity == id).then_some(id)
-                }));
-            match remote_player::relayed_input(seat.member.build, entity, &view, &mut seat.member.ids) {
+            let Some(played) = view.play(&mut remote.playback) else { continue };
+            match remote_player::relayed_input(seat.member.build, entity, &played, &mut seat.member.ids) {
                 Ok(frames) => { seat.send(("remote-input", frames), log); }
                 Err(error) => log.event("remote-input-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")})),
+            }
+        }
+    }
+
+    /// Shows a member's uses beyond their input, such as throws and aiming, to every member who sees them.
+    fn show(&mut self, index: usize) {
+        let sender = &mut self.members[index].member;
+        let shown = sender.take_shown();
+        let Some(items) = sender.inventory().cloned().filter(|_| !shown.is_empty()) else { return };
+        let conn = sender.conn();
+        let log = &self.log;
+        for seat in &mut self.members {
+            let Some(Some(remote)) = seat.member.remotes.get(&conn) else { continue };
+            let views: Vec<_> = shown.iter().map(|shown| shown.translated(|id| counterpart(id, seat, remote, &items))).collect();
+            let mut frames = Vec::new();
+            for view in views {
+                let rendered = view.context("the use names an object this member does not know")
+                    .and_then(|view| seat.member.render_shown(conn, &view));
+                match rendered {
+                    Ok(rendered) => frames.extend(rendered),
+                    Err(error) => log.event("remote-use-unsupported", json!({"conn": seat.member.conn(), "other": conn,
+                        "error": format!("{error:#}")})),
+                }
+            }
+            if !frames.is_empty() {
+                seat.send(("remote-use", frames), log);
             }
         }
     }
@@ -310,8 +335,8 @@ impl Instance {
             let Some(appearance) = member.appearance() else { continue };
             let Some(sequence) = member.relayed.or_else(|| member.input_checkpoint().map(|checkpoint| checkpoint.sequence)) else { continue };
             member.relayed = Some(sequence);
-            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, name: member.admission.player.name.clone(),
-                profile: member.admission.player.profile.clone() });
+            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, state: member.state,
+                name: member.admission.player.name.clone(), profile: member.admission.player.profile.clone() });
         }
         let log = &self.log;
         for seat in &mut self.members {
@@ -339,8 +364,12 @@ impl Instance {
                 }
                 let entity = Id { low: FIRST_REMOTE + other.slot, ..LOCAL_PLAYER };
                 match seat.member.show_remote(other, entity, REMOTE_ITEMS + 0x100 * other.slot) {
-                    Ok((frames, inventory)) => {
-                        seat.member.remotes.insert(other.conn, Some(Remote { entity, inventory, appearance: other.appearance.clone() }));
+                    Ok((mut frames, inventory)) => {
+                        let (known, values) = other.state;
+                        if known != 0 {
+                            frames.extend(remote_player::state_snapshot(seat.member.build, entity, known, values, &seat.member.ids));
+                        }
+                        seat.member.remotes.insert(other.conn, Some(Remote::new(entity, inventory, other.appearance.clone(), other.sequence)));
                         log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
                         seat.send(("remote-player", frames), log);
                     }
@@ -359,7 +388,7 @@ impl Instance {
         let log = &self.log;
         for seat in &mut self.members {
             if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
-                let frames = events::remove_entity(seat.member.build, remote.entity, &seat.member.ids);
+                let frames = remote.remove(seat.member.build, &seat.member.ids);
                 seat.send(("remote-player-left", frames), log);
             }
         }
@@ -382,8 +411,22 @@ impl Instance {
         for conn in left {
             self.forget(conn);
         }
+        for index in 0..self.members.len() {
+            self.show(index);
+        }
         self.share();
     }
+}
+
+/// A sender's ID as the member at `seat` knows it, where the sender's soldier is `remote`. In the
+/// sender's client this member's soldier is the slot's entity; other soldiers keep their names.
+fn counterpart(id: Id, seat: &Seat, remote: &Remote, sender_items: &Inventory) -> Option<Id> {
+    remote_player::counterpart(id, remote.entity, sender_items, &remote.inventory, |id|
+        if id.low == FIRST_REMOTE + seat.slot {
+            Some(LOCAL_PLAYER)
+        } else {
+            seat.member.remotes.values().flatten().any(|remote| remote.entity == id).then_some(id)
+        })
 }
 
 #[cfg(test)]
@@ -498,5 +541,42 @@ mod tests {
         drop(instance.members.remove(0));
         instance.forget(1);
         assert_eq!(opcodes(&mut second_queue), [events.remove_entity]);
+    }
+
+    #[tokio::test]
+    async fn other_members_see_a_members_aim_throw_and_explosion() {
+        let log = log("uses");
+        let (first, _first_queue) = channel(64);
+        let (second, mut second_queue) = channel(64);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2], joining: Vec::new(),
+            load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
+            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, tick: Duration::from_millis(33), status,
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+        let events = &crate::build::season3().events;
+        // The first member holds the frag preset, which the captured throw uses.
+        let member = &mut instance.members[0].member;
+        let practice = member.practice.as_mut().unwrap();
+        practice.on_loadout(crate::build::season3(), crate::content::get().loadouts[0].id.into(), &mut member.ids).unwrap();
+        instance.share();
+        opcodes(&mut second_queue);
+        let send = |instance: &mut Instance, frame: Vec<u8>| {
+            let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+            instance.handle(Input::Client { conn: 1, event });
+        };
+        // Aiming down sights reaches the soldier as its state bits.
+        send(&mut instance, crate::wire::hex::decode("161180808080100102010202").unwrap());
+        assert_eq!(opcodes(&mut second_queue), [events.health_snapshot]);
+        // An accepted throw flies on the other client, and the grenade explodes there at its handover.
+        instance.members[0].member.relayed = None;
+        instance.members[0].member.practice.as_mut().unwrap().player.input = None;
+        send(&mut instance, fixture!("season3-frag-throw-input"));
+        assert_eq!(opcodes(&mut second_queue), [events.id_table, events.throw_confirmation]);
+        let member = &mut instance.members[0].member;
+        let practice = member.practice.as_mut().unwrap();
+        let handover = practice.player.abilities.grenades[0].handover_at;
+        practice.tick(crate::build::season3(), &mut member.ids, handover);
+        instance.show(0);
+        assert_eq!(opcodes(&mut second_queue), [events.id_table, events.skill_start]);
     }
 }

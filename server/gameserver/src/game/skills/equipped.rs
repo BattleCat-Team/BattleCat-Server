@@ -56,10 +56,26 @@ impl EquippedSkill {
         if self.object == Some(request.object) { return Ok(None); }
         anyhow::ensure!(self.object.is_none(), "the active ultimate already has an object");
         anyhow::ensure!(ids.index(request.object).is_none(), "predicted skill-object ID is already in use");
-        let mut frames = crate::game::events::announce(build, ids, &[request.object]);
-        frames.extend(object_state::attached_skill_object(build, request.object, &self.timed.object, actor, self.child, ids));
-        self.object = Some(request.object);
-        Ok(Some(frames))
+        Ok(Some(self.attach(request.object, actor, ids, build)))
+    }
+
+    /// Attaches `object` to the ultimate's child graph in persistent state.
+    pub fn attach(&mut self, object: Id, actor: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
+        let mut frames = crate::game::events::announce(build, ids, &[object]);
+        frames.extend(object_state::attached_skill_object(build, object, &self.timed.object, actor, self.child, ids));
+        self.object = Some(object);
+        frames
+    }
+
+    pub fn object(self) -> Option<Id> { self.object }
+
+    /// The same use under another client's child graph instance, before its object exists.
+    pub fn with_child(self, child: Id) -> Self {
+        Self { child, object: None, ..self }
+    }
+
+    pub fn without_object(self) -> Self {
+        Self { object: None, ..self }
     }
 
     /// The ultimate's full charge.

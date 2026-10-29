@@ -29,7 +29,7 @@ pub fn stop(build: &Build, actor: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.skill_stop)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Argument {
     pub type_name: String,
     pub text: String,
@@ -85,7 +85,7 @@ impl ObjectRequest {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StartRequest {
     pub actor: Id,
     /// Main script resource and its two optional related resources.

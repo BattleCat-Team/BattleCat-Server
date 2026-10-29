@@ -208,7 +208,8 @@ impl Member {
                 let sequence = practice.player.input.context("the player has sent no input yet")?.sequence;
                 let (entity, frames, inventory) = super::remote_player::bot(build, *bots, super::npc::PLAYER_ROLE, beside, sequence, ids,
                     server_clock)?;
-                *mirror = Some(Mirror { entity, relayed: Some(sequence), offset: *offset, inventory });
+                *mirror = Some(Mirror { entity, relayed: Some(sequence), playback: super::input::Playback::after(sequence), offset: *offset,
+                    inventory });
                 frames
             }
             Command::State | Command::Event { .. } => unreachable!("answered above"),

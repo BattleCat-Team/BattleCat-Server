@@ -45,30 +45,50 @@ impl Deployment {
         [npc.deploy_script, npc.equip_script, npc.npc_template]
     }
 
+    /// Scripts and template of this deployment's NPC.
+    pub fn npc_resources(&self) -> [Id; 3] {
+        Self::resources(&self.npc)
+    }
+
     pub fn expired(&self, now: u64) -> bool { now >= self.expires_at }
 
     /// Native cooldown starts when the deployed skill ends, not while it is being thrown.
     pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at + delay_ms }
 
+    /// Advances to the next phase when it is due and returns what the owner's client receives.
     /// Creation is delivered before the spawn result, in separate input replies.
     /// The native result resolves the object once; it must not precede creation.
     pub fn update(&mut self, actor: Id, now: u64, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.phase = match self.phase {
+            Phase::Flying if now >= self.deploy_at => Phase::Spawning,
+            Phase::Spawning => Phase::Linked,
+            _ => return Vec::new(),
+        };
+        self.entered(actor, clock, build, ids)
+    }
+
+    /// What brings a client into the current phase: the deploy graph and the NPC, then its
+    /// health and spawn result.
+    pub fn entered(&self, actor: Id, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {
         match self.phase {
-            Phase::Flying if now >= self.deploy_at => {
-                self.phase = Phase::Spawning;
+            Phase::Flying => Vec::new(),
+            Phase::Spawning => {
                 let mut frames = self.start(build, actor, ids);
                 frames.extend(self.spawn(build, actor, ids));
                 frames
             }
-            Phase::Spawning => {
-                self.phase = Phase::Linked;
+            Phase::Linked => {
                 // NPC creation does not initialize health. The native HUD reads its 0..100 resource.
                 let mut frames = events::health_snapshot(build, self.entity, clock, 100, ids);
                 frames.extend(self.spawn_result(build, actor, ids));
                 frames
             }
-            _ => Vec::new(),
         }
+    }
+
+    /// The same deployment under another client's graph instance and entity.
+    pub fn with_ids(&self, instance: Id, entity: Id) -> Self {
+        Self { instance, entity, ..*self }
     }
 
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {

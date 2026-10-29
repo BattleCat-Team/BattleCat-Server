@@ -208,36 +208,88 @@ pub struct Relayed {
 
 #[derive(Debug, Clone, PartialEq)]
 struct RelayedRecord {
+    sequence: i32,
+    /// The earlier record whose fields this one leaves out; None for a complete record (delta 0).
+    base: Option<i32>,
     /// Flags, absolute sequence and the fields before the action list.
     head: Vec<u8>,
     /// The action list (flag 64) by action registry index.
     actions: Option<Vec<(u16, Echo)>>,
-    /// Keyframe bit and distance to the previous relayed sequence.
-    playback: u8,
 }
 
 impl Relayed {
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
         let records = self.records.iter().map(|record| RelayedRecord {
-            head: record.head.clone(),
             actions: record.actions.as_ref().map(|actions| actions.iter()
                 .filter_map(|(index, echo)| Some((*index, echo.translated(&translate)?))).collect()),
-            playback: record.playback,
+            ..record.clone()
         }).collect();
         Relayed { base: self.base.clone(), records }
     }
 
+    /// The records this receiver can play next, each with its trailing playback byte; None when
+    /// none is left.
+    pub fn play(&self, playback: &mut Playback) -> Option<Played> {
+        let records: Vec<_> = self.records.iter().filter_map(|record| {
+            let byte = playback.play(record)?;
+            Some((record.clone(), byte))
+        }).collect();
+        (!records.is_empty()).then(|| Played { base: self.base.clone(), records })
+    }
+}
+
+/// Where one receiver's playback of a sender's records stands.
+///
+/// A receiver plays a remote record once its trailing byte allows it (eeee40, f9f8c0): bit 7
+/// marks a keyframe and the low bits give the distance to the sequence it builds on. Clients
+/// send other values there, so each record goes out as a keyframe after the receiver's previous
+/// one. A record with a nonzero delta takes its missing fields from an earlier record, so a
+/// receiver starts with a complete one; without it, playback stalls and the client leaves with
+/// DELTA-42.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Playback {
+    newest: i32,
+    /// The first complete record this receiver was sent.
+    first: Option<i32>,
+}
+
+impl Playback {
+    /// Playback that continues after `sequence`, the soldier's creation seed (+888).
+    pub fn after(sequence: i32) -> Self {
+        Self { newest: sequence, first: None }
+    }
+
+    fn play(&mut self, record: &RelayedRecord) -> Option<u8> {
+        let complete = record.base.is_none_or(|base| self.first.is_some_and(|first| base >= first));
+        if record.sequence <= self.newest || !complete {
+            return None;
+        }
+        let distance = (record.sequence - self.newest).clamp(1, 127);
+        self.newest = record.sequence;
+        self.first.get_or_insert(record.sequence);
+        Some(0x80 | distance as u8)
+    }
+}
+
+/// Relayed records for one receiver, with their playback bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Played {
+    base: Vec<u8>,
+    records: Vec<(RelayedRecord, u8)>,
+}
+
+impl Played {
     /// IDs the actions reference; they must be in the receiver's table first.
     pub fn ids(&self) -> Vec<Id> {
-        self.records.iter().flat_map(|record| record.actions.iter().flatten()).flat_map(|(_, echo)| echo.ids()).collect()
+        self.records.iter().flat_map(|(record, _)| record.actions.iter().flatten()).flat_map(|(_, echo)| echo.ids()).collect()
     }
 
     /// Booleans inside the actions share the writer's bit-packed bytes, as in the client's batch.
     pub fn write(&self, w: &mut Writer) {
         w.raw(&self.base);
         w.byte(u8::try_from(self.records.len()).expect("at most the batch's records"));
-        for record in &self.records {
+        for (record, playback) in &self.records {
             w.raw(&record.head);
             if let Some(actions) = &record.actions {
                 w.byte(u8::try_from(actions.len()).expect("at most the record's actions"));
@@ -246,13 +298,14 @@ impl Relayed {
                     echo.write_in_record(w);
                 }
             }
-            w.byte(record.playback);
+            w.byte(*playback);
         }
     }
 }
 
-/// Movement, locomotion, equipment and weapon actions replay on the sender's soldier; throws,
-/// impacts and faction requests act on the sender's own world and stay there.
+/// Movement, locomotion, equipment, weapon and throw actions replay on the sender's soldier; the
+/// projectile itself comes from the throw confirmation. Impacts and faction requests act on the
+/// sender's own world and stay there.
 fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64) -> anyhow::Result<Option<Echo>> {
     let (actions, codec) = (&build.actions, build.codec);
     Ok(match index {
@@ -260,6 +313,7 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
         _ if index == actions.basic => Some(BasicAction::read(r, player, codec)?.echo()),
         _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?.echo),
         _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.echo),
+        _ if index == actions.throw => Some(ThrowRequest::read(r, player, clock, codec)?.echo),
         _ if Some(index) == actions.weapon_state => Some(WeaponStateAction::read(r, player)?.echo),
         _ => {
             read_action(build, r, index, player, clock, &mut Batch::default())?;
@@ -272,13 +326,9 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
 /// sequences, so every record's sequence becomes absolute. Actions name the sender's IDs; each
 /// receiver gets them through `Relayed::translated`. Clients send zero in the record's health
 /// field (flag 0x80); a remote agent takes its health from it, so the relay writes the sender's
-/// `health`. Every other byte is kept. The receiver's validator (246dba0) requires a record whose
-/// delta is zero to keep all eight field flags.
-///
-/// A receiver plays a remote record once its trailing byte allows it (eeee40, f9f8c0): bit 7
-/// marks a keyframe and the low bits give the distance to the sequence it builds on. Clients
-/// send other values there, so the relay writes each record as a keyframe after the previous
-/// relayed one. `relayed` is the newest sequence already sent; older records are left out.
+/// `health`. Every other byte is kept; each receiver's `Playback` writes the trailing byte. The
+/// receiver's validator (246dba0) requires a record whose delta is zero to keep all eight field
+/// flags. `relayed` is the newest sequence already relayed; older records are left out.
 /// Record positions are offsets from the sender's `origin`, but a remote agent takes them as world
 /// positions, so the relay adds the origin. Returns None when the batch held nothing new.
 pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
@@ -293,7 +343,8 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         let flags = r.byte()?;
         let sequence = season3_sequence(r.uint()?, newest.map(|checkpoint| checkpoint.sequence))?;
         let fields = r.position();
-        r.varint()?;
+        let delta = r.varint()?;
+        ensure!(delta <= sequence as u64, "input sequence delta exceeds sequence");
         let clock = base.checked_add(i64::from(r.int()?)).context("input clock overflow")?;
         if flags & 1 != 0 { for _ in 0..4 { r.i16()?; } }
         if flags & 2 != 0 { r.bytes(2)?; r.i16()?; r.u16()?; }
@@ -325,7 +376,6 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         if relayed.is_some_and(|previous| sequence <= previous) {
             continue;
         }
-        let distance = relayed.map_or(1, |previous| (sequence - previous).clamp(1, 127));
         *relayed = Some(sequence);
         let mut head = vec![flags];
         varint(u64::from(sequence as u32) << 1 | 1, &mut head);
@@ -341,7 +391,8 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
             varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut head);
         }
         head.extend_from_slice(&body[after_health..kept]);
-        out.records.push(RelayedRecord { head, actions, playback: 0x80 | distance as u8 });
+        let base = (delta != 0).then(|| sequence - i32::try_from(delta).expect("delta checked against the sequence"));
+        out.records.push(RelayedRecord { sequence, base, head, actions });
     }
     r.finish()?;
     Ok((!out.records.is_empty()).then_some(out))
@@ -425,12 +476,32 @@ mod tests {
         assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().is_none(), "a retransmission is not relayed again");
     }
 
-    /// A relayed batch whose actions name no IDs, as a client receives it.
+    /// A relayed batch whose actions name no IDs, as a receiver that played every earlier record gets it.
     fn written(relayed: &Relayed) -> Vec<u8> {
         let ids = IdTable::default();
         let mut w = Writer::with_ids(&ids);
-        relayed.write(&mut w);
+        relayed.play(&mut Playback::after(relayed.records[0].sequence - 1)).unwrap().write(&mut w);
         w.into_bytes()
+    }
+
+    #[test]
+    fn a_receiver_starts_with_a_complete_record_and_plays_from_its_own_newest() {
+        // Captured: the client resends complete record 117 with a faction request, then sends 118,
+        // which takes its fields from 117. A receiver whose soldier was seeded with 117 never got
+        // 117's fields, so 118 waits for the next complete record.
+        let raw = Message::parse(&fixture!("season3-partial-record-input")).unwrap();
+        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut Some(117), [0.0; 3]).unwrap().unwrap();
+        assert_eq!(relayed.records.iter().map(|record| (record.sequence, record.base)).collect::<Vec<_>>(), [(118, Some(117))]);
+        let mut playback = Playback::after(117);
+        assert!(relayed.play(&mut playback).is_none());
+        let record = |sequence, base| RelayedRecord { sequence, base, head: Vec::new(), actions: None };
+        let later = Relayed { base: vec![0], records: vec![record(119, None), record(120, Some(119))] };
+        let played = later.play(&mut playback).unwrap();
+        assert_eq!(played.records.iter().map(|(record, byte)| (record.sequence, *byte)).collect::<Vec<_>>(), [(119, 0x82), (120, 0x81)]);
+        assert!(later.play(&mut playback).is_none(), "each record plays once");
+        // Another receiver that already played 118 continues from there.
+        let mut synced = Playback { newest: 118, first: Some(100) };
+        assert_eq!(later.play(&mut synced).unwrap().records[0].1, 0x81);
     }
 
     #[test]
@@ -447,7 +518,7 @@ mod tests {
             id => (id.high != LOCAL_PLAYER.high).then_some(id),
         });
         assert_eq!(actions(&view), 1);
-        let ids = view.ids();
+        let ids = view.play(&mut Playback::after(view.records[0].sequence - 1)).unwrap().ids();
         assert!(ids.contains(&soldier) && ids.contains(&weapon) && ids.contains(&shot.item_type));
         assert!(!ids.contains(&LOCAL_PLAYER) && !ids.contains(&shot.item));
         // Without a counterpart for the weapon the shot is left out, but the movement stays.
