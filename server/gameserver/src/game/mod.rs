@@ -29,6 +29,7 @@ pub mod world;
 mod world_info;
 mod world_layers;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use serde_json::json;
@@ -69,6 +70,17 @@ pub struct Mirror {
     offset: [f32; 3],
 }
 
+/// What other members need to show a playing member.
+pub struct Shared {
+    conn: usize,
+    slot: u64,
+    appearance: player::Appearance,
+    /// Their stream plays after this input sequence.
+    sequence: i32,
+    name: String,
+    profile: String,
+}
+
 /// What a session's connection task handles, in arrival order.
 pub enum Input {
     Client(ClientEvent),
@@ -90,6 +102,10 @@ pub struct Member {
     bots: u64,
     /// A stand-in that replays this player's own input (admin `mirror`).
     mirror: Option<Mirror>,
+    /// The newest of this player's input sequences relayed to the other members.
+    relayed: Option<i32>,
+    /// Other members shown to this player, by connection, as their entity in this player's view.
+    remotes: HashMap<usize, Id>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
     log: EventLog,
@@ -104,11 +120,34 @@ impl Member {
             practice.player.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, player, log, conn }
+        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
+            remotes: HashMap::new(), player, log, conn }
     }
 
     pub fn conn(&self) -> usize {
         self.conn
+    }
+
+    /// How other members see this player, once they play.
+    fn appearance(&self) -> Option<player::Appearance> {
+        self.practice.as_ref()?.player.appearance(self.build)
+    }
+
+    fn playing(&self) -> bool {
+        self.practice.as_ref().is_some_and(|practice| practice.player.phase == player::Phase::Playing)
+    }
+
+    fn input_checkpoint(&self) -> Option<input::Checkpoint> {
+        self.practice.as_ref()?.player.input
+    }
+
+    /// Another member's soldier in this player's view, playing their input after `sequence`.
+    fn show_remote(&mut self, other: &Shared, entity: Id, items: u64) -> anyhow::Result<Vec<u8>> {
+        let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: crate::content::get().practice_zone.spawn,
+            health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
+            name: other.name.clone() };
+        let server_clock = self.server_clock();
+        remote_player::show(self.build, &player, &other.appearance, items, &mut self.ids, server_clock)
     }
 
     /// Milliseconds since the player joined.

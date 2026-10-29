@@ -62,6 +62,17 @@ pub struct Player {
     outfits: HashMap<Id, Id>,
 }
 
+/// How other players see this player's soldier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Appearance {
+    pub faction: i32,
+    pub ability: Id,
+    pub character: Option<Id>,
+    pub outfit: Option<Id>,
+    pub loadout: content::Loadout,
+    pub health: i32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
     pub faction: i32,
@@ -96,6 +107,18 @@ impl Player {
 
     pub fn character(&self) -> Option<Id> {
         self.character.map(|(character, _)| character)
+    }
+
+    /// None until the player plays with an applied faction and a loadout.
+    pub fn appearance(&self, build: &Build) -> Option<Appearance> {
+        if self.phase != Phase::Playing {
+            return None;
+        }
+        let applied = self.applied?;
+        let outfit = applied.character.and_then(|character| self.outfits.get(&character).copied()
+            .or_else(|| content::get().character(character).and_then(|known| known.default_outfit)));
+        Some(Appearance { faction: applied.faction, ability: applied.ability, character: applied.character, outfit,
+            loadout: self.loadout_contents.clone()?, health: max_health(build, Some(applied.faction)) })
     }
 
     pub fn playing(&self) -> anyhow::Result<()> {

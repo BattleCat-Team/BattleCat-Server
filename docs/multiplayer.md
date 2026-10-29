@@ -33,7 +33,7 @@ World state is tested by driving `Practice` directly: `tick` and `on_input` at c
 
 ## Next steps
 
-1. Several players in one instance: give each player an agent entity in the other members' views, create it there with the player creation event from their `Player` state, relay their input (protocol.md, Other players; the admin `mirror` stand-in proves the path), and replicate hits and deaths. Joins come from the proxy's signed ticket, never from data the client claims; parties follow verified membership.
+1. Several players in one instance. Each member's soldier gets an entity in the other members' views (`instance.rs`), is created there from their `Player` state once both play, receives their relayed input and is removed when they leave (protocol.md, Other players). Still missing: weapon actions, hits and deaths, and loadout or faction changes after the soldier appeared. Joins come from the proxy's signed ticket, never from data the client claims; parties follow verified membership.
 2. Shared Practice: `[Practice] PlayersPerWorld` above 1 puts that many players of a build into one Practice instance. It is the first shared world to test step 1; each member still keeps their own range state.
 3. Rules as an exchangeable game mode, starting with a simple team mode.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

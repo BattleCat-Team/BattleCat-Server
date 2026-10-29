@@ -14,11 +14,16 @@ use tokio::sync::oneshot;
 
 use crate::eventlog::EventLog;
 use crate::session::Outgoing;
+use crate::wire::Id;
 
-use super::world::WorldKind;
-use super::{ClientEvent, Choice, Member, admin};
+use super::world::{LOCAL_PLAYER, WorldKind};
+use super::{ClientEvent, Choice, Member, Shared, admin, events, input, player, remote_player};
 
 const QUEUE_CAPACITY: usize = 256;
+/// Other members' soldiers in a client: entity handles and item instances clear of the client's
+/// own, the range's and admin stand-ins.
+const FIRST_REMOTE: u64 = 0x3_0000;
+const REMOTE_ITEMS: u64 = 0x5_0000;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
 
@@ -105,8 +110,8 @@ impl Instances {
             ensure!(running.len() < self.limit, "the server already runs its limit of {} worlds", self.limit);
             running.insert(id, Running { status: status.clone(), inputs: inputs.clone() });
         }
-        let instance = Instance { id, members: vec![Seat { member, outgoing }], tick: Duration::from_secs(1) / self.tick_rate,
-            status, log, instances: self.clone() };
+        let instance = Instance { id, members: vec![Seat { member, outgoing, slot: 0 }], next_slot: 1,
+            tick: Duration::from_secs(1) / self.tick_rate, status, log, instances: self.clone() };
         tokio::spawn(instance.run(queue));
         Ok((id, inputs))
     }
@@ -141,6 +146,8 @@ impl Instances {
 struct Seat {
     member: Member,
     outgoing: Sender<Outgoing>,
+    /// This member's place in the instance, which names their soldier in the other members' views.
+    slot: u64,
 }
 
 impl Seat {
@@ -160,6 +167,7 @@ impl Seat {
 struct Instance {
     id: u64,
     members: Vec<Seat>,
+    next_slot: u64,
     tick: Duration,
     status: Arc<Mutex<Status>>,
     log: EventLog,
@@ -214,7 +222,8 @@ impl Instance {
             Input::Client { conn, .. } | Input::Choice { conn, .. } | Input::Admin { conn, .. } => conn,
             Input::Join { member, outgoing } => {
                 self.log.event("instance-joined", json!({"instance": self.id, "conn": member.conn()}));
-                self.members.push(Seat { member: *member, outgoing });
+                self.members.push(Seat { member: *member, outgoing, slot: self.next_slot });
+                self.next_slot += 1;
                 return;
             }
         };
@@ -226,8 +235,15 @@ impl Instance {
         };
         let seat = &mut self.members[index];
         let member = &mut seat.member;
+        let mut relayed = None;
         let reply = match input {
-            Input::Client { event, .. } => member.handle(&event, member.server_clock()),
+            Input::Client { event, .. } => {
+                // Other members see this player through the input that follows their checkpoint.
+                if event.message.opcode == member.build.events.input_batch && member.relayed.is_some() {
+                    relayed = Some((member.input_checkpoint(), event.message.body.clone()));
+                }
+                member.handle(&event, member.server_clock())
+            }
             Input::Choice { choice, .. } => Some(member.confirm(choice)),
             Input::Admin { command, answer, .. } => {
                 let (result, frames) = match member.admin(&command, member.server_clock()) {
@@ -240,20 +256,110 @@ impl Instance {
             Input::Join { .. } => unreachable!("joins are handled above"),
         };
         if let Some(reply) = reply && !seat.send(reply, &self.log) {
-            self.members.remove(index);
+            let left = self.members.remove(index);
+            self.forget(left.member.conn());
+            return;
+        }
+        if let Some((previous, body)) = relayed {
+            self.relay(index, previous, &body);
         }
     }
 
-    /// Advances every member's world state and drops members whose session ended.
+    /// Passes a member's input batch to every member who sees them.
+    fn relay(&mut self, index: usize, previous: Option<input::Checkpoint>, body: &[u8]) {
+        let sender = &mut self.members[index].member;
+        let health = sender.appearance().map_or(player::INITIAL_HEALTH, |appearance| appearance.health);
+        // Records hold offsets from the sender's input origin, the Practice entry.
+        let origin = crate::content::get().practice_zone.spawn.position;
+        let conn = sender.conn();
+        let batch = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, origin) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => return,
+            Err(error) => {
+                self.log.event("remote-input-unsupported", json!({"conn": conn, "error": format!("{error:#}")}));
+                return;
+            }
+        };
+        let log = &self.log;
+        for seat in &mut self.members {
+            let Some(&entity) = seat.member.remotes.get(&conn).filter(|entity| **entity != Id::NULL) else { continue };
+            match remote_player::relayed_input(seat.member.build, entity, &batch, &seat.member.ids) {
+                Ok(frames) => { seat.send(("remote-input", frames), log); }
+                Err(error) => log.event("remote-input-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")})),
+            }
+        }
+    }
+
+    /// Shows every playing member to every other playing member who does not see them yet.
+    fn share(&mut self) {
+        if self.members.len() < 2 {
+            return;
+        }
+        let mut shared = Vec::new();
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let Some(appearance) = member.appearance() else { continue };
+            let Some(sequence) = member.relayed.or_else(|| member.input_checkpoint().map(|checkpoint| checkpoint.sequence)) else { continue };
+            member.relayed = Some(sequence);
+            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, name: member.admission.player.name.clone(),
+                profile: member.admission.player.profile.clone() });
+        }
+        let log = &self.log;
+        for seat in &mut self.members {
+            if !seat.member.playing() {
+                continue;
+            }
+            for other in &shared {
+                if other.conn == seat.member.conn() || seat.member.remotes.contains_key(&other.conn) {
+                    continue;
+                }
+                let entity = Id { low: FIRST_REMOTE + other.slot, ..LOCAL_PLAYER };
+                match seat.member.show_remote(other, entity, REMOTE_ITEMS + 0x100 * other.slot) {
+                    Ok(frames) => {
+                        seat.member.remotes.insert(other.conn, entity);
+                        log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
+                        seat.send(("remote-player", frames), log);
+                    }
+                    Err(error) => {
+                        // Without player creation for this build the others stay hidden; trying again would repeat the error.
+                        seat.member.remotes.insert(other.conn, Id::NULL);
+                        log.event("remote-player-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")}));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes a member who left from the other members' views.
+    fn forget(&mut self, conn: usize) {
+        let log = &self.log;
+        for seat in &mut self.members {
+            let Some(entity) = seat.member.remotes.remove(&conn) else { continue };
+            if entity != Id::NULL {
+                let frames = events::remove_entity(seat.member.build, entity, &seat.member.ids);
+                seat.send(("remote-player-left", frames), log);
+            }
+        }
+    }
+
+    /// Advances every member's world state, drops members whose session ended and shows new players.
     fn on_tick(&mut self) {
         let log = &self.log;
+        let mut left = Vec::new();
         self.members.retain_mut(|seat| {
-            if seat.outgoing.is_closed() {
-                return false;
+            let stays = !seat.outgoing.is_closed() && {
+                let clock = seat.member.server_clock();
+                seat.member.tick(clock).is_none_or(|reply| seat.send(reply, log))
+            };
+            if !stays {
+                left.push(seat.member.conn());
             }
-            let clock = seat.member.server_clock();
-            seat.member.tick(clock).is_none_or(|reply| seat.send(reply, log))
+            stays
         });
+        for conn in left {
+            self.forget(conn);
+        }
+        self.share();
     }
 }
 
@@ -312,5 +418,55 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }).await.expect("the second player arrives in the first world");
+    }
+
+    /// A member who plays with a faction, a preset loadout and an acknowledged input.
+    fn playing(conn: usize, log: &EventLog) -> Member {
+        let mut member = member(WorldKind::Practice, conn, log);
+        member.ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let player = &mut member.practice.as_mut().unwrap().player;
+        player.phase = player::Phase::Playing;
+        let faction = crate::content::get().faction(1).unwrap();
+        player.applied = Some(player::Applied { faction: 1, ability: faction.abilities[0], character: None });
+        player.loadout_contents = Some(crate::content::get().loadouts[0].clone());
+        player.input = Some(input::Checkpoint { sequence: 896, clock: 0 });
+        member
+    }
+
+    fn opcodes(queue: &mut Receiver<Outgoing>) -> Vec<u16> {
+        let mut reader = crate::wire::FrameReader::default();
+        while let Ok((_, frames)) = queue.try_recv() {
+            reader.push(&frames);
+        }
+        std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[tokio::test]
+    async fn playing_members_see_each_other_and_receive_each_others_input() {
+        let log = log("remote");
+        let (first, mut first_queue) = channel(64);
+        let (second, mut second_queue) = channel(64);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2], joining: Vec::new(),
+            load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
+            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, tick: Duration::from_millis(33), status,
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+        let events = &crate::build::season3().events;
+        instance.share();
+        for queue in [&mut first_queue, &mut second_queue] {
+            assert!(opcodes(queue).contains(&events.create_player.unwrap()), "each member is shown the other");
+        }
+        instance.share();
+        assert!(opcodes(&mut second_queue).is_empty(), "a member is shown once");
+        // The first member's input reaches the second as their soldier's input.
+        let frame = crate::wire::hex::decode(
+            "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
+        let event = ClientEvent { stream_type: 3, message: crate::wire::Message::parse(&frame).unwrap(), frame };
+        instance.handle(Input::Client { conn: 1, event });
+        assert_eq!(opcodes(&mut second_queue), [events.relayed_input.unwrap()]);
+        // A member who leaves disappears from the other's view.
+        drop(instance.members.remove(0));
+        instance.forget(1);
+        assert_eq!(opcodes(&mut second_queue), [events.remove_entity]);
     }
 }

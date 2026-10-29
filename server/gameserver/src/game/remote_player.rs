@@ -11,6 +11,7 @@ use super::actions::FactionUpdate;
 use super::events::{self, ExitAfterlife};
 use super::inventory::Inventory;
 use super::npc;
+use super::player::Appearance;
 use super::world::LOCAL_PLAYER;
 
 pub struct RemotePlayer {
@@ -70,40 +71,58 @@ const BOT_ITEMS: u64 = 0x4_0000;
 const BOT_CHARACTER: Id = Id { low: 0xC520_FEC0_6039_2FD7, high: 0x0005_0A04_DCC4_2BCE };
 const BOT_LOADOUT: Id = Id { low: 0xEC55_6D61_5F73_7E28, high: 0x0003_0008_DA78_AECE };
 
-/// A stand-in for another player in one client: health at creation, then equipment,
-/// faction, character, outfit and spawn.
-/// Returns its entity.
+/// A stand-in for another player in one client. Returns its entity.
 pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
     -> anyhow::Result<(Id, Vec<u8>)> {
-    let delimiter = build.events.create_player.context("player creation is not reconstructed for this build")?;
     let content = content::get();
     let character = content.character(BOT_CHARACTER).context("bot character")?;
     let faction = content.faction(character.faction).context("bot faction")?;
-    let outfit = character.default_outfit.context("bot outfit")?;
-    let loadout = content.loadout(BOT_LOADOUT).context("bot loadout")?;
-    let ability = faction.ability(Id::NULL).context("bot ability")?;
+    let appearance = Appearance { faction: character.faction, ability: faction.ability(Id::NULL).context("bot ability")?,
+        character: Some(BOT_CHARACTER), outfit: character.default_outfit, loadout: content.loadout(BOT_LOADOUT).context("bot loadout")?.clone(),
+        health: 100 };
     let entity = Id { low: FIRST_BOT + index, ..LOCAL_PLAYER };
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
-    let player = RemotePlayer { entity, role, spawn, health: 100, input_sequence, profile, name: format!("Bot {index}") };
+    let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}") };
+    Ok((entity, show(build, &player, &appearance, BOT_ITEMS + 0x100 * index, ids, server_clock)?))
+}
 
+/// Another player's soldier for one client: creation, equipment, faction, character, outfit,
+/// health and spawn, in the order the local player receives them. `items` is the first item
+/// instance of its inventory in this client.
+pub fn show(build: &Build, player: &RemotePlayer, appearance: &Appearance, items: u64, ids: &mut IdTable, server_clock: u64)
+    -> anyhow::Result<Vec<u8>> {
+    let delimiter = build.events.create_player.context("player creation is not reconstructed for this build")?;
+    let faction = content::get().faction(appearance.faction).context("unknown faction")?;
+    let entity = player.entity;
     let mut frames = events::announce(build, ids, &[entity]);
     frames.extend(player.create(build, delimiter, ids));
-    let mut inventory = Inventory::starting_at(BOT_ITEMS + 0x100 * index);
-    frames.extend(inventory.grant(build, entity, loadout, ids)?);
-    frames.extend(inventory.grant_skills(build, entity, ability, faction.ultimate, ids));
-    let update = FactionUpdate { ability, skills: inventory.skill_items().expect("granted skills"),
-        skill_modules: inventory.skill_modules(), ..FactionUpdate::new(FactionUpdate::FACTION, character.faction) };
+    let mut inventory = Inventory::starting_at(items);
+    frames.extend(inventory.grant(build, entity, &appearance.loadout, ids)?);
+    frames.extend(inventory.grant_skills(build, entity, appearance.ability, faction.ultimate, ids));
+    let update = FactionUpdate { ability: appearance.ability, skills: inventory.skill_items().expect("granted skills"),
+        skill_modules: inventory.skill_modules(), ..FactionUpdate::new(FactionUpdate::FACTION, appearance.faction) };
     frames.extend(update.message(build, entity, inventory.sequence(), ids));
-    frames.extend(events::announce(build, ids, &[BOT_CHARACTER, outfit]));
-    let update = FactionUpdate { character: BOT_CHARACTER, ..FactionUpdate::new(FactionUpdate::CHARACTER, character.faction) };
-    frames.extend(update.message(build, entity, inventory.sequence(), ids));
-    let update = FactionUpdate { outfit, ..FactionUpdate::new(FactionUpdate::OUTFIT, character.faction) };
-    frames.extend(update.message(build, entity, inventory.sequence(), ids));
-    frames.extend(inventory.grant_outfit(build, entity, outfit, ids));
-    frames.extend(events::health_snapshot(build, entity, server_clock as i64, 100, ids));
-    frames.extend(ExitAfterlife { health: 100, kind: 1, ..ExitAfterlife::spawn(entity, spawn) }.message(build, ids));
-    Ok((entity, frames))
+    if let Some(character) = appearance.character {
+        frames.extend(events::announce(build, ids, &[Some(character), appearance.outfit].into_iter().flatten().collect::<Vec<_>>()));
+        let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, appearance.faction) };
+        frames.extend(update.message(build, entity, inventory.sequence(), ids));
+        if let Some(outfit) = appearance.outfit {
+            let update = FactionUpdate { outfit, ..FactionUpdate::new(FactionUpdate::OUTFIT, appearance.faction) };
+            frames.extend(update.message(build, entity, inventory.sequence(), ids));
+            frames.extend(inventory.grant_outfit(build, entity, outfit, ids));
+        }
+    }
+    frames.extend(events::health_snapshot(build, entity, server_clock as i64, player.health, ids));
+    frames.extend(ExitAfterlife { health: player.health, kind: 1, ..ExitAfterlife::spawn(entity, player.spawn) }.message(build, ids));
+    Ok(frames)
+}
+
+/// The 16 bytes of a profile UUID as the client keys players.
+pub fn profile_key(profile: &str) -> anyhow::Result<[u8; 16]> {
+    let hex = profile.replace('-', "");
+    anyhow::ensure!(hex.len() == 32, "a profile ID is a UUID");
+    Ok(crate::wire::hex::decode(&hex)?.try_into().expect("16 bytes"))
 }
 
 /// Another player's input batch for this client, driving their agent.
