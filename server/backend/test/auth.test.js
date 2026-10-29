@@ -437,7 +437,7 @@ test("the existing account database migrates without losing account IDs or passw
   assert.equal((await auth.login("LEGACY", password, "one")).user.id, id);
 });
 
-test("backend discovery selects free access and protected mode does not accept the legacy game bypass", async t => {
+test("backend discovery selects the access mode and protected accounts reach the game with their own session", async t => {
   const open = await httpsFixture(t, { mode: "open" });
   const info = await open.request("/revival/v1/server");
   assert.equal(info.status, 200);
@@ -450,9 +450,16 @@ test("backend discovery selects free access and protected mode does not accept t
   assert.equal((await open.request("/session", { token: connected.body.accessToken })).status, 200);
   const accounts = await httpsFixture(t, { mode: "accounts" });
   assert.equal((await accounts.request("/connect", { method: "POST", body: { username: "Friend" } })).status, 403);
-  const rejected = await accounts.request("/v3/profiles/sessions", { method: "POST", body: {} });
-  assert.equal(rejected.status, 503);
-  assert.equal(rejected.body.error, "account_client_pending");
+  assert.equal((await accounts.request("/register", { method: "POST", body: { username: "Protected", password } })).status, 201);
+  const signedIn = await accounts.request("/login", { method: "POST", body: { username: "Protected", password } });
+  assert.equal(signedIn.status, 200);
+  assert.equal((await accounts.request("/v3/profiles/sessions", { method: "POST", body: {} })).status, 401);
+  const bootstrap = await accounts.request("/bootstrap-ticket", { method: "POST", token: signedIn.body.accessToken, body: {} });
+  const game = await accounts.request("/v3/profiles/sessions", { method: "POST", body: {},
+    headers: { authorization: `uplaypc_v1 t=${bootstrap.body.ticket}`, "ubi-appbuildid": "s02_65" } });
+  assert.equal(game.status, 200);
+  assert.equal(game.body.userId, signedIn.body.user.id);
+  assert.equal(game.body.nameOnPlatform, "Protected");
 });
 
 test("real HTTPS game login accepts a server-issued bootstrap and never logs session credentials", async t => {

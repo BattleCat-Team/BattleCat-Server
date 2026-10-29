@@ -4,7 +4,7 @@
 
 | Folder | What it is |
 | --- | --- |
-| `client/launcher` | Signs in at the chosen backend, starts `XDefiant.exe` and injects BattleCatCore. |
+| `client/launcher` | BattleCatLauncher (Rust, Tauri): server list, free profiles and account sign-in, starts `XDefiant.exe` and injects BattleCatCore. |
 | `client/core` | BattleCatCore (`BattleCat.dll`): connects the game to the BattleCat services, handles certificates and recovers stuck world loads. |
 | `client/upc` | Our R2 ABI adapter: authenticated backend profile and game tickets, installation language, asynchronous callbacks and local profile saves. |
 | `client/debug` | ClientDebug (`BattleCatDebug.dll`): optional network logging for debugging. |
@@ -18,7 +18,7 @@
 
 ## What happens when you play
 
-1. `run-battlecat.bat` starts the launcher. It signs in with a free profile and starts the game with BattleCatCore and the R2 adapter. R2 verifies that session directly with the backend and requests its game ticket there; it renews tickets before expiry.
+1. The launcher connects to the selected server with a free profile or a protected account and starts the game suspended with the session in its environment. BattleCatCore loads first (early-bird APC) and signals when the game may connect. R2 verifies that session directly with the backend and requests its game ticket there; it renews tickets before expiry.
 2. The game talks HTTPS to the backend: login, profile, news, playlists.
 3. The game connects to the proxy. The proxy picks the game-server listener for the client's build.
 4. The game connects to the game server. First it joins the **menu world**. In XDefiant even the main menu is a game-server world. Opening Practice makes a new join into a **Practice world**.
@@ -28,8 +28,8 @@ saves. The game imports `upc_r2_loader64.dll`, while UbiServices separately load
 `uplay_r264.dll` by name. Both paths reach one implementation through the loader's
 forwarded exports, sharing their contexts and callbacks. Unsupported Ubisoft
 Connect services return `Unavailable`. Installation
-language is read from `uplay_install.state` (or an explicit `InstallLanguage` in
-`launcher.ini`); store language is separate. The former emulator INI is unused.
+language is read from `uplay_install.state` (or an explicit `installLanguage` in the
+launcher's settings); store language is separate. The former emulator INI is unused.
 
 ## The game server
 

@@ -72,7 +72,6 @@ function discovery(config, auth) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
     protocol: "xdefiant-revival", protocolVersion: 1, name: config.serverName ?? "BattleCat", ...auth.info(),
-    gameClientReady: auth.mode === "open",
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",
       websocket: config.endpoints?.websocketUrl ?? "wss://127.0.0.1:8443/v1/websocket",
@@ -129,9 +128,6 @@ export function createRequestHandler({ config, logger, auth }) {
       headers: redactHeaders(headers),
       body: secret ? { bytes: body.length } : describeBody(body, config.logRequestBodies),
     });
-    if (gamePath && auth?.mode === "accounts")
-      return { status: 503, body: { error: "account_client_pending",
-        message: "Protected game access requires the upcoming client integration." } };
     if (SESSION_PATH.test(url.pathname)) {
       if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
       return gameSessionResponse(auth, method, headers, request.socket.remoteAddress);

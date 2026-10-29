@@ -497,6 +497,9 @@
     <None Include="test\fixtures\season3-aegis-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-barrier-equip-type3-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-barrier-npc-create.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -594,6 +597,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-partial-record-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-player-create-raw.hex">

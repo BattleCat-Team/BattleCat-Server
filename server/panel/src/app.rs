@@ -473,7 +473,7 @@ impl App {
                 ui.label(seasons.join(", "));
                 ui.end_row();
                 ui.label("Players connect to");
-                ui.label(self.address()).on_hover_text("Players enter this address as BackendURL in their launcher.ini.");
+                ui.label(self.address()).on_hover_text("Players add this address as a server in their launcher.");
                 ui.end_row();
             });
         });

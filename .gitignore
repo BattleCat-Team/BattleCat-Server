@@ -107,3 +107,6 @@ __pycache__/
 # Third-party dependencies are built from source; no prebuilt libraries.
 **/session.bin
 **/session.bin.*
+
+# Tauri writes its permission schemas while building the launcher.
+client/launcher/gen/
