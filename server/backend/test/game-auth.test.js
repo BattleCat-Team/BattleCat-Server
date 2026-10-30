@@ -137,6 +137,17 @@ test("proxy rejects unsigned, tampered, cross-server and wrong-audience tickets"
   assert.throws(() => gameSessionResponse(f.auth, "POST", {}, "127.0.0.1"), error => error.status === 401);
 });
 
+test("the proxy admits a protected account's game ticket in accounts mode", async t => {
+  const f = fixture(t);
+  await f.restart("accounts");
+  const password = "a long enough password";
+  await f.auth.register("Alpha", password, "register-ip");
+  const session = await f.auth.login("Alpha", password, "login-ip");
+  const game = f.auth.gameSession(f.auth.issueBootstrapTicket(session.accessToken).ticket, "main_1963").ticket;
+  const login = proxyAuth.parseLogin(loginPacket(game), f.authority.verify);
+  assert.equal(login.claims.nameOnPlatform, "Alpha");
+});
+
 test("logout invalidates existing native grants and already authenticated profile channels", async t => {
   const f = fixture(t);
   const session = f.auth.connect("Friend", "test");

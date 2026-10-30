@@ -35,7 +35,6 @@ function announcement(name) {
 const HANDLERS = Object.freeze({
   auth(opcode, body, channel, { settings, authority, state }) {
     if (opcode !== 0) return undefined;
-    if (settings.authMode === "accounts") throw Error("Protected game access requires the upcoming client integration");
     const login = parseLogin(body, authority.verify);
     const response = authResponse(login, state.issuedTokens, settings.maxConnections * 4, authority.verify);
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };

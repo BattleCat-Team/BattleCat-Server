@@ -76,13 +76,12 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
 );
 // The server announces its version first, so each build needs its own listener.
 (async () => {
-  if (settings.mode === "open" && !fs.existsSync(gameServerBinary))
+  if (!fs.existsSync(gameServerBinary))
     throw new Error(
       `Game server is missing. Double-click Build.bat in ${root} first.`,
     );
-  const ports = settings.mode === "accounts" ? [settings.backendPort, settings.wsPort] :
-    [settings.backendPort, settings.wsPort, settings.keyStorePort,
-      settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1];
+  const ports = [settings.backendPort, settings.wsPort, settings.keyStorePort,
+    settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1];
   for (const port of ports)
     await portAvailable(port);
   fs.mkdirSync(logs, { recursive: true });
@@ -94,12 +93,6 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     path.join(serverDirectory, "backend"),
     env,
   );
-  if (settings.mode === "accounts") {
-    console.log(`Starting accounts backend PID ${backend.pid}.`);
-    console.log("Game services are disabled until the protected client integration is ready.");
-    console.log(`Logs: ${logs}\nKeep this window open. Ctrl+C stops the backend.`);
-    return;
-  }
   const proxy = launch(
     "proxy",
     [
