@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::admin::{Admin, Purpose};
 use crate::data::{self, Build, Content};
 use crate::services::{Services, State};
-use crate::settings::{Form, Line, Settings};
+use crate::settings::{Form, LOG_LEVELS, Line, Settings};
 
 const POLL: Duration = Duration::from_secs(1);
 const RECORDS: usize = 20_000;
@@ -675,8 +675,20 @@ impl App {
                         .selected_text(if form.accounts { "Registered accounts only" } else { "Anyone with a player name" })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut form.accounts, false, "Anyone with a player name");
-                            ui.selectable_value(&mut form.accounts, true, "Registered accounts only (not supported by the game yet)");
+                            ui.selectable_value(&mut form.accounts, true, "Registered accounts only");
                         });
+                    ui.end_row();
+                    if form.accounts {
+                        ui.label("Registration");
+                        ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
+                        ui.end_row();
+                    }
+                    ui.label("Sign-ins expire after");
+                    let mut hours = f64::from(form.session_seconds) / 3600.0;
+                    if ui.add(egui::DragValue::new(&mut hours).range(1.0 / 60.0..=168.0).max_decimals(2).suffix(" h unused"))
+                        .on_hover_text("A launcher session ends when it was not used for this long.").changed() {
+                        form.session_seconds = (hours * 3600.0).round() as u32;
+                    }
                     ui.end_row();
                     ui.label("Seasons");
                     ui.horizontal(|ui| {
@@ -717,7 +729,37 @@ impl App {
                             ui.add(egui::DragValue::new(port).range(1..=65_535));
                             ui.end_row();
                         }
+                        ui.label("WebSocket address");
+                        ui.add(egui::TextEdit::singleline(&mut form.public_websocket_url).desired_width(280.0)
+                            .hint_text("Empty: HTTPS host with WebSocketPort"));
+                        ui.end_row();
                     });
+                });
+                ui.collapsing("Certificate", |ui| {
+                    ui.label(RichText::new("The folder is relative to the server folder, the files to the certificate folder.").weak());
+                    egui::Grid::new("certificate").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                        ui.label("Certificate folder");
+                        ui.add(egui::TextEdit::singleline(&mut form.certificate_directory).desired_width(280.0));
+                        ui.end_row();
+                        ui.label("Certificate");
+                        ui.add(egui::TextEdit::singleline(&mut form.certificate).desired_width(280.0));
+                        ui.end_row();
+                        ui.label("Private key");
+                        ui.add(egui::TextEdit::singleline(&mut form.private_key).desired_width(280.0));
+                        ui.end_row();
+                    });
+                });
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Game server").strong());
+                egui::Grid::new("worlds").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Running worlds at most");
+                    ui.add(egui::DragValue::new(&mut form.max_worlds).range(1..=100_000))
+                        .on_hover_text("Main menus, Practice ranges and matches one game-server process hosts at once. Joins beyond it are refused.");
+                    ui.end_row();
+                    ui.label("Tick rate");
+                    ui.add(egui::DragValue::new(&mut form.tick_rate).range(1..=128).suffix(" ticks/s"));
+                    ui.end_row();
                 });
             });
             card(ui, |ui| {
@@ -781,6 +823,60 @@ impl App {
                         }
                     });
                 }
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Backend").strong());
+                egui::Grid::new("backend").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Account data folder");
+                    ui.add(egui::TextEdit::singleline(&mut form.data_directory).desired_width(280.0))
+                        .on_hover_text("Relative to the server folder. The backend and proxy share this account database.");
+                    ui.end_row();
+                    ui.label("Largest request");
+                    ui.add(egui::DragValue::new(&mut form.max_body_bytes).range(1..=16_777_216).speed(1024.0).suffix(" bytes"));
+                    ui.end_row();
+                });
+                ui.collapsing("Protocol reconstruction", |ui| {
+                    egui::Grid::new("reconstruction").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                        ui.label("Response delay");
+                        ui.add(egui::DragValue::new(&mut form.response_latency_ms).range(0..=5000).suffix(" ms"))
+                            .on_hover_text("The game needs a small delay on its first requests during startup.");
+                        ui.end_row();
+                        ui.label("Unimplemented routes");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut form.discovery_mode, "Answer with status");
+                            ui.add_enabled(form.discovery_mode, egui::DragValue::new(&mut form.discovery_status).range(100..=599));
+                        });
+                        ui.end_row();
+                    });
+                });
+            });
+            card(ui, |ui| {
+                ui.label(RichText::new("Logging").strong());
+                egui::Grid::new("logging").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                    ui.label("Log folder");
+                    ui.add(egui::TextEdit::singleline(&mut form.log_directory).desired_width(280.0))
+                        .on_hover_text("Relative to the server folder.");
+                    ui.end_row();
+                    ui.label("Backend level");
+                    egui::ComboBox::from_id_salt("log level").selected_text(form.log_level.as_str()).show_ui(ui, |ui| {
+                        for level in LOG_LEVELS {
+                            ui.selectable_value(&mut form.log_level, level.to_owned(), level);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Backend requests");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut form.request_bodies, "Request bodies");
+                        ui.checkbox(&mut form.response_bodies, "Response bodies");
+                    });
+                    ui.end_row();
+                    ui.label("Proxy");
+                    ui.checkbox(&mut form.proxy_capture, "Record the decrypted traffic of each connection");
+                    ui.end_row();
+                    ui.label("Game server trace");
+                    ui.add(egui::TextEdit::singleline(&mut form.game_server_trace).desired_width(280.0).hint_text("quinn_proto=trace"));
+                    ui.end_row();
+                });
             });
         });
     }

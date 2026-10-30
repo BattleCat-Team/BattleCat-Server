@@ -102,8 +102,29 @@ pub struct Form {
     pub listen_address: String,
     pub public_address: String,
     pub public_url: String,
+    pub public_websocket_url: String,
     /// Port keys and values, in server.ini order.
     pub ports: Vec<(String, u16)>,
+    pub registration: bool,
+    /// How long an unused launcher session stays valid.
+    pub session_seconds: u32,
+    pub data_directory: String,
+    pub max_body_bytes: u32,
+    pub response_latency_ms: u32,
+    /// The backend answers routes it does not implement yet.
+    pub discovery_mode: bool,
+    pub discovery_status: u16,
+    pub certificate_directory: String,
+    pub certificate: String,
+    pub private_key: String,
+    pub max_worlds: u32,
+    pub tick_rate: u32,
+    pub log_directory: String,
+    pub log_level: String,
+    pub request_bodies: bool,
+    pub response_bodies: bool,
+    pub proxy_capture: bool,
+    pub game_server_trace: String,
     pub session_minutes: u32,
     pub change_on_respawn: bool,
     pub practice_players: u32,
@@ -111,6 +132,8 @@ pub struct Form {
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
 }
+
+pub const LOG_LEVELS: [&str; 4] = ["debug", "info", "warn", "error"];
 
 const PORTS: [(&str, u16); 5] = [("BackendPort", 443), ("WebSocketPort", 8443), ("KeyStorePort", 11000), ("ProxyListPort", 11001),
     ("ProxyPort", 11005)];
@@ -131,6 +154,18 @@ impl Form {
                 None => Ok(default),
             }
         }
+        fn flag(settings: &Settings, key: &str, default: bool) -> Result<bool, String> {
+            match settings.get(key).map(str::to_ascii_lowercase).as_deref() {
+                None => Ok(default),
+                Some("true" | "1") => Ok(true),
+                Some("false" | "0") => Ok(false),
+                Some(value) => Err(format!("server.ini: {key}={value} must be true or false")),
+            }
+        }
+        let log_level = text("Level", "info");
+        if !LOG_LEVELS.contains(&log_level.as_str()) {
+            return Err(format!("server.ini: Level={log_level} must be debug, info, warn or error"));
+        }
         let allowed = text("AllowedBuilds", "all");
         let allowed: Vec<&str> = allowed.split(',').map(str::trim).collect();
         let mut ports = Vec::new();
@@ -150,7 +185,26 @@ impl Form {
             listen_address: text("ListenAddress", "127.0.0.1"),
             public_address: text("PublicAddress", "127.0.0.1"),
             public_url: text("PublicBackendURL", ""),
+            public_websocket_url: text("PublicWebSocketURL", ""),
             ports,
+            registration: flag(settings, "RegistrationEnabled", true)?,
+            session_seconds: number(settings, "SessionSeconds", 86_400)?,
+            data_directory: text("DataDirectory", "backend/data"),
+            max_body_bytes: number(settings, "MaxBodyBytes", 1_048_576)?,
+            response_latency_ms: number(settings, "ResponseLatencyMs", 250)?,
+            discovery_mode: flag(settings, "DiscoveryMode", true)?,
+            discovery_status: number(settings, "DiscoveryStatus", 200)?,
+            certificate_directory: text("CertificateDirectory", "certs"),
+            certificate: text("Certificate", "probe-server.pem"),
+            private_key: text("PrivateKey", "probe-server-key.pem"),
+            max_worlds: number(settings, "MaxWorlds", 256)?,
+            tick_rate: number(settings, "TickRate", 30)?,
+            log_directory: text("LogDirectory", "logs"),
+            log_level,
+            request_bodies: flag(settings, "RequestBodies", true)?,
+            response_bodies: flag(settings, "ResponseBodies", true)?,
+            proxy_capture: flag(settings, "ProxyCapture", false)?,
+            game_server_trace: text("GameServerTrace", ""),
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
             practice_players: number(settings, "PlayersPerWorld", 1)?,
@@ -173,9 +227,28 @@ impl Form {
         settings.set("Server", "ListenAddress", self.listen_address.trim().to_owned());
         settings.set("Server", "PublicAddress", self.public_address.trim().to_owned());
         settings.set("Server", "PublicBackendURL", self.public_url.trim().to_owned());
+        settings.set("Server", "PublicWebSocketURL", self.public_websocket_url.trim().to_owned());
         for (key, port) in &self.ports {
             settings.set("Server", key, port.to_string());
         }
+        settings.set("Backend", "DataDirectory", self.data_directory.trim().to_owned());
+        settings.set("Backend", "RegistrationEnabled", self.registration.to_string());
+        settings.set("Backend", "SessionSeconds", self.session_seconds.to_string());
+        settings.set("Backend", "MaxBodyBytes", self.max_body_bytes.to_string());
+        settings.set("Backend", "ResponseLatencyMs", self.response_latency_ms.to_string());
+        settings.set("Backend", "DiscoveryMode", self.discovery_mode.to_string());
+        settings.set("Backend", "DiscoveryStatus", self.discovery_status.to_string());
+        settings.set("TLS", "CertificateDirectory", self.certificate_directory.trim().to_owned());
+        settings.set("TLS", "Certificate", self.certificate.trim().to_owned());
+        settings.set("TLS", "PrivateKey", self.private_key.trim().to_owned());
+        settings.set("Logging", "LogDirectory", self.log_directory.trim().to_owned());
+        settings.set("Logging", "Level", self.log_level.clone());
+        settings.set("Logging", "RequestBodies", self.request_bodies.to_string());
+        settings.set("Logging", "ResponseBodies", self.response_bodies.to_string());
+        settings.set("Logging", "ProxyCapture", self.proxy_capture.to_string());
+        settings.set("Logging", "GameServerTrace", self.game_server_trace.trim().to_owned());
+        settings.set("Worlds", "MaxWorlds", self.max_worlds.to_string());
+        settings.set("Worlds", "TickRate", self.tick_rate.to_string());
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
         settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
@@ -224,6 +297,8 @@ mod tests {
         assert!(form.unlocks.values().all(|unlocked| !unlocked), "the repository unlocks nothing");
         assert!(!form.unreleased_store_items, "developer content is off in the repository");
         assert!(form.ports.iter().any(|(key, _)| key == "Season3Port"));
+        assert!(form.registration && form.request_bodies && !form.proxy_capture);
+        assert_eq!((form.session_seconds, form.max_worlds, form.tick_rate, form.log_level.as_str()), (86_400, 256, 30, "info"));
         form.write(&mut settings, &builds).unwrap();
         assert_eq!(render(&settings.lines, settings.newline), before);
         let mut season2_only = form.clone();
