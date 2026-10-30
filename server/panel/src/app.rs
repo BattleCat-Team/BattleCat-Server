@@ -32,6 +32,12 @@ enum Page {
     Advanced,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SettingsTab {
+    General,
+    Advanced,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Console,
@@ -73,6 +79,7 @@ pub struct App {
     content: Content,
     page: Page,
     tool: Tool,
+    settings_tab: SettingsTab,
 
     status: Option<Value>,
     sessions: Vec<Session>,
@@ -138,6 +145,7 @@ impl App {
             server,
             page: Page::Overview,
             tool: Tool::Console,
+            settings_tab: SettingsTab::General,
             status: None,
             sessions: Vec::new(),
             known: None,
@@ -652,6 +660,12 @@ impl App {
         ui.label(RichText::new("Changes take effect when the server restarts.").weak());
         ui.add_space(8.0);
         self.settings_actions(ui);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "General");
+            ui.selectable_value(&mut self.settings_tab, SettingsTab::Advanced, "Advanced");
+        });
+        ui.separator();
+        let tab = self.settings_tab;
         let builds = &self.builds;
         let store = &self.content.store;
         let confirm = &mut self.confirm_everyone;
@@ -663,221 +677,9 @@ impl App {
                 return;
             }
         };
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            card(ui, |ui| {
-                ui.label(RichText::new("General").strong());
-                egui::Grid::new("general").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Server name");
-                    ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
-                    ui.end_row();
-                    ui.label("Who can join");
-                    egui::ComboBox::from_id_salt("access").width(280.0)
-                        .selected_text(if form.accounts { "Registered accounts only" } else { "Anyone with a player name" })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut form.accounts, false, "Anyone with a player name");
-                            ui.selectable_value(&mut form.accounts, true, "Registered accounts only");
-                        });
-                    ui.end_row();
-                    if form.accounts {
-                        ui.label("Registration");
-                        ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
-                        ui.end_row();
-                    }
-                    ui.label("Sign-ins expire after");
-                    let mut hours = f64::from(form.session_seconds) / 3600.0;
-                    if ui.add(egui::DragValue::new(&mut hours).range(1.0 / 60.0..=168.0).max_decimals(2).suffix(" h unused"))
-                        .on_hover_text("A launcher session ends when it was not used for this long.").changed() {
-                        form.session_seconds = (hours * 3600.0).round() as u32;
-                    }
-                    ui.end_row();
-                    ui.label("Seasons");
-                    ui.horizontal(|ui| {
-                        for (folder, allowed) in form.seasons.iter_mut() {
-                            ui.checkbox(allowed, builds[folder].season.as_str());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Maximum connections");
-                    ui.add(egui::DragValue::new(&mut form.max_connections).range(8..=10_000));
-                    ui.end_row();
-                });
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Network").strong());
-                egui::Grid::new("network").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Players from other computers");
-                    let mut open = form.listen_address != "127.0.0.1";
-                    if ui.checkbox(&mut open, "Allow").changed() {
-                        form.listen_address = if open { "0.0.0.0" } else { "127.0.0.1" }.into();
-                    }
-                    ui.end_row();
-                    ui.label("Public address");
-                    ui.add(egui::TextEdit::singleline(&mut form.public_address).desired_width(280.0)
-                        .hint_text("IP address or host name players reach"));
-                    ui.end_row();
-                    ui.label("HTTPS address (optional)");
-                    ui.add(egui::TextEdit::singleline(&mut form.public_url).desired_width(280.0).hint_text("https://example.org"));
-                    ui.end_row();
-                });
-                ui.collapsing("Ports and listen address", |ui| {
-                    egui::Grid::new("ports").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                        ui.label("Listen address");
-                        ui.add(egui::TextEdit::singleline(&mut form.listen_address).desired_width(160.0));
-                        ui.end_row();
-                        for (key, port) in form.ports.iter_mut() {
-                            ui.label(key.as_str());
-                            ui.add(egui::DragValue::new(port).range(1..=65_535));
-                            ui.end_row();
-                        }
-                        ui.label("WebSocket address");
-                        ui.add(egui::TextEdit::singleline(&mut form.public_websocket_url).desired_width(280.0)
-                            .hint_text("Empty: HTTPS host with WebSocketPort"));
-                        ui.end_row();
-                    });
-                });
-                ui.collapsing("Certificate", |ui| {
-                    ui.label(RichText::new("The folder is relative to the server folder, the files to the certificate folder.").weak());
-                    egui::Grid::new("certificate").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                        ui.label("Certificate folder");
-                        ui.add(egui::TextEdit::singleline(&mut form.certificate_directory).desired_width(280.0));
-                        ui.end_row();
-                        ui.label("Certificate");
-                        ui.add(egui::TextEdit::singleline(&mut form.certificate).desired_width(280.0));
-                        ui.end_row();
-                        ui.label("Private key");
-                        ui.add(egui::TextEdit::singleline(&mut form.private_key).desired_width(280.0));
-                        ui.end_row();
-                    });
-                });
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Game server").strong());
-                egui::Grid::new("worlds").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Running worlds at most");
-                    ui.add(egui::DragValue::new(&mut form.max_worlds).range(1..=100_000))
-                        .on_hover_text("Main menus, Practice ranges and matches one game-server process hosts at once. Joins beyond it are refused.");
-                    ui.end_row();
-                    ui.label("Tick rate");
-                    ui.add(egui::DragValue::new(&mut form.tick_rate).range(1..=128).suffix(" ticks/s"));
-                    ui.end_row();
-                });
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Practice").strong());
-                egui::Grid::new("practice").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Session length");
-                    ui.add(egui::DragValue::new(&mut form.session_minutes).range(1..=1440).suffix(" min"));
-                    ui.end_row();
-                    ui.label("Loadout changes apply");
-                    egui::ComboBox::from_id_salt("loadout change").width(200.0)
-                        .selected_text(if form.change_on_respawn { "At the next respawn" } else { "Immediately" })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut form.change_on_respawn, false, "Immediately");
-                            ui.selectable_value(&mut form.change_on_respawn, true, "At the next respawn");
-                        });
-                    ui.end_row();
-                    ui.label("Players per world");
-                    ui.add(egui::DragValue::new(&mut form.practice_players).range(1..=64))
-                        .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
-                            which serves as a multiplayer test world.");
-                    ui.end_row();
-                });
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Unlocked for every player").strong());
-                ui.colored_label(YELLOW, "Every player on this server owns all items of a checked category. To give items to single players, use the Players page.");
-                ui.horizontal(|ui| {
-                    if ui.button("Unlock all for everyone").clicked() {
-                        *confirm = form.unlocks.iter().filter(|(_, unlocked)| !**unlocked).map(|(category, _)| category.clone()).collect();
-                    }
-                    if ui.button("Lock all").clicked() {
-                        form.unlocks.values_mut().for_each(|value| *value = false);
-                        confirm.clear();
-                    }
-                });
-                egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
-                    for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
-                        let mut checked = *unlocked;
-                        if ui.checkbox(&mut checked, format!("{} ({})", words(category), store[category])).changed() {
-                            if checked {
-                                *confirm = vec![category.clone()];
-                            } else {
-                                *unlocked = false;
-                            }
-                        }
-                        if index % 3 == 2 {
-                            ui.end_row();
-                        }
-                    }
-                });
-                if !confirm.is_empty() {
-                    let names: Vec<String> = confirm.iter().map(|category| words(category)).collect();
-                    ui.label(format!("Every player will own all items of: {}. Unlock for everyone?", names.join(", ")));
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Unlock for everyone").color(YELLOW)).clicked() {
-                            for category in confirm.drain(..) {
-                                form.unlocks.insert(category, true);
-                            }
-                        } else if ui.button("Cancel").clicked() {
-                            confirm.clear();
-                        }
-                    });
-                }
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Backend").strong());
-                egui::Grid::new("backend").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Account data folder");
-                    ui.add(egui::TextEdit::singleline(&mut form.data_directory).desired_width(280.0))
-                        .on_hover_text("Relative to the server folder. The backend and proxy share this account database.");
-                    ui.end_row();
-                    ui.label("Largest request");
-                    ui.add(egui::DragValue::new(&mut form.max_body_bytes).range(1..=16_777_216).speed(1024.0).suffix(" bytes"));
-                    ui.end_row();
-                });
-                ui.collapsing("Protocol reconstruction", |ui| {
-                    egui::Grid::new("reconstruction").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                        ui.label("Response delay");
-                        ui.add(egui::DragValue::new(&mut form.response_latency_ms).range(0..=5000).suffix(" ms"))
-                            .on_hover_text("The game needs a small delay on its first requests during startup.");
-                        ui.end_row();
-                        ui.label("Unimplemented routes");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut form.discovery_mode, "Answer with status");
-                            ui.add_enabled(form.discovery_mode, egui::DragValue::new(&mut form.discovery_status).range(100..=599));
-                        });
-                        ui.end_row();
-                    });
-                });
-            });
-            card(ui, |ui| {
-                ui.label(RichText::new("Logging").strong());
-                egui::Grid::new("logging").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    ui.label("Log folder");
-                    ui.add(egui::TextEdit::singleline(&mut form.log_directory).desired_width(280.0))
-                        .on_hover_text("Relative to the server folder.");
-                    ui.end_row();
-                    ui.label("Backend level");
-                    egui::ComboBox::from_id_salt("log level").selected_text(form.log_level.as_str()).show_ui(ui, |ui| {
-                        for level in LOG_LEVELS {
-                            ui.selectable_value(&mut form.log_level, level.to_owned(), level);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Backend requests");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut form.request_bodies, "Request bodies");
-                        ui.checkbox(&mut form.response_bodies, "Response bodies");
-                    });
-                    ui.end_row();
-                    ui.label("Proxy");
-                    ui.checkbox(&mut form.proxy_capture, "Record the decrypted traffic of each connection");
-                    ui.end_row();
-                    ui.label("Game server trace");
-                    ui.add(egui::TextEdit::singleline(&mut form.game_server_trace).desired_width(280.0).hint_text("quinn_proto=trace"));
-                    ui.end_row();
-                });
-            });
+        egui::ScrollArea::vertical().id_salt(tab).auto_shrink([false, false]).show(ui, |ui| match tab {
+            SettingsTab::General => general_settings(ui, form, builds, store, confirm),
+            SettingsTab::Advanced => advanced_settings(ui, form),
         });
     }
 
@@ -1314,6 +1116,226 @@ impl eframe::App for App {
             Page::Advanced => self.advanced(ui),
         });
     }
+}
+
+/// What most servers change: access, reachability, Practice and unlocks.
+fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String, Build>, store: &BTreeMap<String, usize>,
+                    confirm: &mut Vec<String>) {
+    card(ui, |ui| {
+        ui.label(RichText::new("Server").strong());
+        egui::Grid::new("server").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
+            ui.end_row();
+            ui.label("Access");
+            ui.vertical(|ui| {
+                ui.radio_value(&mut form.accounts, false, "Free profiles")
+                    .on_hover_text("Players choose a name in the launcher. No password.");
+                ui.radio_value(&mut form.accounts, true, "Accounts")
+                    .on_hover_text("Players sign in with a username and password.");
+                if form.accounts {
+                    ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
+                }
+            });
+            ui.end_row();
+            ui.label("Seasons");
+            ui.horizontal(|ui| {
+                for (folder, allowed) in form.seasons.iter_mut() {
+                    ui.checkbox(allowed, builds[folder].season.as_str());
+                }
+            });
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Network").strong());
+        egui::Grid::new("network").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Players from other computers");
+            let mut open = form.listen_address != "127.0.0.1";
+            if ui.checkbox(&mut open, "Allow").changed() {
+                form.listen_address = if open { "0.0.0.0" } else { "127.0.0.1" }.into();
+            }
+            ui.end_row();
+            ui.label("Public address");
+            ui.add(egui::TextEdit::singleline(&mut form.public_address).desired_width(280.0)
+                .hint_text("IP address or host name players reach"));
+            ui.end_row();
+            ui.label("HTTPS address (optional)");
+            ui.add(egui::TextEdit::singleline(&mut form.public_url).desired_width(280.0).hint_text("https://example.org"));
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Practice").strong());
+        egui::Grid::new("practice").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Session length");
+            ui.add(egui::DragValue::new(&mut form.session_minutes).range(1..=1440).suffix(" min"));
+            ui.end_row();
+            ui.label("Loadout changes apply");
+            egui::ComboBox::from_id_salt("loadout change").width(200.0)
+                .selected_text(if form.change_on_respawn { "At the next respawn" } else { "Immediately" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut form.change_on_respawn, false, "Immediately");
+                    ui.selectable_value(&mut form.change_on_respawn, true, "At the next respawn");
+                });
+            ui.end_row();
+            ui.label("Players per world");
+            ui.add(egui::DragValue::new(&mut form.practice_players).range(1..=64))
+                .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
+                    which serves as a multiplayer test world.");
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Unlocked for every player").strong());
+        ui.colored_label(YELLOW, "Every player on this server owns all items of a checked category. To give items to single players, use the Players page.");
+        ui.horizontal(|ui| {
+            if ui.button("Unlock all for everyone").clicked() {
+                *confirm = form.unlocks.iter().filter(|(_, unlocked)| !**unlocked).map(|(category, _)| category.clone()).collect();
+            }
+            if ui.button("Lock all").clicked() {
+                form.unlocks.values_mut().for_each(|value| *value = false);
+                confirm.clear();
+            }
+        });
+        egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+            for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
+                let mut checked = *unlocked;
+                if ui.checkbox(&mut checked, format!("{} ({})", words(category), store[category])).changed() {
+                    if checked {
+                        *confirm = vec![category.clone()];
+                    } else {
+                        *unlocked = false;
+                    }
+                }
+                if index % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+        if !confirm.is_empty() {
+            let names: Vec<String> = confirm.iter().map(|category| words(category)).collect();
+            ui.label(format!("Every player will own all items of: {}. Unlock for everyone?", names.join(", ")));
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Unlock for everyone").color(YELLOW)).clicked() {
+                    for category in confirm.drain(..) {
+                        form.unlocks.insert(category, true);
+                    }
+                } else if ui.button("Cancel").clicked() {
+                    confirm.clear();
+                }
+            });
+        }
+    });
+}
+
+/// Limits, ports, files and diagnostics; the defaults suit most servers.
+fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
+    ui.label(RichText::new("The defaults suit most servers.").weak());
+    ui.add_space(4.0);
+    card(ui, |ui| {
+        ui.label(RichText::new("Limits").strong());
+        egui::Grid::new("limits").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Maximum connections");
+            ui.add(egui::DragValue::new(&mut form.max_connections).range(8..=10_000));
+            ui.end_row();
+            ui.label("Running worlds at most");
+            ui.add(egui::DragValue::new(&mut form.max_worlds).range(1..=100_000))
+                .on_hover_text("Main menus, Practice ranges and matches one game-server process hosts at once. Joins beyond it are refused.");
+            ui.end_row();
+            ui.label("Tick rate");
+            ui.add(egui::DragValue::new(&mut form.tick_rate).range(1..=128).suffix(" ticks/s"));
+            ui.end_row();
+            ui.label("Sign-ins expire after");
+            let mut hours = f64::from(form.session_seconds) / 3600.0;
+            if ui.add(egui::DragValue::new(&mut hours).range(1.0 / 60.0..=168.0).max_decimals(2).suffix(" h unused"))
+                .on_hover_text("A launcher session ends when it was not used for this long.").changed() {
+                form.session_seconds = (hours * 3600.0).round() as u32;
+            }
+            ui.end_row();
+            ui.label("Largest request");
+            ui.add(egui::DragValue::new(&mut form.max_body_bytes).range(1..=16_777_216).speed(1024.0).suffix(" bytes"));
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Ports and addresses").strong());
+        egui::Grid::new("ports").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            ui.label("Listen address");
+            ui.add(egui::TextEdit::singleline(&mut form.listen_address).desired_width(160.0));
+            ui.end_row();
+            for (key, port) in form.ports.iter_mut() {
+                ui.label(format!("{} port", words(key.trim_end_matches("Port"))));
+                ui.add(egui::DragValue::new(port).range(1..=65_535));
+                ui.end_row();
+            }
+            ui.label("WebSocket address");
+            ui.add(egui::TextEdit::singleline(&mut form.public_websocket_url).desired_width(280.0)
+                .hint_text("Empty: HTTPS host with WebSocketPort"));
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Files").strong());
+        ui.label(RichText::new("Folders are relative to the server folder, the certificate files to the certificate folder.").weak());
+        egui::Grid::new("files").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            ui.label("Account data");
+            ui.add(egui::TextEdit::singleline(&mut form.data_directory).desired_width(280.0))
+                .on_hover_text("The backend and proxy share this account database.");
+            ui.end_row();
+            ui.label("Logs");
+            ui.add(egui::TextEdit::singleline(&mut form.log_directory).desired_width(280.0));
+            ui.end_row();
+            ui.label("Certificate folder");
+            ui.add(egui::TextEdit::singleline(&mut form.certificate_directory).desired_width(280.0));
+            ui.end_row();
+            ui.label("Certificate");
+            ui.add(egui::TextEdit::singleline(&mut form.certificate).desired_width(280.0));
+            ui.end_row();
+            ui.label("Private key");
+            ui.add(egui::TextEdit::singleline(&mut form.private_key).desired_width(280.0));
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Logging").strong());
+        egui::Grid::new("logging").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Backend level");
+            egui::ComboBox::from_id_salt("log level").selected_text(form.log_level.as_str()).show_ui(ui, |ui| {
+                for level in LOG_LEVELS {
+                    ui.selectable_value(&mut form.log_level, level.to_owned(), level);
+                }
+            });
+            ui.end_row();
+            ui.label("Backend requests");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut form.request_bodies, "Request bodies");
+                ui.checkbox(&mut form.response_bodies, "Response bodies");
+            });
+            ui.end_row();
+            ui.label("Proxy");
+            ui.checkbox(&mut form.proxy_capture, "Record the decrypted traffic of each connection");
+            ui.end_row();
+            ui.label("Game server trace");
+            ui.add(egui::TextEdit::singleline(&mut form.game_server_trace).desired_width(280.0).hint_text("quinn_proto=trace"));
+            ui.end_row();
+        });
+    });
+    card(ui, |ui| {
+        ui.label(RichText::new("Protocol reconstruction").strong());
+        egui::Grid::new("reconstruction").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+            ui.label("Response delay");
+            ui.add(egui::DragValue::new(&mut form.response_latency_ms).range(0..=5000).suffix(" ms"))
+                .on_hover_text("The game needs a small delay on its first requests during startup.");
+            ui.end_row();
+            ui.label("Unimplemented routes");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut form.discovery_mode, "Answer with status");
+                ui.add_enabled(form.discovery_mode, egui::DragValue::new(&mut form.discovery_status).range(100..=599));
+            });
+            ui.end_row();
+        });
+    });
 }
 
 fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
