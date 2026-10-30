@@ -6,10 +6,12 @@ const derive = promisify(scrypt);
 const options = Object.freeze({ N: 131072, r: 8, p: 1, maxmem: 256 * 1024 * 1024 });
 const dummySalt = randomBytes(16);
 
+export const PASSWORD_LENGTH = Object.freeze({ min: 8, max: 128 });
+
 export function validPassword(password) {
   if (typeof password !== "string" || !password.isWellFormed() || password.includes("\0")) return false;
   const length = [...password].length;
-  return length >= 15 && length <= 128 && Buffer.byteLength(password, "utf8") <= 512;
+  return length >= PASSWORD_LENGTH.min && length <= PASSWORD_LENGTH.max && Buffer.byteLength(password, "utf8") <= 512;
 }
 
 export async function hashPassword(password) {

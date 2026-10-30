@@ -87,10 +87,11 @@ test("passwords have distinct salts and are verified without storing plaintext",
   assert.equal(await verifyPassword(password, second), true);
   assert.equal(await verifyPassword("wrong password", second), false);
   assert.equal(await verifyPassword(password, "malformed stored hash"), false);
-  assert.equal(validPassword("short"), false);
+  assert.equal(validPassword("x".repeat(7)), false);
+  assert.equal(validPassword("x".repeat(8)), true);
   assert.equal(validPassword("x".repeat(129)), false);
-  assert.equal(validPassword("\ud800".repeat(15)), false);
-  assert.equal(validPassword("猫".repeat(15)), true);
+  assert.equal(validPassword("\ud800".repeat(8)), false);
+  assert.equal(validPassword("猫".repeat(8)), true);
 });
 
 test("account IDs, password hashes, signing authority and sessions survive a restart", async t => {

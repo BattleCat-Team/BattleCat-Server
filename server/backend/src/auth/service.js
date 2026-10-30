@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { hashPassword, validPassword, verifyPassword } from "./passwords.js";
+import { PASSWORD_LENGTH, hashPassword, validPassword, verifyPassword } from "./passwords.js";
 import { openAccountStore } from "./store.js";
 import tickets from "./tickets.cjs";
 import buildPolicy from "../build-policy.cjs";
@@ -18,8 +18,12 @@ function credentials(username, password, registration = false) {
   if (typeof username !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(username) ||
       typeof password !== "string" || !password.isWellFormed() || password.length > 512 || password.includes("\0"))
     throw new AuthError(400, "invalid_credentials_format", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
-  if (registration && !validPassword(password))
-    throw new AuthError(400, "invalid_password", "Use a password of 15–128 characters.");
+  if (registration) requireValidPassword(password);
+}
+
+function requireValidPassword(password) {
+  if (!validPassword(password))
+    throw new AuthError(400, "invalid_password", `Use a password of ${PASSWORD_LENGTH.min}–${PASSWORD_LENGTH.max} characters.`);
 }
 
 function userInfo(account) {
@@ -172,7 +176,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const { account, claims } = authenticated(token);
       throttle(address, account.username);
       credentials(account.username, currentPassword);
-      if (!validPassword(newPassword)) throw new AuthError(400, "invalid_password", "Use a password of 15–128 characters.");
+      requireValidPassword(newPassword);
       return withHashing(async () => {
         if (!await verifyPassword(currentPassword, account.password_hash))
           throw new AuthError(401, "invalid_login", "The current password is incorrect.");
