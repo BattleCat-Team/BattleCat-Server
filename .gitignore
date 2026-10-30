@@ -30,6 +30,8 @@
 *.env
 !.env.example
 *.pem
+# A public test certificate without its key.
+!client/launcher/test/server-certificate.pem
 *.key
 *.pfx
 *.p12
