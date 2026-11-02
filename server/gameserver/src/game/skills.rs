@@ -42,9 +42,16 @@ pub struct ObjectRequest {
     pub node: i32,
     pub object: Id,
     pub type_id: u32,
+    pub bound: bool,
 }
 
 impl ObjectRequest {
+    pub fn actor(build: &Build, body: &[u8]) -> anyhow::Result<Id> {
+        let mut r = Reader::new(body);
+        if build.codec == Codec::Season3 { ensure!(r.int()? == 1, "unsupported skill-object actor count"); }
+        r.raw_id()
+    }
+
     pub fn parse(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Self> {
         let mut r = Reader::new(body);
         if build.codec == Codec::Season3 {
@@ -73,15 +80,19 @@ impl ObjectRequest {
                 _ => false,
             }, "unsupported skill-object parameter");
         }
-        ensure!(r.boolean()?, "unbound skill-object predictions are not supported");
+        let bound = r.boolean()?;
         r.finite_vec3()?;
-        ensure!(r.int()? == -1, "skill object targets an unsupported bone");
-        ensure!(r.raw_id()? == player, "skill object has a different owner");
+        if bound {
+            ensure!(r.int()? == -1, "skill object targets an unsupported bone");
+            ensure!(r.raw_id()? == player, "skill object has a different owner");
+        } else {
+            r.finite_vec3()?;
+        }
         let object = r.raw_id()?;
         let type_id = r.uint()?;
         r.finish()?;
         ensure!(object != Id::NULL && object.high != player.high, "invalid predicted skill-object ID");
-        Ok(Self { source, node, object, type_id })
+        Ok(Self { source, node, object, type_id, bound })
     }
 }
 
@@ -148,13 +159,24 @@ mod tests {
     use crate::wire::Message;
 
     #[test]
+    fn unbound_grenade_requests_match_both_native_codecs() {
+        for (build, body) in [(crate::build::season2(), fixture!("season2-grenade-object-request-raw")),
+            (season3(), fixture!("season3-grenade-object-request-raw"))] {
+            let request = ObjectRequest::parse(build, &body, LOCAL_PLAYER).unwrap();
+            assert!(!request.bound);
+            assert_eq!((request.node, request.type_id), (7699, 2471704738));
+            for end in 0..body.len() { assert!(ObjectRequest::parse(build, &body[..end], LOCAL_PLAYER).is_err()); }
+        }
+    }
+
+    #[test]
     fn local_skill_object_request_matches_the_native_season3_codec() {
         let build = season3();
         let body = fixture!("season3-aegis-object-request-raw");
         let request = ObjectRequest::parse(build, &body, LOCAL_PLAYER).unwrap();
         assert_eq!(request, ObjectRequest {
             source: Id::from_guid("00000000000001210000000100000000").unwrap(), node: 575,
-            object: Id::from_guid("C25310436ADE47F20001095C56E4CCB7").unwrap(), type_id: 306684066,
+            object: Id::from_guid("C25310436ADE47F20001095C56E4CCB7").unwrap(), type_id: 306684066, bound: true,
         });
         let empty = fixture!("season3-aegis-object-request-empty-raw");
         assert_eq!(ObjectRequest::parse(build, &empty, LOCAL_PLAYER).unwrap(), request,
@@ -169,7 +191,7 @@ mod tests {
             assert!(ObjectRequest::parse(build, &invalid, LOCAL_PLAYER).is_err(), "field at {at}");
         }
         let mut unbound = empty.clone(); unbound[16] &= !2;
-        assert!(ObjectRequest::parse(build, &unbound, LOCAL_PLAYER).is_err());
+        assert!(!ObjectRequest::parse(build, &unbound, LOCAL_PLAYER).unwrap().bound);
         let mut non_finite = empty; non_finite[34..38].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ObjectRequest::parse(build, &non_finite, LOCAL_PLAYER).is_err());
     }
@@ -180,7 +202,7 @@ mod tests {
         let request = ObjectRequest::parse(crate::build::season2(), &body, LOCAL_PLAYER).unwrap();
         assert_eq!(request, ObjectRequest {
             source: Id::from_guid("00000000000001160000000100000000").unwrap(), node: 575,
-            object: Id::from_guid("C25310436ADE3DF00000F4D16B2F6C94").unwrap(), type_id: 306684066,
+            object: Id::from_guid("C25310436ADE3DF00000F4D16B2F6C94").unwrap(), type_id: 306684066, bound: true,
         });
         let empty = fixture!("season2-aegis-object-request-empty-raw");
         assert_eq!(ObjectRequest::parse(crate::build::season2(), &empty, LOCAL_PLAYER).unwrap(), request,
@@ -201,7 +223,7 @@ mod tests {
         let mut foreign_owner = empty.clone(); foreign_owner[31] ^= 1;
         assert!(ObjectRequest::parse(crate::build::season2(), &foreign_owner, LOCAL_PLAYER).is_err());
         let mut unbound = empty; unbound[17] = 0;
-        assert!(ObjectRequest::parse(crate::build::season2(), &unbound, LOCAL_PLAYER).is_err());
+        assert!(!ObjectRequest::parse(crate::build::season2(), &unbound, LOCAL_PLAYER).unwrap().bound);
     }
 
     #[test]

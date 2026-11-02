@@ -31,16 +31,23 @@ impl Settings {
 
     /// Keys are case-insensitive, as server/config.cjs reads them.
     pub fn get(&self, wanted: &str) -> Option<&str> {
-        self.lines.iter().find_map(|line| match line {
-            Line::Entry { key, value, .. } if key.eq_ignore_ascii_case(wanted) => Some(value.as_str()),
-            _ => None,
-        })
+        let mut playlist = false;
+        for line in &self.lines {
+            match line {
+                Line::Section(name) => playlist = name.to_ascii_lowercase().starts_with("playlist "),
+                Line::Entry { key, value, .. } if !playlist && key.eq_ignore_ascii_case(wanted) => return Some(value),
+                _ => {}
+            }
+        }
+        None
     }
 
     pub fn set(&mut self, section: &str, wanted: &str, new: String) {
+        let mut playlist = false;
         for line in &mut self.lines {
+            if let Line::Section(name) = line { playlist = name.to_ascii_lowercase().starts_with("playlist "); }
             if let Line::Entry { key, value, .. } = line
-                && key.eq_ignore_ascii_case(wanted)
+                && !playlist && key.eq_ignore_ascii_case(wanted)
             {
                 *value = new;
                 return;
@@ -128,6 +135,8 @@ pub struct Form {
     pub session_minutes: u32,
     pub change_on_respawn: bool,
     pub practice_players: u32,
+    pub lobby_minutes: u32,
+    pub voting_seconds: u32,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
@@ -208,6 +217,8 @@ impl Form {
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
             practice_players: number(settings, "PlayersPerWorld", 1)?,
+            voting_seconds: number(settings, "VotingSeconds", 25)?,
+            lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
         })
@@ -252,6 +263,8 @@ impl Form {
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
         settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
+        settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
+        settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());
         }
@@ -312,5 +325,14 @@ mod tests {
         skins.write(&mut settings, &builds).unwrap();
         assert_eq!(settings.get("WeaponSkins"), Some("true"));
         assert_eq!(Form::read(&settings, &builds, &categories).unwrap().unlocks, skins.unlocks);
+    }
+
+    #[test]
+    fn playlist_names_cannot_shadow_or_receive_global_settings() {
+        let mut settings = Settings { path: PathBuf::new(), newline: "\n", lines: parse(
+            "[Playlist season3.custom-1]\nName=My playlist\n[Server]\nName=My server\n") };
+        assert_eq!(settings.get("Name"),Some("My server"));
+        settings.set("Server","Name","New server".into());
+        assert_eq!(render(&settings.lines,"\n"),"[Playlist season3.custom-1]\nName=My playlist\n[Server]\nName=New server\n");
     }
 }

@@ -14,6 +14,15 @@ const MAX_ACTIVE_GRENADES: usize = 16;
 /// After a timed ultimate ends, its object waits at most this long for the client's weapon change.
 const OBJECT_REMOVAL_DELAY_MS: u64 = 1000;
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ActiveGrenade {
+    pub grenade: Grenade,
+    request: ThrowRequest,
+    clock: u64,
+    impact: Option<Id>,
+    object: Option<crate::game::object_state::WorldSkillObject>,
+}
+
 /// How long after a use the server makes an ability, ultimate or gadget available again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refill {
@@ -32,10 +41,12 @@ pub struct UltraRefill {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Abilities {
-    refill: Refill,
+    refill: Option<Refill>,
+    deployment_spent: bool,
+    ultimate_spent: bool,
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
-    pub(super) grenades: Vec<Grenade>,
+    pub(super) grenades: Vec<ActiveGrenade>,
     pub(super) deployment: Option<Deployment>,
     pub(super) equipped: Option<EquippedSkill>,
     /// An ended ultimate whose skill object goes with the client's next weapon change.
@@ -49,8 +60,8 @@ pub struct Abilities {
 }
 
 impl Abilities {
-    pub fn new(refill: Refill) -> Self {
-        Self { refill, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, object_removal: None,
+    pub fn new(refill: Option<Refill>) -> Self {
+        Self { refill, deployment_spent: false, ultimate_spent: false, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, shown: Vec::new() }
     }
 
@@ -58,9 +69,25 @@ impl Abilities {
         std::mem::take(&mut self.shown)
     }
 
+    pub fn damage_deployment(&mut self, damage: f32, now: u64) {
+        let deployment = self.deployment.as_mut().expect("validated deployment hit");
+        deployment.damage(damage, now);
+        if let Some(refill) = self.refill {
+            self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(refill.ability_ms)));
+        }
+        self.shown.push(Shown::DeploymentHealth(*deployment));
+    }
+
     /// What a player who starts seeing this one needs of the uses still running.
-    pub fn ongoing(&self) -> Vec<Shown> {
+    pub fn ongoing(&self, now: u64) -> Vec<Shown> {
         let mut shown = Vec::new();
+        for active in self.grenades.iter().filter(|active| now < active.grenade.explode_at) {
+            shown.push(match active.impact {
+                None => Shown::Thrown { request: active.request.clone(), clock: active.clock },
+                Some(instance) => Shown::Grenade { grenade: active.grenade, instance, server_clock: now },
+            });
+            if let Some(object) = active.object { shown.push(Shown::GrenadeObject(object)); }
+        }
         if let Some(skill) = self.equipped {
             shown.push(Shown::SkillStarted { request: skill.start_request(LOCAL_PLAYER), skill });
             if skill.object().is_some() {
@@ -81,7 +108,7 @@ impl Abilities {
         }
         let (item, timed) = EquippedSkill::matches(request, inventory.skill_items()?)?;
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-        if self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+        if self.ultimate_spent || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
@@ -98,11 +125,24 @@ impl Abilities {
         frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
         self.shown.push(Shown::SkillStarted { request: request.clone(), skill });
         self.equipped = Some(skill);
+        self.ultimate_spent = self.refill.is_none();
         Some(frames)
     }
 
     pub fn on_object(&mut self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         use anyhow::Context;
+        if let Some(active) = self.grenades.iter_mut().find(|active| active.impact == Some(request.source)) {
+            anyhow::ensure!(!request.bound && request.node == active.grenade.object_kind.spawn_node
+                && request.type_id == active.grenade.object_kind.type_id, "skill object does not match the active grenade");
+            if active.object.is_some_and(|object| object.object == request.object) { return Ok(None); }
+            anyhow::ensure!(active.object.is_none() && ids.index(request.object).is_none(), "grenade object ID is already in use");
+            let object = active.grenade.world_object(request.object, request.source);
+            let mut frames = events::announce(build, ids, &[object.object]);
+            frames.extend(object.message(build, ids));
+            active.object = Some(object);
+            self.shown.push(Shown::GrenadeObject(object));
+            return Ok(Some(frames));
+        }
         let skill = self.equipped.as_mut().context("no active ultimate for the skill object")?;
         let frames = skill.on_object(request, LOCAL_PLAYER, ids, build)?;
         if frames.is_some() {
@@ -133,6 +173,8 @@ impl Abilities {
             self.shown.push(Shown::DeploymentRemoved(deployment));
         }
         self.deployment_refill = None;
+        self.deployment_spent = false;
+        self.ultimate_spent = false;
         frames
     }
 
@@ -144,7 +186,7 @@ impl Abilities {
     /// object goes at once; after expiry it waits for the client's automatic weapon change.
     pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool) -> Vec<u8> {
         let skill = self.equipped.take().expect("active ultimate");
-        self.ultra_refill = Some(UltraRefill { item: skill.item, charge: skill.charge(), at: now + self.refill.ultimate_ms });
+        self.ultra_refill = self.refill.map(|refill| UltraRefill { item: skill.item, charge: skill.charge(), at: now + refill.ultimate_ms });
         let mut frames = Vec::new();
         if weapon_changed {
             frames.extend(self.remove_skill_object(skill, build, ids));
@@ -210,13 +252,24 @@ impl Abilities {
             }
             self.deployment_refill = None;
         }
-        self.grenades.retain(|grenade| {
+        self.grenades.retain_mut(|active| {
+            let grenade = &active.grenade;
+            if let Some(instance) = active.impact {
+                if server_clock < grenade.explode_at { return true; }
+                if let Some(object) = active.object {
+                    frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
+                }
+                self.shown.push(Shown::GrenadeRemoved { instance });
+                return false;
+            }
             if server_clock < grenade.handover_at { return true; }
             let instance = inventory.instance();
             frames.extend(events::announce(build, ids, &[grenade.script, instance]));
             frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
-            self.shown.push(Shown::Grenade { grenade: *grenade, server_clock });
-            false
+            self.shown.push(Shown::Grenade { grenade: *grenade, instance, server_clock });
+            active.impact = Some(instance);
+            if server_clock >= grenade.explode_at { self.shown.push(Shown::GrenadeRemoved { instance }); }
+            server_clock < grenade.explode_at
         });
         if self.gadget_refill_at.is_some_and(|at| server_clock >= at) {
             frames.extend(inventory.replenish_gadget(build, LOCAL_PLAYER, ids));
@@ -247,20 +300,23 @@ impl Abilities {
             if let Some((weapon, npc)) = deployed_ability(inventory, request) {
                 if !Deployment::matches(request, &npc) { continue; }
                 self.thrown = Some(request.echo.sequence);
-                if self.deployment_refill.is_some() { continue; }
+                if self.deployment_spent || self.deployment_refill.is_some() { continue; }
                 let instance = inventory.instance();
                 let entity = inventory.instance();
-                let [script, equip, template] = Deployment::resources(&npc);
-                frames.extend(events::announce(build, ids, &[script, equip, template, instance, entity]));
+                let mut wanted = Deployment::resources(&npc).to_vec();
+                wanted.extend([instance, entity]);
+                frames.extend(events::announce(build, ids, &wanted));
                 let deployment = Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity);
-                self.deployment_refill = Some((request.item, deployment.refill_at(self.refill.ability_ms)));
+                self.deployment_refill = self.refill.map(|refill| (request.item, deployment.refill_at(refill.ability_ms)));
+                self.deployment_spent = self.refill.is_none();
                 self.deployment = Some(deployment);
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)
             {
-                self.grenades.push(Grenade::accepted(request, grenade, weapon, clock as i64, server_clock));
-                self.gadget_refill_at = Some(server_clock + self.refill.gadget_ms);
+                self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, clock as i64, server_clock),
+                    request: request.clone(), clock, impact: None, object: None });
+                self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms);
             } else {
                 continue;
             }
@@ -279,5 +335,51 @@ fn deployed_ability(inventory: &Inventory, request: &ThrowRequest) -> Option<(Id
     match content::get().ability(item_type)?.mechanic? {
         Mechanic::DeployedNpc(npc) => Some((item_type, npc)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{build::{season2, season3}, game::gameplay::Gameplay, wire::{FrameReader, Message}};
+
+    fn opcodes(bytes: &[u8]) -> Vec<u16> {
+        let mut reader = FrameReader::default(); reader.push(bytes);
+        std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[test]
+    fn joining_during_flight_or_on_the_ground_gets_the_active_grenade_and_expiry_removes_it() {
+        for (build, frame, object) in [(season2(), fixture!("season2-frag-throw-input"), fixture!("season2-grenade-object-request-raw")),
+            (season3(), fixture!("season3-frag-throw-input"), fixture!("season3-grenade-object-request-raw"))] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            ids.add(&crate::game::match_info::practice_ids());
+            let mut practice = Gameplay::default();
+            practice.on_player_ready(build, &ids, 0).unwrap();
+            practice.on_loadout(build, content::get().loadouts[0].id.into(), &mut ids).unwrap();
+            practice.on_input(build, &Message::parse(&frame).unwrap().body, &mut ids, 100).unwrap();
+            let active = practice.player.abilities.grenades[0].clone();
+            assert!(practice.player.abilities.ongoing(101).iter().any(|shown| matches!(shown, Shown::Thrown { .. })));
+            practice.tick(build, &mut ids, active.grenade.handover_at);
+            let abilities = &mut practice.player.abilities;
+            let ground = abilities.ongoing(active.grenade.handover_at + 1);
+            assert!(!ground.iter().any(|shown| matches!(shown, Shown::Thrown { .. })));
+            assert!(ground.iter().any(|shown| matches!(shown, Shown::Grenade { server_clock, .. } if *server_clock == active.grenade.handover_at + 1)));
+            let mut request = ObjectRequest::parse(build, &object, LOCAL_PLAYER).unwrap();
+            request.source = abilities.grenades[0].impact.unwrap();
+            assert!(abilities.on_object(build, &ObjectRequest { bound: true, ..request }, &mut ids).is_err());
+            let reply = abilities.on_object(build, &request, &mut ids).unwrap().unwrap();
+            assert_eq!(opcodes(&reply), [build.events.id_table, build.events.object_state]);
+            assert!(abilities.on_object(build, &request, &mut ids).unwrap().is_none());
+            let canonical = abilities.grenades[0].object.unwrap();
+            assert_eq!(canonical, active.grenade.world_object(request.object, request.source));
+            assert_ne!(canonical.position, [1., 2., 3.], "the client's requested position never replaces the server trajectory");
+            assert!(abilities.ongoing(active.grenade.handover_at + 1).iter().any(|shown| matches!(shown, Shown::GrenadeObject(_))));
+            let reply = practice.tick(build, &mut ids, active.grenade.explode_at);
+            assert!(opcodes(&reply).contains(&build.events.object_removal));
+            assert!(practice.player.abilities.grenades.is_empty());
+            assert!(!practice.player.abilities.ongoing(active.grenade.explode_at).iter().any(|shown| matches!(shown, Shown::Thrown { .. } | Shown::Grenade { .. })));
+            assert!(practice.player.abilities.on_object(build, &request, &mut ids).is_err());
+        }
     }
 }

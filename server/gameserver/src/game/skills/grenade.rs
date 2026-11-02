@@ -16,6 +16,7 @@ pub struct Grenade {
     /// The native impact graph.
     pub script: Id,
     weapon: Id,
+    pub object_kind: crate::content::PredictedObject,
 }
 
 impl Grenade {
@@ -30,7 +31,12 @@ impl Grenade {
         let remaining = request.fuse_ms.saturating_sub(elapsed).max(0) as u64;
         let flight_left = end.elapsed_ms.min(request.fuse_ms).saturating_sub(elapsed).max(0) as u64;
         Self { handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
-            end, counter: request.counter, overcooked, script: grenade.impact_script, weapon }
+            end, counter: request.counter, overcooked, script: grenade.impact_script, weapon, object_kind: grenade.ground_object }
+    }
+
+    pub fn world_object(self, object: Id, source: Id) -> crate::game::object_state::WorldSkillObject {
+        crate::game::object_state::WorldSkillObject { object, source, owner: super::super::world::LOCAL_PLAYER,
+            kind: self.object_kind, position: self.end.position, rotation: [0.; 3] }
     }
 
     /// The impact graph keeps its own ground grenade until this remaining fuse expires.
@@ -113,7 +119,7 @@ mod tests {
     #[test]
     fn impact_effect_matches_the_original_encoder() {
         let frag = Grenade { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
-            script: items::grenade().impact_script, weapon: FRAG,
+            script: items::grenade().impact_script, weapon: FRAG, object_kind: items::grenade().ground_object,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 500 } };
         let instance = Id { low: 0x200, high: 0x100000000 };
         let mut ids = IdTable::default();

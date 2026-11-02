@@ -20,6 +20,12 @@
     <None Include="src\main.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\matches.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\playlists.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\services.rs">
       <Filter>src</Filter>
     </None>

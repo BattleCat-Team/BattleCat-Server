@@ -10,7 +10,7 @@ import { ubiservicesResponse } from "../src/ubiservices/routes.js";
 
 const get = (path, origin) => ubiservicesResponse({ method: "GET", url: new URL(path, origin), headers: {} });
 
-test("remote configuration publishes operator addresses in SDK and notification contracts", () => {
+test("remote configuration retains native HTTPS service names and publishes operator socket endpoints", () => {
   const endpoints = publicEndpoints({ publicBackendUrl: "https://community.example:9443",
     publicWebSocketUrl: "wss://notifications.example:9444", publicAddress: "192.0.2.10",
     proxyListPort: 12001, keyStorePort: 12000 });
@@ -22,13 +22,15 @@ test("remote configuration publishes operator addresses in SDK and notification 
     const result = advertisedResponse(get(path, endpoints.origin), endpoints);
     const text = JSON.stringify(result.body);
     assert.equal(text.includes("127.0.0.1"), false);
-    assert.equal(text.includes("public-ubiservices.ubi.com"), false);
-    assert.ok(text.includes("community.example:9443"));
+    assert.ok(text.includes("https://public-ubiservices.ubi.com"));
+    assert.equal(text.includes("https://community.example:9443"), false);
   }
   const config = advertisedResponse(get(
     "/v2/applications/local/parameters?parameterGroups=battlecat-serverEnvironmentSettings", endpoints.origin), endpoints);
   assert.equal(config.body.parameters["battlecat-serverEnvironmentSettings"].fields.ProxylistServerAddress, "192.0.2.10:12001");
   assert.equal(config.body.parameters["battlecat-serverEnvironmentSettings"].fields.PublicKeyStoreAddress, "192.0.2.10:12000");
+  assert.equal(config.body.parameters["battlecat-serverEnvironmentSettings"].fields.OverrideServerEnvironmentCommandLineArgsIfPresent, true);
+  assert.equal(endpoints.origin, "https://community.example:9443");
 });
 
 test("public endpoint configuration rejects credentials, paths, insecure transport and wildcard addresses", () => {
@@ -47,7 +49,20 @@ test("endpoint rewriting preserves identity strings and binary localization payl
   assert.equal(result.body.nameOnPlatform, "https://127.0.0.1");
   assert.equal(result.body.username, "https://public-ubiservices.ubi.com");
   assert.equal(result.body.data, bytes);
-  assert.equal(result.body.getUrl, "https://other.example/file");
+  assert.equal(result.body.getUrl, "https://public-ubiservices.ubi.com/file");
+});
+
+test("an IP-hosted backend keeps HTTP API, localization and news media on the launcher-routed service name", () => {
+  const endpoints = publicEndpoints({ publicBackendUrl: "https://192.0.2.10", publicAddress: "192.0.2.10" });
+  const result = advertisedResponse(get("/v2/applications/local/parameters", endpoints.origin), endpoints);
+  const groups = result.body.parameters;
+  assert.equal(groups["us-sdkClientUrls"].fields.news, "https://public-ubiservices.ubi.com/{version}/news");
+  assert.equal(groups["us-sdkClientUrlsPlaceholders"].fields.baseurl_aws.Standard, "https://public-ubiservices.ubi.com");
+  assert.equal(groups["us-sdkClientUrls"].fields.websocketNotifications, "wss://192.0.2.10:8443/v1/websocket");
+  const media = advertisedResponse({ status: 200, body: { mediaURL: "https://public-ubiservices.ubi.com/revival/news/media/image.png" } }, endpoints);
+  assert.equal(media.body.mediaURL, "https://public-ubiservices.ubi.com/revival/news/media/image.png");
+  const localization = advertisedResponse(get("/v2/spaces/local/localization/all", endpoints.origin), endpoints);
+  assert.ok(JSON.stringify(localization.body).includes("https://public-ubiservices.ubi.com"));
 });
 
 test("session responses report the caller address provided by the transport", async (t) => {

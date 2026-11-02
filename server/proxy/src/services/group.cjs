@@ -1,11 +1,12 @@
 "use strict";
 // Group play tokens assign the menu or a match instance.
 const { Reader, varint, zigzag, string, lease, packet } = require("../wire.cjs");
+const { BUILDS } = require("../../../backend/src/build-policy.cjs");
 
 const ZERO_GUID = Buffer.alloc(16);
 
 /// Connection type 1 = Keel, 2 = legacy, 0 = no client.
-const DEFAULT_GAME_SERVER = { address: "127.0.0.1", port: 20002, connectionType: 1 };
+const DEFAULT_GAME_SERVER = { address: "127.0.0.1", port: BUILDS[0].defaultPort, connectionType: 1 };
 /// Group and server_list must name the same instance or the client queues another join.
 const LOCAL_INSTANCE_NAME = "pvp_zone";
 /// Every join opens three group channels and proceeds once two of them hold the play token.
@@ -103,6 +104,11 @@ function localGameInfo(profileGuid, gameServer = DEFAULT_GAME_SERVER, instance =
   ]);
 }
 
+/// Native pvp_match opcode 3 hands a gameplay destination to the searching client.
+function matchAssignment(ticket, gameInfo) {
+  return packet(3, Buffer.concat([localGrant(ticket), localGrant(ticket), Buffer.alloc(4), gameInfo]));
+}
+
 /// Opcode 44: party GUID, two grants and GameInfo. The party ID must match the request.
 function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DEFAULT_GAME_SERVER, match = undefined) {
   if (!Buffer.isBuffer(request) || request.length !== 32) throw Error("Invalid server-token request");
@@ -179,7 +185,7 @@ function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
 }
 
 /// Clears the Practice assignment and sends a menu token through the newest group channel.
-function returnToMenu(profile, { matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
+function prepareMenuReturn(profile, { matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
   const games = [...matches].filter(([, match]) => match.profile === profile).map(([game]) => game);
   if (!games.length) throw Error("No Practice assignment for this player");
   const channel = [...groupChannels]
@@ -188,7 +194,12 @@ function returnToMenu(profile, { matches, groupChannels, gameServer = DEFAULT_GA
   if (!channel) throw Error("The player has no group channel to receive the menu");
   const request = channel.playTokenRequest;
   const response = serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession));
-  for (const game of games) matches.delete(game);
+  return { games, channel, response };
+}
+
+function returnToMenu(profile, options) {
+  const { games, channel, response } = prepareMenuReturn(profile, options);
+  for (const game of games) options.matches.delete(game);
   channel.push(response);
   return { games: games.length, channel: channel.channel };
 }
@@ -196,6 +207,7 @@ function returnToMenu(profile, { matches, groupChannels, gameServer = DEFAULT_GA
 module.exports = {
   handleGroup,
   returnToMenu,
+  prepareMenuReturn,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   gameServerEndpoint,
@@ -204,6 +216,7 @@ module.exports = {
   resolveGameServer,
   locationInstance,
   localGameInfo,
+  matchAssignment,
   localGrant,
   DEFAULT_GAME_SERVER,
   LOCAL_INSTANCE_NAME,

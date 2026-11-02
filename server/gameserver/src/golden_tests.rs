@@ -40,15 +40,36 @@ fn golden_bootstrap_announcements() {
     for build in all() {
         for (kind, name) in [(WorldKind::Menu, "menu"), (WorldKind::Match, "match"), (WorldKind::Practice, "practice")] {
             let mut out = String::new();
-            lines("announce", &world(kind).bootstrap(build, &token(), &crate::backend::PlayerData::default()).unwrap().1, &mut out);
+            lines("announce", &world(kind).bootstrap(build, &token(), &crate::backend::PlayerData::default(), None, &crate::game::playlists::defaults(build)).unwrap().1, &mut out);
             check(&format!("{}-bootstrap-{name}", build.name), &out);
         }
     }
 }
 
 #[test]
+fn golden_match_loading_flow() {
+    use crate::game::{gameplay::Gameplay, loadout::LoadoutId, match_world};
+    for build in all() {
+        let plan = match_world::test_plan(build, 1, 1, 0, 12);
+        let world = World { kind: WorldKind::Match, map: plan.map.world };
+        let (mut ids, bootstrap) = world.bootstrap_match(build, &token(), &crate::backend::PlayerData::default(), plan, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
+        let mut game = Gameplay::for_match(plan, Default::default());
+        let mut out = String::new();
+        lines("announce", &bootstrap, &mut out);
+        lines("ready", &game.on_player_ready(build, &ids, 0).unwrap(), &mut out);
+        lines("loadout", &game.on_loadout(build, LoadoutId::Custom(0), &mut ids).unwrap().unwrap(), &mut out);
+        let initial = if build.codec == crate::build::Codec::Season2 { fixture!("season2-faction-input-0") }
+            else { fixture!("season3-match-initial-faction-input") };
+        let initial = crate::wire::Message::parse(&initial).unwrap();
+        lines("character", &game.on_input(build, &initial.body, &mut ids, 100).unwrap().unwrap(), &mut out);
+        lines("respawn", &game.respawn(build, plan.spawn, &mut ids, 1000).unwrap(), &mut out);
+        check(&format!("{}-match-loading", build.name), &out);
+    }
+}
+
+#[test]
 fn golden_practice_flow() {
-    use crate::game::practice::Practice;
+    use crate::game::gameplay::Gameplay;
     let season2_inputs = [
         fixture!("season2-practice-input"),
         fixture!("season2-faction-input-0"),
@@ -58,10 +79,10 @@ fn golden_practice_flow() {
     let season3_inputs = [hex::decode(
         "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap()];
     for build in all() {
-        let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token(), &crate::backend::PlayerData::default()).unwrap();
+        let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token(), &crate::backend::PlayerData::default(), None, &crate::game::playlists::defaults(build)).unwrap();
         let inputs: &[Vec<u8>] = if build.codec == Codec::Season2 { &season2_inputs } else { &season3_inputs };
         let body = |frame: &[u8]| crate::wire::Message::parse(frame).unwrap().body;
-        let mut practice = Practice::default();
+        let mut practice = Gameplay::default();
         let mut out = String::new();
         let record = |label: &str, result: anyhow::Result<Option<Vec<u8>>>, out: &mut String| match result {
             Ok(Some(reply)) => lines(label, &reply, out),

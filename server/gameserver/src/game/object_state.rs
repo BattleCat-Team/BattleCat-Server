@@ -5,6 +5,31 @@ use crate::build::Build;
 use crate::content::SkillObject;
 use crate::wire::{Id, IdTable, Writer};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldSkillObject {
+    pub object: Id,
+    pub owner: Id,
+    pub source: Id,
+    pub kind: crate::content::PredictedObject,
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
+}
+
+impl WorldSkillObject {
+    pub fn message(self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut w = Writer::with_ids(ids);
+        w.uint(0); w.uint(0x2000); w.uint(1);
+        w.id(self.object);
+        w.byte(7); // Definition, parameters and world transform; no health resource.
+        w.uint(self.kind.type_id); w.id(self.owner); w.id(self.source); w.int(self.kind.spawn_node);
+        w.empties(4);
+        w.boolean(false);
+        for value in self.position.into_iter().chain(self.rotation) { w.float(value); }
+        w.boolean(false);
+        w.into_message(build.events.object_state)
+    }
+}
+
 /// Prop records (mask 4): type name, JSON value and pin ID. Retained for props still loading.
 /// Fragment state and optional owner keep their native defaults.
 pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &IdTable) -> Vec<u8> {
@@ -79,6 +104,19 @@ mod tests {
     use crate::content::items;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn world_grenade_objects_use_server_position_and_native_world_binding() {
+        let object = WorldSkillObject { object: Id { low: 0x330, ..LOCAL_PLAYER }, owner: LOCAL_PLAYER,
+            source: Id { low: 0x331, ..LOCAL_PLAYER }, kind: items::grenade().ground_object,
+            position: [1., 2., 3.], rotation: [0.; 3] };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, object.object, object.source]);
+        for build in [season2(), season3()] {
+            let message = Message::parse(&object.message(build, &ids)).unwrap();
+            assert_eq!(message.body, fixture!("grenade-ground-object-raw"));
+        }
+    }
 
     #[test]
     fn target_updates_match_original_encoder_and_decoder_fixtures() {

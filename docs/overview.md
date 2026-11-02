@@ -38,11 +38,17 @@ Layers, from bytes to gameplay:
 - `wire`: encoding of values, IDs and event frames.
 - `keel`: QUIC transport and handshake.
 - `session`: one client connection, with its streams; it forwards client events to the player's world.
-- `game`: worlds, game modes (Practice so far), input, inventory and abilities. `abilities.rs` and `skills/` work the same in every mode.
+- `game`: worlds, shared player execution, input, inventory and abilities. Practice adds range stations; a match plan supplies its map, team and spawn. Match rules remain incomplete.
 
-**Worlds.** There are three kinds: menu, Practice and match. Each running world is an instance: one task that owns its state and its members, with a fixed tick. Today every join starts its own instance, so two players never see each other. Layers, limits and the next steps are in [multiplayer.md](multiplayer.md).
+**Worlds.** There are three kinds: menu, Practice and match. Each running world is an instance: one task that owns its state and its members, with a fixed tick. Practice joins of the same build can share an instance through `[Practice] PlayersPerWorld`; allocated match joins share only their signed match UUID. Menus remain separate. Layers, limits and the next steps are in [multiplayer.md](multiplayer.md).
 
-**Messages.** The client sends input batches on runtime streams 2–4. A batch holds movement records and actions. Batches are retransmitted, so every action is deduplicated by its sequence number. The server acknowledges the newest record and echoes accepted actions. Everything the server sends goes out on stream 2.
+**Teams.** Gameplay admission assigns a new member to the smaller Alpha/Bravo team before constructing WorldInfo. Membership belongs to the world member, independently of faction and loadout. Team changes and explicit synchronization update the world's players, deployed NPCs and local teammate lists through the native messages. The panel's player controls use the same `team` and `teamsync` commands as the console.
+
+**Messages.** The client sends input batches on runtime streams 2-4. A batch holds movement records and actions. Batches are retransmitted, so every action is deduplicated by its sequence number. The server acknowledges the newest prediction record; Season 3 also receives a receipt for each input sequence, including retransmissions. The server echoes accepted actions. Everything the server sends goes out on stream 2.
+
+Season 3 may send its only full input state before other players can see it. The
+server retains the received fields and reconstructs a full first state for each
+new observer before forwarding ordinary deltas.
 
 **IDs.** Events reference GUIDs by their index in a per-connection ID table. Announce every new GUID before the event that uses it.
 
@@ -79,6 +85,7 @@ The client numbers its events by registration order, and the names are obfuscate
 - `event-schemas.txt`: the field layout of each event, extracted from the client's serializers.
 - `feature-switches.txt`: the switch names the client knows.
 - `combat.json`: reconstructed weapon damage, ranges, body-part multipliers, projectile limits and attachment bonuses; an empty table marks combat values not yet reconstructed for that build.
+- `matchmaking.json`: native mode and logical map IDs, compatible pairs, world IDs and the server's playlist IDs. The menu and proxy read this same catalog.
 
 Encodings whose structure differs (not just a number or a count) branch on the codec family (`Codec::Season2` / `Codec::Season3` in Rust). A new build either names an existing family or needs a new one.
 

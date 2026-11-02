@@ -78,7 +78,7 @@ test("an authenticated Season 2 client receives a Practice assignment on its own
   const ticket = issueTicket(key, "mm", "s02_65", "A".repeat(43));
   const marker = season2Request.indexOf(Buffer.from("C".repeat(64))) - 1;
   const body = Buffer.concat([season2Request.subarray(0, marker), string(ticket), season2Request.subarray(marker + 65)]);
-  options.gameServer = gameServerForSession(parseGameServerEndpoints("main_1963=192.0.2.10:20002,s02_65=192.0.2.10:20003"));
+  options.gameServer = gameServerForSession(parseGameServerEndpoints("main_1963=192.0.2.10:20003,s02_65=192.0.2.10:20002"));
   const result = handleMatch(0, body, {}, tokens, options);
   assert.equal(result.event, "practice-match-assigned");
   assert.equal(result.fields.build, "s02_65");
@@ -88,7 +88,7 @@ test("an authenticated Season 2 client receives a Practice assignment on its own
   ack.done();
   const assignment = frame(wire, 3);
   assert(verifyTicket(key, assignment.string(32768), "practice", "s02_65", "A".repeat(43)));
-  assert.equal(options.gameServer(tokens.get("A".repeat(43))).port, 20003);
+  assert.equal(options.gameServer(tokens.get("A".repeat(43))).port, 20002);
 });
 
 function frame(reader, opcode) {

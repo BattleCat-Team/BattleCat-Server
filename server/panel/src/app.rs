@@ -25,6 +25,7 @@ const RED: Color32 = Color32::from_rgb(220, 90, 80);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Overview,
+    Matches,
     Sessions,
     Players,
     Settings,
@@ -51,6 +52,8 @@ struct Session {
     id: u64,
     build: String,
     player: Option<String>,
+    profile: String,
+    world: String,
     practice: bool,
     connected: u64,
 }
@@ -72,6 +75,7 @@ enum ConsoleLine {
 }
 
 pub struct App {
+    matches: crate::matches::Matches,
     server: PathBuf,
     admin: Admin,
     services: Services,
@@ -90,6 +94,7 @@ pub struct App {
     session_builds: HashMap<u64, String>,
     selected: Option<u64>,
     state: Option<Value>,
+    states: HashMap<u64, Value>,
     polled: Option<Instant>,
     polls: usize,
     restart: bool,
@@ -138,6 +143,7 @@ impl App {
         let builds = data::builds(&data)?;
         let content = data::content(&data)?;
         let mut app = Self {
+            matches: crate::matches::Matches::default(),
             admin: Admin::start(&cc.egui_ctx)?,
             services: Services::new(),
             builds,
@@ -153,6 +159,7 @@ impl App {
             session_builds: HashMap::new(),
             selected: None,
             state: None,
+            states: HashMap::new(),
             polled: None,
             polls: 0,
             restart: false,
@@ -241,6 +248,7 @@ impl App {
     }
 
     fn poll(&mut self) {
+        if self.page == Page::Matches { self.matches.poll(&self.admin); }
         if self.page == Page::Players && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
             self.players_polled = Some(Instant::now());
             self.admin.send_backend(Purpose::Players, "players");
@@ -259,12 +267,25 @@ impl App {
             self.admin.send(Purpose::State(id), &format!("state {id}"));
             self.polls += 1;
         }
+        if self.page == Page::Players && let Some(profile) = &self.player {
+            for session in self.sessions.iter().filter(|session| &session.profile == profile && session.world != "menu"
+                && self.selected != Some(session.id)) {
+                self.admin.send(Purpose::State(session.id), &format!("state {}", session.id));
+                self.polls += 1;
+            }
+        }
     }
 
     fn receive(&mut self) {
         let answers: Vec<_> = self.admin.answers().collect();
         for answer in answers {
             match answer.purpose {
+                Purpose::Matches => self.matches.receive(answer.result, false),
+                Purpose::MatchAction => self.matches.receive(answer.result, true),
+                Purpose::PlaylistAction => {
+                    if self.matches.playlists.saved(answer.result) { self.admin.send(Purpose::PlaylistSync, "playlist-sync"); }
+                }
+                Purpose::PlaylistSync => self.matches.playlists.synced(answer.result),
                 Purpose::Status => {
                     self.polls -= 1;
                     let was_running = self.running();
@@ -280,6 +301,10 @@ impl App {
                 }
                 Purpose::State(id) => {
                     self.polls -= 1;
+                    match &answer.result {
+                        Ok(value) => { self.states.insert(id, value.clone()); }
+                        Err(_) => { self.states.remove(&id); }
+                    }
                     if self.selected == Some(id) {
                         self.state = answer.result.ok();
                     }
@@ -288,6 +313,7 @@ impl App {
                     Ok(_) => {
                         self.feedback = Some((true, format!("{description}.")));
                         self.log(description);
+                        self.polled = None;
                     }
                     Err(error) => self.feedback = Some((false, format!("{description} failed: {error}"))),
                 },
@@ -332,10 +358,13 @@ impl App {
             id: session["id"].as_u64()?,
             build: session["build"].as_str()?.to_owned(),
             player: session["player"]["name"].as_str().map(str::to_owned),
+            profile: session["player"]["profile"].as_str()?.to_owned(),
+            world: session["world"].as_str()?.to_owned(),
             practice: session["world"].as_str()? == "practice",
             connected: session["connectedSeconds"].as_u64()?,
         })).collect();
         let current: HashSet<u64> = self.sessions.iter().map(|session| session.id).collect();
+        self.states.retain(|id, _| current.contains(id));
         let mut joined = Vec::new();
         for session in &self.sessions {
             if let Some(name) = &session.player {
@@ -344,7 +373,7 @@ impl App {
             self.session_builds.insert(session.id, session.build.clone());
             if self.known.as_ref().is_some_and(|known| !known.contains(&session.id)) {
                 joined.push(format!("{} joined {} ({})", self.player_name(session.id),
-                    if session.practice { "Practice" } else { "the main menu" }, self.season(&session.build)));
+                    world_name(&session.world), self.season(&session.build)));
             }
         }
         let left: Vec<u64> = self.known.iter().flatten().filter(|id| !current.contains(id)).copied().collect();
@@ -401,7 +430,7 @@ impl App {
             ui.label(text);
         });
         ui.add_space(16.0);
-        for (page, label) in [(Page::Overview, "Overview"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
+        for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
                               (Page::Settings, "Settings"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
                        else { label.to_owned() };
@@ -523,7 +552,7 @@ impl App {
         ui.columns(2, |columns| {
             egui::ScrollArea::vertical().id_salt("session list").auto_shrink([false, false]).show(&mut columns[0], |ui| {
                 for session in &self.sessions {
-                    let title = format!("{} - {}", if session.practice { "Practice" } else { "Main menu" }, self.season(&session.build));
+                    let title = format!("{} - {}", world_name(&session.world), self.season(&session.build));
                     let subtitle = format!("{}  ·  {}", self.player_name(session.id), duration(session.connected));
                     let selected = self.selected == Some(session.id);
                     let response = ui.add_sized([ui.available_width(), 44.0],
@@ -553,7 +582,8 @@ impl App {
         let session = &self.sessions[index];
         let (id, practice) = (session.id, session.practice);
         let name = self.player_name(id);
-        let title = format!("{} - {}", if practice { "Practice" } else { "Main menu" }, self.season(&session.build));
+        let title = format!("{} - {}", world_name(&session.world), self.season(&session.build));
+        let gameplay = session.world != "menu";
         let connected = session.connected;
         ui.label(RichText::new(title).size(18.0).strong());
         ui.label(format!("Running for {}", duration(connected)));
@@ -593,8 +623,11 @@ impl App {
                 ui.label(RichText::new(&name).size(16.0));
                 // The server's Playing phase starts when the faction menu opens: the client
                 // confirms its current loadout then, and the player spawns behind the menu.
-                ui.label(RichText::new(if !practice { "In the main menu" } else if playing { "In the Practice Zone" } else { "Joining" }).weak());
+                ui.label(RichText::new(if !gameplay { "In the main menu" } else if playing { "Playing" } else { "Joining" }).weak());
             });
+            if gameplay {
+                team_controls(ui, id, &name, self.states.get(&id), &mut commands);
+            }
             if let Some(state) = &practice_state {
                 let named = |guid: &Value| guid.as_str().map(|guid| self.content.names.get(guid).cloned().unwrap_or_else(|| "Unknown".into()));
                 for (label, value) in [("Loadout", named(&state["loadout"])), ("Ability", named(&state["ability"]))] {
@@ -685,7 +718,7 @@ impl App {
 
     fn players_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Players");
-        ui.label(RichText::new("The store items each player owns. Categories unlocked for every player (Settings) count on top.").weak());
+        ui.label(RichText::new("Manage connected players' teams and their owned store items.").weak());
         if let Some((ok, text)) = &self.feedback {
             ui.colored_label(if *ok { GREEN } else { RED }, text);
         }
@@ -702,6 +735,7 @@ impl App {
             return;
         }
         let mut commands = Vec::new();
+        let mut game_commands = Vec::new();
         let mut deleted = false;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -727,6 +761,12 @@ impl App {
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
             ui.vertical(|ui| {
+                for session in self.sessions.iter().filter(|session| session.profile == id && session.world != "menu") {
+                    card(ui, |ui| {
+                        ui.label(RichText::new(format!("{} — {}", world_name(&session.world), self.season(&session.build))).strong());
+                        team_controls(ui, session.id, &name, self.states.get(&session.id), &mut game_commands);
+                    });
+                }
                 card(ui, |ui| {
                     ui.label(RichText::new(&name).strong());
                     ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());
@@ -798,6 +838,7 @@ impl App {
             self.player = None;
             self.summary.clear();
         }
+        for (command, description) in game_commands { self.act(command, description); }
         // Grant all sends one command per category; only the last one reports success.
         let count = commands.len();
         for (index, (command, description)) in commands.into_iter().enumerate() {
@@ -846,6 +887,7 @@ impl App {
     }
 
     fn save_settings(&mut self) {
+        self.settings = crate::settings::Settings::load(&self.server);
         let (Ok(settings), Ok(form)) = (&mut self.settings, &self.form) else { return };
         self.settings_note = match form.write(settings, &self.builds).and_then(|()| settings.save()) {
             Ok(()) => {
@@ -1109,6 +1151,7 @@ impl eframe::App for App {
         egui::Panel::left("navigation").resizable(false).exact_size(190.0).show(ui, |ui| self.navigation(ui));
         egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
             Page::Overview => self.overview(ui),
+            Page::Matches => self.matches.show(ui, &self.admin),
             Page::Sessions => self.sessions_page(ui),
             Page::Players => self.players_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -1166,6 +1209,15 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
         });
     });
     card(ui, |ui| {
+        ui.label(RichText::new("Matches").strong());
+        egui::Grid::new("match-host-settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("Waiting lobby lifetime");
+            ui.add(egui::DragValue::new(&mut form.lobby_minutes).range(1..=1440).suffix(" min"));
+            ui.end_row();
+            ui.label("Map voting");
+            ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s"));
+        });
+        ui.add_space(8.0);
         ui.label(RichText::new("Practice").strong());
         egui::Grid::new("practice").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
             ui.label("Session length");
@@ -1335,6 +1387,26 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
             });
             ui.end_row();
         });
+    });
+}
+
+fn world_name(world: &str) -> &str {
+    match world { "menu" => "Main menu", "practice" => "Practice", "match" => "Match", other => other }
+}
+
+fn team_controls(ui: &mut egui::Ui, id: u64, name: &str, state: Option<&Value>, commands: &mut Vec<(String, String)>) {
+    let current = state.and_then(|state| state["team"].as_str());
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Team");
+        for (team, label) in [("alpha", "Alpha"), ("bravo", "Bravo"), ("none", "No team")] {
+            let selected = state.is_some() && current.unwrap_or("none") == team;
+            if ui.selectable_label(selected, label).on_hover_text("Assigns the team and synchronizes all players in this world.").clicked() {
+                commands.push((format!("team {id} {team}"), format!("Set {name}'s team to {label}")));
+            }
+        }
+        if ui.button("Sync teams").on_hover_text("Resends the current teams and teammate lists to everyone in this world.").clicked() {
+            commands.push((format!("teamsync {id}"), format!("Synchronized teams in {name}'s world")));
+        }
     });
 }
 

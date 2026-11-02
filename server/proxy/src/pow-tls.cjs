@@ -38,18 +38,21 @@ function solves(challenge, solution, difficulty = DIFFICULTY) {
 
 function listen({ port, host, secureContext, connections, maxConnections, log, onSecure }) {
   const server = net.createServer((socket) => {
+    const peer = { port, remoteAddress: socket.remoteAddress, remotePort: socket.remotePort };
+    log("connection-accepted", peer);
     if (connections.size >= maxConnections) {
+      log("connection-limit", peer);
       socket.destroy();
       return;
     }
     connections.add(socket);
     socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
     socket.on("close", () => connections.delete(socket));
-    socket.on("error", (error) => log("socket-error", { port, code: error.code }));
+    socket.on("error", (error) => log("socket-error", { ...peer, code: error.code }));
 
     const challenge = crypto.randomBytes(32);
     socket.write(packet(1, Buffer.concat([varint(DIFFICULTY), varint(challenge.length), challenge])));
-    log("pow-challenge", { port, difficulty: DIFFICULTY });
+    log("pow-challenge", { ...peer, difficulty: DIFFICULTY });
     let pending = Buffer.alloc(0);
     const readSolution = (data) => {
       pending = Buffer.concat([pending, data]);
@@ -67,7 +70,7 @@ function listen({ port, host, secureContext, connections, maxConnections, log, o
       log("pow-response", { port, bytes: solution.length, hex: solution.toString("hex") });
       const valid = solution.length === 7 && solution[0] === 1 && solution[1] === 0 && solution[2] === 4 &&
         solves(challenge, solution.subarray(3));
-      log("pow-verified", { port, valid });
+      log("pow-verified", { ...peer, valid });
       if (!valid) {
         socket.destroy();
         return;
@@ -78,7 +81,7 @@ function listen({ port, host, secureContext, connections, maxConnections, log, o
       if (remainder.length) socket.unshift(remainder);
       const secured = new tls.TLSSocket(socket, { isServer: true, secureContext });
       secured.on("secure", () => onSecure(secured));
-      secured.on("error", (error) => log("tls-error", { port, code: error.code, message: error.message }));
+      secured.on("error", (error) => log("tls-error", { ...peer, code: error.code, message: error.message }));
     };
     socket.on("data", readSolution);
   });

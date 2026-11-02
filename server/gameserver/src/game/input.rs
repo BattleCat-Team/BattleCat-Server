@@ -1,4 +1,4 @@
-//! Client input batches and the server's acknowledgement of the newest input record.
+//! Client input batches, per-record receipts and prediction acknowledgements.
 //! Decoding is pure: callers apply a batch only after it decoded completely.
 
 use anyhow::{Context, bail, ensure};
@@ -9,6 +9,9 @@ use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
     WeaponStateAction};
+
+mod history;
+pub use history::History;
 
 /// The newest acknowledged input record: frame sequence and input clock in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +31,11 @@ pub struct Record {
 #[derive(Debug, Default, PartialEq)]
 pub struct Batch {
     pub records: Vec<Record>,
+    /// Every received record, including retransmissions already retired from prediction.
+    pub received_sequences: Vec<i32>,
     /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
     pub positions: Vec<(i32, [f32; 3])>,
+    pub headings: Vec<(i32, f32)>,
     pub baseline: u64,
     pub actions: Vec<BasicAction>,
     pub faction_requests: Vec<FactionRequest>,
@@ -39,9 +45,14 @@ pub struct Batch {
     pub equip_requests: Vec<EquipRequest>,
     pub throws: Vec<ThrowRequest>,
     pub impacts: Vec<ImpactRequest>,
+    states: Vec<history::Delta>,
 }
 
 impl Batch {
+    pub fn heading(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<f32> {
+        self.headings.iter().filter(|(sequence, _)| *sequence <= newest.sequence
+            && latest.is_none_or(|latest| *sequence > latest.sequence)).max_by_key(|(sequence, _)| sequence).map(|(_, heading)| *heading)
+    }
     pub fn world_position(&self, codec: Codec, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
         self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
             && latest.is_none_or(|latest| *sequence > latest.sequence))
@@ -107,7 +118,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
         }
         if flags & 2 != 0 {
             r.bytes(2)?;
-            r.i16()?;
+            batch.headings.push((sequence, f32::from(r.i16()?) * std::f32::consts::PI / 32767.));
             r.finite_vec3()?;
         }
         if flags != 0 {
@@ -136,6 +147,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
         }
         r.byte()?; // Record tag.
         batch.records.push(Record { sequence, offset });
+        batch.received_sequences.push(sequence);
     }
     batch.baseline = r.i64()? as u64;
     for request in &mut batch.throws {
@@ -157,29 +169,44 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
     for _ in 0..count {
         let flags = r.byte()?;
         let sequence = season3_sequence(r.uint()?, newest.map(|checkpoint| checkpoint.sequence))?;
-        ensure!(r.varint()? <= sequence as u64, "input sequence delta exceeds sequence");
+        let delta = r.varint()?;
+        ensure!(delta <= sequence as u64, "input sequence delta exceeds sequence");
+        let mut state = history::Delta { sequence, base: (delta != 0).then_some(sequence - delta as i32),
+            parts: std::array::from_fn(|_| None) };
         let clock = base.checked_add(i64::from(r.int()?)).context("input clock overflow")?;
         ensure!(clock >= 0, "negative input clock");
         if flags & 1 != 0 {
+            let at = r.position();
             for _ in 0..4 {
                 r.i16()?;
             }
+            state.parts[0] = Some(body[at..r.position()].to_vec());
         }
-        if flags & 2 != 0 {
+        let heading = if flags & 2 != 0 {
+            let at = r.position();
             r.bytes(2)?;
-            r.i16()?;
+            let heading = f32::from(r.i16()?) * std::f32::consts::PI / 32767.;
             r.u16()?;
+            state.parts[1] = Some(body[at..r.position()].to_vec());
+            Some(heading)
+        } else { None };
+        let position = if flags & 4 != 0 {
+            let at = r.position(); let position = r.finite_vec3()?;
+            state.parts[2] = Some(body[at..r.position()].to_vec());
+            Some(position)
+        } else { None };
+        if flags & 16 != 0 {
+            let at = r.position(); r.finite_vec3()?;
+            state.parts[3] = Some(body[at..r.position()].to_vec());
         }
-        let position = if flags & 4 != 0 { Some(r.finite_vec3()?) } else { None };
-        if flags & 16 != 0 { r.finite_vec3()?; }
         if flags & 128 != 0 {
             r.int()?;
         }
         if flags & 8 != 0 {
-            r.byte()?;
+            state.parts[4] = Some(vec![r.byte()?]);
         }
         if flags & 32 != 0 {
-            r.byte()?;
+            state.parts[5] = Some(vec![r.byte()?]);
         }
         if flags & 64 != 0 {
             for _ in 0..r.byte()? {
@@ -188,8 +215,11 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
             }
         }
         r.byte()?; // Record tag.
+        batch.states.push(state);
+        batch.received_sequences.push(sequence);
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             if let Some(position) = position { batch.positions.push((sequence, position)); }
+            if let Some(heading) = heading { batch.headings.push((sequence, heading)); }
             newest = Some(Checkpoint { sequence, clock });
             batch.records.push(Record { sequence, offset: i32::try_from(clock - base)? });
         }
@@ -198,9 +228,10 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
     Ok(batch)
 }
 
-/// An S3 batch re-encoded for other clients, which play it on the sender's soldier.
+/// A batch re-encoded for other clients, which play it on the sender's soldier.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relayed {
+    codec: Codec,
     /// The batch's base clock as sent.
     base: Vec<u8>,
     records: Vec<RelayedRecord>,
@@ -211,13 +242,35 @@ struct RelayedRecord {
     sequence: i32,
     /// The earlier record whose fields this one leaves out; None for a complete record (delta 0).
     base: Option<i32>,
+    offset: i32,
+    complete_head: Option<Vec<u8>>,
     /// Flags, absolute sequence and the fields before the action list.
     head: Vec<u8>,
+    /// S2's alternate-position bool shares the action bool stream.
+    alternate_position: Option<bool>,
+    after_position_bool: Vec<u8>,
     /// The action list (flag 64) by action registry index.
     actions: Option<Vec<(u16, Echo)>>,
 }
 
 impl Relayed {
+    /// New observers need a full state even when the owner now sends only deltas.
+    pub fn complete_from(&mut self, history: &History, health: i32, origin: [f32; 3]) {
+        if self.codec != Codec::Season3 { return; }
+        for record in &mut self.records {
+            if record.base.is_none() { continue; }
+            let Some(parts) = history.state(record.sequence) else { continue; };
+            let mut w = Writer::default();
+            w.byte(0xff); w.uint((record.sequence as u32) << 1 | 1); w.uint(0); w.int(record.offset);
+            w.raw(&parts[0]); w.raw(&parts[1]);
+            for (axis, bytes) in parts[2].chunks_exact(4).enumerate() {
+                w.float(f32::from_le_bytes(bytes.try_into().expect("position coordinate")) + origin[axis]);
+            }
+            w.raw(&parts[3]); w.int(health); w.raw(&parts[4]); w.raw(&parts[5]);
+            record.complete_head = Some(w.into_bytes());
+        }
+    }
+
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
         let records = self.records.iter().map(|record| RelayedRecord {
@@ -225,17 +278,23 @@ impl Relayed {
                 .filter_map(|(index, echo)| Some((*index, echo.translated(&translate)?))).collect()),
             ..record.clone()
         }).collect();
-        Relayed { base: self.base.clone(), records }
+        Relayed { codec: self.codec, base: self.base.clone(), records }
     }
 
     /// The records this receiver can play next, each with its trailing playback byte; None when
     /// none is left.
     pub fn play(&self, playback: &mut Playback) -> Option<Played> {
         let records: Vec<_> = self.records.iter().filter_map(|record| {
-            let byte = playback.play(record)?;
-            Some((record.clone(), byte))
+            let mut record = record.clone();
+            if !playback.has_base(&record) && let Some(head) = record.complete_head.take() {
+                record.head = head;
+                record.base = None;
+                record.actions = Some(record.actions.unwrap_or_default());
+            }
+            let byte = playback.play(&record)?;
+            Some((record, byte))
         }).collect();
-        (!records.is_empty()).then(|| Played { base: self.base.clone(), records })
+        (!records.is_empty()).then(|| Played { codec: self.codec, base: self.base.clone(), records })
     }
 }
 
@@ -246,7 +305,7 @@ impl Relayed {
 /// send other values there, so each record goes out as a keyframe after the receiver's previous
 /// one. A record with a nonzero delta takes its missing fields from an earlier record, so a
 /// receiver starts with a complete one; without it, playback stalls and the client leaves with
-/// DELTA-42.
+/// DELTA-42. S3 reconstructs a missing first base from the owner's received state history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Playback {
     newest: i32,
@@ -261,8 +320,7 @@ impl Playback {
     }
 
     fn play(&mut self, record: &RelayedRecord) -> Option<u8> {
-        let complete = record.base.is_none_or(|base| self.first.is_some_and(|first| base >= first));
-        if record.sequence <= self.newest || !complete {
+        if record.sequence <= self.newest || !self.has_base(record) {
             return None;
         }
         let distance = (record.sequence - self.newest).clamp(1, 127);
@@ -270,11 +328,16 @@ impl Playback {
         self.first.get_or_insert(record.sequence);
         Some(0x80 | distance as u8)
     }
+
+    fn has_base(&self, record: &RelayedRecord) -> bool {
+        record.base.is_none_or(|base| self.first.is_some_and(|first| base >= first))
+    }
 }
 
 /// Relayed records for one receiver, with their playback bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Played {
+    codec: Codec,
     base: Vec<u8>,
     records: Vec<(RelayedRecord, u8)>,
 }
@@ -287,18 +350,24 @@ impl Played {
 
     /// Booleans inside the actions share the writer's bit-packed bytes, as in the client's batch.
     pub fn write(&self, w: &mut Writer) {
-        w.raw(&self.base);
+        if self.codec == Codec::Season3 { w.raw(&self.base); }
         w.byte(u8::try_from(self.records.len()).expect("at most the batch's records"));
         for (record, playback) in &self.records {
             w.raw(&record.head);
+            if let Some(alternate) = record.alternate_position { w.boolean(alternate); }
+            w.raw(&record.after_position_bool);
             if let Some(actions) = &record.actions {
                 w.byte(u8::try_from(actions.len()).expect("at most the record's actions"));
                 for (index, echo) in actions {
                     w.u16(*index);
-                    echo.write_in_record(w);
+                    echo.write_in_record(w, self.codec);
                 }
             }
             w.byte(*playback);
+        }
+        if self.codec == Codec::Season2 {
+            w.raw(&self.base);
+            w.boolean(false); // Event 3's optional pair of control bytes is absent.
         }
     }
 }
@@ -343,19 +412,21 @@ fn relayable_equip(request: &EquipRequest) -> bool {
 /// positions, so the relay adds the origin. Returns None when the batch held nothing new.
 pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
     origin: [f32; 3]) -> anyhow::Result<Option<Relayed>> {
-    ensure!(build.codec == Codec::Season3, "input relay is only reconstructed for Season 3");
+    if build.codec == Codec::Season2 { return relay_season2(build, body, player, health, relayed, origin) }
     let mut r = Reader::new(body);
     let base = r.i64()?;
-    let mut out = Relayed { base: body[..r.position()].to_vec(), records: Vec::new() };
+    let mut out = Relayed { codec: build.codec, base: body[..r.position()].to_vec(), records: Vec::new() };
     let count = r.byte()?;
     let mut newest = latest;
+    let mut sent = *relayed;
     for _ in 0..count {
         let flags = r.byte()?;
         let sequence = season3_sequence(r.uint()?, newest.map(|checkpoint| checkpoint.sequence))?;
         let fields = r.position();
         let delta = r.varint()?;
         ensure!(delta <= sequence as u64, "input sequence delta exceeds sequence");
-        let clock = base.checked_add(i64::from(r.int()?)).context("input clock overflow")?;
+        let offset = r.int()?;
+        let clock = base.checked_add(i64::from(offset)).context("input clock overflow")?;
         if flags & 1 != 0 { for _ in 0..4 { r.i16()?; } }
         if flags & 2 != 0 { r.bytes(2)?; r.i16()?; r.u16()?; }
         let position_at = r.position();
@@ -380,13 +451,14 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
             None
         };
         r.byte()?;
-        if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
+        let accepted = newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock);
+        if accepted {
             newest = Some(Checkpoint { sequence, clock });
         }
-        if relayed.is_some_and(|previous| sequence <= previous) {
+        if !accepted || sent.is_some_and(|previous| sequence <= previous) {
             continue;
         }
-        *relayed = Some(sequence);
+        sent = Some(sequence);
         let mut head = vec![flags];
         varint(u64::from(sequence as u32) << 1 | 1, &mut head);
         let record = head.len();
@@ -402,9 +474,71 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
         }
         head.extend_from_slice(&body[after_health..kept]);
         let base = (delta != 0).then(|| sequence - i32::try_from(delta).expect("delta checked against the sequence"));
-        out.records.push(RelayedRecord { sequence, base, head, actions });
+        out.records.push(RelayedRecord { sequence, base, offset, complete_head: None, head, alternate_position: None,
+            after_position_bool: Vec::new(), actions });
     }
     r.finish()?;
+    *relayed = sent;
+    Ok((!out.records.is_empty()).then_some(out))
+}
+
+fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &mut Option<i32>, origin: [f32; 3])
+    -> anyhow::Result<Option<Relayed>> {
+    let mut r = Reader::new(body);
+    r.uint()?; // The receiver gets the remote soldier's numeric handle instead.
+    let count = r.byte()?;
+    ensure!(count != 0, "empty input batch");
+    let mut out = Relayed { codec: build.codec, base: Vec::new(), records: Vec::new() };
+    let mut sent = *relayed;
+    for _ in 0..count {
+        let start = r.position();
+        let flags = r.byte()?;
+        let sequence = r.int()?;
+        ensure!(sequence >= 0, "negative input sequence");
+        let delta = r.uint()?;
+        ensure!(delta <= sequence as u32, "input sequence delta exceeds sequence");
+        let offset = r.int()?;
+        if flags & 1 != 0 { for _ in 0..4 { r.i16()?; } }
+        if flags & 2 != 0 { r.bytes(2)?; r.i16()?; r.finite_vec3()?; }
+        let before_bool = r.position();
+        let alternate_position = if flags != 0 { Some(r.boolean()?) } else { None };
+        let after_bool = r.position();
+        let position = if alternate_position == Some(true) || flags & 4 != 0 { Some(r.finite_vec3()?) } else { None };
+        let before_health = r.position();
+        if flags & 128 != 0 { r.int()?; }
+        let after_health = r.position();
+        if flags & 8 != 0 { r.byte()?; }
+        if flags & 32 != 0 { r.byte()?; }
+        let kept = r.position();
+        let actions = if flags & 64 != 0 {
+            let mut actions = Vec::new();
+            for _ in 0..r.byte()? {
+                let index = r.u16()?;
+                if let Some(echo) = relayed_action(build, &mut r, index, player, i64::from(offset))? { actions.push((index, echo)); }
+            }
+            Some(actions)
+        } else { None };
+        r.byte()?;
+        if sent.is_some_and(|previous| sequence <= previous) { continue }
+        sent = Some(sequence);
+        let mut after_position_bool = body[after_bool..before_health].to_vec();
+        // S2 already uses world coordinates. Only an admin mirror changes the input origin.
+        let entry = content::get().practice_zone.spawn.position;
+        if origin != entry && let Some(position) = position {
+            for axis in 0..3 {
+                after_position_bool[4 * axis..4 * axis + 4].copy_from_slice(&(position[axis] + (origin[axis] - entry[axis])).to_le_bytes());
+            }
+        }
+        if flags & 128 != 0 { varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut after_position_bool); }
+        after_position_bool.extend_from_slice(&body[after_health..kept]);
+        out.records.push(RelayedRecord { sequence, base: (delta != 0).then_some(sequence - delta as i32), offset, complete_head: None,
+            head: body[start..before_bool].to_vec(), alternate_position, after_position_bool, actions });
+    }
+    let baseline = r.position();
+    r.i64()?;
+    out.base = body[baseline..r.position()].to_vec();
+    r.finish()?;
+    *relayed = sent;
     Ok((!out.records.is_empty()).then_some(out))
 }
 
@@ -426,8 +560,18 @@ fn season3_sequence(encoded: u32, previous: Option<i32>) -> anyhow::Result<i32> 
     bail!("compressed input sequence is outside the native window")
 }
 
-/// Input acknowledgement. S2 also carries the server clock as a signed32 difference from the
-/// input clock, which the client samples separately.
+/// Transmission receipts are per record, independently of the prediction checkpoint.
+pub fn receipts(build: &Build, sequences: &[i32]) -> Vec<u8> {
+    let Some(delimiter) = build.events.input_receipt else { return Vec::new() };
+    sequences.iter().flat_map(|&sequence| {
+        let mut w = Writer::default();
+        w.int(sequence);
+        w.into_message(delimiter)
+    }).collect()
+}
+
+/// Prediction acknowledgement. S2 also carries the server clock as a signed32 difference
+/// from the input clock, which the client samples separately.
 pub fn ack(build: &Build, player: Id, checkpoint: Checkpoint, server_clock: u64, correction: Option<Spawn>, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.id(player);
@@ -438,13 +582,13 @@ pub fn ack(build: &Build, player: Id, checkpoint: Checkpoint, server_clock: u64,
     let flags: &[bool] = match build.codec {
         Codec::Season2 => {
             w.int(server_clock.wrapping_sub(checkpoint.clock as u64) as i32);
-            // Native fields 76 (apply correction), 77, 75, 74 (position), 73, 78.
-            &[correct, false, false, correct, false, false]
+            // Native fields 76 (apply correction), 77 (replace history), 75, 74 (position), 73, 78.
+            &[correct, correct, false, correct, false, false]
         }
         Codec::Season3 => {
             w.int(0);
-            // Native fields 75 (position), 74, 76 (apply correction), 77, 78.
-            &[correct, false, correct, false, false]
+            // Native fields 75 (position), 74, 76 (apply correction), 77 (replace history), 78.
+            &[correct, false, correct, correct, false]
         }
     };
     for &flag in flags {
@@ -463,6 +607,46 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn receipt_matches_the_original_encoder_decoder_and_validator() {
+        let frames = receipts(season3(), &[30000]);
+        let message = Message::parse(&frames).unwrap();
+        assert_eq!(message.opcode, season3().events.input_receipt.unwrap());
+        assert_eq!(message.body, fixture!("season3-input-receipt-raw"));
+        assert!(receipts(season2(), &[30000]).is_empty());
+    }
+
+    #[test]
+    fn retransmissions_still_receive_individual_receipts_after_prediction_was_retired() {
+        let frame = crate::wire::hex::decode(
+            "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
+        let message = Message::parse(&frame).unwrap();
+        let first = decode(season3(), &message.body, LOCAL_PLAYER, None).unwrap();
+        let repeated = decode(season3(), &message.body, LOCAL_PLAYER, first.newest(None)).unwrap();
+        assert!(repeated.records.is_empty());
+        assert_eq!(repeated.received_sequences, first.received_sequences);
+        assert!(!receipts(season3(), &repeated.received_sequences).is_empty());
+    }
+
+    #[test]
+    fn shield_shots_retain_both_the_wall_and_the_player_candidates() {
+        for (frame, wall, player, hit_player) in [
+            (fixture!("season3-shield-player-shot-input"), 0x8000_0000, 0x3_0000, false),
+            (fixture!("season3-own-shield-shot-input"), 0x114, 0x3_0001, true),
+        ] {
+            let message = Message::parse(&frame).unwrap();
+            let batch = decode(season3(), &message.body, LOCAL_PLAYER, None).unwrap();
+            let shot = &batch.weapon_actions[0];
+            let wall = Id { low: wall, high: 0x1_0000_0000 };
+            let player = Id { low: player, high: wall.high };
+            assert!(shot.echo.ids().contains(&wall));
+            assert!(shot.echo.ids().contains(&player));
+            assert!(shot.rays[0].agents.contains(&wall));
+            assert!(shot.rays[0].agents.contains(&player));
+            assert_eq!(shot.hits.iter().any(|hit| hit.entity == player), hit_player, "{:?}", shot.hits);
+        }
+    }
 
     #[test]
     fn relayed_season3_records_keep_their_fields_with_absolute_sequences() {
@@ -484,6 +668,44 @@ mod tests {
         let once = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().unwrap());
         assert_eq!(*once.last().unwrap(), 0x81);
         assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().is_none(), "a retransmission is not relayed again");
+    }
+
+    #[test]
+    fn malformed_relay_batches_do_not_consume_the_senders_sequence() {
+        let body = season3_capture();
+        let mut broken = body.clone();
+        broken.push(0);
+        let mut sent = Some(896);
+        assert!(relay(season3(), &broken, LOCAL_PLAYER, None, 100, &mut sent, [0.0; 3]).is_err());
+        assert_eq!(sent, Some(896));
+        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 100, &mut sent, [0.0; 3]).unwrap().is_some());
+        assert_eq!(sent, Some(897));
+    }
+
+    #[test]
+    fn season2_relay_keeps_world_positions_and_reencodes_the_shared_bool_stream() {
+        let origin = content::get().practice_zone.spawn.position;
+        for (capture, expected) in [(fixture!("season2-practice-input"), fixture!("season2-practice-relay-raw")),
+            (fixture!("season2-m4a1-reload-start-input"), fixture!("season2-m4a1-reload-start-relay-raw")),
+            (fixture!("season2-equip-input-m9"), fixture!("season2-equip-relay-m9-raw"))] {
+            let body = Message::parse(&capture).unwrap().body;
+            let relayed = relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None, origin).unwrap().unwrap();
+            let remote = Id { low: 0x30001, ..LOCAL_PLAYER };
+            let view = relayed.translated(|id| Some(if id == LOCAL_PLAYER { remote } else { id }));
+            let played = view.play(&mut Playback::after(-1)).unwrap();
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, remote]);
+            ids.add(&played.ids());
+            let mut w = Writer::with_ids(&ids);
+            w.uint(remote.low as u32);
+            played.write(&mut w);
+            assert_eq!(w.into_bytes(), expected);
+            let mut sent = None;
+            let mut broken = body.clone();
+            broken.push(0);
+            assert!(relay(season2(), &broken, LOCAL_PLAYER, None, 100, &mut sent, origin).is_err());
+            assert_eq!(sent, None);
+        }
     }
 
     /// A relayed batch whose actions name no IDs, as a receiver that played every earlier record gets it.
@@ -529,14 +751,38 @@ mod tests {
         assert_eq!(relayed.records.iter().map(|record| (record.sequence, record.base)).collect::<Vec<_>>(), [(118, Some(117))]);
         let mut playback = Playback::after(117);
         assert!(relayed.play(&mut playback).is_none());
-        let record = |sequence, base| RelayedRecord { sequence, base, head: Vec::new(), actions: None };
-        let later = Relayed { base: vec![0], records: vec![record(119, None), record(120, Some(119))] };
+        let record = |sequence, base| RelayedRecord { sequence, base, offset: 0, complete_head: None, head: Vec::new(), alternate_position: None,
+            after_position_bool: Vec::new(), actions: None };
+        let later = Relayed { codec: Codec::Season3, base: vec![0], records: vec![record(119, None), record(120, Some(119))] };
         let played = later.play(&mut playback).unwrap();
         assert_eq!(played.records.iter().map(|(record, byte)| (record.sequence, *byte)).collect::<Vec<_>>(), [(119, 0x82), (120, 0x81)]);
         assert!(later.play(&mut playback).is_none(), "each record plays once");
         // Another receiver that already played 118 continues from there.
         let mut synced = Playback { newest: 118, first: Some(100) };
         assert_eq!(later.play(&mut synced).unwrap().records[0].1, 0x81);
+    }
+
+    #[test]
+    fn a_new_observer_gets_the_cached_full_state_when_the_owner_only_sends_deltas() {
+        let raw = Message::parse(&fixture!("season3-partial-record-input")).unwrap();
+        let mut history = History::default();
+        history.observe(&decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap());
+        let mut relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 115, &mut Some(117), [1., 2., 3.]).unwrap().unwrap();
+        relayed.complete_from(&history, 115, [1., 2., 3.]);
+        let remote = Id { low: 0x30001, ..LOCAL_PLAYER };
+        let view = relayed.translated(|id| Some(if id == LOCAL_PLAYER { remote } else { id }));
+        let mut playback = Playback::after(117);
+        let played = view.play(&mut playback).expect("a new observer need not wait for another owner keyframe");
+        assert_eq!(played.records[0].0.base, None);
+        assert_eq!(played.records[0].0.actions, Some(Vec::new()), "old baseline actions must not replay");
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, remote]);
+        let mut w = Writer::with_ids(&ids); w.id(remote); played.write(&mut w);
+        assert_eq!(w.into_bytes(), fixture!("season3-late-observer-relay-raw"));
+        assert!(view.play(&mut playback).is_none(), "the expanded state plays once");
+        let mut continuing = Playback { newest: 117, first: Some(100) };
+        let ordinary = view.play(&mut continuing).unwrap();
+        assert_eq!(ordinary.records[0].0.base, Some(117), "existing receivers keep their original delta bytes");
+        assert_eq!(ordinary.records[0].0.head, relayed.records[0].head);
     }
 
     #[test]
@@ -752,8 +998,8 @@ mod tests {
     #[test]
     fn spawn_corrections_match_both_native_encoders_decoders_and_validators() {
         let spawn = crate::content::get().practice_zone.spawn;
-        for (build, raw) in [(season2(), fixture!("season2-ack-correction-raw")),
-                             (season3(), fixture!("season3-ack-correction-raw"))] {
+        for (build, raw) in [(season2(), fixture!("season2-ack-history-reset-raw")),
+                             (season3(), fixture!("season3-ack-history-reset-raw"))] {
             let event = Message::parse(&ack(build, LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 199 },
                 199, Some(spawn), &ids())).unwrap();
             assert_eq!(event.opcode, build.events.input_ack);
@@ -871,7 +1117,7 @@ mod tests {
         let raw = Message::parse(&fixture!("season3-faction-input")).unwrap();
         let batch = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap();
         assert_eq!(batch.faction_requests.len(), 3);
-        assert!(batch.faction_requests.iter().any(|request| request.confirmed_character().is_some()));
+        assert!(batch.faction_requests.iter().any(|request| request.selected_character().is_some()));
         for length in 0..raw.body.len() {
             assert!(decode(season3(), &raw.body[..length], LOCAL_PLAYER, None).is_err(), "length {length}");
         }

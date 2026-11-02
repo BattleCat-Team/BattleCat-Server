@@ -45,7 +45,7 @@ const HANDLERS = Object.freeze({
     handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
   pvp_match: (opcode, body, channel, { settings, state }) =>
     handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer,
-      matches: state.matches, practiceSessionMs: settings.practiceSessionMs }),
+      matches: state.matches, practiceSessionMs: settings.practiceSessionMs, matchmaking: state.matchmaking }),
 });
 
 function serveMain(socket, context) {
@@ -53,7 +53,10 @@ function serveMain(socket, context) {
   const write = (frame) => socket.write(lz4Literal(frame));
   const channels = new Map();
   socket.on("close", () => {
-    for (const opened of channels.values()) state.groupChannels.delete(opened);
+    for (const opened of channels.values()) {
+      state.groupChannels.delete(opened);
+      state.matchmaking?.leave(opened);
+    }
   });
   const assignments = new Map();
   let nextChannel = 1;
@@ -110,6 +113,9 @@ function serveMain(socket, context) {
     if (accepted) {
       const opened = { requestId, name, service, channel, pending: Buffer.alloc(0) };
       channels.set(channel, opened);
+      if (name === "pvp_match") opened.push = response => {
+        write(packet(MESSAGE.data, Buffer.concat([varint(channel), varint(response.length), response])));
+      };
       if (name === "group") {
         // Players are sent to another world through their open group channels.
         opened.push = (response) => {
@@ -144,9 +150,11 @@ function serveMain(socket, context) {
   const close = (payload) => {
     const r = new Reader(payload.subarray(1));
     const channel = r.number();
+    r.done();
+    const opened = channels.get(channel);
+    if (opened) state.matchmaking?.leave(opened);
     state.groupChannels.delete(channels.get(channel));
     channels.delete(channel);
-    r.done();
   };
 
   const onMessage = (payload) => {

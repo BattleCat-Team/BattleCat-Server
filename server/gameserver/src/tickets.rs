@@ -33,6 +33,8 @@ pub struct Admission {
     authentication: String,
     /// The proxy assigned this connection to a Practice instance.
     pub practice: bool,
+    /// The match instance named inside the signed ticket, independently checked against the proxy.
+    pub match_id: Option<Id>,
     pub player: Player,
 }
 
@@ -67,6 +69,7 @@ impl Admission {
             build,
             authentication: authentication.to_owned(),
             practice: false,
+            match_id: None,
             player: Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "Test player".into() },
         }
     }
@@ -83,10 +86,21 @@ impl Admission {
         let key = hmac::Key::new(hmac::HMAC_SHA256, key);
         let binding = hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref());
         let verified = Self::check_ticket(&key, &build.app_build_id, &binding, &ticket, now()).context("invalid join ticket")?;
-        ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
+        let match_id = match verified.purpose.strip_prefix("match-") {
+            Some(id) => {
+                ensure!(id.len() == 36 && profile_id(id), "invalid signed match ID");
+                let id = Id::from_guid(&id.replace('-', ""))?;
+                ensure!(id != Id::NULL, "empty signed match ID");
+                Some(id)
+            }
+            None => {
+                ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
+                None
+            }
+        };
         let player = verified.player.context("the join ticket has no player")?;
         ensure!(!player.name.is_empty() && !player.name.chars().any(char::is_control), "invalid join player name");
-        Ok(Self { key, binding, build: &build.app_build_id, authentication, practice: verified.purpose == "practice", player })
+        Ok(Self { key, binding, build: &build.app_build_id, authentication, practice: verified.purpose == "practice", match_id, player })
     }
 
     pub fn issue_matchmaking_token(&self) -> anyhow::Result<MatchmakingToken> {
@@ -221,6 +235,23 @@ mod tests {
         let payload = format!("xdr.{purpose}.{}.{}.{}.{}.{}.{}", build.app_build_id, now() + 60, "03".repeat(16), issuer.binding,
             player.profile, hex::encode(player.name.as_bytes()));
         format!("{payload}.{}", hex::encode(hmac::sign(&issuer.key, payload.as_bytes()).as_ref()))
+    }
+
+    #[test]
+    fn match_joins_verify_the_signed_instance_and_reject_malformed_destinations() {
+        let player = Player { profile: "12345678-1234-5678-9012-345678901299".into(), name: "Player".into() };
+        for build in [season2(), season3()] {
+            let purpose = "match-00000000-0000-0000-0000-000000000001";
+            let ticket = proxy_ticket(purpose, build, "login", &player);
+            let admitted = Admission::verify(build, &join("login", &ticket), &[0x11; 32]).unwrap();
+            assert_eq!(admitted.match_id, Some(Id { low: 0, high: 1 }));
+            assert!(!admitted.practice);
+            assert!(Admission::verify(build, &join("login", &ticket.replace("000000000001", "000000000002")), &[0x11; 32]).is_err());
+            for purpose in ["match-bad", "match-00000000-0000-0000-0000-000000000000", "mm", "match"] {
+                let ticket = proxy_ticket(purpose, build, "login", &player);
+                assert!(Admission::verify(build, &join("login", &ticket), &[0x11; 32]).is_err());
+            }
+        }
     }
 
     #[test]

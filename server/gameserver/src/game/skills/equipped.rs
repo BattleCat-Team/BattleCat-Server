@@ -52,7 +52,7 @@ impl EquippedSkill {
     /// Adopt the local prediction into persistent state, so expiry removes that same object.
     pub fn on_object(&mut self, request: &ObjectRequest, actor: Id, ids: &mut IdTable, build: &Build) -> anyhow::Result<Option<Vec<u8>>> {
         anyhow::ensure!(request.source == self.child && request.node == self.timed.object.spawn_node
-            && request.type_id == self.timed.object.type_id, "skill object does not match the active ultimate");
+            && request.type_id == self.timed.object.type_id && request.bound, "skill object does not match the active ultimate");
         if self.object == Some(request.object) { return Ok(None); }
         anyhow::ensure!(self.object.is_none(), "the active ultimate already has an object");
         anyhow::ensure!(ids.index(request.object).is_none(), "predicted skill-object ID is already in use");
@@ -68,6 +68,14 @@ impl EquippedSkill {
     }
 
     pub fn object(self) -> Option<Id> { self.object }
+    pub fn child(self) -> Id { self.child }
+
+    /// Remote nodes request the server-owned object by source, rather than authorizing a second one.
+    pub fn requested_object(self, request: &ObjectRequest, actor: Id, ids: &IdTable, build: &Build) -> anyhow::Result<Option<Vec<u8>>> {
+        anyhow::ensure!(request.source == self.child && request.node == self.timed.object.spawn_node
+            && request.type_id == self.timed.object.type_id, "skill object does not match the remote ultimate");
+        Ok(self.object.map(|object| object_state::attached_skill_object(build, object, &self.timed.object, actor, self.child, ids)))
+    }
 
     /// The start this use accepted, as `matches` requires it.
     pub fn start_request(self, actor: Id) -> StartRequest {
@@ -75,9 +83,9 @@ impl EquippedSkill {
             arguments: Vec::new(), flags: 0, reused_instance: false }
     }
 
-    /// The same use under another client's child graph instance, before its object exists.
-    pub fn with_child(self, child: Id) -> Self {
-        Self { child, object: None, ..self }
+    /// The same use under another client's graph instances, before its object exists.
+    pub fn with_instances(self, instance: Id, child: Id) -> Self {
+        Self { instance, child, object: None, ..self }
     }
 
     pub fn without_object(self) -> Self {

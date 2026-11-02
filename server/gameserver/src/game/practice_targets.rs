@@ -194,7 +194,7 @@ impl Targets {
     }
 }
 
-fn damage(weapon: &WeaponCombat, bonus: CombatBonus, distance: f32, part: TargetPart) -> f32 {
+pub(super) fn damage(weapon: &WeaponCombat, bonus: CombatBonus, distance: f32, part: TargetPart) -> f32 {
     let ranges: [f32; 3] = std::array::from_fn(|i| weapon.ranges[i] * (1. + bonus.ranges[i]));
     let Some(band) = ranges.iter().position(|&limit| distance <= limit) else { return 0.; };
     let multiplier = match part {
@@ -210,15 +210,18 @@ fn intersect(ray: &ProjectileRay, spawn: Spawn) -> Option<(f32, f32, TargetPart)
     intersect_boxes(ray, spawn, &content::get().practice_zone.range_hitboxes)
 }
 
-fn intersect_boxes(ray: &ProjectileRay, spawn: Spawn, boxes: &[RangeHitbox]) -> Option<(f32, f32, TargetPart)> {
-    let origin = ray.origin?;
+pub(super) fn intersect_boxes(ray: &ProjectileRay, spawn: Spawn, boxes: &[RangeHitbox]) -> Option<(f32, f32, TargetPart)> {
+    intersect_segment(ray.origin?, ray.end, spawn, boxes)
+}
+
+pub(super) fn intersect_segment(origin: [f32; 3], finish: [f32; 3], spawn: Spawn, boxes: &[RangeHitbox]) -> Option<(f32, f32, TargetPart)> {
     let (sin, cos) = spawn.angle.sin_cos();
     let local = |point: [f32; 3]| {
         let [x, y, z] = std::array::from_fn(|i| point[i] - spawn.position[i]);
         [cos * x - sin * z, y, sin * x + cos * z]
     };
     let start = local(origin);
-    let end = local(ray.end);
+    let end = local(finish);
     let direction: [f32; 3] = std::array::from_fn(|i| end[i] - start[i]);
     let length = direction.iter().map(|n| n * n).sum::<f32>().sqrt();
     if !length.is_finite() || length == 0. { return None; }

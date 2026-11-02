@@ -128,6 +128,9 @@
     <None Include="test\parties.test.js">
       <Filter>test</Filter>
     </None>
+    <None Include="test\playlists.test.js">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\server.test.js">
       <Filter>test</Filter>
     </None>

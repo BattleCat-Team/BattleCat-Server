@@ -220,7 +220,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
     XD_PROXY_PORT: String(ports.main),
     XD_PROXY_ID: "0",
     XD_MATCHMAKING_KEY: "11".repeat(32),
-    XD_GAMESERVER_ENDPOINTS: "main_1963=127.0.0.1:20002,s02_65=127.0.0.1:20003",
+    XD_GAMESERVER_ENDPOINTS: "main_1963=127.0.0.1:20003,s02_65=127.0.0.1:20002",
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "0",
     XD_PROXY_CONSOLE: "127.0.0.1:31374",
   };

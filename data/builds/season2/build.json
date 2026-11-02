@@ -3,12 +3,15 @@
   "version": "s02_D6080757_C6080599_S6080701_65_S2_1_CM",
   "protocolVersion": 138251,
   "codec": "season2",
-  "defaultPort": 20003,
+  "defaultPort": 20002,
   "events": {
     "idTable": 23,
     "worldInfo": 143,
     "clientPlayerReady": 95,
     "enterWorld": 437,
+    "spawnTransition": 72,
+    "teleportFinished": 71,
+    "clientSpawnState": 481,
     "exitAfterlife": 151,
     "leaveMatch": 227,
     "teleport": 408,
@@ -17,14 +20,19 @@
     "requestMatchmakingToken": 547,
     "matchInfo": 264,
     "gameModeState": 269,
+    "setTeam": 287,
+    "teammates": 288,
     "profileOperation": 187,
+    "changeLoadoutName": 87,
     "ownedStoreItems": 553,
     "equipPose": 505,
     "equipPlayerCard": 506,
     "equipEmojiPack": 508,
     "genericCommand": 127,
     "inputBatch": 2,
+    "relayedInput": 3,
     "inputAck": 33,
+    "inputReceipt": null,
     "healthSnapshot": 14,
     "damageFeedback": 19,
     "scoreFeedback": 4,
@@ -45,7 +53,15 @@
     "dataStorage": 513,
     "spawnResult": 36,
     "createNpc": 24,
-    "removeEntity": 76
+    "createPlayer": 29,
+    "removeEntity": 76,
+    "mapVote": 494,
+    "mapBallot": 273,
+    "mapVoteWinner": null,
+    "gameModeDurations": 270,
+    "teamScores": 30,
+    "streamTags": 400,
+    "matchPlayer": 32
   },
   "actions": {
     "navigation": 0,
@@ -77,10 +93,19 @@
     "member4784ThirdPart": false,
     "matchSettingsExtraFields": false,
     "map5360": false,
-    "enabledSwitches": ["validateStoreItemOwnership", "validateStoreItemOwnership_WeaponsAndAttachments"],
-    "menuSwitches": ["homeScreenTakeoverTexture"],
+    "enabledSwitches": [
+      "validateStoreItemOwnership",
+      "validateStoreItemOwnership_WeaponsAndAttachments"
+    ],
+    "menuSwitches": [
+      "homeScreenTakeoverTexture",
+      "playCasual",
+      "playShootingGallery"
+    ],
     "menuHiddenSwitches": [],
-    "gameDisabledSwitches": ["kickAFK"]
+    "gameDisabledSwitches": [
+      "kickAFK"
+    ]
   },
   "native": {
     "eventRegistry": "0x71d0f30",
@@ -166,6 +191,20 @@
     ]
   },
   "playerProfile": "6994C4B6534699A60000001372FEB686",
-  "defaultCosmetics": {"pose": "06A7E8C3614217E90002CDE672267FBB", "playerCard": "DD301E9561CB4F140002E3433DC1E1B9", "emojiPack": "77CAF215622A9CE80002F95881685FAF"},
-  "customLoadouts": {"count": 10, "default": {"primary": "6ACD23B05EDFC6A500033109DC46488C", "primaryTexture": "", "secondary": "694566366196C7620002DF68CCF14EE3", "secondaryTexture": "", "skill": "F34855CA5A9D5DDC00024A64CE37E5EB", "gadget": "5C421F5C5FCDF4600002D876115C6466"}}
+  "defaultCosmetics": {
+    "pose": "06A7E8C3614217E90002CDE672267FBB",
+    "playerCard": "DD301E9561CB4F140002E3433DC1E1B9",
+    "emojiPack": "77CAF215622A9CE80002F95881685FAF"
+  },
+  "customLoadouts": {
+    "count": 10,
+    "default": {
+      "primary": "6ACD23B05EDFC6A500033109DC46488C",
+      "primaryTexture": "",
+      "secondary": "694566366196C7620002DF68CCF14EE3",
+      "secondaryTexture": "",
+      "skill": "F34855CA5A9D5DDC00024A64CE37E5EB",
+      "gadget": "5C421F5C5FCDF4600002D876115C6466"
+    }
+  }
 }

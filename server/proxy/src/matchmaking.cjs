@@ -1,0 +1,261 @@
+"use strict";
+// Channel-owned waiting lobbies and server-authoritative map ballots.
+const { randomUUID, randomInt } = require("node:crypto");
+const { packet, varint } = require("./wire.cjs");
+const { CATALOGS, nativeGuid } = require("./match-catalog.cjs");
+
+const { Ballot, candidates } = require("./ballot.cjs");
+
+const playerCount = count => packet(2, varint(count));
+const unavailable = () => packet(1, varint(11));
+
+class Matchmaking {
+  constructor({ limit, lobbyMs, playlists, votingMs = 25000, clock = Date.now, choose = randomInt }) {
+    this.limit = limit;
+    this.lobbyMs = lobbyMs;
+    this.clock = clock;
+    this.playlists = playlists;
+    this.votingMs = votingMs;
+    this.choose = choose;
+    this.watchers = new Map();
+    this.lobbies = new Map();
+    this.members = new Map();
+  }
+
+  catalog(build) {
+    const catalog = CATALOGS.find(item => item.build === build);
+    if (!catalog) throw Error("Unsupported matchmaking build");
+    return catalog;
+  }
+
+  plan(build, modeKey, mapKey, capacity) {
+    const catalog = this.catalog(build);
+    const mode = catalog.modes.find(mode => mode.key === modeKey);
+    const map = catalog.maps.find(map => map.key === mapKey);
+    if (!mode || !map || !map.modes.includes(modeKey)) throw Error("Incompatible map and mode");
+    if (!Number.isInteger(capacity) || capacity < 2 || capacity > 12 || capacity % 2)
+      throw Error("Capacity must be an even number from 2 to 12");
+    return { mode: mode.key, map: map.key, capacity };
+  }
+
+  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null } = {}) {
+    const plan = this.plan(build, mode, map, capacity);
+    this.prune();
+    if (this.lobbies.size >= this.limit) throw Error("Lobby limit reached");
+    const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, expires: this.clock() + this.lobbyMs, members: new Map() };
+    lobby.definition = playlist ? this.playlists.definition(build, playlist) : null;
+    lobby.ballot = new Ballot(choices ?? this.pool(build, [map], [mode]), playlist ? this.pool(build, playlist.maps, playlist.modes) : this.pool(build, [map], [mode]), this.choose);
+    this.lobbies.set(lobby.id, lobby);
+    return lobby;
+  }
+
+  join(channel, authentication, playlists, authenticationToken) {
+    this.prune();
+    const claims = authentication.claims, catalog = this.catalog(claims.appBuildId);
+    const search = playlists.map(p => p.id.toString("hex")).sort();
+    const existing = this.members.get(claims.gameSessionId);
+    if (existing) {
+      if (existing.channel !== channel || existing.profile !== claims.profileId) throw Error("Player is already queued");
+      if (JSON.stringify(existing.search) !== JSON.stringify(search)) throw Error("Close the current search before changing playlists");
+      return playerCount(this.lobbies.get(existing.lobby).members.size);
+    }
+    const offered = this.playlists.forBuild(claims.appBuildId).filter(p => p.enabled);
+    const selected = playlists.map(playlist => offered.find(p => nativeGuid(p.id).equals(playlist.id)));
+    if (!selected.length || selected.some(p => !p) || new Set(selected).size !== selected.length)
+      throw Error("Unsupported playlists");
+    const accepts = lobby => lobby.playlist ? selected.some(p => p.id === lobby.playlist.id && p.revision === lobby.playlist.revision) :
+      selected.some(p => p.screen !== 6 && p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
+    if ([...this.members.values()].some(member => member.build === claims.appBuildId && member.profile === claims.profileId))
+      throw Error("Profile is already queued");
+    if (this.members.size >= this.limit) throw Error("Queued player limit reached");
+    let lobby = [...this.lobbies.values()].find(lobby => lobby.build === claims.appBuildId &&
+      accepts(lobby) && lobby.members.size < lobby.capacity);
+    if (!lobby) {
+      const playlist = selected[0];
+      const pool = this.pool(claims.appBuildId, playlist.maps, playlist.modes);
+      const choices = candidates(pool, this.choose);
+      if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
+      const { map, mode } = choices[0];
+      lobby = this.create(claims.appBuildId, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices });
+    }
+    if (!lobby.playlist) {
+      lobby.playlist = selected.find(p => p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
+      lobby.definition = this.playlists.definition(lobby.build, lobby.playlist);
+      const pool = this.pool(lobby.build, lobby.playlist.maps, lobby.playlist.modes);
+      const choice = pool.find(p => p.map === lobby.map && p.mode === lobby.mode);
+      lobby.ballot = new Ballot([choice], pool, this.choose);
+    }
+    const member = { channel, lobby: lobby.id, search, build: claims.appBuildId, gameSession: claims.gameSessionId, profile: claims.profileId,
+      name: claims.nameOnPlatform, expires: authentication.expires, authentication: authenticationToken };
+    lobby.members.set(member.gameSession, member);
+    this.members.set(member.gameSession, member);
+    channel.queueMember = member;
+    if (lobby.ballot.state === "waiting" && lobby.playlist?.screen !== 6 && lobby.members.size >= (lobby.playlist?.minimumPlayers ?? 2))
+      lobby.ballot.start(this.clock(), this.votingMs);
+    this.notify(lobby, channel);
+    return playerCount(lobby.members.size);
+  }
+
+  notify(lobby, except) {
+    if (!lobby.members.size) return;
+    const response = playerCount(lobby.members.size);
+    const snapshot = this.frontend(lobby);
+    for (const member of lobby.members.values()) {
+      if (member.channel !== except) member.channel.push(response);
+      this.publish(member.gameSession, snapshot);
+    }
+  }
+
+  leave(channel) {
+    const member = channel.queueMember;
+    if (!member || this.members.get(member.gameSession) !== member) return;
+    delete channel.queueMember;
+    this.members.delete(member.gameSession);
+    const lobby = this.lobbies.get(member.lobby);
+    lobby.members.delete(member.gameSession);
+    lobby.ballot.votes.delete(member.gameSession);
+    this.publish(member.gameSession, null);
+    if (!lobby.members.size && lobby.automatic) this.lobbies.delete(lobby.id);
+    else {
+      if (!lobby.members.size) {
+        lobby.playlist = null;
+        lobby.definition = null;
+        lobby.ballot = new Ballot(this.pool(lobby.build, [lobby.map], [lobby.mode]), this.pool(lobby.build, [lobby.map], [lobby.mode]), this.choose);
+      }
+      this.notify(lobby);
+    }
+  }
+
+  edit(id, mode, map, capacity) {
+    this.prune();
+    const lobby = this.lobbies.get(id);
+    if (!lobby) throw Error("Unknown lobby");
+    const plan = this.plan(lobby.build, mode, map, capacity);
+    if (capacity < lobby.members.size) throw Error("Capacity is smaller than the current roster");
+    if (lobby.playlist && capacity < lobby.playlist.minimumPlayers) throw Error("Capacity is smaller than the playlist's minimum player count");
+    if (lobby.playlist?.screen === 6 && capacity > 6) throw Error("A versus-bots lobby holds at most six human players");
+    if (lobby.playlist?.screen === 6 && (!lobby.playlist.maps.includes(map) || !lobby.playlist.modes.includes(mode)))
+      throw Error("The plan must stay within the versus-bots playlist pool");
+    if (lobby.map !== map || lobby.mode !== mode) {
+      let choice = lobby.ballot.pool.find(item => item.map === map && item.mode === mode);
+      if (!choice) {
+        choice = this.pool(lobby.build, [map], [mode])[0];
+        if (lobby.definition) {
+          if (lobby.definition.items.length >= 256) throw Error("Playlist item limit reached");
+          choice.itemIndex = lobby.definition.items.length;
+          const name = this.catalog(lobby.build).maps.find(m => m.key === map).name;
+          lobby.definition.items.push({ map: choice.mapId, mode: choice.modeId, name });
+          lobby.ballot.pool.push(choice);
+        } else { lobby.ballot = new Ballot([choice], [choice], this.choose); }
+      }
+      lobby.ballot.pin(choice);
+    }
+    Object.assign(lobby, plan);
+    delete lobby.selectedAt;
+    delete lobby.startError;
+    this.notify(lobby);
+    return this.view(lobby);
+  }
+
+  cancel(id) {
+    const lobby = this.lobbies.get(id);
+    if (!lobby) throw Error("Unknown lobby");
+    this.lobbies.delete(id);
+    for (const member of lobby.members.values()) {
+      this.members.delete(member.gameSession);
+      delete member.channel.queueMember;
+      member.channel.push(unavailable());
+      this.publish(member.gameSession, null);
+    }
+    return { id, cancelled: true };
+  }
+
+  prune() {
+    const now = this.clock();
+    for (const lobby of this.lobbies.values()) if (lobby.expires <= now) this.cancel(lobby.id);
+    for (const member of this.members.values()) if (member.expires <= now) {
+      this.leave(member.channel);
+      member.channel.push(unavailable());
+    }
+    for (const lobby of this.lobbies.values()) if (lobby.ballot.state === "voting" && lobby.ballot.deadline <= now) {
+      Object.assign(lobby, this.selectedPlan(lobby, lobby.ballot.finish()));
+      this.notify(lobby);
+    }
+  }
+
+  pool(build, maps, modes) {
+    const catalog = this.catalog(build);
+    return maps.flatMap(map => modes.filter(mode => catalog.maps.find(m => m.key === map).modes.includes(mode))
+      .map(mode => ({ map, mode, random: false, mapId: catalog.maps.find(m => m.key === map).id, modeId: catalog.modes.find(m => m.key === mode).id })))
+      .map((item, itemIndex) => ({ ...item, itemIndex }));
+  }
+
+  selectedPlan(lobby, choice) { return this.plan(lobby.build, choice.mode, choice.map, lobby.capacity); }
+
+  startVoting(id) {
+    this.prune();
+    const lobby = this.lobbies.get(id);
+    if (!lobby) throw Error("Unknown lobby");
+    if (lobby.playlist?.screen === 6) throw Error("Versus-bots allocation is not implemented");
+    if (!lobby.members.size) throw Error("At least one player must be queued");
+    lobby.ballot.start(this.clock(), this.votingMs);
+    this.notify(lobby);
+    return this.view(lobby);
+  }
+
+  finishVoting(id, index) {
+    this.prune();
+    const lobby = this.lobbies.get(id);
+    if (!lobby) throw Error("Unknown lobby");
+    Object.assign(lobby, this.selectedPlan(lobby, lobby.ballot.finish(index)));
+    this.notify(lobby);
+    return this.view(lobby);
+  }
+
+  vote(gameSession, map, mode, itemIndex) {
+    this.prune();
+    const member = this.members.get(gameSession);
+    if (!member) throw Error("The player is not queued");
+    const lobby = this.lobbies.get(member.lobby);
+    lobby.ballot.vote(gameSession, map, mode, itemIndex);
+    this.notify(lobby);
+    return { accepted: true };
+  }
+
+  frontend(lobby) {
+    const catalog = this.catalog(lobby.build);
+    const playlist = { ...lobby.definition, items: [...lobby.definition.items], maximumPlayers: lobby.capacity };
+    return { id: lobby.id, playlist,
+      selected: lobby.ballot.state === "ready" ? { map: catalog.maps.find(m => m.key === lobby.map).id,
+        mode: catalog.modes.find(m => m.key === lobby.mode).id } : null, ...lobby.ballot.snapshot(this.clock()) };
+  }
+
+  watch(gameSession, callback) {
+    if (this.watchers.size >= this.limit && !this.watchers.has(gameSession)) throw Error("Lobby watcher limit reached");
+    const callbacks = this.watchers.get(gameSession) ?? new Set();
+    if (callbacks.size >= 2) throw Error("Lobby watcher limit reached");
+    callbacks.add(callback);
+    this.watchers.set(gameSession, callbacks);
+    const member = this.members.get(gameSession);
+    callback(member ? this.frontend(this.lobbies.get(member.lobby)) : null);
+    return () => { callbacks.delete(callback); if (!callbacks.size) this.watchers.delete(gameSession); };
+  }
+
+  publish(gameSession, snapshot) { for (const callback of this.watchers.get(gameSession) ?? []) callback(snapshot); }
+
+  view(lobby) {
+    const minimumPlayers = lobby.playlist?.minimumPlayers ?? 2;
+    return { id: lobby.id, build: lobby.build, ...lobby.ballot.snapshot(this.clock()), ready: lobby.ballot.state === "ready" && lobby.members.size >= minimumPlayers,
+      minimumPlayers, playlist: lobby.playlist?.name ?? null, mode: lobby.mode, map: lobby.map,
+      capacity: lobby.capacity, automatic: lobby.automatic, expires: lobby.expires,
+      players: [...lobby.members.values()].map(member => ({ profile: member.profile, name: member.name })) };
+  }
+
+  snapshot() {
+    this.prune();
+    return { catalogs: CATALOGS.map(c => ({ ...c, playlists: this.playlists ? this.playlists.forBuild(c.build) : c.playlists })),
+      lobbies: [...this.lobbies.values()].map(lobby => this.view(lobby)) };
+  }
+}
+
+module.exports = { Matchmaking };

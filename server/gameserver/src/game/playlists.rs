@@ -4,6 +4,59 @@
 use crate::build::Codec;
 use crate::wire::{Id, IdTable, Writer, message};
 
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Definition {
+    pub key: String,
+    pub id: Id,
+    pub name: String,
+    pub label: Id,
+    pub label_version: u32,
+    pub screen: i32,
+    pub minimum_players: u32,
+    pub maximum_players: u32,
+    pub items: Vec<DefinitionItem>,
+}
+
+impl Definition {
+    pub fn validate(&self, build: &crate::build::Build) -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        let p = self;
+        ensure!(p.id != crate::wire::Id::NULL && p.label != crate::wire::Id::NULL && !p.name.is_empty()
+            && p.name.len() <= 128 && p.minimum_players >= 2 && p.maximum_players <= 12
+            && p.minimum_players <= p.maximum_players && p.maximum_players % 2 == 0 && [3, 6, 7].contains(&p.screen)
+            && (p.screen != 6 || p.maximum_players <= 6)
+            && !p.items.is_empty() && p.items.len() <= 256, "invalid playlist definition");
+        for item in &p.items {
+            let mode = build.matchmaking.modes.iter().find(|m| m.id == item.mode).context("unknown playlist mode")?;
+            ensure!(build.matchmaking.maps.iter().any(|m| m.id == item.map && m.modes.contains(&mode.key)), "unknown playlist map/mode pair");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct DefinitionItem {
+    pub name: String,
+    pub map: Id,
+    pub mode: Id,
+}
+
+#[cfg(test)]
+pub fn defaults(build: &crate::build::Build) -> Vec<Definition> {
+    build.matchmaking.playlists.iter().map(|p| Definition {
+        key: p.key.clone(), id: p.id, name: p.name.clone(), label: p.label, label_version: p.label_version,
+        screen: p.screen, minimum_players: p.minimum_players, maximum_players: p.maximum_players,
+        items: p.maps.iter().flat_map(|key| {
+            let map = build.matchmaking.maps.iter().find(|m| &m.key == key).expect("preset map");
+            p.modes.iter().filter(|k| map.modes.contains(k)).map(|key| DefinitionItem {
+                name: map.name.clone(), map: map.id,
+                mode: build.matchmaking.modes.iter().find(|m| &m.key == key).expect("preset mode").id,
+            })
+        }).collect(),
+    }).collect()
+}
+
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
 pub enum MenuScreen {
@@ -92,6 +145,7 @@ pub struct Playlist<'a> {
     pub limited_time_mode: LimitedTimeMode,
     pub date_range: &'a str,
     pub items: Vec<Item<'a>>,
+    pub teams: Vec<TeamLayout<'a>>,
     pub player_level_gate: (i32, i32),
     pub ranked_points_gate: (i32, i32),
     pub priority: i32,
@@ -121,6 +175,20 @@ pub struct Playlist<'a> {
     pub force_session_creation_timeout_sec: u32,
 }
 
+#[derive(Debug, Clone)]
+pub struct TeamLayout<'a> {
+    pub name: &'a str,
+    pub capacity: i32,
+}
+
+impl TeamLayout<'_> {
+    pub(super) fn write(&self, w: &mut Writer, codec: Codec) {
+        w.int(self.capacity);
+        if codec == Codec::Season3 { w.string(self.name); }
+        w.empty(); // Native role overrides; the ordinary player role needs none.
+    }
+}
+
 impl Playlist<'_> {
     fn write(&self, w: &mut Writer, codec: Codec) {
         w.id(self.uid);
@@ -133,7 +201,11 @@ impl Playlist<'_> {
         for item in &self.items {
             item.write(w);
         }
-        w.empties(3);
+        w.uint(u32::try_from(self.teams.len()).expect("team count"));
+        for team in &self.teams {
+            team.write(w, codec);
+        }
+        w.empties(2);
         w.int(self.player_level_gate.0);
         w.int(self.player_level_gate.1);
         w.int(self.ranked_points_gate.0);
@@ -212,6 +284,7 @@ pub fn local() -> Vec<Playlist<'static>> {
         // An empty date range is never active; use All dates or a valid bounded range.
         date_range: "All dates",
         items: vec![item(common_name)],
+        teams: Vec::new(),
         // Max <= 0 means unlimited; player level is -1 until progression data exists.
         player_level_gate: (-1000, 0),
         ranked_points_gate: (-1_000_000, 0),
@@ -243,11 +316,76 @@ pub fn local() -> Vec<Playlist<'static>> {
     vec![playlist(2, "Practice Zone", MenuScreen::ShootingGallery)]
 }
 
+pub fn offered(definitions: &[Definition]) -> Vec<Playlist<'_>> {
+    let mut lists = local();
+    for definition in definitions {
+        let mut playlist = lists[0].clone();
+        playlist.uid = definition.id;
+        playlist.common_name = &definition.key;
+        playlist.name.text = &definition.name;
+        playlist.name.guid = definition.label;
+        playlist.name.line_version = definition.label_version;
+        playlist.menu_screen = match definition.screen {
+            3 => MenuScreen::Casual, 6 => MenuScreen::PvE, 7 => MenuScreen::HighlightedMode,
+            _ => unreachable!("validated menu screen"),
+        };
+        playlist.voting_type = if definition.screen == 6 { VotingType::NoVoting } else { VotingType::PlayerVoting };
+        playlist.skip_matchmaking = false;
+        playlist.is_versus_bots = definition.screen == 6;
+        playlist.auto_balance_teams = !playlist.is_versus_bots;
+        playlist.teams = if playlist.is_versus_bots {
+            vec![TeamLayout { name: "Player Team", capacity: definition.maximum_players as i32 }, TeamLayout { name: "Bot Team", capacity: 6 }]
+        } else {
+            let capacity = (definition.maximum_players / 2) as i32;
+            vec![TeamLayout { name: "Alpha", capacity }, TeamLayout { name: "Bravo", capacity }]
+        };
+        playlist.enable_kill_cam_replay = !playlist.is_versus_bots;
+        playlist.force_session_creation_timeout_sec = if playlist.is_versus_bots { 60 } else { 30 };
+        playlist.lobby_quorum_percent = definition.minimum_players as f32 / definition.maximum_players as f32;
+        playlist.items = definition.items.iter().map(|map| Item {
+            common_name: &map.name,
+            map: map.map,
+            game_mode: map.mode,
+            all_maps_in_game_mode: Id::NULL,
+            all_game_modes_in_map: Id::NULL,
+            test_map_game_mode: Id::NULL,
+            variant_type: 0,
+        }).collect();
+        playlist.is_customizable = definition.screen == 3;
+        playlist.available_in_private_match = true;
+        lists.push(playlist);
+    }
+    lists
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build::{season2, season3};
     use crate::wire::{Message, Reader};
+
+    #[test]
+    fn offered_menus_match_both_original_playlist_and_item_codecs() {
+        for (build, fixture) in [
+            (season2(), include_str!("../../test/fixtures/season2-playlists-raw.hex")),
+            (season3(), include_str!("../../test/fixtures/season3-playlists-raw.hex")),
+        ] {
+            let definitions = defaults(build);
+            let lists = offered(&definitions);
+            let mut table = IdTable::default();
+            table.add(&[Id::NULL]);
+            table.add(&ids(&lists));
+            let message = Message::parse(&event(build.events.playlists, build.codec, &lists, &table)).unwrap();
+            assert_eq!(crate::wire::hex::encode(&message.body), fixture.trim());
+            assert_eq!(lists.len(), definitions.len() + 1);
+            for list in &lists[1..] {
+                assert_ne!(list.name.guid, Id::NULL);
+                assert!(!list.skip_matchmaking);
+                assert_eq!(list.auto_balance_teams, !list.is_versus_bots);
+                assert!(!list.items.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn both_native_layouts_decode_without_trailing_fields() {

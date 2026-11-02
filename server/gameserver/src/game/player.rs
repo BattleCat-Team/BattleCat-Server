@@ -10,7 +10,7 @@ use crate::content;
 use crate::wire::{Id, IdTable};
 
 use super::abilities::{Abilities, Refill};
-use super::actions::{FACTION_ON_RESPAWN, FactionRequest, FactionUpdate};
+use super::actions::{FactionRequest, FactionUpdate};
 use super::clock::Clock;
 use super::events::{self, ExitAfterlife};
 use super::input::Checkpoint;
@@ -35,6 +35,9 @@ pub enum Phase {
 pub struct Player {
     pub(super) phase: Phase,
     pub(super) input: Option<Checkpoint>,
+    pub(super) input_history: super::input::History,
+    pub(super) position: content::Spawn,
+    pub(super) incarnation: u64,
     /// Rebase client movement at the next fresh input checkpoint after a respawn.
     pub(super) position_correction: Option<content::Spawn>,
     pub(super) clock: Clock,
@@ -49,8 +52,8 @@ pub struct Player {
     /// A loadout changed during play, granted at the next respawn.
     pub(super) respawn_loadout: Option<LoadoutId>,
     custom_loadouts: HashMap<usize, CustomLoadout>,
-    /// Newest confirmed character change and the sequence of its request.
-    character: Option<(Id, u32)>,
+    /// Each faction's character choice and its newest request sequence.
+    characters: HashMap<i32, (Id, u32)>,
     /// Newest faction and ability choice and the sequence of its request.
     pub(super) faction: Option<(i32, Id, u32)>,
     /// The faction, ability and character this client last received.
@@ -81,10 +84,11 @@ pub struct Applied {
 }
 
 impl Player {
-    pub fn new(refill: Refill, outfits: HashMap<Id, Id>) -> Self {
-        Self { phase: Phase::default(), input: None, position_correction: None, clock: Clock::default(), action: None,
+    pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
+        Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: content::get().practice_zone.spawn, incarnation: 0,
+            position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, weapon_state: None, equip: None, loadout: None, loadout_contents: None,
-            respawn_loadout: None, custom_loadouts: HashMap::new(), character: None, faction: None, applied: None,
+            respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None,
             inventory: Inventory::default(), abilities: Abilities::new(refill), talents: Talents::default(), outfits }
     }
 
@@ -106,7 +110,7 @@ impl Player {
     }
 
     pub fn character(&self) -> Option<Id> {
-        self.character.map(|(character, _)| character)
+        self.faction.and_then(|(faction, _, _)| self.characters.get(&faction).map(|&(character, _)| character))
     }
 
     /// None until the player plays with an applied faction and a loadout.
@@ -146,12 +150,13 @@ impl Player {
     /// Records character and faction choices; a delayed request cannot replace a newer selection.
     pub fn on_faction_requests(&mut self, requests: &[FactionRequest]) {
         for request in requests {
-            if let Some(character) = request.confirmed_character()
-                && self.character.is_none_or(|(_, sequence)| request.sequence > sequence)
+            if let Some(character) = request.selected_character()
+                && self.characters.get(&request.faction).is_none_or(|&(_, sequence)| request.sequence > sequence)
             {
-                self.character = Some((character, request.sequence));
+                self.characters.insert(request.faction, (character, request.sequence));
             }
-            if request.kind == FACTION_ON_RESPAWN && self.faction.is_none_or(|(_, _, sequence)| request.sequence > sequence) {
+            if matches!(request.kind, FactionUpdate::FACTION | FactionUpdate::FACTION_ON_RESPAWN)
+                && self.faction.is_none_or(|(_, _, sequence)| request.sequence > sequence) {
                 self.faction = Some((request.faction, request.ability, request.sequence));
             }
         }
@@ -202,6 +207,8 @@ impl Player {
         frames.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
         self.position_correction = Some(spawn);
+        self.position = spawn;
+        self.incarnation += 1;
         Ok(frames)
     }
 
@@ -217,9 +224,26 @@ impl Player {
             return Vec::new();
         }
         let mut frames = Vec::new();
-        if previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability)) {
+        let faction_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
+        let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
+        if faction_changed {
             frames.extend(self.abilities.end_skill_uses(build, ids));
             frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
+        }
+        if let Some(character) = character_changed {
+            frames.extend(events::announce(build, ids, &[character]));
+            let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::PREFERRED_CHARACTER, faction) };
+            frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        }
+        if faction_changed {
+            let pending = FactionUpdate { ability, ..FactionUpdate::new(FactionUpdate::FACTION_ON_RESPAWN, faction) };
+            frames.extend(pending.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        }
+        if let Some(character) = character_changed {
+            let pending = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER_ON_RESPAWN, faction) };
+            frames.extend(pending.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        }
+        if faction_changed {
             let skills = self.inventory.skill_items().expect("granted skills");
             let update = FactionUpdate { ability, skills, skill_modules: self.inventory.skill_modules(),
                 ..FactionUpdate::new(FactionUpdate::FACTION, faction) };
@@ -232,17 +256,23 @@ impl Player {
             let health = max_health(build, Some(faction));
             frames.extend(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids));
         }
-        if let Some(character) = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character))) {
+        if let Some(character) = character_changed {
             let outfit = self.outfits.get(&character).copied()
                 .or_else(|| content::get().character(character).and_then(|character| character.default_outfit));
             frames.extend(events::announce(build, ids, &[Some(character), outfit].into_iter().flatten().collect::<Vec<_>>()));
             let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER, faction) };
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
             if let Some(outfit) = outfit {
+                for kind in [FactionUpdate::PREFERRED_OUTFIT, FactionUpdate::OUTFIT_ON_RESPAWN] {
+                    let update = FactionUpdate { character, outfit, ..FactionUpdate::new(kind, faction) };
+                    frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+                }
                 let update = FactionUpdate { outfit, ..FactionUpdate::new(FactionUpdate::OUTFIT, faction) };
                 frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
                 frames.extend(self.inventory.grant_outfit(build, LOCAL_PLAYER, outfit, ids));
             }
+            frames.extend(events::appearance_snapshot(build, LOCAL_PLAYER, ids));
+            frames.extend(self.inventory.draw_weapons(build, LOCAL_PLAYER, ids));
         }
         self.applied = Some(wanted);
         frames

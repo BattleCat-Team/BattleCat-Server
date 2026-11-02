@@ -352,7 +352,7 @@ test("a reset empties the player's inventory, cosmetics and loadouts; deleting r
   assert.throws(() => inventory.reset(profile), /no player/u);
 });
 
-test("custom loadouts survive reopening the account database, separately for both builds", async (t) => {
+test("renamed custom loadouts survive reopening the account database, separately for both builds", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival-loadouts-"));
   let auth = createAuthService({ directory, mode: "open" });
   t.after(async () => { await auth.close(); fs.rmSync(directory, { recursive: true, force: true }); });
@@ -364,6 +364,10 @@ test("custom loadouts survive reopening the account database, separately for bot
   const second = { ...customLoadout(), name: "S2 setup" };
   inventory.saveLoadout(profile, "main_1963", "0", "edit", JSON.stringify(first));
   inventory.saveLoadout(profile, "s02_65", "9", "edit", JSON.stringify(second));
+  for (const [build, index, entry, name] of [["main_1963", "0", first, "S3 renamed"], ["s02_65", "9", second, "S2 renamed"]]) {
+    entry.name = name;
+    assert.deepEqual(inventory.saveLoadout(profile, build, index, "edit", JSON.stringify(entry)), entry);
+  }
   await auth.close();
   // A version-5 profile has saved loadouts but no per-weapon table yet.
   const old = new DatabaseSync(path.join(directory, "accounts.sqlite"));

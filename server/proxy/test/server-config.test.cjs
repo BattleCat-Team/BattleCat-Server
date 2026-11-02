@@ -13,6 +13,13 @@ function directory(t, settings) {
   return root;
 }
 
+test("named playlist settings cannot override the host's server name or access mode", t => {
+  const root = directory(t, "Name=Host\nMode=open\n[Playlist season3.custom-1]\nName=Playlist\nModes=tdm\n");
+  const settings = loadServerConfig(root, {});
+  assert.equal(settings.name,"Host");
+  assert.equal(settings.mode,"open");
+});
+
 test("server settings separate listen addresses from addresses advertised to players", t => {
   const root = directory(t, "Mode=open\nListenAddress=0.0.0.0\nPublicAddress=192.0.2.10\nProxyPort=12005\n");
   const settings = loadServerConfig(root, {});
@@ -43,11 +50,22 @@ test("Practice settings have working defaults, accept the documented values and 
     assert.throws(() => loadServerConfig(root, overrides));
 });
 
-test("Season 3 uses its own port setting, overridable from the environment", t => {
-  const current = directory(t, "Season3Port=23002\n");
-  assert.equal(loadServerConfig(current, {}).gamePorts.season3, 23002);
-  assert.equal(loadServerConfig(current, { XD_GAMESERVER_SEASON3_PORT: "24002" }).gamePorts.season3, 24002);
-  assert.equal(loadServerConfig(directory(t, ""), {}).gamePorts.season3, 20002);
+test("match lobby lifetime comes from host settings and rejects invalid limits", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).lobbyMinutes, 15);
+  const root = directory(t, "[Matches]\nLobbyMinutes=45\n");
+  assert.equal(loadServerConfig(root, {}).lobbyMinutes, 45);
+  assert.equal(loadServerConfig(root, { XD_MATCH_LOBBY_MINUTES: "60" }).lobbyMinutes, 60);
+  for (const value of ["0", "1441", "1.5", "later"])
+    assert.throws(() => loadServerConfig(root, { XD_MATCH_LOBBY_MINUTES: value }));
+});
+
+test("each season uses its own default port and host/environment overrides", t => {
+  for (const [season, port] of [[2, 20002], [3, 20003]]) {
+    const current = directory(t, `Season${season}Port=23002\n`);
+    assert.equal(loadServerConfig(current, {}).gamePorts[`season${season}`], 23002);
+    assert.equal(loadServerConfig(current, { [`XD_GAMESERVER_SEASON${season}_PORT`]: "24002" }).gamePorts[`season${season}`], 24002);
+    assert.equal(loadServerConfig(directory(t, ""), {}).gamePorts[`season${season}`], port);
+  }
 });
 
 test("build restrictions select the advertised endpoints and actual game server listeners", t => {
@@ -92,4 +110,14 @@ test("backend settings reject malformed limits, flags, logging levels and public
     "RegistrationEnabled=maybe", "DiscoveryMode=maybe", "DiscoveryStatus=600", "RequestBodies=maybe", "Level=verbose",
     "PublicWebSocketURL=https://example.com", "PublicWebSocketURL=wss://example.com/path"])
     assert.throws(() => loadServerConfig(directory(t, setting), {}), setting);
+});
+
+
+test("map voting duration is host policy with bounded INI and environment overrides", t => {
+  const root = directory(t, "[Matches]\nVotingSeconds=40\n");
+  assert.equal(loadServerConfig(directory(t, ""), {}).votingSeconds, 25);
+  assert.equal(loadServerConfig(root, {}).votingSeconds, 40);
+  assert.equal(loadServerConfig(root, { XD_MATCH_VOTING_SECONDS: "60" }).votingSeconds, 60);
+  for (const value of ["0", "121", "5.1", "later"])
+    assert.throws(() => loadServerConfig(root, { XD_MATCH_VOTING_SECONDS: value }));
 });

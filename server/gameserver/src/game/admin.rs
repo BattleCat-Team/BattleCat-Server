@@ -6,11 +6,12 @@ use anyhow::{Context, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::build::Build;
-use crate::content::{self, Spawn};
+use crate::content::Spawn;
 use crate::wire::{Id, IdTable, Writer, hex};
 
 use super::{Member, Mirror};
 use super::events;
+use super::team::Team;
 
 /// An event field, written as the native serializers write that type.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,9 @@ pub enum Field {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     State,
+    Playlists(Vec<super::playlists::Definition>),
+    Team(Option<Team>),
+    TeamSync,
     /// A named event (a build.json `events` key) or a delimiter, and its fields.
     Event { event: String, fields: Vec<Field> },
     Health(i32),
@@ -60,6 +64,10 @@ impl Command {
     pub fn parse(verb: &str, args: &[&str]) -> anyhow::Result<Option<Self>> {
         Ok(Some(match (verb, args) {
             ("state", []) => Self::State,
+            ("team", ["alpha"]) => Self::Team(Some(Team::Alpha)),
+            ("team", ["bravo"]) => Self::Team(Some(Team::Bravo)),
+            ("team", ["none"]) => Self::Team(None),
+            ("teamsync", []) => Self::TeamSync,
             ("ev", [event, fields @ ..]) => Self::Event {
                 event: (*event).to_owned(),
                 fields: fields.iter().map(|field| Field::parse(field)).collect::<anyhow::Result<_>>()?,
@@ -86,7 +94,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -173,23 +181,33 @@ fn event(build: &Build, ids: &mut IdTable, event: &str, fields: &[Field]) -> any
 
 impl Member {
     pub fn admin(&mut self, command: &Command, server_clock: u64) -> anyhow::Result<(Value, Vec<u8>)> {
-        let Member { build, ids, practice, in_game_since, bots, mirror, remotes, .. } = self;
+        if let Command::Playlists(definitions) = command {
+            ensure!(self.world.kind == super::world::WorldKind::Menu, "only menu sessions receive playlists");
+            let effective = self.lobby.menu(definitions);
+            let lists = super::playlists::offered(&effective);
+            let mut frames = events::announce(self.build, &mut self.ids, &super::playlists::ids(&lists));
+            frames.extend(super::playlists::event(self.build.events.playlists, self.build.codec, &lists, &self.ids));
+            self.playlists.clone_from(definitions);
+            return Ok((json!({"playlists": lists.len()}), frames));
+        }
+        let Member { build, ids, gameplay: practice, in_game_since, bots, mirror, remotes, team, ready, .. } = self;
         if let Command::State = command {
-            return Ok((json!({"build": build.name, "idTableSize": ids.next_index(),
+            return Ok((json!({"build": build.name, "idTableSize": ids.next_index(), "team": team, "ready": ready,
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
         }
         if let Command::Event { event: name, fields } = command {
             let frames = event(build, ids, name, fields)?;
             return Ok((json!({"bytes": frames.len()}), frames));
         }
-        let practice = practice.as_mut().context("only a Practice world has a player to change")?;
+        let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
+            Command::Team(_) | Command::TeamSync => unreachable!("the instance handles team commands"),
             Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
             Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
             Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,
             Command::Refill => practice.player.admin_refill(build, ids)?,
             Command::Spawn(spawn) => {
-                practice.respawn(build, spawn.unwrap_or(content::get().practice_zone.spawn), ids, server_clock)?
+                practice.respawn(build, spawn.unwrap_or(practice.spawn), ids, server_clock)?
             }
             Command::TimeLeft(time_left) => {
                 let started = in_game_since.context("the session's match has not started")?;
@@ -197,14 +215,14 @@ impl Member {
             }
             Command::Bot(role, spawn) => {
                 practice.player.playing()?;
-                let entry = content::get().practice_zone.spawn;
+                let entry = practice.spawn;
                 let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
                 *bots += 1;
                 super::remote_player::bot(build, *bots, *role, spawn.unwrap_or(beside), -1, ids, server_clock)?.1
             }
             Command::Mirror(offset) => {
                 practice.player.playing()?;
-                let entry = content::get().practice_zone.spawn;
+                let entry = practice.spawn;
                 let beside = Spawn { position: [entry.position[0] - 10.0, entry.position[1], entry.position[2] - 3.0], angle: entry.angle };
                 *bots += 1;
                 // The mirror's playback starts after the player's newest input.
@@ -222,7 +240,7 @@ impl Member {
                 }
                 frames
             }
-            Command::State | Command::Event { .. } => unreachable!("answered above"),
+            Command::State | Command::Event { .. } | Command::Playlists(_) => unreachable!("answered above"),
         };
         Ok((json!({"bytes": frames.len()}), frames))
     }
@@ -276,10 +294,15 @@ mod tests {
         assert_eq!(Command::parse("timeleft", &["600"]).unwrap(), Some(Command::TimeLeft(Duration::from_secs(600))));
         assert_eq!(Command::parse("kill", &[]).unwrap(), Some(Command::Kill));
         assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));
+        assert_eq!(Command::parse("team", &["alpha"]).unwrap(), Some(Command::Team(Some(Team::Alpha))));
+        assert_eq!(Command::parse("team", &["bravo"]).unwrap(), Some(Command::Team(Some(Team::Bravo))));
+        assert_eq!(Command::parse("team", &["none"]).unwrap(), Some(Command::Team(None)));
+        assert_eq!(Command::parse("teamsync", &[]).unwrap(), Some(Command::TeamSync));
         assert_eq!(Command::parse("sessions", &[]).unwrap(), None);
         for (verb, args) in [("health", &["-1"][..]), ("health", &[]), ("spawn", &["1", "2"]), ("spawn", &["1", "2", "nan"]),
             ("timeleft", &["0"]), ("timeleft", &["86401"]), ("timeleft", &["ingame", "60"]), ("refill", &["now"]),
-            ("kill", &["now"]), ("heal", &["100"])] {
+            ("kill", &["now"]), ("heal", &["100"]), ("team", &[]), ("team", &["-1"]), ("team", &["12"]),
+            ("team", &["alpha", "bravo"]), ("teamsync", &["alpha"])] {
             assert!(Command::parse(verb, args).is_err(), "{verb} {args:?}");
         }
     }

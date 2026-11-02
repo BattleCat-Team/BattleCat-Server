@@ -1,5 +1,11 @@
 // UbiServices URL registry and application/space parameter groups.
 import ubi from "../ubi.cjs";
+import fs from "node:fs";
+import path from "node:path";
+import buildPolicy from "../build-policy.cjs";
+
+const PLAY_FEATURES = new Map(buildPolicy.BUILDS.map(build => [build.appBuildId,
+  JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "builds", build.name, "matchmaking.json"), "utf8")).features]));
 
 const HTTP_BASE = "https://{env}public-ubiservices.ubi.com/{version}";
 // This notification DNS path bypasses the redirect hook; use loopback explicitly.
@@ -106,7 +112,8 @@ const APPLICATION_GROUPS = {
     ServerRegion: "",
     ProxylistServerAddress: "127.0.0.1:11001",
     PublicKeyStoreAddress: "127.0.0.1:11000",
-    OverrideServerEnvironmentCommandLineArgsIfPresent: false,
+    // The launcher's selected server owns these addresses, including patched clients with local overrides.
+    OverrideServerEnvironmentCommandLineArgsIfPresent: true,
   },
   "battlecat-microServiceKillSwitches": { Social: false, Money: false, Gifting: false, Clans: false },
 };
@@ -151,6 +158,14 @@ export function applicationParameters(groups) {
 }
 
 /// Every requested group is returned, with empty fields when unknown.
-export function spaceParameters(groups) {
-  return parameters(SPACE_GROUPS, groups);
+export function spaceParameters(groups, appBuildId) {
+  const result = parameters(SPACE_GROUPS, groups);
+  const fields = result.parameters["battlecat-baseFeatureSwitches"]?.fields;
+  const features = PLAY_FEATURES.get(appBuildId);
+  if (fields && features) {
+    for (const name of ["playCasual", "playShootingGallery", "playCustomMatch", "playHighlightedMode", "playPvE", "playScreenWithNewModeShortcut"])
+      delete fields[name];
+    for (const name of features) fields[name] = true;
+  }
+  return result;
 }

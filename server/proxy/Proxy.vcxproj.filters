@@ -19,6 +19,9 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="package.json" />
+    <None Include="src\ballot.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\console.cjs">
       <Filter>src</Filter>
     </None>
@@ -31,7 +34,19 @@
     <None Include="src\main.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\match-allocation.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\match-catalog.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\matchmaking.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\multiplexer.cjs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\playlists.cjs">
       <Filter>src</Filter>
     </None>
     <None Include="src\pow-tls.cjs">
@@ -67,6 +82,9 @@
     <None Include="src\wire.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="test\ballot.test.cjs">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\console.test.cjs">
       <Filter>test</Filter>
     </None>
@@ -82,10 +100,19 @@
     <None Include="test\group.test.cjs">
       <Filter>test</Filter>
     </None>
+    <None Include="test\lobbies.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\match-allocation.test.cjs">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\matchmaking.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\messaging.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\playlists.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\prepare-services.test.cjs">

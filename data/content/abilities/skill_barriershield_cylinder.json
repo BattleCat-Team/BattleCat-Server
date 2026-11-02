@@ -13,6 +13,14 @@
     "npcTemplate": "08F17DF161551EBC00030C7F0201292F",
     "spawnNode": 3343,
     "lifetimeMs": 10000,
-    "maxFlightMs": 10000
+    "maxFlightMs": 10000,
+    "maxHealth": 400,
+    "baseHealth": 100,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "hitboxes": [
+      { "part": "body", "center": [-1.97, 1.15, -0.6], "size": [2.1, 2.75, 0.1], "rotation": [-0.2, -0.35, 0.0] },
+      { "part": "body", "center": [1.97, 1.15, -0.6], "size": [2.1, 2.75, 0.1], "rotation": [-0.2, 0.35, 0.0] },
+      { "part": "body", "center": [0.0, 1.15, -0.25], "size": [2.1, 2.75, 0.1], "rotation": [-0.2, 0.0, 0.0] }
+    ]
   }
 }

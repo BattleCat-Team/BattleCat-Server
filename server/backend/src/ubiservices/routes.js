@@ -40,7 +40,7 @@ const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
   ["GET", /\/applications\/[^/]+\/parameters$/u, (_, { url }) => ok(applicationParameters(groups(url)))],
-  ["GET", /\/spaces\/[^/]+\/parameters$/u, (_, { url }) => ok(spaceParameters(groups(url)))],
+  ["GET", /\/spaces\/[^/]+\/parameters$/u, (_, { url, headers }) => ok(spaceParameters(groups(url), headers["ubi-appbuildid"]))],
   ["GET", /\/spaces\/[^/]+\/eventsDefinitions$/u, () => ok(EVENT_DEFINITIONS)],
   ["GET", /(?:\/spaces\/[^/]+)?\/configs\/events$/u, () => ok(EVENT_CONFIG)],
   ["GET", /\/localization\/all$/u, (_, { headers }) => ok({

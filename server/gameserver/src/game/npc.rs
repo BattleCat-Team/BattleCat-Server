@@ -1,7 +1,26 @@
 //! Original NPC creation message shared by training targets and deployed devices, and the
 //! creation base it shares with other players' agents.
 
+use anyhow::Context;
+
 use crate::{build::{Build, Codec}, content::Spawn, wire::{Id, IdTable, Writer}};
+
+/// Dynamic NPC handles in one recipient's world, clear of local equipment, range targets,
+/// soldiers and admin stand-ins. Unlike item/graph IDs these must fit in 32 bits.
+pub struct Handles {
+    available: std::ops::RangeInclusive<u32>,
+}
+
+impl Default for Handles {
+    fn default() -> Self { Self { available: 0x8000_0000..=u32::MAX } }
+}
+
+impl Handles {
+    pub fn allocate(&mut self) -> anyhow::Result<Id> {
+        let handle = self.available.next().context("NPC network handles exhausted")?;
+        Ok(Id { low: u64::from(handle), ..super::world::LOCAL_PLAYER })
+    }
+}
 
 pub struct Npc {
     pub entity: Id,
@@ -67,6 +86,33 @@ pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role:
 mod tests {
     use super::*;
     use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::Message};
+
+    #[test]
+    fn a_remote_wall_keeps_its_network_handle_32_bit_and_its_graph_id_64_bit() {
+        let actor = Id { low: 0x30001, ..LOCAL_PLAYER };
+        let mut handles = Handles::default();
+        let entity = handles.allocate().unwrap();
+        let instance = crate::game::inventory::Inventory::for_agent(actor).instance();
+        assert!(entity.low <= u64::from(u32::MAX));
+        assert!(instance.low > u64::from(u32::MAX));
+        let npc = Npc { entity, instance, owner: actor, template: crate::content::items::deployed_npc().npc_template,
+            spawn: Spawn { position: [1., 2., 3.], angle: 0.25 } };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, actor, entity, instance, npc.template]);
+        for (build, expected) in [(season2(), fixture!("season2-remote-barrier-create-raw")),
+            (season3(), fixture!("season3-remote-barrier-create-raw"))] {
+            let message = Message::parse(&npc.create(build, &ids)).unwrap();
+            assert_eq!(message.opcode, build.events.create_npc);
+            assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn exhausted_network_handles_fail_without_wrapping_into_another_namespace() {
+        let mut handles = Handles { available: u32::MAX..=u32::MAX };
+        assert_eq!(handles.allocate().unwrap().low, u64::from(u32::MAX));
+        assert!(handles.allocate().is_err());
+    }
 
     #[test]
     fn range_target_creation_matches_both_original_codecs_and_validators() {

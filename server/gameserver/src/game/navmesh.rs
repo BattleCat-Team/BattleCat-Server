@@ -6,7 +6,10 @@ use crate::wire::Writer;
 /// Enable the Practice navigation tiles before entering the world. The native manager
 /// excludes state-dependent tiles until it receives their numeric state ID and stage.
 pub fn practice(build: &Build) -> Vec<u8> {
-    let states = &build.practice.navmesh_states;
+    sync(build, &build.practice.navmesh_states)
+}
+
+pub(super) fn sync(build: &Build, states: &[crate::build::NavMeshState]) -> Vec<u8> {
     if states.is_empty() {
         return Vec::new();
     }

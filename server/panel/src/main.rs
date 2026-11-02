@@ -4,6 +4,8 @@
 mod admin;
 mod app;
 mod data;
+mod matches;
+mod playlists;
 mod services;
 mod settings;
 

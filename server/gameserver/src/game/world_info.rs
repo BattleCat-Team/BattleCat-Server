@@ -12,6 +12,8 @@ pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
     if build.player_profile != Id::NULL {
         ids.push(build.player_profile);
     }
+    if player.environment != Id::NULL { ids.push(player.environment); }
+    if player.identity.is_some() { ids.push(super::match_roster::LITERAL_NAME); }
     ids
 }
 
@@ -46,8 +48,8 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
         w.float(coordinate); // +536 vector, must be finite
     }
     w.float(spawn.angle); // +548 heading, must be finite
-    w.id(Id::NULL); // +552
-    w.string(""); // +568
+    w.id(if player.identity.is_some() { super::match_roster::LITERAL_NAME } else { Id::NULL }); // +552
+    w.string(player.identity.map_or("", |p| p.name.as_str())); // +568
     w.int(0); // +824
     w.id(Id::NULL); // +832
     w.string(""); // +848
@@ -61,9 +63,15 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     if layout.byte_1440 {
         w.byte(0xff); // +1440 (2247fd0, reset value -1)
     }
-    w.raw(&[0; 16]); // +1456
-    w.uint(0); // +1472 (418320): kind,
-    w.uint(0); //   length 0 (no text)
+    if let Some(identity) = player.identity {
+        w.raw(&super::remote_player::profile_key(&identity.profile).expect("admitted player UUID")); // +1456
+        w.byte(2); // +1472 native account identity as text.
+        w.string(&identity.profile);
+    } else {
+        w.raw(&[0; 16]);
+        w.uint(0);
+        w.uint(0);
+    }
     w.int(1); // +1536 (reset value 1; native 184b20 zigzag serializer)
     w.raw(&[0; 16]); // +1540
     w.empties(13); // +1560 .. +1752
@@ -71,14 +79,14 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.boolean(false); // +1829
     // S3 1ac1990 / S2 2dcc300 copy this flag into the native IsInPvP state.
     w.boolean(!menu); // S3 +1851 / S2 +1723
-    w.int(12); // +1852 (reset value 12; native 184b20 zigzag serializer)
+    w.int(super::team::native(player.team)); // +1852 (native 184b20 zigzag serializer)
     w.boolean(false); // +1856
-    w.id(Id::NULL); // +1784
+    w.id(player.environment); // +1784 environment preset
     w.id(Id::NULL); // +1800
     w.int(0); // +1816
     w.int(0); // +1820
-    w.uint(0); // +1824
-    w.boolean(false); // +1828
+    w.uint(player.time_of_day.unwrap_or(0)); // +1824, environment time in seconds.
+    w.boolean(player.time_of_day.is_some()); // +1828, apply explicit environment time.
     w.boolean(false); // +1830
     w.boolean(false); // +1831
     w.float(0.0); // +1832
@@ -273,20 +281,51 @@ mod tests {
     }
 
     #[test]
-    fn practice_disables_health_prediction_independently_of_the_spawn() {
+    fn gameplay_health_snapshots_reach_the_hud_independently_of_the_spawn() {
         for build in all() {
-            let (normal, training) = (world(WorldKind::Match), world(WorldKind::Practice));
-            let ids = table(build, &normal);
-            let normal = event(build, normal.map, &normal.player(build), false, &[], &ids);
-            let mut player = training.player(build);
-            player.initial_spawn = None;
-            let training = event(build, training.map, &player, false, &[], &ids);
-            assert_eq!(normal.len(), training.len());
-            let changes: Vec<_> = normal.iter().zip(&training).filter(|(before, after)| before != after).collect();
-            assert_eq!(changes.len(), 1);
-            let bit = if build.app_build_id == "s02_65" { 2 } else { 3 };
-            assert_eq!(changes[0].0 ^ changes[0].1, 1 << bit);
-            assert!(changes[0].0 & (1 << bit) != 0);
+            for kind in [WorldKind::Match, WorldKind::Practice] {
+                let world = world(kind);
+                let mut player = world.player(build);
+                assert!(!player.predict_health);
+                player.initial_spawn = None;
+                let ids = table(build, &world);
+                let authoritative = event(build, world.map, &player, false, &[], &ids);
+                player.predict_health = true;
+                let predicted = event(build, world.map, &player, false, &[], &ids);
+                let changes: Vec<_> = predicted.iter().zip(&authoritative).filter(|(before, after)| before != after).collect();
+                assert_eq!(predicted.len(), authoritative.len());
+                assert_eq!(changes.len(), 1);
+                let bit = match build.codec { crate::build::Codec::Season2 => 2, crate::build::Codec::Season3 => 3 };
+                assert_eq!(changes[0].0 ^ changes[0].1, 1 << bit);
+                assert!(changes[0].0 & (1 << bit) != 0);
+            }
+        }
+    }
+
+    #[test]
+    fn world_info_initializes_team_membership_before_the_player_is_ready() {
+        use crate::game::team::{self, Team};
+        for build in all() {
+            let world = world(WorldKind::Practice);
+            for assigned in [Some(Team::Alpha), Some(Team::Bravo), None] {
+                let player = LocalPlayer { team: assigned, ..world.player(build) };
+                let packet = Message::parse(&event(build, world.map, &player, false, &[], &table(build, &world))).unwrap();
+                let mut r = Reader::new(&packet.body);
+                for _ in 0..5 + 2 * build.world_info.int_array_len { r.varint().unwrap(); }
+                r.byte().unwrap(); // Shared bool byte, including IsInPvP.
+                for _ in 0..8 { r.varint().unwrap(); }
+                r.bytes(16).unwrap(); // Spawn transform.
+                for _ in 0..6 { r.varint().unwrap(); }
+                assert_eq!(r.string(16).unwrap(), "soldier");
+                for _ in 0..4 { r.varint().unwrap(); } // Profile, collection, entity, state.
+                if build.world_info.byte_1440 { assert_eq!(r.byte().unwrap(), 0xff); }
+                r.bytes(16).unwrap();
+                assert_eq!(r.uint().unwrap(), 0); assert_eq!(r.uint().unwrap(), 0);
+                assert_eq!(r.int().unwrap(), 1);
+                r.bytes(16).unwrap();
+                for _ in 0..14 { assert_eq!(r.uint().unwrap(), 0); }
+                assert_eq!(r.int().unwrap(), team::native(assigned), "S2 +1724 / S3 +1852");
+            }
         }
     }
 

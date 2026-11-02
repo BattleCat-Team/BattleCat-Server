@@ -1,4 +1,4 @@
-//! Deployable devices: native graph, owned NPC and timed removal. Combat damage is not simulated.
+//! Deployable devices: native graph, owned NPC, shield health and timed removal.
 
 use super::{Argument, StartRequest};
 use crate::build::Build;
@@ -22,6 +22,7 @@ pub struct Deployment {
     counter: u8,
     npc: DeployedNpc,
     weapon: Id,
+    health: f32,
 }
 
 impl Deployment {
@@ -37,16 +38,16 @@ impl Deployment {
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + npc.lifetime_ms,
             phase: Phase::Flying, end: request.end,
-            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, npc, weapon }
+            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon }
     }
 
     /// Resources the deployment's events reference, in announcement order.
-    pub fn resources(npc: &DeployedNpc) -> [Id; 3] {
-        [npc.deploy_script, npc.equip_script, npc.npc_template]
+    pub fn resources(npc: &DeployedNpc) -> [Id; 4] {
+        [npc.deploy_script, npc.equip_script, npc.npc_template, npc.health_attribute]
     }
 
     /// Scripts and template of this deployment's NPC.
-    pub fn npc_resources(&self) -> [Id; 3] {
+    pub fn npc_resources(&self) -> [Id; 4] {
         Self::resources(&self.npc)
     }
 
@@ -78,8 +79,7 @@ impl Deployment {
                 frames
             }
             Phase::Linked => {
-                // NPC creation does not initialize health. The native HUD reads its 0..100 resource.
-                let mut frames = events::health_snapshot(build, self.entity, clock, 100, ids);
+                let mut frames = events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids);
                 frames.extend(self.spawn_result(build, actor, ids));
                 frames
             }
@@ -94,6 +94,28 @@ impl Deployment {
     /// The same deployment under another client's graph instance and entity.
     pub fn with_ids(&self, instance: Id, entity: Id) -> Self {
         Self { instance, entity, ..*self }
+    }
+
+    pub fn hit(&self, ray: &crate::game::actions::ProjectileRay, max_distance: f32) -> Option<(f32, f32)> {
+        if self.phase != Phase::Linked || self.health == 0. { return None; }
+        let origin = ray.origin?;
+        let direction: [f32; 3] = std::array::from_fn(|i| ray.end[i] - origin[i]);
+        let length = direction.iter().map(|n| n * n).sum::<f32>().sqrt();
+        if !length.is_finite() || length == 0. { return None; }
+        // The client stops at its blocking mesh, before the authored server panels.
+        // Use its shot direction with the authoritative weapon range for the damage trace.
+        let end = std::array::from_fn(|i| origin[i] + direction[i] * (max_distance / length));
+        let spawn = crate::content::Spawn { position: self.end.position, angle: self.heading };
+        crate::game::practice_targets::intersect_segment(origin, end, spawn, &self.npc.hitboxes).map(|(fraction, distance, _)| (fraction, distance))
+    }
+
+    pub fn damage(&mut self, damage: f32, now: u64) {
+        self.health = (self.health - damage).max(0.);
+        if self.health == 0. { self.expires_at = now; }
+    }
+
+    pub fn health(&self, build: &Build, clock: i64, ids: &IdTable) -> Vec<u8> {
+        events::health_snapshot(build, self.entity, clock, self.health.ceil() as i32, ids)
     }
 
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -146,12 +168,83 @@ mod tests {
     use crate::wire::Message;
 
     #[test]
+    fn a_captured_blocking_hit_uses_the_weapon_range_to_reach_the_server_panels() {
+        use crate::game::{inventory::Inventory, gameplay::Gameplay, practice_targets};
+
+        let throw = Message::parse(&fixture!("season3-barrier-damage-throw-input")).unwrap();
+        let request = input::decode(season3(), &throw.body, LOCAL_PLAYER,
+            Some(input::Checkpoint { sequence: 15683, clock: 329776 })).unwrap().throws.remove(0);
+        let frame = Message::parse(&fixture!("season3-barrier-shot-input")).unwrap();
+        let checkpoint = Some(input::Checkpoint { sequence: 13424, clock: 318464 });
+        let action = input::decode(season3(), &frame.body, LOCAL_PLAYER, checkpoint).unwrap().weapon_actions.remove(0);
+        let npc = items::deployed_npc();
+        let entity = Id { low: 0x8000_0001, ..LOCAL_PLAYER };
+        let mut barrier = Deployment::accepted(&request, npc, MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, entity);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity, barrier.instance]);
+        ids.add(&barrier.npc_resources());
+        barrier.update(LOCAL_PLAYER, barrier.deploy_at, 0, season3(), &ids);
+        barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 0, season3(), &ids);
+        assert_eq!(action.hits[0].entity, entity);
+        let ray = &action.rays[0];
+        assert!(ray.agents.contains(&entity));
+        let spawn = crate::content::Spawn { position: barrier.end.position, angle: barrier.heading };
+        assert!(practice_targets::intersect_boxes(ray, spawn, &npc.hitboxes).is_none(),
+            "the client stops on the blocking mesh before the server's authored panels");
+
+        let loadout = crate::content::get().loadouts.iter().find(|loadout| loadout.primary.item_type == action.item_type).unwrap();
+        let mut practice = Gameplay::default();
+        practice.player.inventory = Inventory::starting_at(action.item.low);
+        ids.add(&crate::game::match_info::practice_ids());
+        practice.on_player_ready(season3(), &ids, 0).unwrap();
+        practice.on_loadout(season3(), loadout.id.into(), &mut ids).unwrap();
+        practice.player.input = checkpoint;
+        practice.on_input(season3(), &frame.body, &mut ids, 100).unwrap();
+        let accepted = practice.take_shots();
+        assert_eq!(accepted.len(), 1, "the captured shot consumes authoritative ammunition");
+        practice.on_input(season3(), &frame.body, &mut ids, 101).unwrap();
+        assert!(practice.take_shots().is_empty(), "a retransmitted shot cannot damage the wall twice");
+
+        for build in [season2(), season3()] {
+            let weapon = &build.combat.weapons[&action.item_type];
+            let max_distance = weapon.ranges[2] * (1. + accepted[0].bonus.ranges[2]);
+            let (_, distance) = barrier.hit(ray, max_distance).unwrap();
+            assert!(barrier.hit(ray, distance - 0.01).is_none(), "the server limits the trace distance");
+            let mut missed = ray.clone();
+            missed.origin.as_mut().unwrap()[1] += 10.; missed.end[1] += 10.;
+            assert!(barrier.hit(&missed, max_distance).is_none(), "a claimed candidate alone cannot deal damage");
+            assert!(practice_targets::damage(weapon, accepted[0].bonus, distance, crate::content::TargetPart::Body) > 0.);
+        }
+    }
+
+    #[test]
+    fn the_authored_shield_panels_reject_misses_and_damage_shortens_the_lifetime() {
+        use crate::game::actions::ProjectileRay;
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [0.; 3]; request.direction = [0., 0., 1.];
+        let mut barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        let ray = ProjectileRay { origin: Some([0., 1., -5.]), end: [0., 1., 5.], agents: vec![barrier.entity], shot: Some((1, 0)) };
+        assert!(barrier.hit(&ray, 10.).is_none(), "a flying wall has no blocking surface");
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance]);
+        ids.add(&barrier.npc_resources());
+        barrier.update(LOCAL_PLAYER, 10_000, 0, season3(), &ids);
+        barrier.update(LOCAL_PLAYER, 10_001, 0, season3(), &ids);
+        assert!(barrier.hit(&ray, 10.).is_some());
+        assert!(barrier.hit(&ProjectileRay { origin: Some([0., 6., -5.]), end: [0., 6., 5.], ..ray.clone() }, 10.).is_none());
+        barrier.damage(18., 2000); assert_eq!(barrier.health, 382.);
+        barrier.damage(1000., 2001); assert_eq!(barrier.health, 0.);
+        assert!(barrier.expired(2001) && barrier.hit(&ray, 10.).is_none());
+    }
+
+    #[test]
     fn npc_creation_spawn_result_and_removal_match_the_original_codecs() {
         let npc = items::deployed_npc();
         let mut ids = IdTable::default();
         let mut barrier = Deployment { instance: Id { low: 0x201, high: 0x100000000 },
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms,
-            phase: Phase::Spawning, heading: 0.25, counter: 1, npc, weapon: MAG_BARRIER,
+            phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 } };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
@@ -181,13 +274,13 @@ mod tests {
         for build in [season2(), season3()] {
             let start = Message::parse(&barrier.start(build, LOCAL_PLAYER, &ids)).unwrap();
             // Original start header: actor, deployment, HUD source, instance, parent resource.
-            assert_eq!(&start.body[..5], &[1, 2, 3, 5, 3]);
+            assert_eq!(&start.body[..5], &[1, 2, 3, 6, 3]);
         }
         assert!(barrier.update(LOCAL_PLAYER, 1000, 52105, season3(), &ids).is_empty());
         assert!(barrier.remove(season3(), &ids).is_empty());
         assert!(!barrier.update(LOCAL_PLAYER, barrier.deploy_at, 52105, season3(), &ids).is_empty());
         let linked = barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 52105, season3(), &ids);
-        let health = events::health_snapshot(season3(), barrier.entity, 52105, 100, &ids);
+        let health = events::npc_health_snapshot(season3(), barrier.entity, 52105, 400, &barrier.npc, &ids);
         assert!(linked.starts_with(&health));
         assert_eq!(Message::parse(&linked[health.len()..]).unwrap().opcode, season3().events.spawn_result);
         assert!(barrier.update(LOCAL_PLAYER, barrier.deploy_at + 2, 52105, season3(), &ids).is_empty());

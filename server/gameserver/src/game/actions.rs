@@ -50,8 +50,8 @@ impl BasicAction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactionRequest {
     pub sequence: u32,
-    /// Native enum 73d50. During play the client sends 1 (faction and ability on respawn),
-    /// 5 (character on respawn) and 8 (preferred character); 4 and 5 confirm a character.
+    /// Native enum 73d50. Selection sends 1/5 (faction/character on respawn), while
+    /// a first selection after match start sends 8 (preferred character) and 0 (faction).
     /// The menu sends 9 for a character's preferred outfit.
     pub kind: i32,
     pub character: Id,
@@ -59,13 +59,10 @@ pub struct FactionRequest {
     pub outfit: Id,
     /// Native faction enum at +412; its "none" value is in the build layout.
     pub faction: i32,
-    /// +416: the ability chosen for the faction (kind 1), a skill weapon item type.
+    /// +416: the ability chosen for the faction (kind 0/1), a skill weapon item type.
     pub ability: Id,
     pub echo: Echo,
 }
-
-/// Kind 1: faction and ability, applied on respawn by the original server.
-pub const FACTION_ON_RESPAWN: i32 = 1;
 
 impl FactionRequest {
     pub fn read(r: &mut Reader, player: Id, build: &Build) -> anyhow::Result<Self> {
@@ -119,10 +116,10 @@ impl FactionRequest {
         Ok(requests)
     }
 
-    /// A confirmed character change, as distinct from preferred-character updates and
-    /// outfit or ability requests.
-    pub fn confirmed_character(&self) -> Option<Id> {
-        (matches!(self.kind, 4 | 5) && self.character != Id::NULL).then_some(self.character)
+    /// A character choice for this faction; outfit and ability requests carry no choice.
+    pub fn selected_character(&self) -> Option<Id> {
+        (matches!(self.kind, FactionUpdate::CHARACTER | FactionUpdate::CHARACTER_ON_RESPAWN | FactionUpdate::PREFERRED_CHARACTER)
+            && self.character != Id::NULL).then_some(self.character)
     }
 }
 
@@ -144,8 +141,12 @@ impl FactionUpdate {
     /// RequestChangeImmediate: SetFaction 1643af0 sets the faction and stores the ability
     /// only if the ability's item resolves (1643d70); both items enter the skill presets.
     pub const FACTION: i32 = 0;
+    pub const FACTION_ON_RESPAWN: i32 = 1;
     pub const CHARACTER: i32 = 4;
+    pub const CHARACTER_ON_RESPAWN: i32 = 5;
+    pub const OUTFIT_ON_RESPAWN: i32 = 6;
     pub const OUTFIT: i32 = 7;
+    pub const PREFERRED_CHARACTER: i32 = 8;
     /// A character's preferred outfit, applied with the kind the menu requests it with.
     pub const PREFERRED_OUTFIT: i32 = 9;
 
@@ -327,10 +328,10 @@ impl Echo {
         Some(Echo { sequence: self.sequence, fields })
     }
 
-    /// Writes the action as it appears in an S3 input record, where the record supplies the
-    /// actor and the clock.
-    pub fn write_in_record(&self, w: &mut Writer) {
-        for field in &self.fields[2..] {
+    /// S3 records supply the actor and clock; S2 actions carry both explicitly.
+    pub fn write_in_record(&self, w: &mut Writer, codec: Codec) {
+        let start = if codec == Codec::Season3 { 2 } else { 0 };
+        for field in &self.fields[start..] {
             write_field(w, *field);
         }
     }

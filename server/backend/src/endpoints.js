@@ -1,5 +1,7 @@
+export const NATIVE_BACKEND_ORIGIN = "https://public-ubiservices.ubi.com";
+
 export function publicEndpoints(config) {
-  const origin = config.publicBackendUrl || "https://public-ubiservices.ubi.com";
+  const origin = config.publicBackendUrl || NATIVE_BACKEND_ORIGIN;
   const publicUrl = new URL(origin);
   if (publicUrl.protocol !== "https:" || publicUrl.username || publicUrl.password ||
       publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash)
@@ -25,9 +27,11 @@ export function advertisedResponse(result, endpoints) {
       let text = value.replaceAll("wss://127.0.0.1:8443", endpoints.websocketOrigin)
         .replaceAll("127.0.0.1:11001", endpoints.proxyList).replaceAll("127.0.0.1:11000", endpoints.keyStore);
       if (endpoints.override) {
+        // The native SDK stops issuing follow-up requests with IP-based HTTPS URLs.
+        // BattleCatCore routes this service name to the backend selected in the launcher.
         for (const original of ["https://{env}public-ubiservices.ubi.com", "https://msr-{env}public-ubiservices.ubi.com",
           "https://public-ubiservices.ubi.com", "https://127.0.0.1", "https://public-ubiservices.ubisoft.cn", "https://gaap.ubiservices.ubi.com:12000"])
-          text = text.replaceAll(original, endpoints.origin);
+          text = text.replaceAll(original, NATIVE_BACKEND_ORIGIN);
         for (const original of ["wss://{env}public-ws-ubiservices.ubi.com", "wss://gaap.ubiservices.ubi.com:16000"])
           text = text.replaceAll(original, endpoints.websocketOrigin);
       }

@@ -90,7 +90,7 @@ pub struct Module {
 }
 
 /// How the server runs an ability or gadget; see docs/abilities.md.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Mechanic {
     ThrownImpact(ThrownImpact),
@@ -105,10 +105,18 @@ pub struct ThrownImpact {
     pub impact_script: Id,
     pub variant: u8,
     pub max_fuse_ms: i64,
+    pub ground_object: PredictedObject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PredictedObject {
+    pub type_id: u32,
+    pub spawn_node: i32,
 }
 
 /// A thrown device that becomes an owned NPC for a limited time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployedNpc {
     /// Inherited by the deployment graph as its HUD resource.
@@ -119,6 +127,10 @@ pub struct DeployedNpc {
     pub spawn_node: i32,
     pub lifetime_ms: u64,
     pub max_flight_ms: i64,
+    pub max_health: u16,
+    pub base_health: u16,
+    pub health_attribute: Id,
+    pub hitboxes: [RangeHitbox; 3],
 }
 
 /// An ultimate the client equips and the server drains over its duration.
@@ -243,7 +255,7 @@ impl PracticeVolume {
 }
 
 /// An ability, ultimate or gadget. Unknown modules and unreconstructed mechanics are absent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Ability {
     pub item: Id,
     pub module: Option<Module>,
@@ -485,6 +497,10 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     let attachments: AttachmentFile = read(&folder.join("weapons/attachments.json"))?;
     let mut abilities = HashMap::new();
     for ability in read_folder::<Ability>(&folder.join("abilities"))?.into_iter().chain(read_folder(&folder.join("gadgets"))?) {
+        if let Some(Mechanic::DeployedNpc(npc)) = ability.mechanic {
+            anyhow::ensure!(npc.max_health > 0 && npc.base_health > 0 && npc.health_attribute != Id::NULL,
+                "invalid deployed NPC health definition");
+        }
         anyhow::ensure!(abilities.insert(ability.item, ability).is_none(), "{} is described twice", ability.item.to_guid());
     }
     let content = Content {

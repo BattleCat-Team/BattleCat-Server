@@ -210,7 +210,7 @@ test("server-token GameInfo retains the native parser field order", () => {
   r.bytes(endpointBytes);
   // Endpoint uses address bytes, uint16 port and zigzag int32 connection type.
   assert.equal(r.string(64), "127.0.0.1");
-  assert.equal(r.number(), 20002);
+  assert.equal(r.number(), 20003);
   assert.equal(r.number(), 2);
   assert.deepEqual(r.bytes(16), profile);
   assert.deepEqual(r.bytes(16), Buffer.alloc(16));

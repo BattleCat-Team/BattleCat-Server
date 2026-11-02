@@ -231,7 +231,7 @@ test("captured join_preferred_server request gets the 1ad000 success response", 
 });
 test("join hands each client build the endpoint of its own game server", () => {
   const endpoints = parseGameServerEndpoints(
-    "main_1963=127.0.0.1:20002, s02_65=127.0.0.1:20003",
+    "main_1963=127.0.0.1:20003, s02_65=127.0.0.1:20002",
   );
   const gameServer = gameServerForSession(endpoints, {
     address: "127.0.0.1",
@@ -246,8 +246,8 @@ test("join hands each client build the endpoint of its own game server", () => {
       key: ticketKey("11".repeat(32)), gameServer,
     }).fields.gameServer;
   };
-  assert.equal(port("main_1963"), "127.0.0.1:20002/type1");
-  assert.equal(port("s02_65"), "127.0.0.1:20003/type1");
+  assert.equal(port("main_1963"), "127.0.0.1:20003/type1");
+  assert.equal(port("s02_65"), "127.0.0.1:20002/type1");
   assert.equal(
     port(undefined),
     "127.0.0.1:20009/type1",

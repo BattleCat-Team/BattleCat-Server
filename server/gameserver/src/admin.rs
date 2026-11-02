@@ -26,9 +26,12 @@ use crate::wire::{hex, message};
 const MAX_LINE: u64 = 1 << 20;
 
 const HELP: &[&str] = &[
+    "playlist-sync: refresh the playlists of every connected menu session",
     "help | status | sessions",
     "watch: streams every event-log record as NDJSON until the connection closes",
     "state <session>: world and player state",
+    "team <session|all> <alpha|bravo|none>: assign a team and synchronize the world",
+    "teamsync <session>: resend the world's teams and teammate lists to every ready player",
     "send <session|all> <delimiter> [hex body]",
     "raw <session|all> <hex frames>",
     "ev <session|all> <event name|delimiter> [field ...]: fields id:<table index> guid:<32 hex> u: i: u16: u64: i64: \
@@ -196,6 +199,16 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
         ("help", []) => return Ok(json!(HELP)),
         ("status", []) => return Ok(status(server)),
         ("sessions", []) => return Ok(server.sessions.list()),
+        ("playlist-sync", []) => {
+            let sessions: Vec<_> = server.sessions.0.lock().expect("admin sessions").iter()
+                .filter(|(_, s)| s.world == WorldKind::Menu).map(|(id, s)| (*id, s.clone())).collect();
+            let mut answers = serde_json::Map::new();
+            for (id, session) in sessions {
+                let definitions = server.proxy.playlists(session.build).await?;
+                answers.insert(id.to_string(), session.run(Command::Playlists(definitions)).await?);
+            }
+            return Ok(Value::Object(answers));
+        }
         _ => {}
     }
     let (target, action) = session_command(verb, args)?;

@@ -2,6 +2,7 @@
 
 mod abilities;
 mod actions;
+mod agent_state;
 pub mod admin;
 mod clock;
 pub mod connection;
@@ -14,16 +15,21 @@ pub mod instance;
 mod inventory;
 pub mod loadout;
 mod match_info;
+mod match_roster;
+pub mod match_world;
+pub mod lobby;
 mod navmesh;
 mod npc;
 mod object_state;
 mod player;
-mod playlists;
+pub(crate) mod playlists;
 pub mod practice;
+pub(crate) mod gameplay;
 mod practice_stations;
 mod practice_targets;
 mod remote_player;
 mod talents;
+mod team;
 mod skills;
 pub mod world;
 mod world_info;
@@ -43,10 +49,11 @@ use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message, hex};
 
 use events::ExitAfterlife;
+use agent_state::AgentState;
 use inventory::Inventory;
 use remote_player::{Remote, Shown};
 use loadout::{CustomLoadout, Edit, Selection};
-use practice::Practice;
+use gameplay::Gameplay;
 use world::{World, WorldKind};
 
 pub struct ClientEvent {
@@ -82,8 +89,12 @@ pub struct Shared {
     appearance: player::Appearance,
     /// Their stream plays after this input sequence.
     sequence: i32,
+    spawn: crate::content::Spawn,
+    incarnation: u64,
+    selected_weapon: usize,
+    team: Option<team::Team>,
     /// Their agent state bits: which are known, and their values.
-    state: (u64, u64),
+    state: AgentState,
     /// Their ability uses still running.
     ongoing: Vec<Shown>,
     name: String,
@@ -100,9 +111,15 @@ pub enum Input {
 /// their events from all runtime streams in order.
 pub struct Member {
     build: &'static Build,
+    playlists: Vec<playlists::Definition>,
+    lobby: lobby::Frontend,
+    world: World,
+    /// World membership is independent of the agent's loadout and character faction.
+    team: Option<team::Team>,
+    ready: bool,
     ids: IdTable,
     admission: Admission,
-    practice: Option<Practice>,
+    gameplay: Option<Gameplay>,
     /// Session time is measured from the moment the player joined.
     started: Instant,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
@@ -115,8 +132,12 @@ pub struct Member {
     relayed: Option<i32>,
     /// Other members by connection, as shown to this player; None when this build cannot show them.
     remotes: HashMap<usize, Option<Remote>>,
+    match_roster: Vec<match_roster::Entry>,
+    /// One pool for all other players' deployed NPCs in this client's world.
+    remote_npcs: npc::Handles,
     /// The agent state bits this player reported: which are known, and their values.
-    state: (u64, u64),
+    state: AgentState,
+    state_incarnation: u64,
     /// What the other members have yet to see of this player beyond the relayed input.
     shown: Vec<Shown>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
@@ -127,54 +148,101 @@ pub struct Member {
 
 impl Member {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
-        settings: practice::Settings, player: PlayerData) -> Self {
-        let practice = (world.kind == WorldKind::Practice).then(|| {
-            let mut practice = Practice::new(settings, player.outfits.clone());
+        settings: practice::Settings, player: PlayerData, playlists: Vec<playlists::Definition>) -> Self {
+        let gameplay = (world.kind == WorldKind::Practice).then(|| {
+            let mut practice = Gameplay::practice(settings, player.outfits.clone());
             practice.player.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, ids, admission, practice, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
-            remotes: HashMap::new(), state: (0, 0), shown: Vec::new(), player, log, conn }
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
+            remotes: HashMap::new(), match_roster: Vec::new(), remote_npcs: npc::Handles::default(), state: AgentState::default(), state_incarnation: 0,
+            shown: Vec::new(), player, log, conn }
     }
 
     pub fn conn(&self) -> usize {
         self.conn
     }
 
+    pub fn with_match(mut self, plan: match_world::Plan) -> Self {
+        let mut gameplay = Gameplay::for_match(plan, self.player.outfits.clone());
+        gameplay.player.set_custom_loadouts(self.player.loadouts.clone());
+        self.gameplay = Some(gameplay);
+        self.team = Some(plan.team);
+        self
+    }
+
+    fn gameplay_label(&self, practice: &'static str, regular: &'static str) -> &'static str {
+        if self.world.kind == WorldKind::Practice { practice } else { regular }
+    }
+
+    fn match_plan(&self) -> Option<match_world::Plan> { self.gameplay.as_ref()?.plan }
+
+    fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
+        let gameplay = self.gameplay.as_mut().expect("match gameplay");
+        gameplay.selection_open = matches!(snapshot.state, match_info::GameModeState::WaitingForPlayers
+            | match_info::GameModeState::LoadoutSelection
+            | match_info::GameModeState::FactionAndLoadoutSelection);
+        let playing = snapshot.state == match_info::GameModeState::InGame;
+        gameplay.match_started = playing;
+        if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
+        (if playing { "match-in-game" } else { "match-state" }, match_info::match_clock(self.build, snapshot))
+    }
+
+    fn spawn(&self) -> crate::content::Spawn {
+        self.gameplay.as_ref().expect("a gameplay member has a spawn").spawn
+    }
+
+    /// Build WorldInfo only after the world's admission rule assigned the team.
+    fn bootstrap(&mut self) -> anyhow::Result<Vec<u8>> {
+        let token = self.admission.issue_matchmaking_token()?;
+        let (ids, frames) = match self.match_plan() {
+            Some(plan) => self.world.bootstrap_match(self.build, &token, &self.player, plan, self.team, &self.admission.player)?,
+            None => self.world.bootstrap(self.build, &token, &self.player, self.team, &self.playlists)?,
+        };
+        self.ids = ids;
+        Ok(frames)
+    }
+
     /// How other members see this player, once they play.
     fn appearance(&self) -> Option<player::Appearance> {
-        self.practice.as_ref()?.player.appearance(self.build)
+        self.gameplay.as_ref()?.player.appearance(self.build)
     }
 
     fn playing(&self) -> bool {
-        self.practice.as_ref().is_some_and(|practice| practice.player.phase == player::Phase::Playing)
+        self.gameplay.as_ref().is_some_and(|practice| practice.player.phase == player::Phase::Playing)
     }
 
     fn input_checkpoint(&self) -> Option<input::Checkpoint> {
-        self.practice.as_ref()?.player.input
+        self.gameplay.as_ref()?.player.input
     }
 
     fn inventory(&self) -> Option<&Inventory> {
-        Some(&self.practice.as_ref()?.player.inventory)
+        Some(&self.gameplay.as_ref()?.player.inventory)
     }
 
     /// Another member's soldier in this player's view, playing their input after `sequence`.
-    fn show_remote(&mut self, other: &Shared, entity: Id, items: u64) -> anyhow::Result<(Vec<u8>, Inventory)> {
-        let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: crate::content::get().practice_zone.spawn,
+    fn show_remote(&mut self, other: &Shared, entity: Id) -> anyhow::Result<(Vec<u8>, Inventory)> {
+        let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: other.spawn,
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
-            name: other.name.clone() };
+            name: other.name.clone(), team: other.team };
         let server_clock = self.server_clock();
-        remote_player::show(self.build, &player, &other.appearance, items, &mut self.ids, server_clock)
+        let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, &mut self.ids, server_clock)?;
+        if other.selected_weapon != inventory.selected_weapon {
+            inventory.selected_weapon = other.selected_weapon;
+            frames.extend(inventory.draw_weapons(self.build, entity, &self.ids));
+        }
+        Ok((frames, inventory))
     }
 
     /// The player's input replayed on their mirror, if they have one.
     fn mirror_input(&mut self, body: &[u8], previous: Option<input::Checkpoint>) -> anyhow::Result<Option<Vec<u8>>> {
-        let (Some(mirror), Some(practice)) = (self.mirror.as_mut(), self.practice.as_ref()) else { return Ok(None) };
+        let (Some(mirror), Some(practice)) = (self.mirror.as_mut(), self.gameplay.as_ref()) else { return Ok(None) };
         // The player's input origin plus the offset, so they see the stand-in copy them.
-        let entry = crate::content::get().practice_zone.spawn.position;
+        let entry = practice.spawn.position;
         let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
-        let Some(relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, &mut mirror.relayed,
+        let Some(mut relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, &mut mirror.relayed,
             origin)? else { return Ok(None) };
+        relayed.complete_from(&practice.player.input_history, player::INITIAL_HEALTH, origin);
         let relayed = relayed.translated(|id|
             remote_player::counterpart(id, mirror.entity, &practice.player.inventory, &mirror.inventory, |_| None));
         let Some(played) = relayed.play(&mut mirror.playback) else { return Ok(None) };
@@ -191,29 +259,45 @@ impl Member {
         frames
     }
 
+    fn respawn_remote(&mut self, other: &Shared) -> anyhow::Result<Vec<u8>> {
+        let remote = self.remotes.get_mut(&other.conn).and_then(Option::as_mut).context("the member is not shown to this player")?;
+        let mut frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, None, &other.appearance, &mut self.ids)?;
+        frames.extend(ExitAfterlife { health: other.appearance.health, kind: 1,
+            ..ExitAfterlife::spawn(remote.entity, other.spawn) }.message(self.build, &self.ids));
+        remote.appearance = other.appearance.clone();
+        remote.incarnation = other.incarnation;
+        remote.playback = input::Playback::after(other.sequence);
+        Ok(frames)
+    }
+
     /// Takes what the other members have yet to see of this player.
     fn take_shown(&mut self) -> Vec<Shown> {
+        if let Some(practice) = &self.gameplay && practice.player.incarnation != self.state_incarnation {
+            self.state_incarnation = practice.player.incarnation;
+            self.state.clear();
+            self.shown.push(Shown::State(self.state));
+        }
         let mut shown = std::mem::take(&mut self.shown);
-        if let Some(practice) = &mut self.practice {
+        if let Some(practice) = &mut self.gameplay {
             shown.extend(practice.player.abilities.take_shown());
         }
         shown
     }
 
     fn ongoing(&self) -> Vec<Shown> {
-        self.practice.as_ref().map_or_else(Vec::new, |practice| practice.player.abilities.ongoing())
+        self.gameplay.as_ref().map_or_else(Vec::new, |practice| practice.player.abilities.ongoing(self.server_clock()))
     }
 
-    /// Uses of other members held back for this tick, and due redresses of their soldiers.
+    /// Uses of other members held back for this tick.
     fn render_pending(&mut self) -> Vec<u8> {
         let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let Some(practice) = &self.practice else { return Vec::new() };
+        let Some(practice) = &self.gameplay else { return Vec::new() };
         let clock = practice.player.snapshot_clock(self.build, server_clock);
         let mut frames = Vec::new();
         for remote in self.remotes.values_mut().flatten() {
-            match remote.render_pending(self.build, &mut self.ids, clock, server_clock) {
+            match remote.render_pending(self.build, &mut self.ids, &mut self.remote_npcs, clock) {
                 Ok(rendered) => frames.extend(rendered),
-                Err(error) => self.log.event("remote-redress-failed", json!({"conn": self.conn, "error": format!("{error:#}")})),
+                Err(error) => self.log.event("remote-use-failed", json!({"conn": self.conn, "error": format!("{error:#}")})),
             }
         }
         frames
@@ -223,17 +307,16 @@ impl Member {
     fn render_shown(&mut self, conn: usize, shown: &Shown) -> anyhow::Result<Vec<u8>> {
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
         let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let clock = self.practice.as_ref().context("only Practice shows other players")?.player.snapshot_clock(self.build, server_clock);
-        Ok(remote.render(self.build, shown, &mut self.ids, clock))
+        let clock = self.gameplay.as_ref().context("only gameplay worlds show other players")?.player.snapshot_clock(self.build, server_clock);
+        remote.render(self.build, shown, &mut self.ids, &mut self.remote_npcs, clock)
     }
 
     /// The client reports its own agent's state bits; the other members see them on its soldier.
     fn on_agent_report(&mut self, event: &ClientEvent) -> Option<Outgoing> {
-        match remote_player::reported_state(&event.message.body, world::LOCAL_PLAYER) {
-            Ok(Some((changed, values))) => {
-                let (known, current) = self.state;
-                self.state = (known | changed, current & !changed | values & changed);
-                self.shown.push(Shown::State { changed, values });
+        match agent_state::report(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(Some(state)) => {
+                self.state.merge(state);
+                self.shown.push(Shown::State(state));
             }
             Ok(None) => {}
             Err(error) => return self.rejected(event, error),
@@ -248,8 +331,8 @@ impl Member {
 
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
-        let frames = self.practice.as_mut()?.tick(self.build, &mut self.ids, server_clock);
-        (!frames.is_empty()).then_some(("practice-tick", frames))
+        let frames = self.gameplay.as_mut()?.tick(self.build, &mut self.ids, server_clock);
+        (!frames.is_empty()).then_some((self.gameplay_label("practice-tick", "match-tick"), frames))
     }
 
     pub fn confirm(&mut self, choice: Choice) -> Outgoing {
@@ -261,7 +344,7 @@ impl Member {
             Choice::Outfit { character, outfit, faction, sequence } => {
                 self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": outfit_key(character), "item": outfit.to_guid()}));
                 self.player.outfits.insert(character, outfit);
-                if let Some(practice) = &mut self.practice {
+                if let Some(practice) = &mut self.gameplay {
                     practice.player.prefer_outfit(character, outfit);
                 }
                 ("outfit-preferred", events::preferred_outfit(self.build, character, outfit, faction, sequence, &mut self.ids))
@@ -271,7 +354,7 @@ impl Member {
                 let current = self.custom_loadout(edit.index);
                 let reply = edit.confirmation(self.build, &mut self.ids, &current, &loadout);
                 self.log.event("custom-loadout-saved", json!({"conn": self.conn, "index": edit.index, "loadout": loadout}));
-                if let Some(practice) = &mut self.practice {
+                if let Some(practice) = &mut self.gameplay {
                     practice.player.save_loadout(edit.index, loadout.clone());
                 }
                 self.player.loadouts.insert(edit.index, loadout);
@@ -289,30 +372,52 @@ impl Member {
     pub fn handle(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let events = &self.build.events;
         let opcode = event.message.opcode;
-        if opcode == events.input_batch && self.practice.is_some() {
+        if opcode == events.input_batch && self.gameplay.is_some() {
             self.on_input(event, server_clock)
         } else if opcode == events.client_player_ready {
             self.on_player_ready(server_clock)
+        } else if opcode == events.teleport_finished && self.gameplay.is_some() {
+            match events::teleport_finished(&event.message.body) {
+                Ok(()) => {
+                    self.gameplay.as_mut().expect("gameplay").on_teleport_finished();
+                    None
+                }
+                Err(error) => self.rejected(event, error),
+            }
+        } else if opcode == events.client_spawn_state && self.gameplay.is_some() {
+            match events::spawn_completed(&event.message.body) {
+                Ok(completed) => {
+                    if completed { self.gameplay.as_mut().expect("gameplay").on_spawn_completed(); }
+                    None
+                }
+                Err(error) => self.rejected(event, error),
+            }
         } else if opcode == events.request_matchmaking_token {
             let token = self.admission.issue_matchmaking_token();
             match token.and_then(|token| token.event(self.build, &event.message.body, &self.ids)) {
                 Ok(reply) => Some(("matchmaking-token", reply)),
                 Err(error) => self.rejected(event, error),
             }
-        } else if opcode == events.profile_operation && self.practice.is_some() {
+        } else if opcode == events.profile_operation && self.gameplay.is_some() {
             self.on_profile_operation(event, server_clock)
         } else if opcode == events.exit_afterlife {
             self.on_exit_afterlife(event, server_clock)
-        } else if opcode == events.health_snapshot && self.practice.is_some() {
+        } else if opcode == events.health_snapshot && self.gameplay.is_some() {
             self.on_agent_report(event)
-        } else if opcode == events.skill_start && self.practice.is_some() {
+        } else if opcode == events.skill_start && self.gameplay.is_some() {
             self.on_skill_start(event, server_clock)
-        } else if opcode == events.skill_object_request && self.practice.is_some() {
-            let request = match skills::ObjectRequest::parse(self.build, &event.message.body, world::LOCAL_PLAYER) {
-                Ok(request) => request,
-                Err(error) => return self.rejected(event, error),
-            };
-            match self.practice.as_mut()?.player.on_skill_object(self.build, &request, &mut self.ids) {
+        } else if opcode == events.skill_object_request && self.gameplay.is_some() {
+            let request = skills::ObjectRequest::actor(self.build, &event.message.body).and_then(|actor| {
+                let request = skills::ObjectRequest::parse(self.build, &event.message.body, actor)?;
+                if actor == world::LOCAL_PLAYER {
+                    self.gameplay.as_mut().expect("gameplay").player.on_skill_object(self.build, &request, &mut self.ids)
+                } else {
+                    let remote = self.remotes.values().flatten().find(|remote| remote.entity == actor)
+                        .context("skill object targets an unknown player")?;
+                    remote.requested_object(self.build, &request, &self.ids)
+                }
+            });
+            match request {
                 Ok(reply) => reply.map(|reply| ("practice-skill-object", reply)),
                 Err(error) => self.rejected(event, error),
             }
@@ -324,7 +429,7 @@ impl Member {
     fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match skills::StartRequest::parse(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) => {
-                let reply = self.practice.as_mut()?.player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
+                let reply = self.gameplay.as_mut()?.player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
                 self.log.event(if reply.is_some() { "practice-skill-start-replied" } else { "practice-skill-start-unimplemented" }, json!({"conn": self.conn,
                     "script": request.scripts[0].to_guid(), "instance": request.instance.to_guid(),
                     "argumentTypes": request.arguments.iter().map(|argument| &argument.type_name).collect::<Vec<_>>(),
@@ -336,9 +441,10 @@ impl Member {
     }
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
-        let previous = self.practice.as_ref()?.player.input;
-        let mirrored = self.mirror_input(&event.message.body, previous);
+        let previous = self.gameplay.as_ref()?.player.input;
         let reply = self.on_practice_input(event, server_clock);
+        if self.input_checkpoint() == previous { return reply }
+        let mirrored = self.mirror_input(&event.message.body, previous);
         match mirrored {
             Ok(None) => reply,
             Ok(Some(frames)) => {
@@ -354,7 +460,7 @@ impl Member {
     }
 
     fn on_practice_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
-        let practice = self.practice.as_mut()?;
+        let practice = self.gameplay.as_mut()?;
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
         match practice.on_input(self.build, &event.message.body, &mut self.ids, server_clock) {
@@ -365,7 +471,7 @@ impl Member {
                 }
                 if let Some(character) = practice.player.character().filter(|_| practice.player.character() != before) {
                     self.log.event("practice-character-request", json!({"conn": self.conn, "type": event.stream_type,
-                        "character": character.to_guid(), "applied": false}));
+                        "character": character.to_guid(), "applied": practice.player.applied.is_some_and(|applied| applied.character == Some(character))}));
                 }
                 reply.map(|reply| ("practice-input-checkpoint", reply))
             }
@@ -378,11 +484,13 @@ impl Member {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        let (label, enter_world) = match &mut self.practice {
-            Some(practice) => ("practice-enter-world", practice.on_player_ready(self.build, &self.ids, server_clock)?),
+        let (label, enter_world) = match &mut self.gameplay {
+            Some(gameplay) => (if self.world.kind == WorldKind::Match { "match-enter-world" } else { "practice-enter-world" },
+                gameplay.on_player_ready(self.build, &self.ids, server_clock)?),
             None => ("enter-world", events::enter_world(self.build)),
         };
         let mut reply = Vec::new();
+        self.ready = true;
         if !self.player.owned.is_empty() {
             reply.extend(events::owned_store_items(self.build, &self.player.owned, &mut self.ids));
         }
@@ -396,6 +504,9 @@ impl Member {
             reply.extend(events::preferred_outfit(self.build, character, outfit, faction, 0, &mut self.ids));
         }
         // Opening faction selection builds its tiles from the ownership already received.
+        if self.world.kind != WorldKind::Menu {
+            reply.extend(team::message(self.build, world::LOCAL_PLAYER, self.team, &self.ids));
+        }
         reply.extend(enter_world);
         Some((label, reply))
     }
@@ -405,17 +516,17 @@ impl Member {
             Ok(Some(Selection::Now(loadout))) => {
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
-                let reply = match self.practice.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
+                let reply = match self.gameplay.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
                     Ok(reply) => reply?,
                     Err(error) => return self.rejected(event, error),
                 };
-                self.in_game_since.get_or_insert(server_clock);
-                Some(("practice-match-start", reply))
+                if self.world.kind == WorldKind::Practice { self.in_game_since.get_or_insert(server_clock); }
+                Some((self.gameplay_label("practice-match-start", "match-player-start"), reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
-                match self.practice.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
+                match self.gameplay.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
                     Ok(reply) => reply.map(|reply| ("practice-loadout-change", reply)),
                     Err(error) => self.rejected(event, error),
                 }
@@ -430,8 +541,8 @@ impl Member {
         match ExitAfterlife::request(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
-                let reply = match &mut self.practice {
-                    Some(practice) => match practice.respawn(self.build, crate::content::get().practice_zone.spawn, &mut self.ids, server_clock) {
+                let reply = match &mut self.gameplay {
+                    Some(practice) => match practice.respawn(self.build, practice.spawn, &mut self.ids, server_clock) {
                         Ok(reply) => reply,
                         Err(error) => return self.rejected(event, error),
                     },
@@ -466,6 +577,174 @@ fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
 mod tests {
     use super::*;
     use crate::build::season3;
+    use std::time::Duration;
+
+    #[test]
+    fn a_late_match_spawn_request_rebases_prediction_once() {
+        for build in crate::build::all() {
+            let plan = match_world::test_plan(build, 1, 0, 0, 2);
+            let world = World { kind: WorldKind::Match, map: plan.map.world };
+            let folder = std::env::temp_dir().join(format!("battlecat-spawn-completion-{}-{}", std::process::id(), build.name));
+            let log = EventLog::open(&folder).unwrap();
+            let mut member = Member::new(build, world, IdTable::default(), Admission::new(&[0;32], &build.app_build_id, "test-auth"),
+                log, 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build)).with_match(plan);
+            member.bootstrap().unwrap();
+            let frame = crate::wire::message(build.events.client_spawn_state, &fixture!("player-spawn-completed-raw"));
+            let completed = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+            assert!(member.handle(&completed, 0).is_none(), "completion before a server spawn is ignored");
+            member.on_player_ready(0).unwrap();
+            member.match_state(&match_world::Snapshot { state: match_info::GameModeState::InGame,
+                duration: Duration::from_secs(600), elapsed: Duration::from_secs(1) });
+            member.gameplay.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut member.ids).unwrap().unwrap();
+            assert!(member.handle(&completed, 0).is_none(), "an automatic loadout alone does not request the initial spawn");
+            assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());
+            let frame = match build.codec {
+                crate::build::Codec::Season2 => fixture!("season2-faction-input-0"),
+                crate::build::Codec::Season3 => fixture!("season3-match-initial-faction-input"),
+            };
+            let faction = ClientEvent { stream_type: 4, message: Message::parse(&frame).unwrap(), frame };
+            let (_, frames) = member.handle(&faction, 0).expect("a character and faction start the native spawn");
+            let mut reader = crate::wire::FrameReader::default(); reader.push(&frames);
+            let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap()).collect();
+            let at = |opcode| messages.iter().position(|message| message.opcode == opcode).unwrap();
+            assert!(at(build.events.agent_actions) < at(build.events.spawn_transition), "initialize the character before requesting its spawn");
+            assert!(at(build.events.input_ack) < at(build.events.spawn_transition));
+            let ack = &messages[at(build.events.input_ack)];
+            let mut r = crate::wire::Reader::new(&ack.body);
+            assert_eq!(r.uint().unwrap(), member.ids.index(world::LOCAL_PLAYER).unwrap());
+            assert_eq!(r.int().unwrap(), member.input_checkpoint().unwrap().sequence);
+            r.i64().unwrap(); r.byte().unwrap(); r.int().unwrap();
+            let flags: &[bool] = if build.codec == crate::build::Codec::Season2 {
+                &[true, true, false, true, false, false]
+            } else { &[true, false, true, true, false] };
+            for &flag in flags { assert_eq!(r.boolean().unwrap(), flag); }
+            assert_eq!(r.finite_vec3().unwrap(), plan.spawn.position);
+            assert_eq!(r.f32().unwrap(), plan.spawn.angle);
+            r.finish().unwrap();
+            assert_eq!(member.gameplay.as_ref().unwrap().player.position, plan.spawn);
+            let (_, repeated) = member.handle(&faction, 0).unwrap_or(("empty", Vec::new()));
+            let mut reader = crate::wire::FrameReader::default(); reader.push(&repeated);
+            assert!(!std::iter::from_fn(|| reader.next_frame().unwrap())
+                .any(|frame| Message::parse(&frame).unwrap().opcode == build.events.spawn_transition));
+            member.gameplay.as_mut().unwrap().player.position.position[1] -= 2.3;
+            for body in [vec![0], vec![0x80,0x80,0x80,0x80,0x10,2,4],
+                vec![0x80,0x80,0x80,0x80,0x10,1,6], vec![0x80,0x80,0x80,0x80,0x10,1,4,0]] {
+                let frame = crate::wire::message(build.events.client_spawn_state, &body);
+                let invalid = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+                assert!(member.handle(&invalid, 1).is_none(), "invalid or foreign reports cannot place the player");
+            }
+            for state in [0, 1] {
+                let mut body = crate::wire::Writer::default(); body.raw_id(world::LOCAL_PLAYER); body.int(state);
+                let frame = body.into_message(build.events.client_spawn_state);
+                let event = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+                assert!(member.handle(&event, 2).is_none(), "an unfinished spawn does not place the player");
+            }
+            let game = member.gameplay.as_ref().unwrap();
+            assert_ne!(game.player.position, plan.spawn);
+            assert!(game.player.position_correction.is_none());
+            let before = game.player.clone();
+            assert!(member.handle(&completed, 3).is_none(), "completion records the finished native transition");
+            assert_eq!(member.gameplay.as_ref().unwrap().player, before, "completion cannot rebase or refill a second time");
+            assert!(member.handle(&completed, 4).is_none());
+            assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());
+            member.gameplay.as_mut().unwrap().respawn(build, plan.spawn, &mut member.ids, 5).unwrap();
+            assert_eq!(member.gameplay.as_ref().unwrap().player.position_correction, Some(plan.spawn));
+            assert!(member.handle(&completed, 6).is_none(), "later respawns do not rearm initial placement");
+
+            let mut practice = Gameplay::default();
+            let mut table = IdTable::default(); table.add(&[Id::NULL, world::LOCAL_PLAYER]);
+            table.add(&match_info::practice_ids());
+            practice.on_player_ready(build, &table, 0).unwrap();
+            practice.on_loadout(build, loadout::LoadoutId::Custom(0), &mut table).unwrap();
+            practice.on_spawn_completed();
+            assert!(practice.player.position_correction.is_none(), "Practice keeps its existing spawn flow");
+        }
+    }
+
+    #[test]
+    fn menu_refresh_announces_new_labels_before_the_update_without_resetting_the_world() {
+        for build in crate::build::all() {
+            let world = World { kind: WorldKind::Menu, map: crate::content::get().map("bc_frontend").unwrap() };
+            let log = EventLog::open(&std::env::temp_dir().join(format!("battlecat-playlists-{}-{}", std::process::id(),build.name))).unwrap();
+            let mut member = Member::new(build, world, IdTable::default(), Admission::new(&[0;32], &build.app_build_id,"test-auth"),
+                log, 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
+            member.bootstrap().unwrap();
+            let mut definitions = member.playlists.clone();
+            definitions.truncate(1);
+            definitions[0].name = "Host's renamed playlist".into();
+            definitions[0].label = Id { low: 500, high: 600 };
+            let (_, frames) = member.admin(&admin::Command::Playlists(definitions.clone()), 0).unwrap();
+            let mut reader = crate::wire::FrameReader::default(); reader.push(&frames);
+            let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|f| Message::parse(&f).unwrap().opcode).collect();
+            assert_eq!(messages, vec![build.events.id_table,build.events.playlists]);
+            assert_eq!(member.world.kind,world.kind);
+            assert_eq!(member.world.map,world.map);
+            assert_eq!(member.playlists,definitions);
+            let (_, frames) = member.admin(&admin::Command::Playlists(definitions),0).unwrap();
+            reader.push(&frames);
+            assert_eq!(Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap().opcode,build.events.playlists);
+            assert!(reader.next_frame().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_saved_rename_reaches_later_edits_and_the_next_menu_and_practice_world() {
+        use crate::wire::FrameReader;
+        for build in crate::build::all() {
+            let mut old = CustomLoadout::new(&build.custom_loadouts.default);
+            old.name = "Old name".to_owned();
+            old.loadout.primary.attachments.push(Id::from_guid("6ACD23B05ECD8EBA000331A497962FB7").unwrap());
+            let loadouts = HashMap::from([(1, old.clone())]);
+            let folder = std::env::temp_dir().join(format!("battlecat-rename-{}-{}", std::process::id(), build.name));
+            let log = EventLog::open(&folder).unwrap();
+            let mut connection = connection::Connection::new(build, "profile".to_owned(), false, loadouts.clone(), log.clone(), 1);
+            let frame = crate::wire::message(build.events.change_loadout_name, &fixture!("custom-loadout-rename-raw"));
+            let request = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
+            let choice = connection.choice_request(&request).unwrap().unwrap();
+            let mut expected = old;
+            expected.name = "Test".to_owned();
+            let Choice::Loadout(saved) = &choice else { panic!("rename must be saved as a loadout") };
+            assert_eq!(saved.1, expected);
+            assert_eq!(saved.0.save_mode(), "edit");
+            connection.saved(&choice);
+
+            let admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
+            let world = World { kind: WorldKind::Menu, map: crate::content::get().map("bc_frontend").unwrap() };
+            let player = PlayerData { loadouts, ..PlayerData::default() };
+            let token = crate::tickets::MatchmakingToken::fixed("rename-test");
+            let (ids, _) = world.bootstrap(build, &token, &player, None, &playlists::defaults(build)).unwrap();
+            let mut member = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), player, playlists::defaults(build));
+            let (_, frames) = member.confirm(choice);
+            let mut reader = FrameReader::default(); reader.push(&frames);
+            let confirmation = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.profile_operation).unwrap();
+            assert_eq!(crate::wire::Reader::new(&confirmation.body).int().unwrap(), 6);
+            assert_eq!(member.player.loadouts[&1], expected);
+
+            let mut edit = crate::wire::Writer::default();
+            edit.int(1); edit.raw_id(Id::NULL); edit.int(1); edit.int(2);
+            edit.raw_id(expected.loadout.gadget); edit.raw_id(Id::NULL); edit.boolean(true); edit.int(0);
+            loadout::write_entry(&mut edit, &expected, Id::NULL);
+            let followup = edit.into_message(build.events.profile_operation);
+            let request = ClientEvent { stream_type: 3, message: Message::parse(&followup).unwrap(), frame: followup };
+            let Choice::Loadout(next) = connection.choice_request(&request).unwrap().unwrap() else { panic!("loadout") };
+            assert_eq!(next.1, expected, "an equipment edit after a rename must keep the saved name");
+
+            for kind in [WorldKind::Menu, WorldKind::Practice] {
+                let world = World { kind, map: if kind == WorldKind::Menu { world.map } else { crate::content::get().practice_zone.map } };
+                let (ids, frames) = world.bootstrap(build, &token, &member.player, member.team, &member.playlists).unwrap();
+                let mut reader = FrameReader::default(); reader.push(&frames);
+                let info = std::iter::from_fn(|| reader.next_frame().unwrap())
+                    .map(|frame| Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
+                let mut slots = vec![CustomLoadout::new(&build.custom_loadouts.default); build.custom_loadouts.count];
+                slots[1] = expected.clone();
+                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &world.player(build),
+                    kind == WorldKind::Menu, &slots, &ids)).unwrap());
+            }
+        }
+    }
 
     #[test]
     fn ownership_reaches_the_client_before_practice_opens_faction_selection() {
@@ -479,7 +758,7 @@ mod tests {
             let log = EventLog::open(&folder).unwrap();
             let owned = Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap();
             let player = PlayerData { owned: vec![owned], ..PlayerData::default() };
-            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), player);
+            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), player, playlists::defaults(build));
             let (_, frames) = game.on_player_ready(0).unwrap();
             let mut reader = FrameReader::default();
             reader.push(&frames);
@@ -504,9 +783,9 @@ mod tests {
             ids.add(&crate::game::match_info::practice_ids());
             let folder = std::env::temp_dir().join(format!("battlecat-respawn-test-{}-{}", std::process::id(), build.name));
             let log = EventLog::open(&folder).unwrap();
-            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), PlayerData::default());
+            let mut game = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
             game.on_player_ready(0).unwrap();
-            game.practice.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut game.ids).unwrap().unwrap();
+            game.gameplay.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut game.ids).unwrap().unwrap();
             let requested = ExitAfterlife { position: [1.0, 2.0, 3.0], angle: 1.25, kind: 0,
                 ..ExitAfterlife::spawn(world::LOCAL_PLAYER, zone.spawn) };
             let mut raw = Writer::default();
@@ -536,7 +815,8 @@ mod tests {
             let event = ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame };
             let (_, frames) = game.handle(&event, 1001).expect("spawn movement correction");
             let mut reader = FrameReader::default(); reader.push(&frames);
-            let ack = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+            let ack = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.input_ack).unwrap();
             assert_eq!(ack, Message::parse(&input::ack(build, world::LOCAL_PLAYER,
                 input::Checkpoint { sequence: 1, clock: 0 }, 0, Some(zone.spawn), &game.ids)).unwrap(),
                 "the movement correction must also use the server spawn, not the death position");

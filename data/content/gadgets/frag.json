@@ -5,6 +5,7 @@
     "type": "thrown-impact",
     "impactScript": "BCDE37F15FCA092C000310BCF754E379",
     "variant": 0,
-    "maxFuseMs": 3500
+    "maxFuseMs": 3500,
+    "groundObject": { "spawnNode": 7699, "typeId": 2471704738 }
   }
 }

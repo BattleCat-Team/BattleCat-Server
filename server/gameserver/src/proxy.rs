@@ -13,11 +13,14 @@ const MAX_ANSWER: u64 = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Admission {
-    session_id: String,
+pub struct Admission {
+    pub session_id: String,
+    pub game_session_id: String,
     name: String,
+    pub r#match: Option<crate::game::match_world::Placement>,
 }
 
+#[derive(Clone)]
 pub struct Proxy {
     address: SocketAddr,
 }
@@ -32,21 +35,58 @@ impl Proxy {
         self.ask(&format!("menu {profile}")).await.map(drop)
     }
 
-    pub async fn admit(&self, authentication: &str, player: &crate::tickets::Player, build: &str) -> anyhow::Result<String> {
+    pub async fn admit(&self, authentication: &str, player: &crate::tickets::Player, build: &str) -> anyhow::Result<Admission> {
         let admitted: Admission = serde_json::from_str(&self.ask(&format!("admit {authentication} {} {build}", player.profile)).await?)
             .context("invalid admission answer from the proxy")?;
         ensure!(admitted.name == player.name, "the proxy player does not match the join ticket");
         ensure!(crate::tickets::profile_id(&admitted.session_id) && !admitted.session_id.is_empty(), "invalid proxy session ID");
-        Ok(admitted.session_id)
+        ensure!(crate::tickets::profile_id(&admitted.game_session_id) && !admitted.game_session_id.is_empty(), "invalid proxy game session ID");
+        Ok(admitted)
+    }
+
+    pub async fn vote(&self, game_session: &str, vote: &crate::game::lobby::Vote) -> anyhow::Result<()> {
+        self.ask(&format!("lobby-vote {game_session} {} {} {}", vote.map.to_guid(), vote.mode.to_guid(), vote.item_index)).await.map(drop)
+    }
+
+    pub async fn report_match(&self, game_session: &str, id: &str, state: &str) -> anyhow::Result<()> {
+        self.ask(&format!("match-report {game_session} {id} {state}")).await.map(drop)
+    }
+
+    pub async fn watch_lobby(&self, game_session: &str, build: &'static crate::build::Build, conn: usize,
+        inputs: tokio::sync::mpsc::Sender<crate::game::instance::Input>) -> anyhow::Result<()> {
+        let mut stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(self.address)).await??;
+        stream.write_all(format!("lobby-watch {game_session}\n").as_bytes()).await?;
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            (&mut reader).take(262_145).read_line(&mut line).await?;
+            ensure!(line.len() <= 262_144 && line.ends_with('\n'), "incomplete or oversized lobby update");
+            let value = line.strip_prefix("ok ").context("proxy refused the lobby watcher")?;
+            let snapshot: Option<crate::game::lobby::Snapshot> = serde_json::from_str(value)?;
+            if let Some(snapshot) = &snapshot { snapshot.validate(build)?; }
+            if inputs.send(crate::game::instance::Input::Lobby { conn, snapshot }).await.is_err() { return Ok(()); }
+        }
+    }
+
+    pub async fn playlists(&self, build: &crate::build::Build) -> anyhow::Result<Vec<crate::game::playlists::Definition>> {
+        let definitions: Vec<crate::game::playlists::Definition> = serde_json::from_str(
+            &self.exchange(&format!("playlist-menu {}", build.app_build_id), 262_144).await?)?;
+        ensure!(definitions.len() <= 64, "too many playlists");
+        for p in &definitions { p.validate(build)?; }
+        Ok(definitions)
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {
+        self.exchange(command, MAX_ANSWER).await
+    }
+
+    async fn exchange(&self, command: &str, maximum: u64) -> anyhow::Result<String> {
         let exchange = async {
             let mut stream = TcpStream::connect(self.address).await?;
             stream.write_all(format!("{command}\n").as_bytes()).await?;
             let mut line = String::new();
-            BufReader::new(stream.take(MAX_ANSWER + 1)).read_line(&mut line).await?;
-            ensure!(line.len() as u64 <= MAX_ANSWER && line.ends_with('\n'), "incomplete or oversized proxy answer");
+            BufReader::new(stream.take(maximum + 1)).read_line(&mut line).await?;
+            ensure!(line.len() as u64 <= maximum && line.ends_with('\n'), "incomplete or oversized proxy answer");
             anyhow::Ok(line)
         };
         let line = tokio::time::timeout(TIMEOUT, exchange).await
@@ -70,11 +110,11 @@ mod tests {
         const PROFILE: &str = "12345678-1234-5678-9012-345678901234";
         let player = crate::tickets::Player { profile: PROFILE.into(), name: "Player".into() };
         for (answer, succeeds) in [
-            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"name\":\"Player\"}}\n"), true),
-            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"name\":\"Other\"}}\n"), false),
+            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"gameSessionId\":\"{PROFILE}\",\"name\":\"Player\"}}\n"), true),
+            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"gameSessionId\":\"{PROFILE}\",\"name\":\"Other\"}}\n"), false),
             ("ok {\"sessionId\":\"bad\",\"name\":\"Player\"}\n".into(), false),
             ("ok {}\n".into(), false), ("error Invalid game-server session\n".into(), false),
-            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"name\":\"Player\"}}"), false),
+            (format!("ok {{\"sessionId\":\"{PROFILE}\",\"gameSessionId\":\"{PROFILE}\",\"name\":\"Player\"}}"), false),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let proxy = Proxy::new(listener.local_addr().unwrap());

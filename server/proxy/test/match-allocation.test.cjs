@@ -1,0 +1,169 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { Matchmaking } = require("../src/matchmaking.cjs");
+const { MatchAllocations } = require("../src/match-allocation.cjs");
+const { Playlists } = require("../src/playlists.cjs");
+const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
+const { verifyTicket } = require("../src/tickets.cjs");
+const { Reader } = require("../src/wire.cjs");
+const key = Buffer.alloc(32, 0x23);
+
+function setup(build = "main_1963") {
+  let now = Date.now();
+  const clock = () => now, matches = new Map(), issuedTokens = new Map();
+  const maker = new Matchmaking({ playlists: new Playlists(require("node:path").resolve(__dirname, "../../server.ini")),
+    limit: 8, lobbyMs: 120000, clock, choose: () => 0 });
+  const groupChannels = new Set();
+  const allocator = new MatchAllocations({ matchmaking: maker, matches, issuedTokens, key, groupChannels,
+    gameServer: { address: "192.0.2.17", port: build === "main_1963" ? 20003 : 20002, connectionType: 1 }, clock });
+  const lobby = maker.create(build, "tdm", "arena", 12);
+  function join() {
+    const token = randomUUID().replaceAll("-", "");
+    const claims = { sid: randomUUID(), gameSessionId: randomUUID(), profileId: randomUUID(), appBuildId: build,
+      nameOnPlatform: `Player ${issuedTokens.size + 1}` };
+    const session = { claims, expires: now + 120000 };
+    issuedTokens.set(token, session);
+    const channel = { responses: [], push(data) { this.responses.push(data); } };
+    const list = CATALOGS.find(c => c.build === build).modes.find(m => m.key === "tdm");
+    maker.join(channel, session, [{ id: nativeGuid(list.playlist) }], token);
+    return { token, claims, session, channel };
+  }
+  return { maker, allocator, matches, issuedTokens, groupChannels, lobby, join, advance(ms) { now += ms; } };
+}
+
+for (const build of ["s02_65", "main_1963"]) test(`${build}: a frozen roster receives individual signed tickets for one instance`, () => {
+  const f = setup(build), players = [f.join(), f.join(), f.join(), f.join()];
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  assert.equal(f.maker.lobbies.size, 0);
+  assert.equal(f.maker.members.size, 0);
+  assert.deepEqual(match.players.map(p => p.team), [0, 1, 0, 1]);
+  assert.deepEqual(match.players.map(p => p.slot), [0, 0, 1, 1]);
+  const tickets = new Set();
+  for (const p of players) {
+    const handoff = f.matches.get(p.claims.gameSessionId);
+    assert.equal(handoff.instance, `match_${match.id}`);
+    assert.equal(handoff.match.id, match.id);
+    assert.equal(handoff.match.rosterSize, 4, "the loaded roster is independent of the twelve available slots");
+    assert(verifyTicket(key, handoff.ticket, `match-${match.id}`, build, p.token));
+    assert(!verifyTicket(key, handoff.ticket, `match-${randomUUID()}`, build, p.token));
+    assert(!verifyTicket(key, handoff.ticket, `match-${match.id}`, build, "different-login"));
+    tickets.add(handoff.ticket);
+    const frame = new Reader(p.channel.responses.at(-1));
+    assert.equal(frame.number() >> 1, frame.data.length - frame.offset);
+    assert.equal(frame.number(), 3, "native assignment opcode");
+    assert.equal(p.channel.queueMember, undefined);
+    f.maker.leave(p.channel);
+    assert.equal(f.matches.get(p.claims.gameSessionId), handoff, "a stale queue close cannot revoke the match");
+  }
+  assert.equal(tickets.size, players.length);
+  const publicView = JSON.stringify(f.allocator.snapshot());
+  for (const p of players) assert(!publicView.includes(p.token) && !publicView.includes(p.claims.gameSessionId));
+  assert.throws(() => f.allocator.start(f.lobby.id), /Unknown waiting lobby/);
+});
+
+test("allocation is atomic when a login expires, and a solo start requires explicit force", () => {
+  const f = setup(), a = f.join();
+  f.maker.startVoting(f.lobby.id);
+  f.maker.finishVoting(f.lobby.id);
+  assert.throws(() => f.allocator.start(f.lobby.id), /Not enough/);
+  const b = f.join();
+  b.session.expires = 0;
+  assert.throws(() => f.allocator.start(f.lobby.id), /expired/);
+  assert.equal(f.matches.size, 0);
+  assert.equal(f.allocator.running.size, 0);
+  assert.equal(f.maker.members.size, 2);
+  f.maker.leave(b.channel);
+  assert.equal(f.allocator.start(f.lobby.id, true).players.length, 1);
+  assert(f.matches.has(a.claims.gameSessionId));
+});
+
+test("automatic handoff allows winner publication; unsupported maps remain in the lobby", () => {
+  const f = setup(); f.join(); f.join();
+  f.maker.finishVoting(f.lobby.id);
+  f.allocator.tick();
+  f.advance(1999); f.allocator.tick(); assert.equal(f.matches.size, 0);
+  f.advance(1); f.allocator.tick(); assert.equal(f.matches.size, 2);
+  const g = setup(); g.join(); g.join();
+  g.maker.edit(g.lobby.id, "tdm", "echelon-hq", 12);
+  assert.match(g.allocator.reason(g.lobby), /not been reconstructed/);
+  g.advance(3000); g.allocator.tick(); assert.equal(g.matches.size, 0);
+});
+
+test("match leases track gameplay, reject foreign reports and release empty or abandoned matches", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  assert.throws(() => f.allocator.report(randomUUID(), match.id, "playing"), /Unknown/);
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, randomUUID(), "playing"), /Unknown/);
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+  f.allocator.report(b.claims.gameSessionId, match.id, "loading");
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "loading"), /cannot return/);
+  f.advance(40000);
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+  f.advance(21000); f.allocator.prune();
+  assert(!f.matches.has(b.claims.gameSessionId));
+  assert(f.matches.has(a.claims.gameSessionId));
+  f.allocator.report(a.claims.gameSessionId, match.id, "left");
+  assert.equal(f.allocator.snapshot()[0].state, "failed", "a failed load stays visible briefly");
+  f.advance(60000);
+  assert.deepEqual(f.allocator.snapshot(), []);
+  assert.equal(f.matches.size, 0);
+});
+
+test("loaded players keep their lease during selection and while waiting for another client", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  f.allocator.report(a.claims.gameSessionId, match.id, "ready");
+  f.allocator.report(b.claims.gameSessionId, match.id, "ready");
+  assert.equal(f.allocator.snapshot()[0].state, "ready");
+  for (let i = 0; i < 5; i++) {
+    f.advance(30000);
+    for (const player of [a, b]) f.allocator.report(player.claims.gameSessionId, match.id, "ready");
+    f.allocator.prune();
+  }
+  assert.equal(f.matches.size, 2);
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "loading"), /cannot return/);
+  for (const player of [a, b]) f.allocator.report(player.claims.gameSessionId, match.id, "playing");
+  assert.equal(f.allocator.snapshot()[0].state, "playing");
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "ready"), /cannot return/);
+});
+
+test("loading heartbeats cannot extend the total loading deadline", () => {
+  const f = setup(), a = f.join();
+  f.maker.startVoting(f.lobby.id); f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id, true);
+  for (let i = 0; i < 3; i++) {
+    f.allocator.report(a.claims.gameSessionId, match.id, "loading");
+    f.advance(40000);
+  }
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "playing"), /timed out/);
+  f.allocator.prune();
+  assert.equal(f.matches.size, 0);
+  assert.equal(f.allocator.snapshot()[0].state, "failed");
+});
+
+test("a host stop prepares every menu handoff before changing assignments", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  const addGroup = p => {
+    p.channel.groupSession = p.session;
+    p.channel.playTokenRequest = Buffer.concat([Buffer.alloc(16), require("../src/wire.cjs").nativeUuid(p.claims.profileId)]);
+    f.groupChannels.add(p.channel);
+  };
+  addGroup(a);
+  assert.throws(() => f.allocator.stop(match.id), /no group channel/);
+  assert.equal(f.matches.size, 2);
+  addGroup(b);
+  assert.equal(f.allocator.stop(match.id).returned, 2);
+  assert.equal(f.matches.size, 0);
+  assert.equal(f.allocator.running.size, 0);
+  for (const p of [a, b]) {
+    const frame = new Reader(p.channel.responses.at(-1));
+    frame.number(); assert.equal(frame.number(), 44);
+  }
+});

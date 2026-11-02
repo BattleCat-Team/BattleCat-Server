@@ -1,6 +1,6 @@
 # Multiplayer architecture
 
-How the game server hosts worlds and the players in them. Practice worlds can hold several players (`[Practice] PlayersPerWorld`); every other join starts its own world.
+How the game server hosts worlds and the players in them. Practice worlds can hold several players (`[Practice] PlayersPerWorld`); match players share only their signed match instance. Menus are separate worlds.
 
 ## Layers
 
@@ -11,7 +11,8 @@ How the game server hosts worlds and the players in them. Practice worlds can ho
 | Instance | `game/instance.rs` | one running world and its members | one task per world |
 | Member | `game/mod.rs` (`Member`) | the player's ID table, admission and world state | per player, inside the instance |
 | Player | `game/player.rs` | the agent: phase, loadout, faction, inventory, abilities, newest input records | per player |
-| World state | `game/practice.rs` | the Practice range: stations, targets, host settings | per world |
+| Gameplay | `game/gameplay.rs` | shared player execution; optional Practice stations or an immutable match plan | per member |
+| Match placement | `game/match_world.rs` | signed destination, build-specific loading data, initial team and spawn | per match member |
 
 The session awaits backend and proxy calls in arrival order and forwards everything else, so an instance never waits for a network call. Every other client event is handled by the instance on arrival.
 
@@ -27,13 +28,134 @@ Each member's ID table lives in the instance, and the instance encodes every mes
 - A member whose outgoing queue overflows is dropped, which ends only that session. An instance ends when its last member leaves.
 - Season 2 and Season 3 players never share an instance until cross-build replication exists.
 
+Team membership lives on the world member, independently of Practice, agent respawns, faction and loadout. Gameplay admission assigns new players to the smaller Alpha/Bravo team, with Alpha breaking ties. It counts players still loading, fills vacancies after departures and keeps existing players in place. This is the server's admission policy; the Xbox client supplies the team model and replication, not the original server's balancing algorithm. A later match mode can choose membership using the same world state and synchronization path.
+
+The instance builds WorldInfo after admission, so the local player starts in its assigned team. Late observers receive current membership in player creation. The native teammate list contains the recipient's known allied player agents, excluding the local player; it is refreshed when soldiers appear or leave. Menu worlds remain unassigned. Match rules, team capacities, parties, round roles and team spawn selection are separate from membership.
+
+The loopback commands `team <session> alpha`, `team <session> bravo` and `team <session> none` change membership and immediately synchronize that world. `teamsync <session>` resends the current teams and teammate lists without changing membership, including existing deployed NPCs in each recipient's IDs. Players still loading receive their current assignment at PlayerReady. Repeating an unchanged assignment sends nothing; explicit synchronization still resends it. The panel exposes these actions under Sessions → Players and on the Players page for connected gameplay sessions. These actions preserve equipment, health and ability lifetimes.
+
+## Match preparation
+
+The menu offers the native modes and map pools reconstructed for each build. Practice retains its immediate, signed world assignment. Casual
+selections enter a waiting lobby in the proxy; they do not allocate a gameplay
+world. Each client build has its own lobbies and catalog in
+`data/builds/<build>/matchmaking.json`.
+
+The proxy authenticates the selected participant against the login profile and
+matchmaking grant. A game session owns at most one queue membership, tied to its
+open matchmaking channel. Closing that channel or socket removes membership.
+An expired login or lobby ends the search. `[Matches] LobbyMinutes` bounds lobby
+lifetime; `MaxConnections` also bounds queued players and prepared lobbies.
+Solo selections can name several advertised modes. Parties and custom-match
+requests are not admitted yet.
+
+The panel's Matches page uses the loopback proxy commands `matches`,
+`match-create <appBuildId> <mode> <map> <capacity>`,
+`match-plan <lobby> <mode> <map> <capacity>` and `match-cancel <lobby>`.
+Plans change atomically and retain players; capacity must be even, from 2 to 12,
+and cannot fall below current membership or the frozen playlist minimum.
+An occupied PvP lobby can be pinned to any compatible pair of its client build;
+a map/mode change closes its vote and publishes the chosen map. Capacity-only
+edits retain the current ballot and votes. A forced pair outside the original
+pool is appended to that lobby's private definition, preserving existing item
+indices and the host playlist used by other queues. Automatically created lobbies are removed when their
+last member leaves, disconnects or loses its login lease. Host-created lobbies
+remain available until cancelled or expired. Plans are runtime state and do not
+survive a proxy restart.
+
+PvP lobbies move through waiting, voting and map-selected phases. Reaching the
+playlist minimum starts voting automatically; `match-voting <lobby>` lets the
+host begin with one player. `[Matches] VotingSeconds` bounds the countdown
+(5–120 seconds, default 25). Each current member has one vote; departed votes
+are removed. The highest tally wins, with random tie-breaking. If Random wins,
+a compatible pair outside the two explicit nominations is selected. A host
+can finish early or choose a row with `match-winner <lobby> [candidate]`.
+Versus-bots allocation is separate and does not enter this PvP countdown.
+
+The signed admission resolves both the stable backend session and the game
+session. A menu connection subscribes to that game session's lobby over the
+proxy console; updates enter the instance's bounded input queue and are held
+until PlayerReady. Votes use the same verified game session, never a client
+supplied identity. The world task performs no network calls. Dropping the
+connection closes its subscription; leaving the queue clears its frontend state.
+
+## Match loading
+
+`match-allocation.cjs` freezes the selected plan and current roster before it
+publishes any assignment. Each participant receives a private, signed ticket
+whose purpose includes the match UUID. The game server resolves the current
+placement through the proxy and checks that UUID against the signed ticket.
+Teams and team slots follow roster order, alternating Alpha/Bravo; connection
+arrival order does not change them. Different match UUIDs never share a world.
+Duplicate profiles and joins beyond the frozen capacity are refused.
+
+Once the selected pair has loading data and the playlist minimum is reached,
+the proxy allows two seconds for winner publication and sends the native
+opcode-3 assignment. `match-start <lobby> force` starts a host test with at least
+one player; it still requires a selected, reconstructed map/mode pair. Closing
+the old queue channel cannot revoke an already committed match. A new queue
+uses a new waiting lobby rather than adding players to a frozen roster.
+
+A logical map ID selects a region of an ubermap. A map's optional `loading`
+entry in `data/builds/<build>/matchmaking.json` holds its environment UID,
+streaming-tag indices, navigation states and six initial placements per team
+and reconstructed mode. Missing loading data is reported in the panel and
+prevents an assignment. Arena/TDM is the initial candidate in both builds;
+loading, initialization and replication need live validation in each. Other catalog entries
+remain selectable for lobby/voting tests.
+
+Gameplay reuses equipment, movement, abilities and remote-player replication.
+Match players receive their authored spawn in WorldInfo before PlayerReady;
+map streaming tags are enabled after WorldInfo and again after PlayerReady,
+preserving the default/static tags. Navigation state precedes EnterWorld and
+loadout selection. Equipment, faction and character precede native placement
+and the prediction rebase, including history replacement. Before match start,
+placement finishes separately so the character can hold its weapon during the
+countdown; the PvP initial-spawn transition follows when the match is running.
+The owner's completion records that transition without granting equipment or
+rebasing again. A player choosing after match start enters that transition directly.
+Arena supplies an explicit environment time before selection. Gameplay
+health snapshots also drive the local HUD instead of client health prediction.
+Range stations, reserve-ammunition refill, Practice ability refills
+and the range's refill script do not run in matches. Initial faction and character
+reports are applied even when the automatic default loadout arrives first.
+Loadout/faction changes during selection apply immediately; during play they
+wait for respawn. Native match cooldowns, health/death simulation,
+score rules and match completion are separate unfinished work.
+
+The native match roster is independent of rendered soldier agents. It includes
+each admitted player, including self, before faction/loadout selection. Each
+recipient receives its own entity IDs, authenticated name and profile UUID,
+presence and team; changes and departures update that list. WorldInfo and remote
+agent creation carry the same names and account identities for UI resolution.
+
+The instance owns one match clock. It waits for the allocated roster to finish
+loading, rather than for every available slot, then runs loadout selection,
+map intro, player presentation, faction/loadout selection, RoundStart,
+PlayerPreparation and InGame. Leaving native loadout selection restores the
+physics disabled by WaitingForPlayers. Each mode's optional `rules` entry supplies
+the native duration table and score limit. TDM's authored values include ten
+seconds each for loadout selection and map intro, 30 seconds of faction selection,
+a five-second countdown, ten minutes of play and a 100-point
+target. MatchInfo, zeroed team scores and durations precede the active clock;
+all loaded members receive the same clock with periodic synchronization.
+
+The panel lists active matches with teams and each member's loading/ready/playing
+state. Game-server reports renew a 60-second lease; loading has a total
+120-second deadline. PlayerReady ends that loading deadline, so waiting and
+selection do not expire a loaded player's lease. Empty matches retire; failed
+loads remain visible briefly.
+`match-stop <match>` prepares all current participants' menu handoffs before changing any
+assignment. Players may also use Leave Match independently. Neither operation
+restarts the server or affects another match.
+
 ## Testing
 
-World state is tested by driving `Practice` directly: `tick` and `on_input` at chosen session times. Golden files freeze the bytes each build receives.
+World state is tested by driving `Gameplay` directly: `tick` and `on_input` at chosen session times. Golden files freeze the bytes each build receives. Match-allocation tests cover private tickets, atomic failure, timeouts and menu return; instance tests cover isolation and team order.
 
 ## Next steps
 
-1. Several players in one instance. Each member's soldier gets an entity in the other members' views (`instance.rs`), is created there from their `Player` state once both play, receives their relayed input and is removed when they leave (protocol.md, Other players). The relay carries movement, equipment and weapon actions with IDs translated for each receiver, and a changed loadout, faction, character or outfit re-dresses the soldier. Still missing: hits and deaths between players. Joins come from the proxy's signed ticket, never from data the client claims; parties follow verified membership.
-2. Shared Practice: `[Practice] PlayersPerWorld` above 1 puts that many players of a build into one Practice instance. It is the first shared world to test step 1; each member still keeps their own range state.
-3. Rules as an exchangeable game mode, starting with a simple team mode.
+1. Validate Arena/TDM loading, spawning, replication and menu return in both builds; then reconstruct other map/mode loading profiles.
+2. Add authoritative damage, deaths, respawns, scoring and completion, starting with TDM. Parties follow verified membership.
+3. Replace initial team-sector placement with an enemy-aware respawn evaluator when dynamic respawning is implemented.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

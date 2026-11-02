@@ -85,6 +85,57 @@ pub fn enter_world(build: &Build) -> Vec<u8> {
     message(build.events.enter_world, &[])
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum SpawnReason {
+    /// Completes placement without waiting for the PvP match to start.
+    Placement = 1,
+    /// Completes the native PvP initial-spawn state once the match is running.
+    PvP = 3,
+}
+
+pub fn spawn_transition(build: &Build, agent: Id, spawn: crate::content::Spawn, reason: SpawnReason, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.int(2); // Explicit position.
+    w.byte(reason as u8);
+    w.i64(0);
+    w.i64(0);
+    w.int(0);
+    for coordinate in spawn.position { w.float(coordinate); }
+    w.float(spawn.angle);
+    w.into_message(build.events.spawn_transition)
+}
+
+/// The owner finished a native teleport, independently of the PvP initial-spawn state.
+pub fn teleport_finished(body: &[u8]) -> anyhow::Result<()> {
+    let mut r = Reader::new(body);
+    let agent = r.raw_id()?;
+    r.finish()?;
+    anyhow::ensure!(agent == LOCAL_PLAYER, "a teleport completion names another agent");
+    Ok(())
+}
+
+/// The owner's native spawn state: not spawned (0), requested (1), completed (2).
+pub fn spawn_completed(body: &[u8]) -> anyhow::Result<bool> {
+    let mut r = Reader::new(body);
+    let agent = r.raw_id()?;
+    let state = r.int()?;
+    r.finish()?;
+    anyhow::ensure!(agent == LOCAL_PLAYER, "a spawn state names another agent");
+    anyhow::ensure!((0..=2).contains(&state), "invalid spawn state {state}");
+    Ok(state == 2)
+}
+
+/// Rebuilds the selected character and rebinds the items already equipped in its inventory.
+pub fn appearance_snapshot(build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(2);
+    w.u64(0x4000);
+    w.empty();
+    w.into_message(build.events.health_snapshot)
+}
+
 /// Agent snapshot with only the health fields (mask 0x10): health and secondary resource.
 pub fn health_snapshot(build: &Build, agent: Id, clock: i64, health: i32, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
@@ -94,6 +145,23 @@ pub fn health_snapshot(build: &Build, agent: Id, clock: i64, health: i32, ids: &
     w.i64(clock);
     w.int(health);
     w.int(0);
+    w.into_message(build.events.health_snapshot)
+}
+
+/// NPC resources must receive HealthFinal before applying health above their initial maximum.
+pub fn npc_health_snapshot(build: &Build, agent: Id, clock: i64, health: i32, npc: &crate::content::DeployedNpc, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(3); // Agent snapshot and attribute component.
+    w.u64(0x10);
+    w.i64(clock);
+    w.int(health);
+    w.int(0);
+    w.empties(2);
+    // HealthFinal ignores the enum-indexed override array. Its UID modifier is additive.
+    w.uint(1);
+    w.id(npc.health_attribute);
+    w.float(f32::from(npc.max_health) - f32::from(npc.base_health));
     w.into_message(build.events.health_snapshot)
 }
 
@@ -292,6 +360,18 @@ mod tests {
     }
 
     #[test]
+    fn npc_health_initialization_matches_both_native_codecs_and_validators() {
+        let entity = Id { low: 0x200, ..LOCAL_PLAYER };
+        let npc = crate::content::items::deployed_npc();
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity, npc.health_attribute]);
+        for build in [season2(), season3()] {
+            let event = Message::parse(&npc_health_snapshot(build, entity, 52105, 400, &npc, &ids)).unwrap();
+            assert_eq!(event.opcode, build.events.health_snapshot);
+            assert_eq!(event.body, fixture!("barrier-health-initial-raw"));
+        }
+    }
+
+    #[test]
     fn stamina_snapshot_matches_the_season2_native_encoder_and_decoder() {
         // 1a66980 -> 177b3e0 -> 177aef0 -> 16b13b0; current stamina at snapshot+540.
         // Applied by 24871b0 through resource virtual+56 (1b37c10).
@@ -371,6 +451,33 @@ mod tests {
             assert_eq!(&message.body[1..message.body.len() - 3], &raw[6..raw.len() - 4]);
             assert_eq!(&message.body[message.body.len() - 3..], &[0, 0, 0]);
         }
+    }
+
+    #[test]
+    fn an_initial_arena_spawn_matches_both_original_codecs_and_validators() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        for (build, reason, expected) in [
+            (season2(), SpawnReason::Placement, fixture!("season2-arena-preparation-transition")),
+            (season3(), SpawnReason::Placement, fixture!("season3-arena-preparation-transition")),
+            (season2(), SpawnReason::PvP, fixture!("season2-arena-spawn-transition")),
+            (season3(), SpawnReason::PvP, fixture!("season3-arena-spawn-transition"))] {
+            let plan = super::super::match_world::test_plan(build, 1, 1, 0, 2);
+            let message = Message::parse(&spawn_transition(build, LOCAL_PLAYER, plan.spawn, reason, &ids)).unwrap();
+            assert_eq!(message.opcode, build.events.spawn_transition);
+            assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn teleport_completion_requires_the_owner_and_the_complete_native_body() {
+        let body = fixture!("player-teleport-finished-raw");
+        teleport_finished(&body).unwrap();
+        for length in 0..body.len() { assert!(teleport_finished(&body[..length]).is_err()); }
+        let mut trailing = body; trailing.push(0);
+        assert!(teleport_finished(&trailing).is_err());
+        let mut foreign = Writer::default(); foreign.raw_id(Id { low: 2, ..LOCAL_PLAYER });
+        assert!(teleport_finished(&foreign.into_bytes()).is_err());
     }
 
     #[test]

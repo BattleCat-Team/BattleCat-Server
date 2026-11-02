@@ -5,6 +5,64 @@ const net = require("node:net");
 const { once } = require("node:events");
 const { createConsole } = require("../src/console.cjs");
 const { serverPlayTokenResponse } = require("../src/services/group.cjs");
+const { Playlists } = require("../src/playlists.cjs");
+const hostPlaylists = new Playlists(require("node:path").resolve(__dirname, "../../server.ini"));
+const { Matchmaking } = require("../src/matchmaking.cjs");
+
+test("host match commands prepare, edit and cancel a lobby through the loopback console", { timeout: 5000 }, async t => {
+  const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+  const { socket } = await connect(t, state);
+  async function ask(command) {
+    const answer = once(socket, "data");
+    socket.write(command + "\n");
+    return (await answer)[0];
+  }
+  const created = JSON.parse((await ask("match-create main_1963 tdm arena 4")).slice(3));
+  assert.equal(created.capacity, 4);
+  assert.equal(created.state, "waiting");
+  assert.match(await ask(`match-plan ${created.id} tdm arena 3`), /^error Capacity/);
+  const edited = JSON.parse((await ask(`match-plan ${created.id} occupy echelon-hq 6`)).slice(3));
+  assert.equal(edited.mode, "occupy");
+  const snapshot = JSON.parse((await ask("matches")).slice(3));
+  assert.equal(snapshot.catalogs.length, 2);
+  assert.equal(snapshot.lobbies[0].map, "echelon-hq");
+  assert.equal(JSON.parse((await ask(`match-cancel ${created.id}`)).slice(3)).cancelled, true);
+  assert.deepEqual(JSON.parse((await ask("matches")).slice(3)).lobbies, []);
+});
+
+test("a match starts through the console and admission returns only that player's frozen placement", { timeout: 5000 }, async t => {
+  const { randomUUID } = require("node:crypto");
+  const { MatchAllocations } = require("../src/match-allocation.cjs");
+  const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
+  const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
+    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+  state.allocations = new MatchAllocations({ ...state, key: Buffer.alloc(32, 0x17),
+    gameServer: { address: "192.0.2.17", port: 20003, connectionType: 1 } });
+  const lobby = state.matchmaking.create("main_1963", "tdm", "arena", 2);
+  const claims = { sid: randomUUID(), gameSessionId: randomUUID(), profileId: randomUUID(), appBuildId: "main_1963", nameOnPlatform: "Player" };
+  const authentication = { claims, expires: Date.now() + 60000 };
+  state.issuedTokens.set("test-authentication", authentication);
+  const tdm = CATALOGS.find(c => c.build === "main_1963").modes.find(m => m.key === "tdm");
+  state.matchmaking.join({ push() {} }, authentication, [{ id: nativeGuid(tdm.playlist) }], "test-authentication");
+  const { socket, logs } = await connect(t, state);
+  const ask = async command => {
+    const answer = once(socket, "data"); socket.write(command + "\n"); return (await answer)[0];
+  };
+  await ask(`match-voting ${lobby.id}`); await ask(`match-winner ${lobby.id}`);
+  assert.match(await ask(`match-start ${lobby.id}`), /^error Not enough players/);
+  const started = JSON.parse((await ask(`match-start ${lobby.id} force`)).slice(3));
+  assert.equal(started.players.length, 1);
+  const admitted = JSON.parse((await ask(`admit test-authentication ${claims.profileId} main_1963`)).slice(3));
+    assert.deepEqual(admitted.match, { id: started.id, map: "arena", mode: "tdm", capacity: 2, rosterSize: 1, team: 0, slot: 0 });
+  const snapshot = JSON.parse((await ask("matches")).slice(3));
+  assert.equal(snapshot.running[0].state, "loading");
+  assert(!JSON.stringify(snapshot).includes("test-authentication"));
+  assert(!JSON.stringify(snapshot).includes(claims.gameSessionId));
+  assert.equal((await ask(`match-report ${claims.gameSessionId} ${started.id} playing`)).trim(), 'ok {"accepted":true}');
+  const playing = JSON.parse((await ask("matches")).slice(3));
+  assert.equal(playing.running[0].state, "playing");
+  assert(!JSON.stringify(logs).includes("test-authentication"));
+});
 
 async function connect(t, state, gameServer) {
   const logs = [];
@@ -25,7 +83,7 @@ async function connect(t, state, gameServer) {
 
 test("game-server admission rejects foreign, expired and revoked proxy sessions", { timeout: 5000 }, async t => {
   let valid = true;
-  const claims = { sid: "12345678-1234-5678-9012-345678901234", profileId: "player", appBuildId: "main_1963", nameOnPlatform: "Player" };
+  const claims = { gameSessionId: "12345678-1234-5678-9012-345678901235", sid: "12345678-1234-5678-9012-345678901234", profileId: "player", appBuildId: "main_1963", nameOnPlatform: "Player" };
   const state = { issuedTokens: new Map([["authentication", { claims,
     get expires() { return valid ? Date.now() + 60000 : 0; } }]]) };
   const { socket, logs } = await connect(t, state);
@@ -34,7 +92,7 @@ test("game-server admission rejects foreign, expired and revoked proxy sessions"
     socket.write(line + "\n");
     return (await reply)[0];
   };
-  assert.equal(await ask("admit authentication player main_1963"), `ok ${JSON.stringify({ sessionId: claims.sid, name: "Player" })}\n`);
+  assert.equal(await ask("admit authentication player main_1963"), `ok ${JSON.stringify({ sessionId: claims.sid, gameSessionId: claims.gameSessionId, name: "Player", match: null })}\n`);
   for (const command of ["admit unknown player main_1963", "admit authentication other main_1963", "admit authentication player s02_65"])
     assert.match(await ask(command), /^error Invalid game-server session/);
   valid = false;

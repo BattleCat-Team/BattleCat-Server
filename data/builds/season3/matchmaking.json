@@ -1,0 +1,1308 @@
+{
+  "modes": [
+    {
+      "key": "tdm",
+      "name": "Team Deathmatch",
+      "id": "4EF8D9875D1CDE0F00032C3AEB9794A9",
+      "playlist": "000000000000000A5245564956414C31",
+      "label": "4EF8D9875D1CDDDE00032C350625C88B",
+      "labelVersion": 3,
+      "screen": 3,
+      "nativeType": 0,
+      "rules": {
+        "stateDurationsMs": [
+          0,
+          25000,
+          10000,
+          0,
+          120000,
+          10000,
+          10000,
+          10,
+          30000,
+          5000,
+          0,
+          600000,
+          500,
+          0,
+          50,
+          7000,
+          9000,
+          20000,
+          0,
+          0,
+          1000,
+          0
+        ],
+        "scoreLimit": 100
+      }
+    },
+    {
+      "key": "domination",
+      "name": "Domination",
+      "id": "32D246155A84B74C000081A5896DB545",
+      "playlist": "000000000000000B5245564956414C31",
+      "label": "32D246155A84B70E0000819D5CB69FC4",
+      "labelVersion": 1,
+      "screen": 3,
+      "nativeType": 3
+    },
+    {
+      "key": "occupy",
+      "name": "Occupy",
+      "id": "32D246155B16ED5F0000E1F253397A48",
+      "playlist": "000000000000000C5245564956414C31",
+      "label": "32D246155B16EC970000E1F0D803711A",
+      "labelVersion": 1,
+      "screen": 3,
+      "nativeType": 5
+    },
+    {
+      "key": "escort",
+      "name": "Escort",
+      "id": "4EF8D9875D5DC71E000EAB761BC7B13A",
+      "playlist": "000000000000000D5245564956414C31",
+      "label": "4EF8D9875D5DC607000EAB6C96535BF6",
+      "labelVersion": 0,
+      "screen": 3,
+      "nativeType": 9
+    },
+    {
+      "key": "zone-control",
+      "name": "Zone Control",
+      "id": "4EF8D9875F2891120002D553BFFEDF15",
+      "playlist": "000000000000000E5245564956414C31",
+      "label": "4EF8D9875F2890E5000201005801D65D",
+      "labelVersion": 2,
+      "screen": 3,
+      "nativeType": 18
+    },
+    {
+      "key": "capture-the-flag",
+      "name": "Capture the Flag",
+      "id": "CE92A1AE61DC68140002BBCEB697A029",
+      "playlist": "000000000000000F5245564956414C31",
+      "label": "CE92A1AE61DC67EF0002BBC96B0BBBDE",
+      "labelVersion": 3,
+      "screen": 3,
+      "nativeType": 30
+    },
+    {
+      "key": "hot-shot",
+      "name": "Hot Shot",
+      "id": "7720D958630506B0000A4A30569EEE87",
+      "playlist": "00000000000000105245564956414C31",
+      "label": "7720D9586304FB45000A4A282A6D6850",
+      "labelVersion": 5,
+      "screen": 3,
+      "nativeType": 36
+    },
+    {
+      "key": "bomb",
+      "name": "Bomb!",
+      "id": "7720D9586455AB3200030345C139D9C6",
+      "playlist": "00000000000000115245564956414C31",
+      "label": "7720D958645572B1000303393D45283D",
+      "labelVersion": 5,
+      "screen": 3,
+      "nativeType": 41
+    },
+    {
+      "key": "tilt",
+      "name": "Tilt",
+      "id": "3AC9E538636C2ACB0004D63BE1A978A9",
+      "playlist": "00000000000000125245564956414C31",
+      "label": "3AC9E538636C2AD30004D63CB033C2B8",
+      "labelVersion": 7,
+      "screen": 3,
+      "nativeType": 37
+    },
+    {
+      "key": "defuse",
+      "name": "Defuse",
+      "id": "0557F87B66CBF288000560884B3C6F2D",
+      "playlist": "00000000000000135245564956414C31",
+      "label": "00000000000000135245564956414C32",
+      "labelVersion": 1,
+      "screen": 7,
+      "nativeType": 44
+    }
+  ],
+  "maps": [
+    {
+      "key": "arena",
+      "name": "Arena",
+      "id": "B7356D9762034C390008D3593AB90977",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5E6C00FA000436607D9F88FA",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0,
+      "loading": {
+        "environment": "C940E01961252700000483C183D302EC",
+        "timeOfDay": 43200,
+        "navmeshStates": [
+          {
+            "id": 1,
+            "stage": 11
+          }
+        ],
+        "spawns": {
+          "tdm": [
+            [
+              {
+                "position": [
+                  -1836.382568359375,
+                  -6.423608779907227,
+                  746.8447875976562
+                ],
+                "angle": 0.9399517671999189
+              },
+              {
+                "position": [
+                  -1835.4456787109375,
+                  -6.428412437438965,
+                  745.765869140625
+                ],
+                "angle": 0.9110654987063203
+              },
+              {
+                "position": [
+                  -1838.009033203125,
+                  -6.274859428405762,
+                  751.3003540039062
+                ],
+                "angle": 1.974293235669953
+              },
+              {
+                "position": [
+                  -1832.2261962890625,
+                  -6.452383995056152,
+                  744.8800659179688
+                ],
+                "angle": 0.2051885151273879
+              },
+              {
+                "position": [
+                  -1830.7733154296875,
+                  -6.475729465484619,
+                  746.254638671875
+                ],
+                "angle": 0.21526805803300975
+              },
+              {
+                "position": [
+                  -1834.4134521484375,
+                  -6.468260765075684,
+                  744.5951538085938
+                ],
+                "angle": 0.7096185834410285
+              }
+            ],
+            [
+              {
+                "position": [
+                  -1760.31591796875,
+                  -6.248981952667236,
+                  788.969482421875
+                ],
+                "angle": -2.9458494862961753
+              },
+              {
+                "position": [
+                  -1753.11376953125,
+                  -6.248981952667236,
+                  783.6428833007812
+                ],
+                "angle": -1.1744980115044
+              },
+              {
+                "position": [
+                  -1756.9486083984375,
+                  -6.248981952667236,
+                  789.0230712890625
+                ],
+                "angle": -2.19641297797206
+              },
+              {
+                "position": [
+                  -1755.82421875,
+                  -6.248981952667236,
+                  787.9346313476562
+                ],
+                "angle": -2.0780005093435565
+              },
+              {
+                "position": [
+                  -1758.997802734375,
+                  -6.248981952667236,
+                  789.0512084960938
+                ],
+                "angle": -2.5349112959841666
+              },
+              {
+                "position": [
+                  -1761.20947265625,
+                  -6.248981952667236,
+                  787.9400634765625
+                ],
+                "angle": -2.7956317524280787
+              }
+            ]
+          ]
+        },
+        "streamTags": [
+          48,
+          49,
+          66
+        ]
+      }
+    },
+    {
+      "key": "air-space",
+      "name": "Air & Space",
+      "id": "B7356D9761771F7700067437D6B934B1",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5E6C002100043652B9E4EBFA",
+      "labelVersion": 1,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "animus-glitch-109",
+      "name": "Animus Glitch - 109",
+      "id": "D02527146706E2A20006644204F23885",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "defuse"
+      ],
+      "label": "1D1A6C8966AADA000002C4853F1E4514",
+      "labelVersion": 4,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "attica-heights",
+      "name": "Attica Heights",
+      "id": "B7356D9761EDC3930006B120DF348D8D",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D332831619BF12E0005D48C7330B63D",
+      "labelVersion": 8,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "bell-tower",
+      "name": "Bell Tower",
+      "id": "BD27FEFF6017BB210004E526F70778BB",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5E73EBFB002CF08E2C96D295",
+      "labelVersion": 1,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "broadcast-center",
+      "name": "Broadcast Center",
+      "id": "B4061E9E60190C3E00044EA07C19C296",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "4EF8D9875F3BFADE0002492C17C1BA30",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "broadway-emporium",
+      "name": "Broadway Emporium",
+      "id": "3668D4135E956D1000031B78876E499C",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5E6BFA320004364C62DA4C1F",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "brooklyn",
+      "name": "Brooklyn",
+      "id": "71D852A85F9B2824000B4042265BE51D",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "4EF8D9875EB04F95000A824BD7BB3F3D",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "carlyle-s-lab",
+      "name": "Carlyle's Lab",
+      "id": "FC2486CC65E87C4C0005A881774BC38B",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D1A6C89654D25640002C1E22775B433",
+      "labelVersion": 7,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "clubhouse",
+      "name": "Clubhouse",
+      "id": "1246CAC9646F76A10009F100B86F17E5",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "BC32DEE16332F4660005DAF33483664E",
+      "labelVersion": 13,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "daytona",
+      "name": "Daytona",
+      "id": "D025271466FD8E43001C378C9BC048B1",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "EBD034BB61517AF10005E8D7EAE77123",
+      "labelVersion": 7,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "echelon-hq",
+      "name": "Echelon HQ",
+      "id": "B7356D9761EF09750005F40F89ABDA72",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1246CAC961A513CF00169239546E7FA5",
+      "labelVersion": 7,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "el-barrio",
+      "name": "El Barrio",
+      "id": "D0252714670E926E00104D26EFB558AC",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D1A6C8965B02F160002C23B93166F11",
+      "labelVersion": 14,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "enchanted-forest",
+      "name": "Enchanted Forest",
+      "id": "1246CAC96388C8220006360D12FB0E72",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D332831635974CF00082918212566F4",
+      "labelVersion": 5,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "esperanza",
+      "name": "Esperanza",
+      "id": "1246CAC963877A070004B09E8BB3E622",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "1246CAC9634970F6000701105DE97638",
+      "labelVersion": 6,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "foundry",
+      "name": "Foundry",
+      "id": "D025271466FC3EAA000EC56EC98769CA",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "2736B3655F8D86610004E039B80F304D",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "himalaya",
+      "name": "Himalaya",
+      "id": "EBD034BB632ADF3600066F8A50466659",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "3E23952562BE9D3D000470176C50EDDB",
+      "labelVersion": 11,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "jorvik",
+      "name": "Jorvik",
+      "id": "D025271467056F0D000CA9523838D326",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "21B3C230629AA4840002C17CB0945164",
+      "labelVersion": 4,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "killstar-temple",
+      "name": "KillStar Temple",
+      "id": "FC2486CC66A7F6DD00046ABB9E7DCD54",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D1A6C8965FA13B60004B7E2262AE625",
+      "labelVersion": 5,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "liberty-island",
+      "name": "Liberty Island",
+      "id": "71D852A85F9A3A3F0007585E684811EA",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "93D8B0CA5E95E3B400031620CD8A633C",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "mayday",
+      "name": "Mayday",
+      "id": "B7356D9762FD7D27000DBC3E47F5FB76",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "B7356D9762FEE83900062924E519FD76",
+      "labelVersion": 3,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "midway",
+      "name": "Midway",
+      "id": "D02527146706C8190008BD79E3303B90",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "08B1FCE95FAD10300002FA47CDAAA728",
+      "labelVersion": 2,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "mykonos",
+      "name": "Mykonos",
+      "id": "D0252714670EC977000A2DD6F1982C40",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D1A6C8962A12B140003D68519B79694",
+      "labelVersion": 5,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "national-zoo",
+      "name": "National Zoo",
+      "id": "D025271466FDB27D00303D6E9425BE9F",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "6DA79C2F5FACF92F00034B1D5DCB203E",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "nudle",
+      "name": "Nudle",
+      "id": "B7356D9761F44E4000060E0D5294E0BB",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "CE92A1AE6082199B000450573EB75D9D",
+      "labelVersion": 6,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "razia-s-realm",
+      "name": "Razia's Realm",
+      "id": "FC2486CC66B3C3A900045C553D7DC06E",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "1D1A6C8965CE6B88000525583A84CE28",
+      "labelVersion": 7,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "rockefeller-center",
+      "name": "Rockefeller Center",
+      "id": "1246CAC9644808BE000F59A26A33A35C",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "4EF8D9875EB04F97000A824E5D5E6F4A",
+      "labelVersion": 1,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "signal",
+      "name": "Signal",
+      "id": "D025271466FC666200185978CB594216",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "EBD034BB615309000005E11790FB6FE5",
+      "labelVersion": 2,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "skell-city",
+      "name": "Skell City",
+      "id": "0EF4714F644ADBB600070F3A4621B8EF",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "77241D5564221E930002C4CA13476E60",
+      "labelVersion": 3,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "skell-complex",
+      "name": "Skell Complex",
+      "id": "EBD034BB602CD60E0006B2FCA66DC127",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "6DA79C2F602A9EA50004B2B772E5C217",
+      "labelVersion": 15,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "times-square",
+      "name": "Times Square",
+      "id": "D025271466FD604500134562BFCBDC19",
+      "world": "1246CAC96373D7F60004B07352021EB0",
+      "modes": [
+        "tilt",
+        "escort",
+        "zone-control"
+      ],
+      "label": "271303AD5E6C02640004367960C9BCAA",
+      "labelVersion": 0,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "waterfront",
+      "name": "Waterfront",
+      "id": "1246CAC964493F0A000CE0E00C7961B8",
+      "world": "3668D4135E956C9F00031B698F4DFE2F",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "bomb",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5EF0FEF40002F1C8FAD186E0",
+      "labelVersion": 1,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    },
+    {
+      "key": "west-end",
+      "name": "West End",
+      "id": "B7356D976204035A000A634C811C587B",
+      "world": "71D852A85FB2F6030004321A380434F7",
+      "modes": [
+        "domination",
+        "occupy",
+        "tdm",
+        "hot-shot",
+        "capture-the-flag"
+      ],
+      "label": "271303AD5E6C01500004366DAB845896",
+      "labelVersion": 2,
+      "description": "00000000000000000000000000000000",
+      "descriptionVersion": 0
+    }
+  ],
+  "playlists": [
+    {
+      "key": "tdm",
+      "name": "Team Deathmatch",
+      "id": "000000000000000A5245564956414C31",
+      "label": "4EF8D9875D1CDDDE00032C350625C88B",
+      "labelVersion": 3,
+      "screen": 3,
+      "modes": [
+        "tdm"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "domination",
+      "name": "Domination",
+      "id": "000000000000000B5245564956414C31",
+      "label": "32D246155A84B70E0000819D5CB69FC4",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "domination"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "occupy",
+      "name": "Occupy",
+      "id": "000000000000000C5245564956414C31",
+      "label": "32D246155B16EC970000E1F0D803711A",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "occupy"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "escort",
+      "name": "Escort",
+      "id": "000000000000000D5245564956414C31",
+      "label": "4EF8D9875D5DC607000EAB6C96535BF6",
+      "labelVersion": 0,
+      "screen": 3,
+      "modes": [
+        "escort"
+      ],
+      "maps": [
+        "daytona",
+        "esperanza",
+        "foundry",
+        "himalaya",
+        "jorvik",
+        "midway",
+        "national-zoo",
+        "signal",
+        "skell-complex",
+        "times-square"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "zone-control",
+      "name": "Zone Control",
+      "id": "000000000000000E5245564956414C31",
+      "label": "4EF8D9875F2890E5000201005801D65D",
+      "labelVersion": 2,
+      "screen": 3,
+      "modes": [
+        "zone-control"
+      ],
+      "maps": [
+        "daytona",
+        "esperanza",
+        "foundry",
+        "himalaya",
+        "jorvik",
+        "midway",
+        "national-zoo",
+        "signal",
+        "skell-complex",
+        "times-square"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "capture-the-flag",
+      "name": "Capture the Flag",
+      "id": "000000000000000F5245564956414C31",
+      "label": "CE92A1AE61DC67EF0002BBC96B0BBBDE",
+      "labelVersion": 3,
+      "screen": 3,
+      "modes": [
+        "capture-the-flag"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "hot-shot",
+      "name": "Hot Shot",
+      "id": "00000000000000105245564956414C31",
+      "label": "7720D9586304FB45000A4A282A6D6850",
+      "labelVersion": 5,
+      "screen": 3,
+      "modes": [
+        "hot-shot"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "bomb",
+      "name": "Bomb!",
+      "id": "00000000000000115245564956414C31",
+      "label": "7720D958645572B1000303393D45283D",
+      "labelVersion": 5,
+      "screen": 3,
+      "modes": [
+        "bomb"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "tilt",
+      "name": "Tilt",
+      "id": "00000000000000125245564956414C31",
+      "label": "3AC9E538636C2AD30004D63CB033C2B8",
+      "labelVersion": 7,
+      "screen": 3,
+      "modes": [
+        "tilt"
+      ],
+      "maps": [
+        "daytona",
+        "esperanza",
+        "foundry",
+        "himalaya",
+        "jorvik",
+        "midway",
+        "national-zoo",
+        "signal",
+        "skell-complex",
+        "times-square"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "defuse",
+      "name": "Defuse",
+      "id": "00000000000000135245564956414C31",
+      "label": "00000000000000135245564956414C32",
+      "labelVersion": 1,
+      "screen": 7,
+      "modes": [
+        "defuse"
+      ],
+      "maps": [
+        "animus-glitch-109"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "arena-moshpit",
+      "name": "S0-S3 Arena Moshpit",
+      "id": "00000000000000645245564956414C31",
+      "label": "00000000000000645245564956414C32",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "tdm",
+        "domination",
+        "occupy",
+        "capture-the-flag",
+        "hot-shot"
+      ],
+      "maps": [
+        "arena",
+        "air-space",
+        "attica-heights",
+        "bell-tower",
+        "broadcast-center",
+        "broadway-emporium",
+        "brooklyn",
+        "carlyle-s-lab",
+        "clubhouse",
+        "echelon-hq",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "liberty-island",
+        "mayday",
+        "mykonos",
+        "nudle",
+        "razia-s-realm",
+        "rockefeller-center",
+        "skell-city",
+        "waterfront",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "linear-moshpit",
+      "name": "S0-S3 Linear Moshpit",
+      "id": "00000000000000655245564956414C31",
+      "label": "00000000000000655245564956414C32",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "escort",
+        "zone-control",
+        "tilt"
+      ],
+      "maps": [
+        "daytona",
+        "esperanza",
+        "foundry",
+        "himalaya",
+        "jorvik",
+        "midway",
+        "national-zoo",
+        "signal",
+        "skell-complex",
+        "times-square"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "new-arena",
+      "name": "New Maps Arena Moshpit",
+      "id": "00000000000000665245564956414C31",
+      "label": "00000000000000665245564956414C32",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "tdm",
+        "domination",
+        "occupy",
+        "capture-the-flag",
+        "hot-shot"
+      ],
+      "maps": [
+        "carlyle-s-lab",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "mykonos",
+        "razia-s-realm",
+        "skell-city",
+        "west-end"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "new-linear",
+      "name": "New Maps Linear Moshpit",
+      "id": "00000000000000675245564956414C31",
+      "label": "00000000000000675245564956414C32",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "escort",
+        "zone-control",
+        "tilt"
+      ],
+      "maps": [
+        "esperanza",
+        "himalaya",
+        "jorvik",
+        "skell-complex"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "new-bomb",
+      "name": "New Maps BOMB!",
+      "id": "00000000000000685245564956414C31",
+      "label": "00000000000000685245564956414C32",
+      "labelVersion": 1,
+      "screen": 3,
+      "modes": [
+        "bomb"
+      ],
+      "maps": [
+        "carlyle-s-lab",
+        "el-barrio",
+        "enchanted-forest",
+        "killstar-temple",
+        "mykonos",
+        "razia-s-realm",
+        "skell-city"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
+      "key": "vs-bots-arena",
+      "name": "VS Bots",
+      "id": "8648F58A674E4EBA0002C53EE0110AF2",
+      "label": "8648F58A674E4EF70002C547A47C584F",
+      "labelVersion": 3,
+      "screen": 6,
+      "modes": [
+        "domination"
+      ],
+      "maps": [
+        "arena",
+        "broadway-emporium",
+        "nudle",
+        "broadcast-center",
+        "liberty-island"
+      ],
+      "minimumPlayers": 2,
+      "maximumPlayers": 6
+    }
+  ],
+  "features": [
+    "playCasual",
+    "playCustomMatch",
+    "playShootingGallery",
+    "playPvE",
+    "playHighlightedMode",
+    "playScreenWithNewModeShortcut"
+  ],
+  "unavailable": [
+    {
+      "key": "turbo-xd",
+      "name": "Turbo XD",
+      "reason": "Native modifier configuration has not been reconstructed."
+    },
+    {
+      "key": "lum-hunt",
+      "name": "Lum Hunt",
+      "reason": "Native Hot Shot variant configuration has not been reconstructed."
+    },
+    {
+      "key": "party-modes",
+      "name": "Party Modes",
+      "reason": "Native variant and rule configurations have not been reconstructed."
+    }
+  ],
+  "randomVoteId": "4EF8D9875F3F074E0002F83E6300905E"
+}

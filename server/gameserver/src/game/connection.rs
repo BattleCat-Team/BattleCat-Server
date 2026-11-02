@@ -9,13 +9,13 @@ use crate::build::Build;
 use crate::eventlog::EventLog;
 
 use super::actions::FactionRequest;
-use super::loadout::{CustomLoadout, Edit};
+use super::loadout::{self, CustomLoadout, Edit};
 use super::{ClientEvent, Choice, events, world};
 
 pub struct Connection {
     build: &'static Build,
     profile: String,
-    practice: bool,
+    gameplay: bool,
     /// The player's saved custom loadouts, which edits apply to.
     loadouts: HashMap<usize, CustomLoadout>,
     returning_to_menu: bool,
@@ -24,9 +24,9 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn new(build: &'static Build, profile: String, practice: bool, loadouts: HashMap<usize, CustomLoadout>,
+    pub fn new(build: &'static Build, profile: String, gameplay: bool, loadouts: HashMap<usize, CustomLoadout>,
         log: EventLog, conn: usize) -> Self {
-        Self { build, profile, practice, loadouts, returning_to_menu: false, log, conn }
+        Self { build, profile, gameplay, loadouts, returning_to_menu: false, log, conn }
     }
 
     pub fn conn(&self) -> usize {
@@ -44,7 +44,7 @@ impl Connection {
     pub fn leave_match_request(&self, event: &ClientEvent) -> Option<anyhow::Result<i32>> {
         if event.message.opcode != self.build.events.leave_match || self.returning_to_menu { return None; }
         Some((|| {
-            anyhow::ensure!(self.practice, "only Practice can return to the menu");
+            anyhow::ensure!(self.gameplay, "only gameplay worlds can return to the menu");
             let mut reader = crate::wire::Reader::new(&event.message.body);
             let reason = reader.int()?;
             reader.finish()?;
@@ -61,8 +61,16 @@ impl Connection {
     /// A cosmetic, preferred-outfit or custom loadout request, which the session checks and saves
     /// with the backend first. None for other events.
     pub fn choice_request(&self, event: &ClientEvent) -> Option<anyhow::Result<Choice>> {
-        if event.message.opcode == self.build.events.profile_operation {
-            let edit = Edit::parse(&event.message.body, self.build.custom_loadouts.count)?;
+        let opcode = event.message.opcode;
+        let edit = if opcode == self.build.events.profile_operation {
+            Edit::parse(&event.message.body, self.build.custom_loadouts.count)
+        } else if opcode == self.build.events.change_loadout_name {
+            Some(loadout::rename_request(&event.message.body, self.build.custom_loadouts.count)
+                .map(|(index, name)| Edit::rename(index, name, self.custom_loadout(index))))
+        } else {
+            None
+        };
+        if let Some(edit) = edit {
             return Some(edit.and_then(|edit| {
                 let loadout = edit.apply(&self.custom_loadout(edit.index))?;
                 Ok(Choice::Loadout(Box::new((edit, loadout))))

@@ -101,6 +101,20 @@ pub fn selected(body: &[u8], count: usize) -> anyhow::Result<Option<Selection>> 
     Ok(Some(selection))
 }
 
+/// ChangeLoadoutName is separate from ProfileOperation: name, slot index, category.
+pub fn rename_request(body: &[u8], count: usize) -> anyhow::Result<(usize, String)> {
+    let mut r = Reader::new(body);
+    let name = r.string(MAX_NAME)?.to_owned();
+    let index = r.int()?;
+    let category = r.int()?;
+    r.finish()?;
+    ensure!(!name.is_empty() && !name.contains('\0'), "a loadout name must be nonempty without NUL");
+    ensure!(category == STANDARD, "custom loadout category {category} is not supported");
+    let index = usize::try_from(index).ok().filter(|&index| index < count)
+        .with_context(|| format!("custom loadout index {index} is out of range"))?;
+    Ok((index, name))
+}
+
 /// Localized text of a loadout: its localization ID, a fallback string and a number.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
@@ -185,6 +199,12 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// Confirm a rename through the native full-entry update, preserving its equipment.
+    pub fn rename(index: usize, name: String, mut entry: CustomLoadout) -> Self {
+        entry.name = name;
+        Self { operation: SET, index, slot: PRIMARY, item: Id::NULL, key: Id::NULL, flag: true, entry }
+    }
+
     /// The backend restores a weapon's saved setup only for a weapon selection.
     pub fn save_mode(&self) -> &'static str {
         match (self.operation, self.slot) {
@@ -473,6 +493,45 @@ mod tests {
             w.raw_id(Id::NULL); w.raw_id(Id::NULL); w.boolean(true); w.int(STANDARD);
             assert!(selected(&w.into_bytes(), 10).is_err(), "unidentified or contradictory selection");
         }
+    }
+
+    #[test]
+    fn captured_rename_preserves_equipment_and_matches_the_native_confirmation() {
+        let (index, name) = rename_request(&fixture!("custom-loadout-rename-raw"), 10).unwrap();
+        assert_eq!((index, name.as_str()), (1, "Test"));
+        let native = Edit::parse(&fixture!("custom-loadout-rename-confirmation-raw"), 10).unwrap().unwrap();
+        for build in crate::build::all() {
+            let current = CustomLoadout::new(&build.custom_loadouts.default);
+            let edit = Edit::rename(index, name.clone(), current.clone());
+            assert_eq!(edit, native);
+            let renamed = edit.apply(&current).unwrap();
+            assert_eq!(renamed.name, "Test");
+            assert_eq!(renamed.unknown, current.unknown);
+            assert_eq!(renamed.loadout, current.loadout);
+        }
+    }
+
+    #[test]
+    fn rename_requests_reject_invalid_names_slots_categories_and_trailing_data() {
+        let make = |name: &str, index, category| {
+            let mut w = Writer::default();
+            w.string(name); w.int(index); w.int(category);
+            w.into_bytes()
+        };
+        assert!(rename_request(&make(&"Ä".repeat(32), 9, STANDARD), 10).is_ok());
+        for name in [String::new(), "a\0b".to_owned(), "a".repeat(65), "Ä".repeat(33)] {
+            assert!(rename_request(&make(&name, 0, STANDARD), 10).is_err());
+        }
+        for index in [-1, 10, i32::MAX] {
+            assert!(rename_request(&make("Test", index, STANDARD), 10).is_err());
+        }
+        for category in [-1, 1, 4] {
+            assert!(rename_request(&make("Test", 0, category), 10).is_err());
+        }
+        let body = fixture!("custom-loadout-rename-raw");
+        for end in 0..body.len() { assert!(rename_request(&body[..end], 10).is_err()); }
+        assert!(rename_request(&body, 1).is_err());
+        assert!(rename_request(&[body, vec![0]].concat(), 10).is_err());
     }
 
     #[test]

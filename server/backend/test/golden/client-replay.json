@@ -245,7 +245,7 @@
               "ServerRegion": "",
               "ProxylistServerAddress": "127.0.0.1:11001",
               "PublicKeyStoreAddress": "127.0.0.1:11000",
-              "OverrideServerEnvironmentCommandLineArgsIfPresent": false
+              "OverrideServerEnvironmentCommandLineArgsIfPresent": true
             },
             "relatedPopulation": null
           },
@@ -424,10 +424,6 @@
           },
           "battlecat-baseFeatureSwitches": {
             "fields": {
-              "playCasual": true,
-              "playShootingGallery": true,
-              "playCustomMatch": true,
-              "playHighlightedMode": true,
               "profile": true,
               "loadoutsTab": true,
               "factionTab": true,
@@ -474,10 +470,15 @@
               "prestigeSystem": true,
               "privateCustomLoadouts": true,
               "customLoadoutRules": true,
-              "playScreenWithNewModeShortcut": true,
               "validateStoreItemOwnership": true,
               "validateStoreItemOwnership_Cosmetics": true,
-              "validateStoreItemOwnership_WeaponsAndAttachments": true
+              "validateStoreItemOwnership_WeaponsAndAttachments": true,
+              "playCasual": true,
+              "playCustomMatch": true,
+              "playShootingGallery": true,
+              "playPvE": true,
+              "playHighlightedMode": true,
+              "playScreenWithNewModeShortcut": true
             },
             "relatedPopulation": null
           },
@@ -1167,7 +1168,7 @@
               "ServerRegion": "",
               "ProxylistServerAddress": "127.0.0.1:11001",
               "PublicKeyStoreAddress": "127.0.0.1:11000",
-              "OverrideServerEnvironmentCommandLineArgsIfPresent": false
+              "OverrideServerEnvironmentCommandLineArgsIfPresent": true
             },
             "relatedPopulation": null
           },
@@ -1346,10 +1347,6 @@
           },
           "battlecat-baseFeatureSwitches": {
             "fields": {
-              "playCasual": true,
-              "playShootingGallery": true,
-              "playCustomMatch": true,
-              "playHighlightedMode": true,
               "profile": true,
               "loadoutsTab": true,
               "factionTab": true,
@@ -1396,10 +1393,11 @@
               "prestigeSystem": true,
               "privateCustomLoadouts": true,
               "customLoadoutRules": true,
-              "playScreenWithNewModeShortcut": true,
               "validateStoreItemOwnership": true,
               "validateStoreItemOwnership_Cosmetics": true,
-              "validateStoreItemOwnership_WeaponsAndAttachments": true
+              "validateStoreItemOwnership_WeaponsAndAttachments": true,
+              "playCasual": true,
+              "playShootingGallery": true
             },
             "relatedPopulation": null
           },

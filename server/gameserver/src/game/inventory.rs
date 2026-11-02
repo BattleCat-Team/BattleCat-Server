@@ -20,17 +20,18 @@ const PRIMARY_SLOT: i32 = 0;
 const SECONDARY_SLOT: i32 = 2;
 /// Equip action flags (payload +184) as the client's own equip request (2b9d8c0) sets them.
 const EQUIP_FLAGS: u32 = 2;
-/// Equip type 0 draws weapons and equips armor; type 8 registers skills without drawing them.
-/// Using type 0 for a skill locks weapon controls.
+/// Type 1 directly selects weapons; type 0 uses the remote movement controller's transition.
+/// Armor uses type 0; type 8 registers gadgets and skills without drawing them.
 const EQUIP_ITEM: i32 = 0;
-const EQUIP_SKILL: i32 = 8;
+const EQUIP_WEAPON: i32 = 1;
+const EQUIP_STOWED: i32 = 8;
 /// Skill slots: SkillWeaponSlotLeft holds the chosen ability (skill index 1),
 /// SkillWeaponSlotRight the faction's ultimate (index 0).
 const ABILITY_SLOT: i32 = 3;
 const ULTIMATE_SLOT: i32 = 4;
 /// InventoryItemPouchType for skill weapons; pouch 0 rejects these items.
 pub(super) const SKILL_POUCH: i32 = 5;
-/// Equip the gadget before weapons so the primary is drawn last and controls stay usable.
+/// Equipped slot for the throwable gadget.
 const GADGET_SLOT: i32 = 5;
 
 /// Whether an item in this slot is an ability, ultimate or gadget rather than a weapon.
@@ -79,6 +80,7 @@ pub struct Inventory {
     next_instance: u64,
     next_sequence: u32,
     weapons: [Option<Weapon>; 2],
+    pub(super) selected_weapon: usize,
     gadget: Option<Item>,
     gadget_ammo: Option<Ammo>,
     skills: Option<[Item; 2]>,
@@ -90,12 +92,18 @@ pub struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
-        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], gadget: None, gadget_ammo: None,
+        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], selected_weapon: 0, gadget: None, gadget_ammo: None,
             skills: None, skill_modules: [None; 2], outfit: None }
     }
 }
 
 impl Inventory {
+    /// Each soldier owns the upper 32 bits of its item IDs; replacing equipment cannot enter
+    /// the next soldier's range. Agent handles and action sequences are 32-bit in the client.
+    pub fn for_agent(agent: Id) -> Self {
+        Self::starting_at(agent.low << 32)
+    }
+
     /// Item instances start at `first`, clear of another agent's items in the same client.
     pub fn starting_at(first: u64) -> Self {
         Self { next_instance: first, ..Self::default() }
@@ -113,6 +121,26 @@ impl Inventory {
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         sequence
+    }
+
+    /// Attach the existing weapons after a character rebuild, preserving instances and ammo.
+    pub fn draw_weapons(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let route = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+        let mut frames = Vec::new();
+        for index in [1 - self.selected_weapon, self.selected_weapon] {
+            if let Some(weapon) = &self.weapons[index] {
+                let frame = equip_item(route, self.next_sequence, &weapon.item, &weapon.modifiers, EQUIP_WEAPON, ids);
+                self.next_sequence += 1;
+                frames.extend(frame);
+            }
+        }
+        frames
+    }
+
+    pub fn select_weapon(&mut self, request: &EquipRequest) {
+        if let Some(index) = self.weapons.iter().position(|weapon| weapon.as_ref().is_some_and(|weapon| weapon.item.instance == request.item)) {
+            self.selected_weapon = index;
+        }
     }
 
     /// Grant the new loadout before removing old items; equip the primary last.
@@ -145,10 +173,10 @@ impl Inventory {
         if let Some(gadget) = &gadget {
             let add_value = u16::try_from(GADGET_SLOT).expect("gadget slot");
             frames.extend(add_item(add, self.sequence(), gadget, &[], add_value, ids));
-            frames.extend(equip_item(equip, self.sequence(), gadget, &[], EQUIP_ITEM, ids));
+            frames.extend(equip_item(equip, self.sequence(), gadget, &[], EQUIP_STOWED, ids));
         }
-        frames.extend(equip_item(equip, self.sequence(), &secondary.0, &secondary_mods, EQUIP_ITEM, ids));
-        frames.extend(equip_item(equip, self.sequence(), &primary.0, &primary_mods, EQUIP_ITEM, ids));
+        frames.extend(equip_item(equip, self.sequence(), &secondary.0, &secondary_mods, EQUIP_WEAPON, ids));
+        frames.extend(equip_item(equip, self.sequence(), &primary.0, &primary_mods, EQUIP_WEAPON, ids));
         // The replaced weapons and gadget leave the inventory once the new ones hold their slots.
         let replaced = std::mem::take(&mut self.weapons);
         for weapon in replaced.iter().flatten() {
@@ -165,6 +193,7 @@ impl Inventory {
         frames.extend(ammo_snapshot(build, agent, &initial_ammo, ids));
         self.weapons = [Some(Weapon::new(build, primary.0, primary.1.ammo, primary_mods)),
             Some(Weapon::new(build, secondary.0, secondary.1.ammo, secondary_mods))];
+        self.selected_weapon = 0;
         Ok(frames)
     }
 
@@ -188,7 +217,7 @@ impl Inventory {
             frames.extend(add_item(add, self.sequence(), item, module.as_slice(), add_value, ids));
         }
         for (item, module) in skills.iter().zip(&modules) {
-            frames.extend(equip_item(equip, self.sequence(), item, module.as_slice(), EQUIP_SKILL, ids));
+            frames.extend(equip_item(equip, self.sequence(), item, module.as_slice(), EQUIP_STOWED, ids));
         }
         self.skill_modules = modules;
         for item in self.skills.replace(skills).into_iter().flatten() {
@@ -544,6 +573,14 @@ mod tests {
     }
 
     #[test]
+    fn repeated_remote_loadout_changes_cannot_reuse_another_soldiers_items() {
+        let mut first = Inventory::for_agent(instance(0x30000));
+        let mut second = Inventory::for_agent(instance(0x30001));
+        let second_items: HashSet<_> = (0..1024).map(|_| second.instance()).collect();
+        for _ in 0..1024 { assert!(!second_items.contains(&first.instance())); }
+    }
+
+    #[test]
     fn actions_match_the_native_verified_m4a1_test() {
         // Bodies that the original S2 codecs (168a5f0 / 168a950) round-tripped and that the
         // client applied live: agent index 2, M4A1 type index 6, instance index 7.
@@ -556,6 +593,81 @@ mod tests {
         assert_eq!(hex::encode(&add.body), "0200a08d0608020000010706000000000100010000220000000200000000");
         let equip = Message::parse(&equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_001, &item, &[], EQUIP_ITEM, &ids)).unwrap();
         assert_eq!(hex::encode(&equip.body), "0200a18d0602000207060000000001000100002200000002000000000200ff");
+    }
+
+    #[test]
+    fn initial_weapon_selection_matches_both_native_codecs() {
+        let mut ids = table();
+        let item = Item { instance: instance(2),
+            item_type: Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap(), slot: PRIMARY_SLOT };
+        ids.add(&[item.item_type, item.instance]);
+        for (build, expected) in [
+            (season2(), fixture!("season2-initial-weapon-equip-raw")),
+            (season3(), fixture!("season3-initial-weapon-equip-raw")),
+        ] {
+            let route = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
+            let message = Message::parse(&equip_item(route, 100_000, &item, &[], EQUIP_WEAPON, &ids)).unwrap();
+            assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn gadget_registration_matches_both_native_codecs_without_drawing_it() {
+        let mut ids = table();
+        let item = Item { instance: instance(2), item_type: preset(ASSAULT).gadget.unwrap(), slot: GADGET_SLOT };
+        ids.add(&[item.item_type, item.instance]);
+        for (build, expected) in [
+            (season2(), fixture!("season2-gadget-equip-raw")),
+            (season3(), fixture!("season3-gadget-equip-raw")),
+        ] {
+            let route = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
+            let message = Message::parse(&equip_item(route, 100_000, &item, &[], EQUIP_STOWED, &ids)).unwrap();
+            assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn initial_and_rebound_weapons_select_directly_and_preserve_the_current_loadout() {
+        use crate::wire::{FrameReader, Reader};
+        for build in [season2(), season3()] {
+            for agent in [LOCAL_PLAYER, instance(0x30000)] {
+                let selections = |frames: &[u8]| {
+                    let mut reader = FrameReader::default();
+                    reader.push(frames);
+                    let mut selected = Vec::new();
+                    while let Some(frame) = reader.next_frame().unwrap() {
+                        let message = Message::parse(&frame).unwrap();
+                        if message.opcode != build.events.inventory_equip { continue; }
+                        let mut body = Reader::new(&message.body);
+                        body.uint().unwrap(); // actor
+                        if build.codec == Codec::Season2 { body.i64().unwrap(); }
+                        body.uint().unwrap(); // sequence
+                        assert_eq!(body.int().unwrap(), 1);
+                        let action = body.int().unwrap();
+                        body.uint().unwrap(); // recipient
+                        selected.push((action, body.uint().unwrap()));
+                    }
+                    selected
+                };
+                let mut ids = table();
+                let mut inventory = Inventory::for_agent(agent);
+                let initial = inventory.grant(build, agent, preset(ASSAULT), &mut ids).unwrap();
+                let primary = inventory.weapons[0].as_ref().unwrap().item.instance;
+                let secondary = inventory.weapons[1].as_ref().unwrap().item.instance;
+                let gadget = inventory.gadget.unwrap().instance;
+                assert_eq!(selections(&initial), [(8, ids.index(gadget).unwrap()),
+                    (1, ids.index(secondary).unwrap()), (1, ids.index(primary).unwrap())]);
+                inventory.selected_weapon = 1;
+                inventory.weapons[1].as_mut().unwrap().ammo.clip -= 3;
+                let before = inventory.clone();
+                let rebound = inventory.draw_weapons(build, agent, &ids);
+                assert_eq!(selections(&rebound), [(1, ids.index(primary).unwrap()), (1, ids.index(secondary).unwrap())]);
+                assert_eq!(inventory.weapons, before.weapons);
+                assert_eq!(inventory.next_instance, before.next_instance);
+                assert_eq!(inventory.selected_weapon, 1);
+                assert_eq!(inventory.next_sequence, before.next_sequence + 2);
+            }
+        }
     }
 
     #[test]
@@ -658,8 +770,8 @@ mod tests {
             let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
             let mut frames = add_item(add, 400_300, &skills[0], &[], 3, &ids);
             frames.extend(add_item(add, 400_301, &skills[1], &[], 4, &ids));
-            frames.extend(equip_item(equip, 400_302, &skills[0], &[], EQUIP_SKILL, &ids));
-            frames.extend(equip_item(equip, 400_303, &skills[1], &[], EQUIP_SKILL, &ids));
+            frames.extend(equip_item(equip, 400_302, &skills[0], &[], EQUIP_STOWED, &ids));
+            frames.extend(equip_item(equip, 400_303, &skills[1], &[], EQUIP_STOWED, &ids));
             assert_eq!(frames, expected, "{}", build.name);
         }
     }
@@ -679,7 +791,7 @@ mod tests {
             let add = Route { codec: build.codec, delimiter: build.events.inventory_add, agent: LOCAL_PLAYER };
             let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent: LOCAL_PLAYER };
             let mut frames = add_item(add, 100_018, &item, &[module], 3, &ids);
-            frames.extend(equip_item(equip, 100_019, &item, &[module], EQUIP_SKILL, &ids));
+            frames.extend(equip_item(equip, 100_019, &item, &[module], EQUIP_STOWED, &ids));
             assert_eq!(frames, inventory, "{} inventory", build.name);
             let mut writer = Writer::with_ids(&ids);
             write_skill_selection(&mut writer, item.instance, ability, Some(module), build.codec);
@@ -1180,8 +1292,8 @@ mod tests {
             opcodes.push(Message::parse(&frame).unwrap().opcode);
         }
         assert_eq!(opcodes, [23, 533, 533, 533, 536, 536, 536, 14]);
-        // Weapon instances first, then the attachments and the gadget; the gadget and the
-        // sidearm are equipped before the primary, so the client draws the primary last.
+        // Weapon instances first, then attachments and the stowed gadget; select the
+        // sidearm before the primary, so the client draws the primary last.
         let primary = Item { instance: instance(0x100), item_type: assault.primary.item_type, slot: 0 };
         let secondary = Item { instance: instance(0x101), item_type: assault.secondary.item_type, slot: 2 };
         let attached = |weapon: &LoadoutWeapon, first: u64, sockets: &[i32]| -> Vec<Modifier> {
@@ -1194,9 +1306,9 @@ mod tests {
         let mut expected = add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_000, &primary, &primary_mods, 1, &ids);
         expected.extend(add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_001, &secondary, &secondary_mods, 2, &ids));
         expected.extend(add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_002, &gadget, &[], 5, &ids));
-        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_003, &gadget, &[], EQUIP_ITEM, &ids));
-        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_004, &secondary, &secondary_mods, EQUIP_ITEM, &ids));
-        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_005, &primary, &primary_mods, EQUIP_ITEM, &ids));
+        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_003, &gadget, &[], EQUIP_STOWED, &ids));
+        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_004, &secondary, &secondary_mods, EQUIP_WEAPON, &ids));
+        expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_005, &primary, &primary_mods, EQUIP_WEAPON, &ids));
         expected.extend(ammo_snapshot(season2(), LOCAL_PLAYER, &[(primary.instance, Ammo { clip: 35, reserve: 140 }),
             (secondary.instance, Ammo { clip: 15, reserve: 60 }), (gadget.instance, Ammo { clip: 1, reserve: 1 })], &ids));
         assert!(frames.ends_with(&expected));

@@ -24,17 +24,30 @@ pub enum Codec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Events {
+    pub map_vote: u16,
+    pub map_ballot: u16,
+    pub map_vote_winner: Option<u16>,
     pub id_table: u16,
     pub world_info: u16,
     pub client_player_ready: u16,
     pub enter_world: u16,
+    pub spawn_transition: u16,
+    pub teleport_finished: u16,
+    pub client_spawn_state: u16,
+    pub stream_tags: u16,
+    pub match_player: u16,
     pub exit_afterlife: u16,
     pub leave_match: u16,
     pub matchmaking_token: u16,
     pub request_matchmaking_token: u16,
     pub match_info: u16,
     pub game_mode_state: u16,
+    pub game_mode_durations: u16,
+    pub team_scores: u16,
+    pub set_team: u16,
+    pub teammates: u16,
     pub profile_operation: u16,
+    pub change_loadout_name: u16,
     /// Store UID and quantity pairs the client keeps as the local player's owned store items.
     pub owned_store_items: u16,
     /// Cosmetic requests (local agent, item UID), confirmed by sending them back.
@@ -45,6 +58,8 @@ pub struct Events {
     pub playlists: u16,
     pub input_batch: u16,
     pub input_ack: u16,
+    /// Individual command receipts; the Season 2 counterpart is not reconstructed.
+    pub input_receipt: Option<u16>,
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
@@ -72,9 +87,9 @@ pub struct Events {
     pub data_storage: u16,
     pub spawn_result: u16,
     pub create_npc: u16,
-    /// Another player's agent; not reconstructed for Season 2.
+    /// Another player's agent.
     pub create_player: Option<u16>,
-    /// Another player's input records, relayed to drive their agent; not reconstructed for Season 2.
+    /// Another player's input records, relayed to drive their agent.
     pub relayed_input: Option<u16>,
     pub remove_entity: u16,
 }
@@ -198,6 +213,77 @@ pub struct Build {
     pub custom_loadouts: CustomLoadouts,
     #[serde(skip)]
     pub combat: Combat,
+    #[serde(skip)]
+    pub matchmaking: MatchCatalog,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchCatalog {
+    pub random_vote_id: Id,
+    pub modes: Vec<MatchMode>,
+    pub maps: Vec<MatchMap>,
+    pub playlists: Vec<MatchPreset>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchPreset {
+    pub key: String,
+    pub name: String,
+    pub id: Id,
+    pub label: Id,
+    pub label_version: u32,
+    pub screen: i32,
+    pub modes: Vec<String>,
+    pub maps: Vec<String>,
+    pub minimum_players: u32,
+    pub maximum_players: u32,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchMode {
+    pub key: String,
+    pub name: String,
+    pub id: Id,
+    pub playlist: Id,
+    pub label: Id,
+    pub label_version: u32,
+    pub native_type: i32,
+    pub rules: Option<MatchRules>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchRules {
+    pub state_durations_ms: [u64; 22],
+    pub score_limit: i32,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchMap {
+    pub key: String,
+    pub name: String,
+    pub id: Id,
+    pub world: Id,
+    pub modes: Vec<String>,
+    pub label: Id,
+    pub label_version: u32,
+    pub description: Id,
+    pub description_version: u32,
+    pub loading: Option<MapLoading>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapLoading {
+    pub environment: Id,
+    pub time_of_day: u32,
+    pub stream_tags: Vec<u16>,
+    pub navmesh_states: Vec<NavMeshState>,
+    pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
 }
 
 /// Values of the data-defined `BCShared_EventSourceType` enum (`tracked_statistics.fruit`),
@@ -281,6 +367,46 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let path = folder.join("combat.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         build.combat = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        let path = folder.join("matchmaking.json");
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        build.matchmaking = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        anyhow::ensure!(!build.matchmaking.modes.is_empty() && build.matchmaking.modes.len() <= 64
+            && !build.matchmaking.maps.is_empty() && build.matchmaking.maps.len() <= 128,
+            "invalid matchmaking catalog size in {}", path.display());
+        let mut keys = std::collections::HashSet::new();
+        let mut playlists = std::collections::HashSet::new();
+        for mode in &build.matchmaking.modes {
+            anyhow::ensure!(!mode.key.is_empty() && !mode.name.is_empty() && mode.id != Id::NULL
+                && mode.playlist != Id::NULL && mode.label != Id::NULL && keys.insert(&mode.key) && playlists.insert(mode.playlist),
+                "invalid or duplicate matchmaking mode in {}", path.display());
+            if let Some(rules) = &mode.rules {
+                anyhow::ensure!(rules.state_durations_ms[0] == 0 && rules.score_limit > 0
+                    && rules.state_durations_ms.iter().all(|n| *n <= 7 * 24 * 3600 * 1000)
+                    && [4, 8, 9, 11].iter().all(|&i| rules.state_durations_ms[i] > 0),
+                    "invalid reconstructed match rules in {}", path.display());
+            }
+        }
+        let mut maps = std::collections::HashSet::new();
+        for map in &build.matchmaking.maps {
+            anyhow::ensure!(!map.key.is_empty() && !map.name.is_empty() && map.id != Id::NULL
+                && map.world != Id::NULL && maps.insert(&map.key) && !map.modes.is_empty()
+                && map.modes.iter().all(|key| keys.contains(key)), "invalid matchmaking map in {}", path.display());
+            if let Some(loading) = &map.loading {
+                anyhow::ensure!(loading.environment != Id::NULL && loading.time_of_day < 86400 && !loading.stream_tags.is_empty()
+                    && loading.stream_tags.len() <= 128 && loading.stream_tags.iter().all(|n| *n < 4096)
+                    && !loading.navmesh_states.is_empty() && loading.navmesh_states.len() <= 32
+                    && loading.navmesh_states.iter().all(|n| n.id > 0) && !loading.spawns.is_empty(),
+                    "invalid map loading data for {} in {}", map.key, path.display());
+                for (mode, teams) in &loading.spawns {
+                    anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|
+                        p.position.iter().chain(std::iter::once(&p.angle)).all(|n| n.is_finite() && n.abs() < 100000.))),
+                        "invalid team spawns for {} in {}", map.key, path.display());
+                }
+            }
+        }
+        anyhow::ensure!(keys.iter().all(|key| build.matchmaking.maps.iter().any(|map| map.modes.contains(key))),
+            "matchmaking mode has no maps in {}", path.display());
+        let path = folder.join("combat.json");
         for weapon in build.combat.weapons.values() {
             anyhow::ensure!(weapon.damage.iter().chain(&weapon.multipliers).all(|n| n.is_finite() && *n >= 0.)
                 && weapon.ranges.iter().all(|n| n.is_finite() && *n > 0.)

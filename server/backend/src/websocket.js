@@ -2,6 +2,7 @@ import fs from "node:fs";
 import https from "node:https";
 import { createHash, randomUUID } from "node:crypto";
 import ubi from "./ubi.cjs";
+import { NATIVE_BACKEND_ORIGIN } from "./endpoints.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const upgradedSockets = new WeakMap();
@@ -103,7 +104,7 @@ export function createWebSocketServer({ config, logger }) {
     const connectionId = randomUUID();
     const SPACE_ID = ubi.SPACE_ID;
     const WS_HOST = config.endpoints?.websocketUrl ?? "wss://127.0.0.1:8443/v1/websocket";
-    const contactUrl = `${config.endpoints?.origin ?? "https://public-ubiservices.ubi.com"}/v3/profiles/connections/${connectionId}`;
+    const contactUrl = `${NATIVE_BACKEND_ORIGIN}/v3/profiles/connections/${connectionId}`;
     const spaceIds = req.headers["spaceids"] ?? SPACE_ID;
     const notificationTypes = req.headers["notificationtypes"] ?? "US_CONNECTION_ESTABLISHED";
     const stagingSpaceId = req.headers["stagingspaceid"] ?? SPACE_ID;

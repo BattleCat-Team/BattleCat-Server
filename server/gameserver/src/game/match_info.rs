@@ -1,16 +1,23 @@
-//! MatchInfo and the PvP game-mode state of a Practice instance.
+//! Native match metadata and the PvP game-mode clock.
 
 use std::time::Duration;
 
-use crate::build::{Build, Codec};
+use crate::build::{Build, Codec, MatchMap, MatchMode};
 use crate::wire::{Id, IdTable, Writer};
 
-use super::playlists::{LocText, PRACTICE_MAP, PRACTICE_MODE};
+use super::playlists::{LocText, TeamLayout, PRACTICE_MAP, PRACTICE_MODE};
 
 /// Native PvPGameModeStates values this server uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameModeState {
+    Lobby = 1,
+    WaitingForPlayers = 4,
+    LoadoutSelection = 5,
+    MapIntro = 6,
+    PreGamePlayerPresentation = 7,
     FactionAndLoadoutSelection = 8,
+    RoundStart = 9,
+    PlayerPreparation = 10,
     InGame = 11,
 }
 
@@ -23,13 +30,51 @@ pub fn practice_ids() -> [Id; 2] {
 
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
+    definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, mode_name: LocText::EMPTY,
+        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0 })
+}
+
+pub fn lobby_ids(mode: &MatchMode, map: Option<&MatchMap>) -> Vec<Id> {
+    let mut ids = vec![mode.id, mode.label];
+    if let Some(map) = map { ids.extend([map.id, map.label, map.description]); }
+    ids
+}
+
+pub fn lobby(build: &Build, ids: &IdTable, mode: &MatchMode, map: Option<&MatchMap>, teams: &[TeamLayout<'_>]) -> Vec<u8> {
+    match_definition(build, ids, mode, map, teams, 0)
+}
+
+pub(super) fn match_definition(build: &Build, ids: &IdTable, mode: &MatchMode, map: Option<&MatchMap>, teams: &[TeamLayout<'_>],
+    score_limit: i32) -> Vec<u8> {
+    definition(build, ids, Definition {
+        mode: mode.id, mode_type: mode.native_type,
+        mode_name: LocText { guid: mode.label, text: &mode.name, line_version: mode.label_version },
+        map: map.map_or(Id::NULL, |m| m.id),
+        map_name: map.map_or(LocText::EMPTY, |m| LocText { guid: m.label, text: &m.name, line_version: m.label_version }),
+        map_description: map.map_or(LocText::EMPTY, |m| LocText { guid: m.description, text: "", line_version: m.description_version }),
+        teams, score_limit,
+    })
+}
+
+struct Definition<'a> {
+    mode: Id,
+    mode_type: i32,
+    mode_name: LocText<'a>,
+    map: Id,
+    map_name: LocText<'a>,
+    map_description: LocText<'a>,
+    teams: &'a [TeamLayout<'a>],
+    score_limit: i32,
+}
+
+fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     let season3 = build.codec == Codec::Season3;
     let mut w = Writer::with_ids(ids);
-    w.id(PRACTICE_MODE);
+    w.id(info.mode);
     w.id(Id::NULL);
-    w.int(SHOOTING_RANGE);
+    w.int(info.mode_type);
     w.int(0);
-    LocText::EMPTY.write(&mut w);
+    info.mode_name.write(&mut w);
     LocText::EMPTY.write(&mut w);
     w.empty();
     w.i64(0);
@@ -37,21 +82,22 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     w.boolean(false);
     w.int(1);
     w.int(1);
-    w.id(PRACTICE_MAP);
-    LocText::EMPTY.write(&mut w);
-    LocText::EMPTY.write(&mut w);
+    w.id(info.map);
+    info.map_name.write(&mut w);
+    info.map_description.write(&mut w);
     w.empties(if season3 { 9 } else { 8 });
-    w.int(0); // The Practice map has one weather variant, indexed zero.
+    w.int(0); // Default weather variant.
     w.int(0);
     w.boolean(false);
     w.i64(0);
-    w.int(0);
+    w.int(info.score_limit); // Native GetGameModeMaxScore reads this field.
     w.int(0);
     w.empty();
     w.empty();
     w.int(1);
     w.boolean(false);
-    w.uint(0);
+    w.uint(info.teams.len() as u32);
+    for team in info.teams { team.write(&mut w, build.codec); }
     w.boolean(false);
     w.boolean(false);
     if season3 {
@@ -64,14 +110,34 @@ pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
 /// GameModeState: state, duration, remaining/played milliseconds (ZigZag), paused.
 /// Zero duration disables the timer. Repeated states retain played time, so duration = played + remaining.
 pub fn game_mode_state(build: &Build, state: GameModeState, duration: Duration, played: Duration) -> Vec<u8> {
+    state_message(build, state, duration, duration.saturating_sub(played), played)
+}
+
+pub(super) fn match_clock(build: &Build, snapshot: &super::match_world::Snapshot) -> Vec<u8> {
+    state_message(build, snapshot.state, snapshot.duration, snapshot.duration.saturating_sub(snapshot.elapsed), Duration::ZERO)
+}
+
+fn state_message(build: &Build, state: GameModeState, duration: Duration, remaining: Duration, offset: Duration) -> Vec<u8> {
     let milliseconds = |time: Duration| i64::try_from(time.as_millis()).expect("state time");
     let mut w = Writer::default();
     w.int(state as i32);
     w.i64(milliseconds(duration));
-    w.i64(milliseconds(duration.saturating_sub(played)));
-    w.i64(milliseconds(played));
+    w.i64(milliseconds(remaining));
+    w.i64(milliseconds(offset));
     w.boolean(false);
     w.into_message(build.events.game_mode_state)
+}
+
+pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<u8> {
+    let mut w = Writer::default();
+    for value in rules.state_durations_ms { w.i64(value as i64); }
+    w.into_message(build.events.game_mode_durations)
+}
+
+pub(super) fn initial_scores(build: &Build) -> Vec<u8> {
+    let mut w = Writer::default();
+    for _ in 0..12 { w.int(0); }
+    w.into_message(build.events.team_scores)
 }
 
 #[cfg(test)]
@@ -80,6 +146,25 @@ mod tests {
     use crate::build::{all, season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::{Message, hex};
+
+    #[test]
+    fn lobby_selection_limits_and_clearing_match_both_original_codecs_and_validators() {
+        for (build, pending, selected, clear) in [
+            (season2(), fixture!("season2-lobby-info-pending"), fixture!("season2-lobby-info-selected"), fixture!("season2-lobby-info-clear")),
+            (season3(), fixture!("season3-lobby-info-pending"), fixture!("season3-lobby-info-selected"), fixture!("season3-lobby-info-clear")),
+        ] {
+            let mode = build.matchmaking.modes.iter().find(|m| m.key == "tdm").unwrap();
+            let map = build.matchmaking.maps.iter().find(|m| m.key == "arena").unwrap();
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description]);
+            let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+            for (map, teams, expected) in [(None, teams.as_slice(), pending), (Some(map), teams.as_slice(), selected), (None, &[], clear)] {
+                let message = Message::parse(&lobby(build, &ids, mode, map, teams)).unwrap();
+                assert_eq!(message.opcode, build.events.match_info);
+                assert_eq!(message.body, expected);
+            }
+        }
+    }
 
     #[test]
     fn practice_configuration_matches_the_native_serializers() {
@@ -92,6 +177,48 @@ mod tests {
             let packet = Message::parse(&practice(build, &ids)).unwrap();
             assert_eq!(packet.opcode, build.events.match_info);
             assert_eq!(packet.body, expected);
+        }
+    }
+
+    #[test]
+    fn authored_tdm_info_scores_and_start_clocks_match_the_original_codecs_and_validators() {
+        for (build, info, table, scores, selection, countdown, playing) in [
+            (season2(), fixture!("season2-tdm-match-info"), fixture!("season2-tdm-durations-raw"), fixture!("season2-tdm-initial-scores-raw"),
+                fixture!("season2-tdm-selection-clock-raw"), fixture!("season2-tdm-countdown-clock-raw"), fixture!("season2-tdm-ingame-clock-raw")),
+            (season3(), fixture!("season3-tdm-match-info"), fixture!("season3-tdm-durations-raw"), fixture!("season3-tdm-initial-scores-raw"),
+                fixture!("season3-tdm-selection-clock-raw"), fixture!("season3-tdm-countdown-clock-raw"), fixture!("season3-tdm-ingame-clock-raw")),
+        ] {
+            let mode = build.matchmaking.modes.iter().find(|m| m.key == "tdm").unwrap();
+            let map = build.matchmaking.maps.iter().find(|m| m.key == "arena").unwrap();
+            let rules = mode.rules.as_ref().unwrap();
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description]);
+            let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+            assert_eq!(Message::parse(&match_definition(build, &ids, mode, Some(map), &teams, rules.score_limit)).unwrap().body, info);
+            assert_eq!(Message::parse(&durations(build, rules)).unwrap().body, table);
+            assert_eq!(Message::parse(&initial_scores(build)).unwrap().body, scores);
+            for (state, elapsed, expected) in [(GameModeState::FactionAndLoadoutSelection, 0, selection),
+                (GameModeState::RoundStart, 0, countdown), (GameModeState::InGame, 5000, playing)] {
+                let snapshot = super::super::match_world::Snapshot { state,
+                    duration: Duration::from_millis(rules.state_durations_ms[state as usize]), elapsed: Duration::from_millis(elapsed) };
+                assert_eq!(Message::parse(&match_clock(build, &snapshot)).unwrap().body, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn pregame_phases_match_both_original_encoders_decoders_and_validators() {
+        for (build, fixtures) in [
+            (season2(), [fixture!("season2-tdm-phase-5-raw"), fixture!("season2-tdm-phase-6-raw"),
+                fixture!("season2-tdm-phase-7-raw"), fixture!("season2-tdm-phase-10-raw")]),
+            (season3(), [fixture!("season3-tdm-phase-5-raw"), fixture!("season3-tdm-phase-6-raw"),
+                fixture!("season3-tdm-phase-7-raw"), fixture!("season3-tdm-phase-10-raw")]),
+        ] {
+            for (state, expected) in [GameModeState::LoadoutSelection, GameModeState::MapIntro,
+                GameModeState::PreGamePlayerPresentation, GameModeState::PlayerPreparation].into_iter().zip(fixtures) {
+                let packet = Message::parse(&game_mode_state(build, state, Duration::from_secs(10), Duration::ZERO)).unwrap();
+                assert_eq!(packet.body, expected);
+            }
         }
     }
 

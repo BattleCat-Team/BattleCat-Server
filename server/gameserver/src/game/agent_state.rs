@@ -1,0 +1,181 @@
+//! The visual state a client reports for its soldier. Reloading also needs the weapon's
+//! ammunition and reload flag; forwarding its state bit alone does not start the weapon graph.
+
+use anyhow::ensure;
+
+use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
+
+const RELOADING: u32 = 4;
+const IMPULSES: u32 = RELOADING | 0x1000_0000;
+const RELAYED_BITS: u32 = 0x1 | 0x2 | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | 0x1_0000
+    | 0x8_0000 | 0x20_0000 | 0x40_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x1000_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reload {
+    clip: i32,
+    reserve: i32,
+    flag: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AgentState {
+    changed: u32,
+    values: u32,
+    reload: Option<Reload>,
+}
+
+impl AgentState {
+    pub fn clear(&mut self) {
+        self.values = 0;
+        self.reload = None;
+    }
+    pub fn merge(&mut self, update: Self) {
+        // Native handlers consume these bits as triggers, without a matching false update.
+        // Relay them live, but never restart an old reload when an observer joins.
+        let changed = update.changed & !IMPULSES;
+        self.changed |= changed;
+        self.values = self.values & !changed | update.values & !IMPULSES;
+    }
+
+    pub fn snapshot(&self, build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
+        if self.changed == 0 { return Vec::new() }
+        let mut w = Writer::with_ids(ids);
+        w.id(entity);
+        w.byte(2);
+        w.u64(if self.reload.is_some() { 0x41001 } else { 1 });
+        w.uint(self.changed);
+        w.uint(self.values);
+        if let Some(reload) = self.reload {
+            w.int(reload.clip);
+            w.int(reload.reserve);
+            w.boolean(reload.flag);
+        }
+        w.into_message(build.events.health_snapshot)
+    }
+}
+
+pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
+    let mut r = Reader::new(body);
+    ensure!(r.raw_id()? == player, "agent report for another agent");
+    let parts = r.byte()?;
+    ensure!(parts & 1 == 0, "unsupported agent report part 1");
+    if parts & 2 == 0 { return Ok(None) }
+    let mask = r.u64()?;
+    if mask & 1 == 0 { return Ok(None) }
+    let changed = r.uint()? & RELAYED_BITS;
+    let values = r.uint()? & changed;
+    let reload = if values & RELOADING != 0 {
+        ensure!(mask & 0x41000 == 0x41000, "reload report lacks its weapon fields");
+        skip_before_ammunition(&mut r, mask)?;
+        let clip = r.int()?;
+        let reserve = r.int()?;
+        ensure!(clip >= 0 && reserve >= 0, "negative reload ammunition");
+        if mask & 0x8000000000 != 0 { r.byte()?; }
+        if mask & 0x2000 != 0 { r.u16()?; r.u16()?; }
+        if mask & 0x4000 != 0 {
+            let count = r.uint()?;
+            ensure!(count <= 0x2000, "agent report collection too large");
+            r.bytes(count as usize * 4)?;
+        }
+        if mask & 0x10000 != 0 { r.raw_id()?; }
+        if mask & 0x20000 != 0 { r.boolean()?; r.byte()?; }
+        Some(Reload { clip, reserve, flag: r.boolean()? })
+    } else { None };
+    Ok((changed != 0).then_some(AgentState { changed, values, reload }))
+}
+
+/// Both PC codecs put these optional fields before the reload group, in this order.
+fn skip_before_ammunition(r: &mut Reader, mask: u64) -> anyhow::Result<()> {
+    if mask & 2 != 0 { r.finite_vec3()?; r.raw_id()?; }
+    if mask & 0x14 != 0 { r.i64()?; }
+    if mask & 4 != 0 {
+        for _ in 0..5 { r.raw_id()?; }
+        r.boolean()?;
+        r.int()?; r.int()?;
+        r.raw_id()?; r.raw_id()?;
+        r.finite_vec3()?; r.finite_vec3()?;
+        if r.byte()? != 0 { r.byte()?; }
+    }
+    if mask & 8 != 0 { r.raw_id()?; }
+    for field in [0x10, 0x10, 0x8000, 0x400000000, 0x20, 0x40, 0x80, 0x100, 0x4000000000] {
+        if mask & field != 0 { r.int()?; }
+    }
+    if mask & 0x200 != 0 { r.raw_id()?; }
+    if mask & 0x400 != 0 { r.int()?; }
+    if mask & 0x800 != 0 { r.raw_id()?; r.raw_id()?; }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::Message};
+
+    fn captured(tail: &str) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.raw_id(LOCAL_PLAYER);
+        let mut body = w.into_bytes();
+        body.extend(crate::wire::hex::decode(tail).unwrap());
+        body
+    }
+
+    #[test]
+    fn reload_matches_both_native_encoders_decoders_and_validators() {
+        let state = report(&captured("0281a0100404082800"), LOCAL_PLAYER).unwrap().unwrap();
+        assert_eq!(state.reload, Some(Reload { clip: 4, reserve: 20, flag: false }));
+        let entity = Id { low: 0x20001, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        for build in [season2(), season3()] {
+            let message = Message::parse(&state.snapshot(build, entity, &ids)).unwrap();
+            assert_eq!(message.opcode, build.events.health_snapshot);
+            assert_eq!(message.body, fixture!("agent-reload-snapshot-raw"));
+        }
+    }
+
+    #[test]
+    fn late_observers_keep_continuous_state_without_replaying_reload_impulses() {
+        let reload = report(&captured("0281a0100404082800"), LOCAL_PLAYER).unwrap().unwrap();
+        let mut state = AgentState::default();
+        state.merge(reload);
+        assert_eq!(state, AgentState::default());
+        let aim = report(&captured("02010202"), LOCAL_PLAYER).unwrap().unwrap();
+        state.merge(aim);
+        state.merge(reload);
+        assert_eq!((state.changed, state.values), (2, 2));
+        assert!(state.reload.is_none());
+        state.merge(AgentState { changed: 0x1000_0000, values: 0x1000_0000, reload: None });
+        assert_eq!((state.changed, state.values), (2, 2));
+        state.merge(report(&captured("02010400"), LOCAL_PLAYER).unwrap().unwrap());
+        assert_eq!((state.changed, state.values), (2, 2));
+        assert!(state.reload.is_none());
+        state.clear();
+        assert_eq!((state.changed, state.values), (2, 0));
+    }
+
+    #[test]
+    fn incomplete_reload_reports_are_rejected() {
+        for tail in ["02010404", "02812004040828", "0281a01004040828", "0281a0100404012800"] {
+            assert!(report(&captured(tail), LOCAL_PLAYER).is_err(), "{tail}");
+        }
+    }
+
+    #[test]
+    fn reload_fields_follow_other_snapshot_groups_and_share_their_bool_stream() {
+        let state = report(&fixture!("agent-reload-report-raw"), LOCAL_PLAYER).unwrap().unwrap();
+        assert_eq!((state.changed, state.values), (6, 6));
+        assert_eq!(state.reload, Some(Reload { clip: 4, reserve: 20, flag: true }));
+    }
+
+    #[test]
+    fn aiming_and_other_independent_bits_keep_their_values_and_filter_unused_bits() {
+        let state = |tail| report(&captured(tail), LOCAL_PLAYER).unwrap();
+        assert_eq!(state("02010202"), Some(AgentState { changed: 2, values: 2, reload: None }));
+        assert_eq!(state("02010200"), Some(AgentState { changed: 2, values: 0, reload: None }));
+        assert_eq!(state("020181808080028180808002"), Some(AgentState { changed: 1, values: 1, reload: None }));
+        assert_eq!(state("0601808002000101"), None);
+        let mut wrong = Writer::default();
+        wrong.raw_id(Id { low: 2, ..LOCAL_PLAYER });
+        assert!(report(&wrong.into_bytes(), LOCAL_PLAYER).is_err());
+    }
+}

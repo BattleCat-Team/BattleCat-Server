@@ -17,7 +17,7 @@ use crate::game::world::{World, WorldKind};
 use crate::game::{Choice, ClientEvent, Input, Member, instance};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
 use crate::tickets::Admission;
-use crate::wire::{FrameReader, Message, hex};
+use crate::wire::{FrameReader, IdTable, Message, hex};
 
 /// A named server event frame queued for stream 2 (the name only labels the log).
 pub type Outgoing = (&'static str, Vec<u8>);
@@ -32,24 +32,39 @@ const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
 
 pub async fn run(connection: quinn::Connection, build: &'static Build, server: Arc<Server>) {
     let conn = connection.stable_id();
-    if let Err(error) = serve(&connection, build, &server).await {
+    let mut match_lease = None;
+    if let Err(error) = serve(&connection, build, &server, &mut match_lease).await {
         server.log.event("session-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
     }
     server.sessions.unregister(conn);
     connection.close(0u32.into(), b"session ended");
+    if let Some((game_session, id)) = match_lease {
+        if let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
+            server.log.event("match-release-ended", json!({"conn": conn, "reason": error.to_string()}));
+        }
+    }
 }
 
-async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Arc<Server>) -> anyhow::Result<()> {
+async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Arc<Server>,
+    match_lease: &mut Option<(String, String)>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
     let join = game_stream.accept_join(build).await?;
     let admission = Admission::verify(build, &join, &config.matchmaking_key)?;
-    let session = server.proxy.admit(admission.authentication(), &admission.player, &build.app_build_id).await?;
+    let verified = server.proxy.admit(admission.authentication(), &admission.player, &build.app_build_id).await?;
+    let session = verified.session_id;
+    let game_session = verified.game_session_id;
     let profile = admission.player.profile.clone();
     server.backend.check_session(&session, &profile, &build.app_build_id).await?;
     let player = server.backend.player(&profile, &build.app_build_id).await?;
-    let world = World::for_join(admission.practice, config);
+    let plan = match admission.match_id {
+        Some(id) => Some(crate::game::match_world::Plan::admit(build, id, verified.r#match.context("missing match placement")?)?),
+        None => None,
+    };
+    let world = plan.map_or_else(|| World::for_join(admission.practice, config), |p|
+        World { kind: WorldKind::Match, map: p.map.world });
+    let playlists = if world.kind == WorldKind::Menu { server.proxy.playlists(build).await? } else { Vec::new() };
     log.event("world-selected", json!({"conn": conn, "practice": admission.practice,
         "player": &admission.player.name}));
     game_stream.complete_join().await?;
@@ -63,19 +78,52 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     // session ends.
     let (outgoing, outgoing_queue) = channel::<Outgoing>(OUTGOING_CAPACITY);
     let (events, event_queue) = channel::<Input>(QUEUE_CAPACITY);
-    // The full player loadouts, including their UIDs, must be in WorldInfo at construction.
-    let (ids, bootstrap) = world.bootstrap(build, &admission.issue_matchmaking_token()?, &player)?;
     let admin_session = admin::Session { build, player: admission.player.clone(), address: connection.remote_address(),
         world: world.kind, instance: 0, since: Instant::now(), connection: connection.clone(), outgoing: outgoing.downgrade(),
         game: events.downgrade() };
-    let player_connection = Connection::new(build, profile.clone(), world.kind == WorldKind::Practice, player.loadouts.clone(),
+    let player_connection = Connection::new(build, profile.clone(), world.kind != WorldKind::Menu, player.loadouts.clone(),
         log.clone(), conn);
-    let member = Member::new(build, world, ids, admission, log.clone(), conn, config.practice, player);
-    let capacity = if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 };
-    let (instance, instance_inputs) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
+    let member = Member::new(build, world, IdTable::default(), admission, log.clone(), conn, config.practice, player, playlists);
+    let member = match plan { Some(plan) => member.with_match(plan), None => member };
+    let capacity = plan.map_or_else(|| if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 }, |p| p.capacity);
+    let (instance, instance_inputs, bootstrap) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
+    if let Some(plan) = plan {
+        let guid = plan.id.to_guid();
+        let id = format!("{}-{}-{}-{}-{}", &guid[..8], &guid[8..12], &guid[12..16], &guid[16..20], &guid[20..]).to_lowercase();
+        server.proxy.report_match(&game_session, &id, "loading").await?;
+        *match_lease = Some((game_session.clone(), id));
+    }
     server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
-    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone()));
+    let (progress, mut phases) = tokio::sync::watch::channel("loading");
+    let mut progress = plan.map(|_| progress);
+    if let Some((game_session, id)) = match_lease.clone() {
+        let proxy = server.proxy.clone();
+        let log = log.clone();
+        tasks.spawn(async move {
+            let mut checks = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                let phase = *phases.borrow();
+                if let Err(error) = proxy.report_match(&game_session, &id, phase).await {
+                    log.event("match-report-ended", json!({"conn": conn, "reason": error.to_string()}));
+                    return;
+                }
+                tokio::select! {
+                    _ = checks.tick() => {}
+                    changed = phases.changed() => { if changed.is_err() { return; } }
+                }
+            }
+        });
+    }
+    if world.kind == WorldKind::Menu {
+        let (server, game_session, instance_inputs) = (server.clone(), game_session.clone(), instance_inputs.clone());
+        tasks.spawn(async move {
+            if let Err(error) = server.proxy.watch_lobby(&game_session, build, conn, instance_inputs).await {
+                server.log.event("lobby-watch-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
+            }
+        });
+    }
+    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session, world.kind == WorldKind::Menu));
 
     let mut outgoing_queue = Some(outgoing_queue);
     for stream_type in RUNTIME_STREAMS {
@@ -91,7 +139,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
         // Stream 2 carries the server events; the other send halves only stay open.
         let unused_send = match outgoing_queue.take() {
             Some(queue) => {
-                tasks.spawn(write_events(conn, send, queue, log.clone()));
+                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take()));
                 None
             }
             None => Some(send),
@@ -124,7 +172,7 @@ async fn watch_session(backend: &crate::backend::Backend, session: &str, profile
 /// Handles requests that need the backend or proxy, in arrival order, and forwards everything
 /// else to the player's world.
 async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>, instance: Sender<instance::Input>,
-    server: Arc<Server>) {
+    server: Arc<Server>, game_session: String, menu: bool) {
     let conn = connection.conn();
     while let Some(input) = inputs.recv().await {
         let forward = match input {
@@ -134,6 +182,14 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                         Ok(reason) => connection.menu_return_requested(reason),
                         Err(error) => connection.refused(&event, error),
                     }
+                    None
+                } else if event.message.opcode == connection.build().events.map_vote {
+                    let result = async {
+                        anyhow::ensure!(menu, "map votes belong to the menu lobby");
+                        let vote = crate::game::lobby::vote(connection.build(), &event.message.body)?;
+                        server.proxy.vote(&game_session, &vote).await
+                    }.await;
+                    if let Err(error) = result { connection.refused(&event, error); }
                     None
                 } else if let Some(request) = connection.choice_request(&event) {
                     match save(&connection, request, &server).await {
@@ -180,13 +236,22 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
     Ok(choice)
 }
 
-async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog) {
+async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
+    progress: Option<tokio::sync::watch::Sender<&'static str>>) {
     while let Some((name, frames)) = queue.recv().await {
         if let Err(error) = send.write_all(&frames).await {
             log.event("runtime-stream-error", json!({"conn": conn, "type": 2, "error": error.to_string()}));
             return;
         }
         log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
+        let phase = match name { "match-enter-world" => Some("ready"), "match-in-game" => Some("playing"), _ => None };
+        if let (Some(progress), Some(next)) = (&progress, phase) {
+            progress.send_if_modified(|current| {
+                if *current == next { return false; }
+                *current = next;
+                true
+            });
+        }
     }
 }
 

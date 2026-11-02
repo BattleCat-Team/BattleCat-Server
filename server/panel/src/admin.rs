@@ -28,6 +28,10 @@ pub enum Purpose {
     Players,
     Summary(String),
     Inventory(String),
+    Matches,
+    MatchAction,
+    PlaylistAction,
+    PlaylistSync,
 }
 
 pub struct Answer {
@@ -38,6 +42,7 @@ pub struct Answer {
 pub struct Admin {
     requests: Sender<(Purpose, String)>,
     backend: Sender<(Purpose, String)>,
+    proxy: Sender<(Purpose, String)>,
     answers: Receiver<Answer>,
     records: Receiver<Value>,
 }
@@ -48,21 +53,27 @@ impl Admin {
             let text = std::env::var(name).unwrap_or_else(|_| default.to_owned());
             text.parse().map_err(|_| format!("{name}={text} is not an IP address and port"))
         };
+        let proxy_address = address("XD_PROXY_CONSOLE", "127.0.0.1:20097")?;
         let (address, backend_address) = (address("XD_GAMESERVER_ADMIN", ADDRESS)?, address("XD_BACKEND_CONSOLE", BACKEND_ADDRESS)?);
         let (requests, queue) = mpsc::channel();
         let (backend, backend_queue) = mpsc::channel();
+        let (proxy, proxy_queue) = mpsc::channel();
         let (answer_sender, answers) = mpsc::channel();
         let (record_sender, records) = mpsc::channel();
         let (repaint, sender) = (ctx.clone(), answer_sender.clone());
         thread::Builder::new().name("admin-commands".into())
             .spawn(move || commands(address, "game server", queue, sender, repaint)).expect("admin thread");
         let repaint = ctx.clone();
+        let sender = answer_sender.clone();
+        thread::Builder::new().name("match-commands".into())
+            .spawn(move || commands(proxy_address, "proxy", proxy_queue, sender, repaint)).expect("proxy thread");
+        let repaint = ctx.clone();
         thread::Builder::new().name("backend-commands".into())
             .spawn(move || commands(backend_address, "backend", backend_queue, answer_sender, repaint)).expect("backend thread");
         let repaint = ctx.clone();
         thread::Builder::new().name("admin-watch".into())
             .spawn(move || watch(address, record_sender, repaint)).expect("watch thread");
-        Ok(Self { requests, backend, answers, records })
+        Ok(Self { requests, backend, proxy, answers, records })
     }
 
     /// Queues a command; a line break would end it early, so it becomes a space.
@@ -72,6 +83,10 @@ impl Admin {
 
     pub fn send_backend(&self, purpose: Purpose, command: &str) {
         let _ = self.backend.send((purpose, command.replace(['\r', '\n'], " ")));
+    }
+
+    pub fn send_proxy(&self, purpose: Purpose, command: &str) {
+        let _ = self.proxy.send((purpose, command.replace(['\r', '\n'], " ")));
     }
 
     pub fn answers(&self) -> impl Iterator<Item = Answer> + '_ {

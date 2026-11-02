@@ -5,10 +5,21 @@ const { returnToMenu } = require("./services/group.cjs");
 
 const HELP = [
   "help",
+  "matches: lists match catalogs and waiting lobbies",
+  "playlist-menu <appBuildId>: returns enabled native menu definitions",
+  "playlist-save <json>: validates and saves one host playlist in server.ini",
+  "match-create <appBuildId> <mode> <map> <capacity>: prepares a waiting lobby",
+  "match-plan <lobby> <mode> <map> <capacity>: changes a waiting lobby's plan",
+  "match-voting <lobby>: starts the map ballot with the current players",
+  "match-winner <lobby> [candidate]: finishes voting, optionally overriding the result",
+  "match-start <lobby> [force]: allocates the selected map; force permits a solo host test",
+  "match-stop <match>: returns its players to the menu",
+  "match-cancel <lobby>: ends a waiting lobby and cancels its players' searches",
   "menu <profile>: sends the player from their Practice world back to the menu",
   "admit <authentication> <profile> <appBuildId>: verifies a game-server join and returns its backend session",
 ];
 const MAX_LINE = 1024;
+const limit = line => line.startsWith("playlist-save ") ? 65536 : MAX_LINE;
 
 function createConsole({ address, state, settings, log }) {
   const separator = address.lastIndexOf(":");
@@ -17,13 +28,55 @@ function createConsole({ address, state, settings, log }) {
     throw Error("XD_PROXY_CONSOLE must be a loopback host:port");
 
   function run(line) {
+    if (line.startsWith("playlist-save ")) {
+      const { build, ...input } = JSON.parse(line.slice(14));
+      const result = state.playlists.save(build, input);
+      log("console-playlist-save", { build, key: result.key, revision: result.revision });
+      return result;
+    }
     const [verb, ...args] = line.trim().split(/\s+/u);
     if (verb === "help" && !args.length) return HELP;
+    if (verb === "matches" && !args.length) {
+      const snapshot = state.matchmaking.snapshot();
+      if (state.allocations) {
+        snapshot.running = state.allocations.snapshot();
+        for (const lobby of snapshot.lobbies) lobby.startError = state.matchmaking.lobbies.get(lobby.id).startError ??
+          state.allocations.reason(state.matchmaking.lobbies.get(lobby.id), true);
+      }
+      return snapshot;
+    }
+    if (verb === "playlist-menu" && args.length === 1) return state.playlists.menu(args[0]);
+    if (verb === "match-create" && args.length === 4) {
+      const lobby = state.matchmaking.create(args[0], args[1], args[2], Number(args[3]));
+      log("console-match-create", { lobby: lobby.id });
+      return state.matchmaking.view(lobby);
+    }
+    if (verb === "match-plan" && args.length === 4) {
+      const result = state.matchmaking.edit(args[0], args[1], args[2], Number(args[3]));
+      log("console-match-plan", result);
+      return result;
+    }
+    if (verb === "match-voting" && args.length === 1) return state.matchmaking.startVoting(args[0]);
+    if (verb === "match-winner" && (args.length === 1 || args.length === 2))
+      return state.matchmaking.finishVoting(args[0], args.length === 2 ? Number(args[1]) : undefined);
+    if (verb === "match-start" && (args.length === 1 || (args.length === 2 && args[1] === "force")))
+      return state.allocations.start(args[0], args.length === 2);
+    if (verb === "match-report" && args.length === 3) return state.allocations.report(args[0], args[1], args[2]);
+    if (verb === "match-stop" && args.length === 1) return state.allocations.stop(args[0]);
+    if (verb === "lobby-vote" && args.length === 4)
+      return state.matchmaking.vote(args[0], args[1], args[2], Number(args[3]));
+    if (verb === "match-cancel" && args.length === 1) {
+      const result = state.matchmaking.cancel(args[0]);
+      log("console-match-cancel", result);
+      return result;
+    }
     if (verb === "admit" && args.length === 3) {
       const session = state.issuedTokens.get(args[0]);
       if (!session || session.expires <= Date.now() || session.claims.profileId !== args[1] ||
           session.claims.appBuildId !== args[2]) throw Error("Invalid game-server session");
-      return { sessionId: session.claims.sid, name: session.claims.nameOnPlatform };
+      const assignment = state.matches?.get(session.claims.gameSessionId);
+      return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform,
+        match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
     }
     if (verb === "menu" && args.length === 1) {
       const result = returnToMenu(args[0], { matches: state.matches, groupChannels: state.groupChannels,
@@ -35,21 +88,33 @@ function createConsole({ address, state, settings, log }) {
   }
 
   const server = net.createServer((socket) => {
-    let buffer = "";
+    let buffer = "", unwatch = null;
+    socket.on("close", () => unwatch?.());
     socket.setEncoding("utf8");
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk) => {
       buffer += chunk;
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
-        if (Buffer.byteLength(line) > MAX_LINE) { socket.destroy(); return; }
+        if (Buffer.byteLength(line) > limit(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
+        if (line.startsWith("lobby-watch ")) {
+          try {
+            const args = line.split(" ");
+            if (args.length !== 2 || !args[1] || unwatch) throw Error("Invalid lobby watcher");
+            unwatch = state.matchmaking.watch(args[1], value => {
+              if (!socket.write(`ok ${JSON.stringify(value)}\n`)) socket.destroy();
+            });
+          } catch (error) { socket.end(`error ${error.message}\n`); }
+          return;
+        }
+        if (unwatch) { socket.destroy(); return; }
         let answer;
         try { answer = `ok ${JSON.stringify(run(line))}\n`; }
         catch (error) { answer = `error ${error.message}\n`; }
         socket.write(answer);
       }
-      if (Buffer.byteLength(buffer) > MAX_LINE) socket.destroy();
+      if (Buffer.byteLength(buffer) > limit(buffer)) socket.destroy();
     });
   });
   return { server, host, port };

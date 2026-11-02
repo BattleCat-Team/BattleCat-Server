@@ -3,12 +3,15 @@
   "version": "main_D6126914_C6126671_S6126854_1963_S3_1_CM5",
   "protocolVersion": 144395,
   "codec": "season3",
-  "defaultPort": 20002,
+  "defaultPort": 20003,
   "events": {
     "idTable": 26,
     "worldInfo": 147,
     "clientPlayerReady": 99,
     "enterWorld": 438,
+    "spawnTransition": 75,
+    "teleportFinished": 74,
+    "clientSpawnState": 483,
     "exitAfterlife": 155,
     "leaveMatch": 230,
     "teleport": 411,
@@ -17,7 +20,10 @@
     "requestMatchmakingToken": 551,
     "matchInfo": 267,
     "gameModeState": 272,
+    "setTeam": 291,
+    "teammates": 292,
     "profileOperation": 190,
+    "changeLoadoutName": 90,
     "ownedStoreItems": 557,
     "equipPose": 510,
     "equipPlayerCard": 511,
@@ -25,6 +31,7 @@
     "genericCommand": 131,
     "inputBatch": 2,
     "inputAck": 36,
+    "inputReceipt": 4,
     "healthSnapshot": 17,
     "damageFeedback": 22,
     "scoreFeedback": 6,
@@ -47,7 +54,14 @@
     "createNpc": 27,
     "createPlayer": 32,
     "relayedInput": 3,
-    "removeEntity": 79
+    "removeEntity": 79,
+    "mapVote": 497,
+    "mapBallot": 276,
+    "mapVoteWinner": 277,
+    "gameModeDurations": 273,
+    "teamScores": 33,
+    "streamTags": 403,
+    "matchPlayer": 35
   },
   "actions": {
     "navigation": 0,
@@ -84,11 +98,21 @@
       "validateStoreItemOwnership_Cosmetics",
       "validateStoreItemOwnership_WeaponsAndAttachments"
     ],
-    "menuSwitches": ["homeScreenTakeoverTexture"],
+    "menuSwitches": [
+      "homeScreenTakeoverTexture",
+      "playCasual",
+      "playCustomMatch",
+      "playShootingGallery",
+      "playPvE",
+      "playHighlightedMode",
+      "playScreenWithNewModeShortcut"
+    ],
     "menuHiddenSwitches": [
       "battlePass"
     ],
-    "gameDisabledSwitches": ["kickAFK"]
+    "gameDisabledSwitches": [
+      "kickAFK"
+    ]
   },
   "native": {
     "eventRegistry": "0x75996b0",

@@ -8,12 +8,20 @@ const { createSecureContext, listen } = require("./pow-tls.cjs");
 const { proxyList } = require("./proxy-list.cjs");
 const { serveMain, servePing } = require("./multiplexer.cjs");
 const { createConsole } = require("./console.cjs");
+const { Matchmaking } = require("./matchmaking.cjs");
+const { MatchAllocations } = require("./match-allocation.cjs");
+const { Playlists } = require("./playlists.cjs");
 
 const settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set() };
+state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
+state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs, votingMs: settings.votingMs, playlists: state.playlists });
+state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches,
+  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
+const lobbyTimer = setInterval(() => { state.matchmaking.prune(); state.allocations.tick(); }, 1000).unref();
 const secureContext = createSecureContext(settings.certDirectory);
 const connections = new Set();
 let sequence = 0;
@@ -40,7 +48,7 @@ const servers = roles.map(([port, serve]) => listen({
     const id = ++sequence;
     let bytes = 0;
     const capture = settings.capture ? createCapture(log.directory, port, id) : null;
-    log("connected", { port, id, protocol: socket.getProtocol?.() });
+    log("connected", { port, id, remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, protocol: socket.getProtocol?.() });
     socket.on("data", (chunk) => {
       bytes += chunk.length;
       capture?.write(chunk);
@@ -62,6 +70,7 @@ let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  clearInterval(lobbyTimer);
   for (const socket of connections) socket.destroy();
   await Promise.all([...servers, ...(proxyConsole ? [proxyConsole.server] : [])]
     .map((server) => new Promise((resolve) => server.close(resolve))));
