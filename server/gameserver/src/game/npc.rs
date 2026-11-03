@@ -38,7 +38,7 @@ const NPC_ROLE: i32 = 2;
 impl Npc {
     pub fn create(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None, -1);
+        write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None, None, -1);
         w.id(self.owner); w.uint(u32::MAX); w.boolean(false);
         w.id(Id::NULL); w.id(self.template);
         w.byte(0); w.int(58);
@@ -52,11 +52,19 @@ impl Npc {
 /// The creation base that NPC and player creation share (S3 232b370).
 /// `input_sequence` (+888) seeds a remote soldier's input playback (S3 fdfde0): it plays relayed
 /// records that build on it, or a stream starting at sequence 0. -1 waits for that start.
-pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role: i32, initial_health: Option<i32>, input_sequence: i32) {
+/// A player's `name` fills both name texts (S3 109b150): +32 becomes the agent's name (+1440, the
+/// match roster's), +312 its player name (+1120), which the player profile of another player's
+/// soldier shows in the kill feed, death screen and team bars. Line -1 marks literal text.
+pub fn write_base(w: &mut Writer, build: &Build, spawn: Spawn, entity: Id, role: i32, name: Option<&str>,
+    initial_health: Option<i32>, input_sequence: i32) {
     for coordinate in spawn.position { w.float(coordinate); }
     w.float(spawn.angle);
-    w.id(Id::NULL);
-    w.empty(); w.int(0); w.id(Id::NULL); w.empty(); w.int(0);
+    let (text_id, text, line) = name.map_or((Id::NULL, "", 0), |name| (super::match_roster::LITERAL_NAME, name, -1));
+    for _ in 0..2 {
+        w.id(text_id);
+        w.string(text);
+        w.int(line);
+    }
     w.boolean(false);
     // These are agent state counters and attributes, not hit points.
     for _ in 0..build.layout.npc_state_counters { w.int(0); }

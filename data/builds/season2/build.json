@@ -35,6 +35,10 @@
     "inputReceipt": null,
     "healthSnapshot": 14,
     "damageFeedback": 19,
+    "deathInfo": 31,
+    "killReaction": null,
+    "gameClock": null,
+    "respawnTimer": null,
     "scoreFeedback": 4,
     "agentAction": 205,
     "navmeshSync": 332,
@@ -79,6 +83,12 @@
   },
   "factionMaxHealth": {
     "8": 120
+  },
+  "eventActions": {
+    "damage": 1,
+    "damageReceived": 3,
+    "death": 16,
+    "kill": 17
   },
   "eventSources": {
     "headshotKill": 4

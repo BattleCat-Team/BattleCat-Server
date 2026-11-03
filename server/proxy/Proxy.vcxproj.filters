@@ -67,6 +67,9 @@
     <None Include="src\services\messaging.cjs">
       <Filter>src\services</Filter>
     </None>
+    <None Include="src\services\profile-cache.cjs">
+      <Filter>src\services</Filter>
+    </None>
     <None Include="src\services\profile.cjs">
       <Filter>src\services</Filter>
     </None>
@@ -116,6 +119,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\prepare-services.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\profile-cache.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\profile.test.cjs">

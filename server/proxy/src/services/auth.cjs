@@ -3,9 +3,6 @@
 const { randomBytes } = require("node:crypto");
 const { Reader, varint, string, lease, packet } = require("../wire.cjs");
 
-/// Profile requests are routed to this process GUID (the second typed ID of the login reply).
-const PROFILE_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-000000000001";
-
 function parseLogin(body, verify) {
   const r = new Reader(body),
     ticket = r.string(4096),
@@ -57,11 +54,12 @@ function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
   return packet(
     1,
     Buffer.concat([
-      // The second typed ID routes profile requests to process_guid.
+      // Account and platform identity; a Uplay player's are both the user ID. The client uses the
+      // second as its own player identity, as party owner and matchmaking participant.
       varint(0),
       token(),
       uid(claims.userId),
-      uid(PROFILE_PROCESS_GUID),
+      uid(claims.userId),
       ...[
         claims.userId,
         claims.profileId,
@@ -78,4 +76,4 @@ function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
     ]),
   );
 }
-module.exports = { parseLogin, authResponse, PROFILE_PROCESS_GUID };
+module.exports = { parseLogin, authResponse };

@@ -16,6 +16,38 @@ pub struct Kill {
     pub clock: i64,
 }
 
+/// The local player's Kill popup: kills within the lifetime stack in kill order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Popup {
+    kills: Vec<Kill>,
+    total: i32,
+    expires_at: Option<u64>,
+}
+
+impl Popup {
+    /// Shows `kill` with the kills still on screen; each kill restarts the lifetime.
+    pub fn add(&mut self, build: &Build, kill: Kill, now: u64, ids: &IdTable) -> Vec<u8> {
+        self.total = self.total.saturating_add(1);
+        if self.kills.len() == MAX_RECORDS { self.kills.remove(0); }
+        self.kills.push(kill);
+        self.expires_at = Some(now + LIFETIME_MS);
+        kills(build, &self.kills, self.total, ids)
+    }
+
+    /// Ends the popup once its lifetime has passed.
+    pub fn tick(&mut self, build: &Build, now: u64, ids: &IdTable) -> Vec<u8> {
+        if self.expires_at.is_none_or(|deadline| now < deadline) { return Vec::new(); }
+        self.kills.clear();
+        self.expires_at = None;
+        kills(build, &self.kills, self.total, ids)
+    }
+
+    #[cfg(test)]
+    pub fn shown(&self) -> &[Kill] {
+        &self.kills
+    }
+}
+
 /// Replaces the local player's Kill records with `kills`, oldest first. The HUD sums their
 /// scores and shows each icon; an empty list ends the popup. `total` counts every kill.
 pub fn kills(build: &Build, kills: &[Kill], total: i32, ids: &IdTable) -> Vec<u8> {

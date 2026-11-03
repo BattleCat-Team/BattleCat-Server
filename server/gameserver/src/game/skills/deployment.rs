@@ -225,7 +225,7 @@ mod tests {
         request.end.position = [0.; 3]; request.direction = [0., 0., 1.];
         let mut barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0,
             Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
-        let ray = ProjectileRay { origin: Some([0., 1., -5.]), end: [0., 1., 5.], agents: vec![barrier.entity], shot: Some((1, 0)) };
+        let ray = ProjectileRay { origin: Some([0., 1., -5.]), end: [0., 1., 5.], agents: vec![barrier.entity], shot: Some((1, 0)), hits: Vec::new() };
         assert!(barrier.hit(&ray, 10.).is_none(), "a flying wall has no blocking surface");
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance]);
         ids.add(&barrier.npc_resources());

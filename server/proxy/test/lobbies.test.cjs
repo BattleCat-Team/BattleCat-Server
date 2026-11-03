@@ -130,7 +130,7 @@ for (const catalog of CATALOGS) test(`${catalog.name} joins authenticate the par
   const captured = Buffer.from(fs.readFileSync(path.join(__dirname, `fixtures/${catalog.name}-practice-request.hex`), "utf8").trim(), "hex");
   const original = parseMatchRequest(captured, catalog.build);
   const authentication = { claims: { appBuildId: catalog.build, gameSessionId: "game-session", profileId: "12345678-1234-5678-9012-345678901234",
-    nameOnPlatform: "Verified name" }, expires: Date.now() + 60000 };
+    userId: original.participants[0].identity.toString("ascii"), nameOnPlatform: "Verified name" }, expires: Date.now() + 60000 };
   const token = issueTicket(key, "mm", catalog.build, "A".repeat(43));
   const marker = captured.indexOf(Buffer.from("C".repeat(64))) - 1;
   const body = Buffer.concat([captured.subarray(0, marker), string(token), captured.subarray(marker + 65)]);
@@ -144,7 +144,6 @@ for (const catalog of CATALOGS) test(`${catalog.name} joins authenticate the par
   assert.equal(result.response.toString("hex"), "040201");
   assert.equal(matchmaking.snapshot().lobbies[0].players[0].name, "Verified name");
   matchmaking.leave(channel);
-  assert.notEqual(original.participants[0].identity.toString("ascii"), authentication.claims.profileId);
   const forged = Buffer.from(body);
   forged[forged.indexOf(original.participants[0].identity)] = 0x78;
   assert.equal(handleMatch(0, forged, channel, tokens, options).event, "match-request-rejected");
@@ -159,7 +158,8 @@ test("closing a native service channel or its socket removes its queue membershi
   const key = ticketKey("11".repeat(32)), build = "main_1963";
   const captured = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/season3-practice-request.hex"), "utf8").trim(), "hex");
   const request = parseMatchRequest(captured, build);
-  const authentication = { claims: { appBuildId: build, profileId: request.participants[0].identity.toString("ascii"),
+  const identity = request.participants[0].identity.toString("ascii");
+  const authentication = { claims: { appBuildId: build, profileId: identity, userId: identity,
     gameSessionId: "socket-game", nameOnPlatform: "Socket player" }, expires: Date.now() + 60000 };
   const marker = captured.indexOf(Buffer.from("C".repeat(64))) - 1;
   const body = Buffer.concat([captured.subarray(0, marker), string(issueTicket(key, "mm", build, "A".repeat(43))), captured.subarray(marker + 65)]);

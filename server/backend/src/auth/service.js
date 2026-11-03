@@ -162,6 +162,13 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         }
       });
     },
+    /// Another player's display name for a signed-in client; Ubisoft Connect resolves players by ID.
+    userName(token, userId) {
+      authenticated(token);
+      const account = store.findById(userId.toLowerCase());
+      if (!account) throw new AuthError(404, "user_not_found", "This player does not exist.");
+      return { userId: account.id, name: account.username };
+    },
     session(token) {
       const { account, claims } = authenticated(token);
       return { user: userInfo(account), sessionId: claims.sid,

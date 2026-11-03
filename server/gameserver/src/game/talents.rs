@@ -9,6 +9,31 @@ use super::inventory::Inventory;
 use super::skills;
 use super::world::LOCAL_PLAYER;
 
+/// Hard Headed (Trait008): its script sets PreventHeadshotMultiplierRefCount.
+pub const HARD_HEADED: Id = Id { low: 0x93D3_0865_621F_80F4, high: 0x0002_FD4E_3DF9_3C1D };
+/// Proximity Heal (factionAttribute_AOEpassiveHeal).
+pub const PROXIMITY_HEAL: Id = Id { low: 0x2716_47AA_607E_2581, high: 0x0003_2876_0F6B_D705 };
+
+/// Proximity Heal in both builds: talentrule_ProximityHeal_AOE applies the ProximityHeal status to
+/// friendly players, the healer included, in a cylinder of `ProximityHeal_Radius_Final`; its talent
+/// rule heals 1 every 0.33 s for `ProximityHeal_Duration_Final`, and statuseffect_proximityheal ends
+/// it at full health, on either player's death or beyond the radius from the healer.
+pub const PROXIMITY_RADIUS: f32 = 6.;
+pub const PROXIMITY_HEIGHT: f32 = 4.;
+pub const PROXIMITY_HEAL_PER_TICK: f32 = 1.;
+pub const PROXIMITY_TICK_MS: u64 = 330;
+pub const PROXIMITY_DURATION_MS: u64 = 100_000;
+
+/// The ProximityHeal status on a player: one healer at a time, as the status blacklists itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProximityHealing {
+    /// The healer's connection.
+    pub source: usize,
+    pub started: u64,
+    /// The server clock up to which healing has been applied.
+    pub healed_until: u64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Talents {
     running: Vec<Id>,

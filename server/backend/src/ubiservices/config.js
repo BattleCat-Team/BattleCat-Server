@@ -129,7 +129,6 @@ const SPACE_GROUPS = {
     "killcamReplay", "killCounter", "careerStats", "careerStatsV2", "characterSkins", "weaponSkins",
     "weaponChallenges", "dailyChallenges", "medalChallenges", "factionMastery", "factionLoadoutSelectV2",
     "detailedFactionFlow", "endOfMatchProgression", "postMatchProgressParade", "teamChange",
-    "gameServerLobby", "gameServerLobbyLooping", "gameServerLobbyPreserveUIStateAcrossTransition",
     "dynamicSpawnHeading", "mantleV0", "oneShotKillsV2", "pistolSprintV2", "firebombv2", "spiderbotv2",
     "pickUpsUltra", "customizablePlayerCard", "customizableEmojis", "customizableMVPAnimations",
     "weaponMasteryV2", "weaponMasteryChallenges", "weaponMasteryUIParade", "weaponReticleCustomization",

@@ -256,13 +256,16 @@ pub struct RemotePlayer {
     /// The player's profile UUID; the client files the player under it.
     pub profile: [u8; 16],
     pub name: String,
+    /// The menu pose and player card other players see, for example on their death screen.
+    pub pose: Id,
+    pub card: Id,
 }
 
 impl RemotePlayer {
     /// Field comments are S3 event offsets.
     pub fn create(&self, build: &Build, delimiter: u16, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(self.health), self.input_sequence);
+        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(&self.name), Some(self.health), self.input_sequence);
         w.boolean(false); // +3564
         w.boolean(false); // +3565
         w.int(0); // +3560
@@ -280,12 +283,14 @@ impl RemotePlayer {
         }
         w.int(0); // +3984
         w.empty(); // +3992: 48-byte records
-        w.string(&self.name); // +3684 the agent's display name.
+        w.string(""); // +3684 would replace the base's agent name with a generated text UID (627bf0).
         w.string(""); // +3752
         w.empty(); // +3568
         w.int(1); // +3768 (factory default)
-        for _ in 0..14 {
-            w.id(Id::NULL); // +3776 pose, +3792 player card, +3808 (8), +3936 (3), +3656
+        w.id(self.pose); // +3776
+        w.id(self.card); // +3792
+        for _ in 0..12 {
+            w.id(Id::NULL); // +3808 (8), +3936 (3), +3656
         }
         w.byte(0); // +3672
         w.uint(0); // +3676
@@ -313,7 +318,8 @@ pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i
     let entity = Id { low: FIRST_BOT + index, ..LOCAL_PLAYER };
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
-    let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}"), team: None };
+    let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}"), team: None,
+        pose: Id::NULL, card: Id::NULL };
     let (frames, inventory) = show(build, &player, &appearance, ids, server_clock)?;
     Ok((entity, frames, inventory))
 }
@@ -323,7 +329,7 @@ pub fn show(build: &Build, player: &RemotePlayer, appearance: &Appearance, ids: 
     -> anyhow::Result<(Vec<u8>, Inventory)> {
     let delimiter = build.events.create_player.context("player creation is not reconstructed for this build")?;
     let entity = player.entity;
-    let mut frames = events::announce(build, ids, &[entity]);
+    let mut frames = events::announce(build, ids, &[entity, player.pose, player.card, super::match_roster::LITERAL_NAME]);
     frames.extend(player.create(build, delimiter, ids));
     let mut inventory = Inventory::for_agent(entity);
     frames.extend(dress(build, entity, &mut inventory, None, appearance, ids)?);
@@ -568,9 +574,9 @@ mod tests {
         // Native encoder, decoder and validator: health at creation.
         let mut player = RemotePlayer { entity: Id { low: 0x2_0001, high: 0x1_0000_0000 }, role: 1,
             spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100, input_sequence: -1,
-            profile: [0xb1; 16], name: "Bot 1".into(), team: None };
+            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL };
         let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity]);
+        ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity, super::super::match_roster::LITERAL_NAME]);
         for (build, none, alpha, bravo) in [
             (crate::build::season2(), fixture!("season2-identified-player-none"), fixture!("season2-identified-player-alpha"), fixture!("season2-identified-player-bravo")),
             (season3(), fixture!("season3-identified-player-none"), fixture!("season3-identified-player-alpha"), fixture!("season3-identified-player-bravo"))] {

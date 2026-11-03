@@ -186,6 +186,24 @@ pub fn stamina_snapshot(build: &Build, agent: Id, stamina: i32, ids: &IdTable) -
     w.into_message(build.events.health_snapshot)
 }
 
+/// The death screen countdowns of the local agent (S3 480, handler `17ffb90` → `fa7a70`): the
+/// client deducts the time since the stamp, read on its game clock (S3 334, `180a350`), from both
+/// delays. Setting the clock to the stamp in the same batch leaves the delays whole.
+pub fn respawn_timer(build: &Build, now_ms: u64, rules: &crate::build::MatchRules, ids: &IdTable) -> Vec<u8> {
+    let (Some(clock), Some(timer)) = (build.events.game_clock, build.events.respawn_timer) else { return Vec::new() };
+    let seconds = (now_ms / 1000) as u32;
+    let mut w = Writer::with_ids(ids);
+    w.uint(seconds);
+    let mut frames = w.into_message(clock);
+    let mut w = Writer::with_ids(ids);
+    w.id(LOCAL_PLAYER);
+    w.uint(seconds);
+    w.uint(rules.respawn_delay_ms as u32);
+    w.uint(rules.forced_respawn_delay_ms as u32);
+    frames.extend(w.into_message(timer));
+    frames
+}
+
 /// Current Ultra charge (mask 0x4000000000), on the resource component's native scale.
 pub fn ultimate_snapshot(build: &Build, agent: Id, charge: i32, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
@@ -270,6 +288,23 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
         ids
+    }
+
+    #[test]
+    fn the_respawn_timer_stamps_its_delays_with_the_game_clock_it_sets() {
+        let rules = crate::build::MatchRules { state_durations_ms: [0; 22], score_limit: 100, kill_score: 1,
+            respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800 };
+        assert!(respawn_timer(season2(), 61_500, &rules, &table()).is_empty());
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&respawn_timer(season3(), 61_500, &rules, &table()));
+        let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
+        let mut clock = Writer::default();
+        clock.uint(61);
+        let ids = table();
+        let mut timer = Writer::with_ids(&ids);
+        timer.id(LOCAL_PLAYER);
+        for value in [61, 1800, 9800] { timer.uint(value); }
+        assert_eq!(messages, [Message::parse(&clock.into_message(334)).unwrap(), Message::parse(&timer.into_message(480)).unwrap()]);
     }
 
     #[test]

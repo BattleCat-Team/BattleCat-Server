@@ -1,6 +1,7 @@
-//! Native damage notifications feed the client's existing CombatFeedback HUD and audio.
+//! Native damage notifications feed the client's existing CombatFeedback HUD and audio;
+//! death records feed the kill feed.
 
-use crate::{build::{Build, Codec}, content::TargetPart, wire::{Id, IdTable, Writer}};
+use crate::{build::{Build, Codec}, content::TargetPart, wire::{Id, IdTable, Reader, Writer}};
 
 pub struct Hit {
     pub source: Id,
@@ -54,6 +55,86 @@ impl Hit {
     }
 }
 
+/// A player's death (S2 event 31, S3 34). Agents and the weapon are in the recipient's IDs; the
+/// weapon is its item type, which the client resolves in its item catalog.
+pub struct Death<'a> {
+    pub record: Id,
+    pub attacker: Id,
+    pub victim: Id,
+    pub attacker_profile: &'a str,
+    pub victim_profile: &'a str,
+    pub weapon: Id,
+    pub position: [f32; 3],
+}
+
+/// A victim's emoji reaction to their death. The S3 handler (17fc530 → 1b70df0) sets the emoji on
+/// the kill feed entry with this record unless it already has one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reaction {
+    pub emoji: Id,
+    pub record: Id,
+    pub victim: Id,
+}
+
+impl Reaction {
+    /// The victim's request names its own agent with raw IDs.
+    pub fn read(body: &[u8]) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        let reaction = Self { emoji: r.raw_id()?, record: r.raw_id()?, victim: r.raw_id()? };
+        r.finish()?;
+        Ok(reaction)
+    }
+
+    pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let delimiter = build.events.kill_reaction.expect("reactions are read only where the build has them");
+        let mut frames = super::events::announce(build, ids, &[self.emoji, self.record, self.victim]);
+        let mut w = Writer::with_ids(ids);
+        for id in [self.emoji, self.record, self.victim] { w.id(id); }
+        frames.extend(w.into_message(delimiter));
+        frames
+    }
+}
+
+impl Death<'_> {
+    pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let mut frames = super::events::announce(build, ids, &[self.record, self.attacker, self.victim, self.weapon]);
+        let mut w = Writer::with_ids(ids);
+        self.write(build.codec, &mut w);
+        frames.extend(w.into_message(build.events.death_info));
+        frames
+    }
+
+    fn write(&self, codec: Codec, w: &mut Writer<'_>) {
+        w.id(self.record);
+        for profile in [self.attacker_profile, self.victim_profile] {
+            w.byte(2); // Account identity as text.
+            w.string(profile);
+        }
+        for value in self.position { w.float(value); }
+        // Constructor defaults of the two ranks and the special-cause fields follow.
+        w.int(1);
+        w.int(0);
+        w.id(self.attacker);
+        w.id(self.victim);
+        w.id(Id::NULL); // Skill.
+        w.id(self.weapon);
+        if codec == Codec::Season3 { w.id(Id::NULL); } // Source object.
+        w.uint(0); // Attachments.
+        w.int(0);
+        w.int(14);
+        w.int(0);
+        for _ in 0..3 { w.boolean(false); }
+        if codec == Codec::Season3 { w.uint(0); } // Assists.
+    }
+}
+
+/// The body part a client reports for a character hit; None for other UIDs.
+pub fn part_of(id: Id) -> Option<TargetPart> {
+    use TargetPart::*;
+    [Head, Body, Legs, UpperBody, MiddleBody, LowerBody, UpperArms, LowerArms, UpperLegs, LowerLegs,
+        LeftFoot, RightFoot, LeftHand, RightHand, RightLeg].into_iter().find(|&part| body_part(part) == id)
+}
+
 fn body_part(part: TargetPart) -> Id {
     match part {
         TargetPart::Head => Id { low: 0x84B8EF74504F4CAB, high: 0x00000002FC88BF3E },
@@ -79,6 +160,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_captured_reaction_names_the_emoji_the_death_record_and_the_victim() {
+        // Captured from a Season 3 victim reacting to death record 0x6_0000_003c.
+        let frame = crate::wire::hex::decode("46dc03cee3d2cac4d9be01a0c2aa91d6c2bce5778080808010bc80808060808080801001").unwrap();
+        let message = crate::wire::Message::parse(&frame).unwrap();
+        let build = crate::build::season3();
+        assert_eq!(Some(message.opcode), build.events.kill_reaction);
+        let reaction = Reaction::read(&message.body).unwrap();
+        let local = super::super::world::LOCAL_PLAYER;
+        assert_eq!((reaction.record, reaction.victim), (Id { low: 0x6_0000_003c, ..local }, local));
+        assert_ne!(reaction.emoji.high, local.high);
+        let remote = Id { low: 0x30001, ..local };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, remote]);
+        let mut frames = crate::wire::FrameReader::default();
+        frames.push(&Reaction { victim: remote, ..reaction }.message(build, &mut ids));
+        let sent = std::iter::from_fn(|| frames.next_frame().unwrap()).last().unwrap();
+        let sent = crate::wire::Message::parse(&sent).unwrap();
+        assert_eq!(sent.opcode, 476);
+        let mut r = Reader::new(&sent.body);
+        let index = |id| ids.index(id).unwrap();
+        assert_eq!([r.uint().unwrap(), r.uint().unwrap(), r.uint().unwrap()], [index(reaction.emoji), index(reaction.record), index(remote)]);
+        assert!(Reaction::read(&message.body[..message.body.len() - 1]).is_err());
+    }
+
+    #[test]
     fn accepted_head_hit_matches_the_original_encoder_decoder_and_validator() {
         let hit = Hit {
             source: super::super::world::LOCAL_PLAYER,
@@ -99,4 +205,29 @@ mod tests {
             assert_eq!(w.into_bytes(), killed);
         }
     }
+
+    #[test]
+    fn a_player_death_matches_the_original_decoders_and_validators() {
+        let attacker = Id { low: 0x3_0001, high: 0x1_0000_0000 };
+        let record = Id { low: 0x6_0010_0001, high: 0x1_0000_0000 };
+        let weapon = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, super::super::world::LOCAL_PLAYER, record, attacker, weapon]);
+        let death = Death { record, attacker, victim: super::super::world::LOCAL_PLAYER,
+            attacker_profile: "12345678-1234-5678-9012-345678901234", victim_profile: "87654321-4321-8765-2109-876543210987",
+            weapon, position: [-779.84, 26.55, 278.03] };
+        for (codec, expected) in [(Codec::Season2, fixture!("season2-player-death-raw")), (Codec::Season3, fixture!("season3-player-death-raw"))] {
+            let mut w = Writer::with_ids(&ids);
+            death.write(codec, &mut w);
+            assert_eq!(w.into_bytes(), expected);
+        }
+    }
+
+    #[test]
+    fn reported_character_body_parts_select_their_multiplier() {
+        assert_eq!(part_of(body_part(TargetPart::LowerBody)), Some(TargetPart::LowerBody));
+        assert_eq!(part_of(body_part(TargetPart::Head)), Some(TargetPart::Head));
+        assert_eq!(part_of(Id { low: 0x8330_B4B2_5DCD_E55A, high: 0x0005_44AE_493D_0BD1 }), None, "a surface material is no body part");
+    }
 }
+

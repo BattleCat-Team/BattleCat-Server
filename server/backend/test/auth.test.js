@@ -308,6 +308,10 @@ test("real HTTPS account endpoints enforce authentication, strict input and no c
   const token = login.body.accessToken;
   const session = await f.request("/session", { token });
   assert.equal(session.body.user.id, f.alpha.id);
+  const other = await f.request(`/users/${f.beta.id.toUpperCase()}`, { token });
+  assert.deepEqual([other.status, other.body], [200, { userId: f.beta.id, name: "Beta" }]);
+  assert.equal((await f.request(`/users/${f.beta.id}`)).status, 401, "names need a signed-in client");
+  assert.equal((await f.request("/users/00000000-0000-0000-0000-000000000000", { token })).status, 404);
   const ticket = await f.request("/ticket", { method: "POST", token, body: { appBuildId: "s02_65" } });
   assert.equal(ticket.status, 200);
   assert.equal((await f.request("/session", { token: ticket.body.ticket })).status, 401);

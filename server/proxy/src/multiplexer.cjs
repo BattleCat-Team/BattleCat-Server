@@ -2,8 +2,9 @@
 // LZ4-framed proxy messages with service channels inside the main connection.
 const { Reader, varint, string, packet, splitFrames } = require("./wire.cjs");
 const { lz4Literal, lz4Decode } = require("./lz4.cjs");
-const { parseLogin, authResponse, PROFILE_PROCESS_GUID } = require("./services/auth.cjs");
+const { parseLogin, authResponse } = require("./services/auth.cjs");
 const { handleProfile } = require("./services/profile.cjs");
+const { handleProfileCache } = require("./services/profile-cache.cjs");
 const { scheduleGroupRequest } = require("./services/group.cjs");
 const { handleMessaging } = require("./services/messaging.cjs");
 const { handleServerList } = require("./services/server-list.cjs");
@@ -16,16 +17,18 @@ const PING = Object.freeze({ ready: 0, request: 1, reply: 2 });
 
 /// Bootstrap auth selects its process GUID from the REST connection profile.
 const AUTH_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-c0d3c0d3c0d3";
+/// Announced services carry a process GUID; one process hosts all but auth.
+const SERVICE_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-000000000001";
 const MAX_CHANNELS = 32;
 const MAX_CHANNEL_DATA = 65536;
 const MAX_MESSAGE = MAX_CHANNEL_DATA + 16;
 const BLOCK_LENGTH_MASK = 0x1fff;
 
-const SERVICES = Object.freeze(["auth", "profile_client", "messaging", "pvp_match", "group", "server_list"]);
+const SERVICES = Object.freeze(["auth", "profile_client", "profile_cache_front", "messaging", "pvp_match", "group", "server_list"]);
 const serviceName = (name) => (name === "profile_client" ? "revival-local-profile" : `revival-local-${name}`);
 
 function announcement(name) {
-  const processGuid = name === "auth" ? AUTH_PROCESS_GUID : PROFILE_PROCESS_GUID;
+  const processGuid = name === "auth" ? AUTH_PROCESS_GUID : SERVICE_PROCESS_GUID;
   return packet(MESSAGE.announce, Buffer.concat([
     string(serviceName(name)), varint(2), string("type"), string(name), string("process_guid"), string(processGuid),
   ]));
@@ -40,6 +43,7 @@ const HANDLERS = Object.freeze({
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
   },
   profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
+  profile_cache_front: (opcode, body, channel, { state }) => handleProfileCache(opcode, body, channel, state.issuedTokens),
   messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, state.issuedTokens),
   server_list: (opcode, body, channel, { settings, state }) =>
     handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),

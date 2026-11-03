@@ -271,6 +271,24 @@ impl Relayed {
         }
     }
 
+    /// Remote soldiers take health only from records with the health field (flag 0x80); owners
+    /// send it rarely, so a record goes out complete: the first one, or for zero health the one
+    /// with the dying locomotion action (`basic` is its registry index). Zero health in an earlier
+    /// record left the soldier standing. False when no record can carry it.
+    pub fn carry_health(&mut self, health: i32, basic: u16) -> bool {
+        let record = if health > 0 { self.records.first_mut() } else {
+            self.records.iter_mut().find(|record| record.actions.as_ref()
+                .is_some_and(|actions| actions.iter().any(|(index, echo)| *index == basic && echo.is_dying())))
+        };
+        let Some(record) = record else { return false };
+        if record.head[0] & 0x80 != 0 { return true; }
+        let Some(head) = record.complete_head.take() else { return false };
+        record.head = head;
+        record.base = None;
+        record.actions = Some(record.actions.take().unwrap_or_default());
+        true
+    }
+
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
         let records = self.records.iter().map(|record| RelayedRecord {
@@ -381,7 +399,7 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
         _ if index == actions.navigation => Some(NavigationAction::read(r, player, codec)?.echo),
         _ if index == actions.basic => Some(BasicAction::read(r, player, codec)?.echo()),
         _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?).filter(relayable_equip).map(|request| request.echo),
-        _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.echo),
+        _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.presentation),
         _ if index == actions.throw => Some(ThrowRequest::read(r, player, clock, codec)?.echo),
         _ if Some(index) == actions.weapon_state => Some(WeaponStateAction::read(r, player)?.echo),
         _ => {
@@ -649,6 +667,23 @@ mod tests {
     }
 
     #[test]
+    fn character_hits_report_their_body_part_at_a_world_space_impact() {
+        use crate::{content::TargetPart, game::damage_feedback::part_of};
+        let message = Message::parse(&fixture!("season3-own-shield-shot-input")).unwrap();
+        let batch = decode(season3(), &message.body, LOCAL_PLAYER, None).unwrap();
+        let hit = batch.weapon_actions[0].rays.iter().flat_map(|ray| &ray.hits)
+            .find(|hit| hit.entity == Id { low: 0x3_0001, high: 0x1_0000_0000 }).unwrap();
+        assert_eq!(hit.part.and_then(part_of), Some(TargetPart::LowerBody));
+        let message = Message::parse(&fixture!("season2-practice-target-shot-input")).unwrap();
+        let batch = decode(season2(), &message.body, LOCAL_PLAYER, None).unwrap();
+        let hit = batch.weapon_actions[0].rays[0].hits[0];
+        assert_eq!(hit.part.and_then(part_of), Some(TargetPart::UpperBody));
+        // The contact ends at the impact; its offset from the target's feet is reported separately.
+        let feet: [f32; 3] = std::array::from_fn(|axis| hit.impact[axis] - hit.position[axis]);
+        assert!((feet[1] - 25.).abs() < 0.01, "{feet:?}");
+    }
+
+    #[test]
     fn relayed_season3_records_keep_their_fields_with_absolute_sequences() {
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
@@ -783,6 +818,22 @@ mod tests {
         let ordinary = view.play(&mut continuing).unwrap();
         assert_eq!(ordinary.records[0].0.base, Some(117), "existing receivers keep their original delta bytes");
         assert_eq!(ordinary.records[0].0.head, relayed.records[0].head);
+    }
+
+    #[test]
+    fn zero_health_travels_with_the_dying_action() {
+        let basic = season3().actions.basic;
+        let dying = BasicAction { agent: LOCAL_PLAYER, clock: 0, sequence: 9, kind: crate::game::actions::DYING }.echo();
+        let record = |sequence, actions| RelayedRecord { sequence, base: Some(sequence - 1), offset: 0, complete_head: Some(vec![0xff]),
+            head: vec![0x02], alternate_position: None, after_position_bool: Vec::new(), actions };
+        let batch = |records| Relayed { codec: Codec::Season3, base: vec![0], records };
+        let mut before = batch(vec![record(8, None)]);
+        assert!(!before.carry_health(0, basic), "the dying action has not arrived");
+        assert!(before.carry_health(100, basic));
+        assert_eq!(before.records[0].head, [0xff]);
+        let mut dead = batch(vec![record(8, None), record(9, Some(vec![(basic, dying)]))]);
+        assert!(dead.carry_health(0, basic));
+        assert_eq!(dead.records.iter().map(|record| (record.head[0], record.base)).collect::<Vec<_>>(), [(0x02, Some(7)), (0xff, None)]);
     }
 
     #[test]

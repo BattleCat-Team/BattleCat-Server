@@ -19,12 +19,17 @@ use crate::wire::Id;
 use super::world::{LOCAL_PLAYER, WorldKind};
 use super::inventory::Inventory;
 use super::remote_player::Remote;
-use super::{ClientEvent, Choice, Member, Shared, admin, input, player, remote_player, team};
+use crate::content::TargetPart;
+use super::{ClientEvent, Choice, Member, Shared, admin, input, remote_player, score_feedback, team};
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
 /// own, the range's and admin stand-ins.
 const FIRST_REMOTE: u64 = 0x3_0000;
+/// Plausibility bounds for a reported hit on a player, in metres: the muzzle from the shooter's
+/// position and the impact from the victim's, both as the server last received them.
+const MUZZLE_TOLERANCE: f32 = 4.;
+const IMPACT_TOLERANCE: f32 = 4.;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
 
@@ -170,6 +175,17 @@ struct Seat {
     slot: u64,
 }
 
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
+}
+
+struct PlayerHit {
+    origin: [f32; 3],
+    impact: [f32; 3],
+    part: TargetPart,
+    amount: f32,
+}
+
 struct DeploymentView {
     owner: usize,
     instance: Id,
@@ -271,10 +287,25 @@ impl Instance {
             }
             return;
         };
+        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::Score(..), .. }) {
+            let Input::Admin { command, answer, .. } = input else { unreachable!() };
+            let _ = answer.send(self.match_command(command));
+            return;
+        }
+        if matches!(&input, Input::Admin { command: admin::Command::Spawn(None), .. }) {
+            self.choose_respawn(index);
+        }
         if matches!(&input, Input::Admin { command: admin::Command::Team(_) | admin::Command::TeamSync, .. }) {
             let Input::Admin { command, answer, .. } = input else { unreachable!() };
             let result = self.team_command(index, command);
             let _ = answer.send(result);
+            return;
+        }
+        if let Input::Client { event, .. } = &input && event.message.opcode == self.members[index].member.build.events.exit_afterlife {
+            self.choose_respawn(index);
+        }
+        if let Input::Client { event, .. } = &input && Some(event.message.opcode) == self.members[index].member.build.events.kill_reaction {
+            self.share_reaction(index, &event.message.body);
             return;
         }
         let seat = &mut self.members[index];
@@ -288,11 +319,12 @@ impl Instance {
             }
             Input::Client { event, .. } => {
                 // Other members see this player through the input that follows their checkpoint.
+                // Its records were measured from the origin before any correction this batch acknowledges.
                 if event.message.opcode == member.build.events.input_batch && member.relayed.is_some() {
-                    relayed = Some((member.input_checkpoint(), event.message.body.clone()));
+                    relayed = Some((member.input_checkpoint(), event.message.body.clone(), member.input_origin()));
                 }
                 let reply = member.handle(&event, member.server_clock());
-                if relayed.as_ref().is_some_and(|(previous, _)| *previous == member.input_checkpoint()) {
+                if relayed.as_ref().is_some_and(|(previous, _, _)| *previous == member.input_checkpoint()) {
                     relayed = None;
                 }
                 reply
@@ -321,13 +353,16 @@ impl Instance {
             self.forget(left.member.conn());
             return;
         }
-        if let Some((previous, body)) = relayed {
-            self.relay(index, previous, &body);
+        if let Some((previous, body, origin)) = relayed {
+            self.relay(index, previous, &body, origin);
         }
         let shots = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_shots()).unwrap_or_default();
-        for shot in shots { self.damage_deployments(index, &shot); }
+        for shot in shots {
+            self.damage_deployments(index, &shot);
+            self.damage_players(index, &shot);
+        }
         self.show(index);
-        if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(); }
+        if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(false); }
     }
 
     fn team_command(&mut self, index: usize, command: admin::Command) -> anyhow::Result<Value> {
@@ -367,17 +402,17 @@ impl Instance {
         bytes
     }
 
-    fn sync_match_roster(&mut self) {
+    fn sync_match_roster(&mut self, resend: bool) {
         let roster = self.members.iter().map(|seat| (seat.member.conn(), seat.slot,
-            seat.member.admission.player.clone(), seat.member.team)).collect::<Vec<_>>();
+            seat.member.admission.player.clone(), seat.member.team, seat.member.stats)).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.match_plan().is_none() { continue; }
-            let entries = roster.iter().map(|(conn, slot, player, team)| super::match_roster::Entry {
+            let entries = roster.iter().map(|(conn, slot, player, team, stats)| super::match_roster::Entry {
                 entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
-                profile: player.profile.clone(), name: player.name.clone(), team: *team,
+                profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
             }).collect();
-            let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, &mut member.ids);
+            let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
         }
     }
@@ -418,12 +453,174 @@ impl Instance {
         }
     }
 
+    /// Each pellet damages the first hostile soldier it reports hitting. Its reported body part
+    /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions.
+    fn damage_players(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
+        let sender = &self.members[shooter].member;
+        let Some(team) = sender.team else { return; };
+        let Some(weapon) = sender.build.combat.weapons.get(&shot.action.item_type) else { return; };
+        if shot.action.rays.len() > shot.rounds as usize * weapon.bullets_per_round as usize { return; }
+        let muzzle = sender.gameplay.as_ref().expect("a shooter plays").player.position.position;
+        let victims: Vec<(Id, usize, bool)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+            let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
+            let player = &seat.member.gameplay.as_ref()?.player;
+            (seat.member.team.is_some_and(|other| other != team) && player.alive())
+                .then_some((remote.entity, index, player.ignores_headshot_multiplier()))
+        }).collect();
+        let mut hits = HashMap::<usize, PlayerHit>::new();
+        for ray in &shot.action.rays {
+            let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
+            let Some((hit, victim, hard_headed)) = ray.hits.iter().find_map(|hit| victims.iter()
+                .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed))) else { continue; };
+            let position = self.members[victim].member.gameplay.as_ref().expect("a victim plays").player.position.position;
+            let part = hit.part.and_then(super::damage_feedback::part_of);
+            let range = distance(origin, hit.impact);
+            let amount = part.map_or(0., |part| if part == TargetPart::Head && hard_headed {
+                super::practice_targets::base_damage(weapon, shot.bonus, range)
+            } else {
+                super::practice_targets::damage(weapon, shot.bonus, range, part)
+            });
+            let (muzzle_offset, impact_offset) = (distance(origin, muzzle), distance(hit.impact, position));
+            let Some(part) = part.filter(|_| muzzle_offset <= MUZZLE_TOLERANCE && impact_offset <= IMPACT_TOLERANCE && amount > 0.) else {
+                self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "part": hit.part.map(Id::to_guid),
+                    "muzzle": muzzle_offset, "impact": impact_offset, "range": range}));
+                continue;
+            };
+            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0. });
+            entry.amount += amount;
+            if part == TargetPart::Head { entry.part = part; }
+        }
+        for (victim, hit) in hits { self.damage_player(shooter, victim, &shot.action, hit); }
+    }
+
+    fn damage_player(&mut self, shooter: usize, victim: usize, action: &super::actions::WeaponAction, hit: PlayerHit) {
+        let (shooter_conn, victim_conn) = (self.members[shooter].member.conn(), self.members[victim].member.conn());
+        let member = &mut self.members[victim].member;
+        let now = member.server_clock();
+        let player = &mut member.gameplay.as_mut().expect("a victim plays").player;
+        let (applied, health_lost) = player.take_damage(hit.amount, now);
+        let killed = !player.alive();
+        member.stats.damage_received += health_lost;
+        member.stats.deaths += i32::from(killed);
+        let (incarnation, position) = (player.incarnation, player.position.position);
+        let mut frames = player.health_snapshot(member.build, &member.ids, now);
+        let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon: action.item_type, origin: hit.origin,
+            position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
+        if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
+            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
+        }
+        self.members[victim].send(("player-damage", frames), &self.log);
+        let member = &mut self.members[shooter].member;
+        member.stats.damage += health_lost;
+        member.stats.kills += i32::from(killed);
+        let now = member.server_clock();
+        let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
+        let target = remote.entity;
+        let mut frames = feedback(LOCAL_PLAYER, target).message(member.build, &mut member.ids);
+        if killed {
+            let gameplay = member.gameplay.as_mut().expect("a shooter plays");
+            let source = if hit.part == TargetPart::Head { member.build.event_sources.headshot_kill } else { 0 };
+            let clock = gameplay.player.snapshot_clock(member.build, now);
+            frames.extend(gameplay.popup.add(member.build, score_feedback::Kill { target, source, clock }, now, &member.ids));
+        }
+        self.members[shooter].send(("player-hit", frames), &self.log);
+        self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
+            "part": format!("{:?}", hit.part), "damage": applied, "killed": killed}));
+        if killed {
+            self.score_kill(shooter);
+            self.sync_match_roster(true);
+            self.report_death(shooter, victim, action.item_type, incarnation, position);
+        }
+    }
+
+    /// Host changes to the whole match: time left and team scores.
+    fn match_command(&mut self, command: admin::Command) -> anyhow::Result<Value> {
+        let flow = self.match_flow.as_mut().expect("a match world");
+        match command {
+            admin::Command::TimeLeft(left) => {
+                let snapshot = flow.set_time_left(Instant::now(), left)?;
+                for seat in &mut self.members {
+                    if !seat.member.ready { continue; }
+                    let frames = seat.member.match_state(&snapshot);
+                    seat.send(frames, &self.log);
+                }
+                Ok(json!({"instance": self.id, "timeLeft": left.as_secs()}))
+            }
+            admin::Command::Score(alpha, bravo) => {
+                flow.set_scores([alpha, bravo]);
+                self.send_scores([alpha, bravo]);
+                Ok(json!({"instance": self.id, "alpha": alpha, "bravo": bravo}))
+            }
+            _ => unreachable!("only match commands"),
+        }
+    }
+
+    fn send_scores(&self, scores: [i32; 2]) {
+        for seat in &self.members {
+            if seat.member.ready && seat.member.match_plan().is_some() {
+                seat.send(("team-scores", super::match_info::team_scores(seat.member.build, scores)), &self.log);
+            }
+        }
+    }
+
+    fn score_kill(&mut self, shooter: usize) {
+        let Some(team) = self.members[shooter].member.team else { return; };
+        let Some(scores) = self.match_flow.as_mut().and_then(|flow| flow.score_kill(team)) else { return; };
+        self.send_scores(scores);
+    }
+
+    /// Every member who sees both players learns of the death in their own IDs.
+    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, incarnation: u64, position: [f32; 3]) {
+        // One death per life: the victim's place and life name the record.
+        let record = Id { low: 0x6_0000_0000 | self.members[victim].slot << 20 | incarnation & 0xF_FFFF, ..LOCAL_PLAYER };
+        self.members[victim].member.death_record = Some(record);
+        let (attacker, victim) = (&self.members[shooter].member, &self.members[victim].member);
+        let (attacker_conn, victim_conn) = (attacker.conn(), victim.conn());
+        let (attacker_profile, victim_profile) = (attacker.admission.player.profile.clone(), victim.admission.player.profile.clone());
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.playing() { continue; }
+            let entity = |conn| if conn == member.conn() { Some(LOCAL_PLAYER) } else {
+                member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
+            };
+            let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
+            let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
+                victim_profile: &victim_profile, weapon, position }.message(member.build, &mut member.ids);
+            seat.send(("player-death", frames), log);
+        }
+    }
+
+    /// A victim's emoji reaction to their latest death reaches that kill feed entry everywhere, once.
+    fn share_reaction(&mut self, index: usize, body: &[u8]) {
+        let member = &mut self.members[index].member;
+        let conn = member.conn();
+        let reaction = super::damage_feedback::Reaction::read(body)
+            .ok().filter(|reaction| reaction.victim == LOCAL_PLAYER && member.death_record == Some(reaction.record)
+                && reaction.emoji != Id::NULL && reaction.emoji.high != LOCAL_PLAYER.high);
+        let Some(reaction) = reaction else {
+            self.log.event("kill-reaction-rejected", json!({"conn": conn, "bytes": body.len()}));
+            return;
+        };
+        member.death_record = None;
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.playing() { continue; }
+            let victim = if member.conn() == conn { LOCAL_PLAYER } else {
+                let Some(Some(remote)) = member.remotes.get(&conn) else { continue; };
+                remote.entity
+            };
+            let frames = super::damage_feedback::Reaction { victim, ..reaction }.message(member.build, &mut member.ids);
+            seat.send(("kill-reaction", frames), log);
+        }
+    }
+
     /// Passes a member's input batch to every member who sees them.
-    fn relay(&mut self, index: usize, previous: Option<input::Checkpoint>, body: &[u8]) {
+    fn relay(&mut self, index: usize, previous: Option<input::Checkpoint>, body: &[u8], origin: [f32; 3]) {
         let sender = &mut self.members[index].member;
-        let health = sender.appearance().map_or(player::INITIAL_HEALTH, |appearance| appearance.health);
-        // S3 records hold offsets from this sender's initial WorldInfo transform.
-        let origin = sender.spawn().position;
+        // Remote soldiers take their health from relayed records, never from the sender's input.
+        let health = sender.health();
         let conn = sender.conn();
         let mut relayed = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, origin) {
             Ok(Some(relayed)) => relayed,
@@ -434,6 +631,9 @@ impl Instance {
             }
         };
         relayed.complete_from(&sender.gameplay.as_ref().expect("gameplay").player.input_history, health, origin);
+        if sender.relayed_health != Some(health) && relayed.carry_health(health, sender.build.actions.basic) {
+            sender.relayed_health = Some(health);
+        }
         let items = self.members[index].member.inventory().expect("a relaying member plays").clone();
         let deployment_ids = self.deployment_views(index);
         let log = &self.log;
@@ -507,7 +707,9 @@ impl Instance {
             let player = &member.gameplay.as_ref().expect("playing member").player;
             shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, spawn: player.position, incarnation: player.incarnation,
                 selected_weapon: player.inventory.selected_weapon, team: member.team, state: member.state, ongoing: member.ongoing(),
-                name: member.admission.player.name.clone(), profile: member.admission.player.profile.clone() });
+                profile: member.admission.player.profile.clone(), name: member.admission.player.name.clone(),
+                pose: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::Pose),
+                card: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::PlayerCard) });
         }
         let mut changed = false;
         let log = &self.log;
@@ -571,7 +773,90 @@ impl Instance {
                 }
             }
         }
-        if changed { self.sync_teams(); }
+        if changed {
+            self.sync_teams();
+            // Resent rosters keep their names: the soldiers carry none of their own (S3 1cdf640).
+            self.sync_match_roster(true);
+        }
+    }
+
+    /// A match player respawns at a random point of a random authored respawn sector that keeps
+    /// `SAFE_RESPAWN_DISTANCE` from every living enemy, or of the sector farthest from them. This is
+    /// the server's policy; the original scores its spawn sectors.
+    fn choose_respawn(&mut self, index: usize) {
+        let member = &self.members[index].member;
+        let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
+        let enemies: Vec<[f32; 3]> = self.members.iter().filter(|seat| seat.member.team.is_some_and(|other| other != team))
+            .filter_map(|seat| seat.member.gameplay.as_ref()).filter(|gameplay| gameplay.player.alive())
+            .map(|gameplay| gameplay.player.position.position).collect();
+        let chosen = respawn_point(plan.respawns, &enemies, random_index);
+        self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
+    }
+
+    /// Dead match players respawn on their own once the mode's forced respawn delay has passed.
+    fn force_respawns(&mut self) {
+        for index in 0..self.members.len() {
+            let member = &mut self.members[index].member;
+            let Some(plan) = member.match_plan() else { continue; };
+            let now = member.server_clock();
+            let gameplay = member.gameplay.as_mut().expect("a match member plays");
+            if !gameplay.dead() {
+                gameplay.died_at = None;
+                continue;
+            }
+            let Some(died_at) = gameplay.died_at else {
+                gameplay.died_at = Some(now);
+                let frames = super::events::respawn_timer(member.build, now, plan.rules, &member.ids);
+                self.members[index].send(("respawn-timer", frames), &self.log);
+                continue;
+            };
+            if now < died_at + plan.rules.forced_respawn_delay_ms { continue; }
+            self.choose_respawn(index);
+            let seat = &mut self.members[index];
+            let member = &mut seat.member;
+            let gameplay = member.gameplay.as_mut().expect("a match member plays");
+            match gameplay.respawn_chosen(member.build, &mut member.ids, now) {
+                Ok(frames) => { seat.send(("forced-respawn", frames), &self.log); }
+                Err(error) => self.log.event("forced-respawn-failed", json!({"conn": member.conn(), "error": format!("{error:#}")})),
+            }
+        }
+    }
+
+    /// Proximity Heal: living players with the talent heal living friendly players, themselves
+    /// included, inside their cylinder (vertically centred on the healer, a server assumption).
+    fn proximity_heal(&mut self) {
+        use super::talents::*;
+        let healers: Vec<(usize, Option<team::Team>, [f32; 3])> = self.members.iter().filter_map(|seat| {
+            let player = &seat.member.gameplay.as_ref()?.player;
+            (player.alive() && player.has_talent(PROXIMITY_HEAL)).then_some((seat.member.conn(), seat.member.team, player.position.position))
+        }).collect();
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let player = &mut gameplay.player;
+            let position = player.position.position;
+            if let Some(healing) = gameplay.proximity_healing {
+                let healer = healers.iter().find(|(healer, ..)| *healer == healing.source);
+                let keeps = player.alive() && !player.at_full_health(build) && now < healing.started + PROXIMITY_DURATION_MS
+                    && healer.is_some_and(|&(.., at)| distance(at, position) < PROXIMITY_RADIUS);
+                if !keeps { gameplay.proximity_healing = None; }
+            }
+            if gameplay.proximity_healing.is_none() && player.alive() && !player.at_full_health(build) {
+                let source = healers.iter().find(|&&(healer, healer_team, at)| (healer == conn || team.is_some() && healer_team == team)
+                    && distance([at[0], 0., at[2]], [position[0], 0., position[2]]) <= PROXIMITY_RADIUS
+                    && (at[1] - position[1]).abs() <= PROXIMITY_HEIGHT / 2.);
+                gameplay.proximity_healing = source.map(|&(source, ..)| ProximityHealing { source, started: now, healed_until: now });
+            }
+            let Some(healing) = gameplay.proximity_healing.as_mut() else { continue; };
+            let ticks = (now - healing.healed_until) / PROXIMITY_TICK_MS;
+            healing.healed_until += ticks * PROXIMITY_TICK_MS;
+            if ticks > 0 && player.heal(build, ticks as f32 * PROXIMITY_HEAL_PER_TICK) {
+                let frames = player.health_snapshot(build, &member.ids, now);
+                seat.send(("proximity-heal", frames), log);
+            }
+        }
     }
 
     /// Removes a member who left from the other members' views.
@@ -585,7 +870,7 @@ impl Instance {
             }
         }
         self.sync_teams();
-        self.sync_match_roster();
+        self.sync_match_roster(false);
     }
 
     /// Advances every member's world state, drops members whose session ended and shows new players.
@@ -605,7 +890,7 @@ impl Instance {
         for conn in left {
             self.forget(conn);
         }
-        self.sync_match_roster();
+        self.sync_match_roster(false);
         let loaded = self.members.iter().filter(|seat| seat.member.ready).count();
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(Instant::now(), loaded));
         for snapshot in snapshots {
@@ -615,6 +900,8 @@ impl Instance {
                 seat.send(frames, &self.log);
             }
         }
+        self.force_respawns();
+        self.proximity_heal();
         for index in 0..self.members.len() {
             self.show(index);
         }
@@ -631,6 +918,28 @@ impl Instance {
 
 /// A sender's ID as the member at `seat` knows it, where the sender's soldier is `remote`. In the
 /// sender's client this member's soldier is the slot's entity; other soldiers keep their names.
+/// A respawn sector qualifies when all its points keep this distance from living enemies.
+const SAFE_RESPAWN_DISTANCE: f32 = 20.;
+
+fn respawn_point(sectors: &[Vec<crate::content::Spawn>], enemies: &[[f32; 3]], random: impl Fn(usize) -> usize) -> crate::content::Spawn {
+    let clearance = |sector: &Vec<crate::content::Spawn>| sector.iter()
+        .flat_map(|spawn| enemies.iter().map(|&enemy| distance(spawn.position, enemy))).fold(f32::INFINITY, f32::min);
+    let safe: Vec<_> = sectors.iter().filter(|sector| clearance(sector) >= SAFE_RESPAWN_DISTANCE).collect();
+    let sector = if safe.is_empty() {
+        sectors.iter().max_by(|a, b| clearance(a).total_cmp(&clearance(b))).expect("a match mode has respawn sectors")
+    } else {
+        safe[random(safe.len())]
+    };
+    sector[random(sector.len())]
+}
+
+fn random_index(len: usize) -> usize {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0; 4];
+    ring::rand::SystemRandom::new().fill(&mut bytes).expect("the system random source");
+    u32::from_le_bytes(bytes) as usize % len
+}
+
 fn counterpart(id: Id, seat: &Seat, remote: &Remote, sender_items: &Inventory, deployments: &[DeploymentView]) -> Option<Id> {
     remote_player::counterpart(id, remote.entity, sender_items, &remote.inventory, |id|
         if let Some(deployment) = deployments.iter().find(|deployment| deployment.sender_entity == id) {
@@ -647,6 +956,22 @@ fn counterpart(id: Id, seat: &Seat, remote: &Remote, sender_items: &Inventory, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respawns_avoid_sectors_near_living_enemies() {
+        let spawn = |x: f32| crate::content::Spawn { position: [x, 0., 0.], angle: 0. };
+        let sectors = vec![vec![spawn(0.), spawn(2.)], vec![spawn(50.)], vec![spawn(100.), spawn(103.)]];
+        // An enemy at 5 m rules out the first sector; the random pick chooses among the others.
+        let first = |_: usize| 0;
+        assert_eq!(respawn_point(&sectors, &[[5., 0., 0.]], first).position[0], 50.);
+        let last = |len: usize| len - 1;
+        assert_eq!(respawn_point(&sectors, &[[5., 0., 0.]], last).position[0], 103.);
+        // Enemies near every sector: the sector farthest from them.
+        assert_eq!(respawn_point(&sectors, &[[1., 0., 0.], [55., 0., 0.], [101., 0., 0.]], first).position[0], 50.);
+        // Without living enemies every sector qualifies.
+        assert_eq!(respawn_point(&sectors, &[], first).position[0], 0.);
+        assert!(random_index(3) < 3);
+    }
     use crate::backend::PlayerData;
     use crate::game::practice::Settings;
     use crate::game::world::World;
@@ -782,7 +1107,7 @@ mod tests {
                 match_id: Some(Id { low: 0, high: 1 }), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
-            instance.sync_match_roster();
+            instance.sync_match_roster(false);
             for (index, queue) in queues.iter_mut().enumerate() {
                 let sent = packets(queue, build.events.match_player);
                 assert_eq!(sent.len(), 2, "self and peer are present without an appearance or input checkpoint");
@@ -792,10 +1117,10 @@ mod tests {
                         &format!("Player{slot}"), if slot == 0 { team::Team::Alpha } else { team::Team::Bravo }, false);
                 }
             }
-            instance.sync_match_roster();
+            instance.sync_match_roster(false);
             assert!(queues.iter_mut().all(|q| q.try_recv().is_err()), "unchanged rosters do not fill the output queue");
             instance.members[1].member.team = Some(team::Team::Alpha);
-            instance.sync_match_roster();
+            instance.sync_match_roster(false);
             for (index, queue) in queues.iter_mut().enumerate() {
                 let sent = packets(queue, build.events.match_player); assert_eq!(sent.len(), 1);
                 entry(&instance.members[index].member, &sent[0], if index == 1 { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER } },
@@ -804,7 +1129,7 @@ mod tests {
             instance.members.remove(1); instance.forget(2);
             let departed = packets(&mut queues[0], build.events.match_player); assert_eq!(departed.len(), 1);
             entry(&instance.members[0].member, &departed[0], Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER }, "Player1", team::Team::Alpha, true);
-            instance.sync_match_roster();
+            instance.sync_match_roster(false);
             assert!(packets(&mut queues[0], build.events.match_player).is_empty(), "a solo player remains listed");
         }
     }
@@ -861,6 +1186,44 @@ mod tests {
             while !instances.running.lock().unwrap().is_empty() { tokio::time::sleep(Duration::from_millis(5)).await; }
         }).await.expect("the world ends with its session");
         assert!(instances.join(WorldKind::Menu, 1, member(WorldKind::Menu, 3, &log), other, log).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn proximity_heal_heals_friendly_players_near_a_healer_until_they_leave() {
+        use super::super::{player::Applied, talents::PROXIMITY_TICK_MS, team::Team};
+        let log = log("proximity-heal");
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for (conn, team, x) in [(1, Team::Alpha, 0.), (2, Team::Alpha, 4.), (3, Team::Bravo, 2.)] {
+            let mut member = playing(conn, &log);
+            member.team = Some(team);
+            member.started -= Duration::from_secs(10);
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.position.position = [x, 0., 0.];
+            player.health = 50.;
+            if conn == 1 { player.applied = Some(Applied { faction: 3, ..player.applied.unwrap() }); }
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3], joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33), status,
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+        let healing = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().proximity_healing;
+        let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
+        instance.proximity_heal();
+        assert_eq!(healing(&instance, 0).unwrap().source, 1, "the healer heals itself");
+        assert_eq!(healing(&instance, 1).unwrap().source, 1);
+        assert!(healing(&instance, 2).is_none(), "enemies are not healed");
+        for index in 0..2 {
+            instance.members[index].member.gameplay.as_mut().unwrap().proximity_healing.as_mut().unwrap().healed_until -= 3 * PROXIMITY_TICK_MS;
+        }
+        instance.proximity_heal();
+        assert_eq!((health(&instance, 0), health(&instance, 1), health(&instance, 2)), (53., 53., 50.));
+        instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [10., 0., 0.];
+        instance.proximity_heal();
+        assert!(healing(&instance, 1).is_none(), "leaving the healer's radius ends the effect");
     }
 
     #[tokio::test]
@@ -970,9 +1333,9 @@ mod tests {
         member.ready = true;
         member.ids.add(&[Id::NULL, LOCAL_PLAYER]);
         let player = &mut member.gameplay.as_mut().unwrap().player;
-        player.phase = player::Phase::Playing;
+        player.phase = super::super::player::Phase::Playing;
         let faction = crate::content::get().faction(1).unwrap();
-        player.applied = Some(player::Applied { faction: 1, ability: faction.abilities[0], character: None });
+        player.applied = Some(super::super::player::Applied { faction: 1, ability: faction.abilities[0], character: None });
         player.loadout_contents = Some(crate::content::get().loadouts[0].clone());
         player.input = Some(input::Checkpoint { sequence: 896, clock: 0 });
         member
@@ -1039,9 +1402,10 @@ mod tests {
             let mut third = playing(3, &log); third.build = build;
             instance.members.push(Seat { member: third, outgoing: late, slot: 2 });
             instance.share();
-            let creation = messages(&mut late_queue).into_iter().find(|message| Some(message.opcode) == build.events.create_player
-                && message.body.windows(b"TeamOwner".len()).any(|bytes| bytes == b"TeamOwner")).unwrap();
             let profile = instance.members[0].member.admission.player.profile.as_bytes();
+            let creation = messages(&mut late_queue).into_iter().find(|message| Some(message.opcode) == build.events.create_player
+                && message.body.windows(profile.len()).any(|bytes| bytes == profile)).unwrap();
+            assert!(creation.body.windows(b"TeamOwner".len()).any(|bytes| bytes == b"TeamOwner"), "the soldier carries its player's name");
             let account_end = creation.body.windows(profile.len()).position(|bytes| bytes == profile).unwrap() + profile.len();
             let mut tail = Reader::new(&creation.body[account_end + 16..]);
             if build.codec == crate::build::Codec::Season3 { assert_eq!(tail.byte().unwrap(), 0xff); }
@@ -1370,8 +1734,8 @@ mod tests {
                         };
                         let view = normalized.translated(|id| counterpart(id, seat, remote, items, &deployments));
                         let played = view.play(&mut input::Playback::after(-1)).unwrap();
-                        assert!(played.ids().contains(&expected), "a wall reference must not discard the entire weapon action");
-                        assert!(played.ids().contains(&remote.entity));
+                        assert!(played.ids().contains(&remote.entity), "the shot is shown on the sender's soldier");
+                        assert!(played.ids().contains(&expected), "each view sees the shot hit its own copy of the wall");
                     }
                 }
             }
@@ -1387,7 +1751,7 @@ mod tests {
             let remote_entity = instance.members[2].member.remotes[&1].as_ref().unwrap().deployment_entity(deployment.instance).unwrap();
             let position = request.end.position;
             let mut ray = ProjectileRay { origin: Some([position[0], position[1] + 1., position[2] - 5.]),
-                end: [position[0], position[1] + 1., position[2] + 5.], agents: vec![remote_entity], shot: Some((1, 0)) };
+                end: [position[0], position[1] + 1., position[2] + 5.], agents: vec![remote_entity], shot: Some((1, 0)), hits: Vec::new() };
             // Align with the actual wall's heading by finding a short authored-panel crossing.
             if deployment.hit(&ray, 10.).is_none() {
                 ray.origin = Some([position[0] - 5., position[1] + 1., position[2]]);

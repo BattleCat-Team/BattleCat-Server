@@ -12,12 +12,13 @@ use super::abilities::Refill;
 use super::actions::{BasicAction, Echo};
 use super::events::{self, ExitAfterlife};
 use super::input;
+use super::plausibility::Movement;
 use super::loadout::LoadoutId;
 use super::match_info::{self, GameModeState};
 use super::player::{INITIAL_HEALTH, Phase, Player};
 use super::skills;
 use super::world::LOCAL_PLAYER;
-use super::{navmesh, practice_stations, world_layers};
+use super::{navmesh, practice_stations, score_feedback, world_layers};
 use super::practice::{Settings, LoadoutChange};
 use super::match_world::Plan;
 
@@ -38,11 +39,25 @@ pub struct Gameplay {
     stations: Option<practice_stations::Stations>,
     pub(super) plan: Option<Plan>,
     pub(super) spawn: content::Spawn,
+    /// A match respawn point the world chose for the next respawn request.
+    pub(super) respawn_at: Option<content::Spawn>,
+    /// The server clock when the world first saw this player dead; None while alive.
+    pub(super) died_at: Option<u64>,
+    pub(super) proximity_healing: Option<super::talents::ProximityHealing>,
+    shot_budget: super::plausibility::ShotBudget,
+    movement_budget: super::plausibility::MovementBudget,
+    /// Shots before this server clock deal no damage, after implausible movement.
+    suspect_until: u64,
+    /// Counts for the session log: shots beyond the weapon's cadence and implausible moves.
+    pub(super) rejected_shots: u64,
+    pub(super) implausible_moves: u64,
     pub(super) selection_open: bool,
     pub(super) match_started: bool,
     initial_spawn: InitialSpawn,
     pub player: Player,
     shots: Vec<AcceptedShot>,
+    /// Kills of range targets and players share the local Kill popup.
+    pub(super) popup: score_feedback::Popup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,16 +87,19 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, selection_open: false, match_started: true, initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new() }
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
+            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, selection_open: false, match_started: true, initial_spawn: InitialSpawn::Completed,
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default() }
     }
 
     pub fn for_match(plan: Plan, outfits: HashMap<Id, Id>) -> Self {
         let mut player = Player::new(None, outfits);
         player.position = plan.spawn;
+        player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new() }
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
+            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, selection_open: true, match_started: false,
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default() }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
@@ -93,7 +111,8 @@ impl Gameplay {
         if player.phase != Phase::AwaitingPlayer {
             return None;
         }
-        let mut reply = events::health_snapshot(build, LOCAL_PLAYER, player.snapshot_clock(build, server_clock), INITIAL_HEALTH, ids);
+        player.health = INITIAL_HEALTH as f32;
+        let mut reply = player.health_snapshot(build, ids, server_clock);
         reply.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         if let Some(plan) = self.plan {
             reply.extend(plan.info(build, ids));
@@ -173,6 +192,17 @@ impl Gameplay {
     }
 
     /// Respawns the player at `spawn`; the range follows the new position.
+    /// Whether the player died after their first spawn completed; before it, health is still zero.
+    pub fn dead(&self) -> bool {
+        self.initial_spawn == InitialSpawn::Completed && !self.player.alive()
+    }
+
+    /// Respawns at the position the world chose, or at the player's own spawn.
+    pub fn respawn_chosen(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
+        let spawn = self.respawn_at.take().unwrap_or(self.spawn);
+        self.respawn(build, spawn, ids, server_clock)
+    }
+
     pub fn respawn(&mut self, build: &Build, spawn: content::Spawn, ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Vec<u8>> {
         let mut frames = self.player.respawn(build, spawn, ids, server_clock)?;
@@ -188,9 +218,11 @@ impl Gameplay {
             return Vec::new();
         }
         let clock = player.clock.now(server_clock);
-        let mut frames = self.stations.as_mut().map_or_else(Vec::new, |stations|
-            stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock)));
+        let mut frames = self.popup.tick(build, server_clock, ids);
+        frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
+            stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
+        if player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
         frames
     }
 
@@ -198,7 +230,8 @@ impl Gameplay {
     /// fails to decode leaves the session unchanged.
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
-        let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, .. } = self;
+        let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
+            shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, .. } = self;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
         let mut reply = input::receipts(build, &batch.received_sequences);
@@ -239,11 +272,19 @@ impl Gameplay {
                     confirm_ammo |= confirm;
                     let after = player.inventory.weapon(action.item).unwrap().0;
                     let rounds = before.clip - after.clip;
-                    if rounds > 0 && action.reload_state == 0 {
+                    // Rounds a dying client still fired before it learned of its death hit nothing.
+                    if rounds > 0 && action.reload_state == 0 && player.alive() {
+                        // Nor do rounds beyond the weapon's cadence or right after implausible movement.
+                        let plausible = server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
+                            .is_none_or(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock));
+                        if !plausible {
+                            *rejected_shots += 1;
+                            continue;
+                        }
                         shots.push(AcceptedShot { action: action.clone(), rounds, bonus });
                         if let Some(stations) = stations.as_mut() {
                             let record_stats = stations.inside_classic();
-                            echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats,
+                            echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
                                 ids, server_clock, player.snapshot_clock(build, server_clock)));
                         }
                     }
@@ -281,10 +322,17 @@ impl Gameplay {
             }
             if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
                 && player.position_correction.is_none()
-                && let Some(position) = batch.world_position(build.codec, player.input, checkpoint, spawn.position)
+                && let Some(position) = batch.world_position(build.codec, player.input, checkpoint, player.origin)
             {
-                player.position.position = position;
-                if let Some(stations) = stations.as_mut() { echoes.extend(stations.position(build, ids, position)); }
+                let movement = movement_budget.spend(player.position.position, position, server_clock);
+                if movement == Movement::Implausible {
+                    *suspect_until = server_clock + super::plausibility::SUSPECT_MS;
+                    *implausible_moves += 1;
+                }
+                if movement != Movement::Stale {
+                    player.position.position = position;
+                    if let Some(stations) = stations.as_mut() { echoes.extend(stations.position(build, ids, position)); }
+                }
             }
         }
         if player.phase == Phase::Playing && checkpoint.is_some()
@@ -302,7 +350,13 @@ impl Gameplay {
             reply.extend(echoes);
             return Ok((!reply.is_empty()).then_some(reply));
         };
-        reply.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, player.position_correction.take(), ids));
+        // S3 f9fbb0 makes the corrected transform the origin of every later input position (23e8060).
+        let correction = player.position_correction.take();
+        if let Some(correction) = correction {
+            player.origin = correction.position;
+            movement_budget.place();
+        }
+        reply.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, correction, ids));
         reply.extend(echoes);
         player.input = Some(checkpoint);
         Ok(Some(reply))
@@ -643,6 +697,48 @@ mod tests {
                 < reply.iter().position(|&event| event == build.events.spawn_transition).unwrap());
             assert_eq!(game.player.position, plan.spawn);
         }
+    }
+
+    #[test]
+    fn health_regenerates_after_the_delay_since_the_latest_damage() {
+        for (build, faction, delay) in [(season2(), 8, 4000), (season3(), 8, 5000), (season3(), 0, 4000)] {
+            let mut game = playing();
+            game.player.applied = Some(Applied { faction, ability: Id::NULL, character: None });
+            game.player.health = 50.;
+            game.player.take_damage(10., 1000);
+            assert!(!game.player.regenerate(build, 1000 + delay), "no tick has passed yet");
+            assert!(game.player.regenerate(build, 1000 + delay + 50));
+            assert_eq!(game.player.health, 41.5);
+            // A hit restarts the delay; time already passed does not count twice.
+            game.player.take_damage(1.5, 2000);
+            assert!(!game.player.regenerate(build, 2000 + delay - 1));
+            assert!(game.player.regenerate(build, 2000 + delay + 1000));
+            assert_eq!(game.player.health, 40. + 20. * 1.5);
+            assert!(game.player.regenerate(build, 1_000_000));
+            assert!(!game.player.regenerate(build, 1_000_050), "full health stays");
+            let full = game.player.health;
+            game.player.take_damage(full, 1_000_100);
+            assert!(!game.player.regenerate(build, 2_000_000), "the dead do not regenerate");
+        }
+    }
+
+    #[test]
+    fn only_hard_headed_players_ignore_the_headshot_multiplier() {
+        let mut game = playing();
+        for (faction, expected) in [(11, true), (8, false), (3, false)] {
+            game.player.applied = Some(Applied { faction, ability: Id::NULL, character: None });
+            assert_eq!(game.player.ignores_headshot_multiplier(), expected, "faction {faction}");
+        }
+    }
+
+    #[test]
+    fn only_a_player_who_has_spawned_can_be_dead() {
+        let plan = super::super::match_world::test_plan(crate::build::season3(), 1, 0, 0, 2);
+        let mut game = Gameplay::for_match(plan, std::collections::HashMap::new());
+        game.player.take_damage(10_000., 0);
+        assert!(!game.dead(), "before the first spawn");
+        game.initial_spawn = InitialSpawn::Completed;
+        assert!(game.dead());
     }
 
     fn playing() -> Gameplay {

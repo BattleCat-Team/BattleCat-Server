@@ -49,6 +49,8 @@ pub enum Command {
     /// Respawns the player, at the Practice entry spawn unless a position is given.
     Spawn(Option<Spawn>),
     TimeLeft(Duration),
+    /// The running match's Alpha and Bravo scores.
+    Score(i32, i32),
     /// Shows a stand-in for another player with this agent kind, beside the Practice entry unless a
     /// position is given.
     Bot(i32, Option<Spawn>),
@@ -89,12 +91,17 @@ impl Command {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
             }
+            ("score", [alpha, bravo]) => {
+                let score = |value: &str| value.parse::<i32>().ok().filter(|score| (0..=100_000).contains(score))
+                    .context("scores are whole numbers from 0 to 100000");
+                Self::Score(score(alpha)?, score(bravo)?)
+            }
             ("timeleft", [seconds]) => {
                 let seconds = seconds.parse::<u64>().ok().filter(|seconds| (1..=86_400).contains(seconds))
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -201,13 +208,14 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync => unreachable!("the instance handles team commands"),
+            Command::Team(_) | Command::TeamSync | Command::Score(..) => unreachable!("the instance handles world commands"),
             Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
             Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
             Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,
             Command::Refill => practice.player.admin_refill(build, ids)?,
             Command::Spawn(spawn) => {
-                practice.respawn(build, spawn.unwrap_or(practice.spawn), ids, server_clock)?
+                let spawn = spawn.or(practice.respawn_at.take()).unwrap_or(practice.spawn);
+                practice.respawn(build, spawn, ids, server_clock)?
             }
             Command::TimeLeft(time_left) => {
                 let started = in_game_since.context("the session's match has not started")?;
@@ -293,6 +301,8 @@ mod tests {
             Some(Command::Spawn(Some(Spawn { position: [1.0, 2.0, 3.0], angle: 0.0 }))));
         assert_eq!(Command::parse("timeleft", &["600"]).unwrap(), Some(Command::TimeLeft(Duration::from_secs(600))));
         assert_eq!(Command::parse("kill", &[]).unwrap(), Some(Command::Kill));
+        assert_eq!(Command::parse("score", &["3", "12"]).unwrap(), Some(Command::Score(3, 12)));
+        assert!(Command::parse("score", &["-1", "0"]).is_err());
         assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));
         assert_eq!(Command::parse("team", &["alpha"]).unwrap(), Some(Command::Team(Some(Team::Alpha))));
         assert_eq!(Command::parse("team", &["bravo"]).unwrap(), Some(Command::Team(Some(Team::Bravo))));

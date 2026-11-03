@@ -26,7 +26,7 @@
 The adapter implements the R2 calls used for identity, tickets, callbacks and local
 saves. The game imports `upc_r2_loader64.dll`, while UbiServices separately loads
 `uplay_r264.dll` by name. Both paths reach one implementation through the loader's
-forwarded exports, sharing their contexts and callbacks. Unsupported Ubisoft
+forwarded exports, sharing their contexts and callbacks. `UPC_UserGet` resolves other players' profile IDs to their backend names (`/revival/v1/auth/users/<id>`). Unsupported Ubisoft
 Connect services return `Unavailable`. Installation
 language is read from `uplay_install.state` (or an explicit `installLanguage` in the
 launcher's settings); store language is separate. The former emulator INI is unused.

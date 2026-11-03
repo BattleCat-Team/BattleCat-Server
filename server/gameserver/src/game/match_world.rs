@@ -29,6 +29,7 @@ pub struct Plan {
     pub rules: &'static crate::build::MatchRules,
     pub team: Team,
     pub spawn: Spawn,
+    pub respawns: &'static [Vec<Spawn>],
 }
 
 impl Plan {
@@ -46,8 +47,10 @@ impl Plan {
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
+        let respawns = loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
+            .context("the mode's respawn sectors are not reconstructed")?;
         Ok(Self { id, map, mode, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
-            team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, spawn })
+            team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, spawn, respawns })
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
@@ -70,6 +73,10 @@ pub(super) struct Flow {
     state: GameModeState,
     since: Instant,
     sent: Option<Instant>,
+    /// Alpha and Bravo.
+    scores: [i32; 2],
+    /// The InGame phase's length; the host can change the time left.
+    game_duration: Duration,
 }
 
 pub(super) struct Snapshot {
@@ -80,14 +87,43 @@ pub(super) struct Snapshot {
 
 impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
-        Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None }
+        Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None,
+            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
+    }
+
+    /// Gives the running match `left` from now on.
+    pub fn set_time_left(&mut self, now: Instant, left: Duration) -> anyhow::Result<Snapshot> {
+        anyhow::ensure!(self.state == GameModeState::InGame, "the match has not started");
+        self.game_duration = now.duration_since(self.since) + left;
+        self.sent = Some(now);
+        Ok(self.current(now))
+    }
+
+    pub fn set_scores(&mut self, scores: [i32; 2]) {
+        self.scores = scores;
+    }
+
+    /// The original TDM script scores another team's kill only while the match runs; None when nothing changed.
+    pub fn score_kill(&mut self, team: Team) -> Option<[i32; 2]> {
+        if self.state != GameModeState::InGame || self.rules.kill_score == 0 { return None; }
+        self.scores[team as usize] = self.scores[team as usize].saturating_add(self.rules.kill_score);
+        Some(self.scores)
     }
 
     pub fn depart(&mut self) { self.expected = self.expected.saturating_sub(1); }
 
     pub fn current(&self, now: Instant) -> Snapshot {
-        Snapshot { state: self.state, duration: Duration::from_millis(self.rules.state_durations_ms[self.state as usize]),
-            elapsed: now.duration_since(self.since) }
+        Snapshot { state: self.state, duration: self.duration(self.state), elapsed: now.duration_since(self.since) }
+    }
+
+    fn duration(&self, state: GameModeState) -> Duration {
+        match state {
+            GameModeState::InGame => self.game_duration,
+            // The PC clients show this phase as a "[Dev] Map Selection" screen; it is passed
+            // through, because leaving it restores physics disabled by WaitingForPlayers.
+            GameModeState::LoadoutSelection => Duration::ZERO,
+            _ => Duration::from_millis(self.rules.state_durations_ms[state as usize]),
+        }
     }
 
     pub fn tick(&mut self, now: Instant, loaded: usize) -> Vec<Snapshot> {
@@ -99,11 +135,10 @@ impl Flow {
             snapshots.push(self.current(now));
         }
         while self.state != GameModeState::WaitingForPlayers && self.state != GameModeState::InGame {
-            let duration = Duration::from_millis(self.rules.state_durations_ms[self.state as usize]);
+            let duration = self.duration(self.state);
             if now.duration_since(self.since) < duration { break; }
             self.since += duration;
             self.state = match self.state {
-                // Leaving LoadoutSelection restores physics disabled by WaitingForPlayers.
                 GameModeState::LoadoutSelection => GameModeState::MapIntro,
                 GameModeState::MapIntro => GameModeState::PreGamePlayerPresentation,
                 GameModeState::PreGamePlayerPresentation => GameModeState::FactionAndLoadoutSelection,
@@ -138,27 +173,35 @@ mod tests {
             assert_eq!(flow.tick(now, 1)[0].state, GameModeState::WaitingForPlayers);
             assert!(flow.tick(now + Duration::from_secs(1), 1).is_empty());
             let start = now + Duration::from_secs(2);
+            let entered = flow.tick(start, 2);
+            assert_eq!(entered.iter().map(|s| (s.state, s.duration)).collect::<Vec<_>>(),
+                [(GameModeState::LoadoutSelection, Duration::ZERO), (GameModeState::MapIntro, Duration::from_secs(10))],
+                "LoadoutSelection is passed through, but still entered");
             for (offset, state, duration, elapsed) in [
-                (0, GameModeState::LoadoutSelection, 10000, 0),
-                (10000, GameModeState::MapIntro, 10000, 0),
-                (20000, GameModeState::PreGamePlayerPresentation, 10, 0),
-                (20033, GameModeState::FactionAndLoadoutSelection, 30000, 23),
-                (50010, GameModeState::RoundStart, 5000, 0),
+                (10000, GameModeState::PreGamePlayerPresentation, 10, 0),
+                (10033, GameModeState::FactionAndLoadoutSelection, 30000, 23),
+                (40010, GameModeState::RoundStart, 5000, 0),
             ] {
                 let phases = flow.tick(start + Duration::from_millis(offset), 2);
                 assert_eq!(phases.len(), 1);
                 assert_eq!((phases[0].state, phases[0].duration, phases[0].elapsed),
                     (state, Duration::from_millis(duration), Duration::from_millis(elapsed)));
             }
-            assert!(flow.tick(start + Duration::from_secs(54), 2).is_empty());
-            let phases = flow.tick(start + Duration::from_millis(55010), 2);
+            assert!(flow.tick(start + Duration::from_secs(44), 2).is_empty());
+            let phases = flow.tick(start + Duration::from_millis(45010), 2);
             assert_eq!(phases.iter().map(|s| s.state).collect::<Vec<_>>(),
                 [GameModeState::PlayerPreparation, GameModeState::InGame], "zero-duration phases still have native side effects");
             assert_eq!(phases[0].duration, Duration::ZERO);
             assert_eq!((phases[1].duration, phases[1].elapsed), (Duration::from_secs(600), Duration::ZERO));
-            let synced = flow.tick(start + Duration::from_millis(60010), 2);
+            let synced = flow.tick(start + Duration::from_millis(50010), 2);
             assert_eq!(synced[0].elapsed, Duration::from_secs(5), "periodic synchronization does not restart the clock");
             assert_eq!(plan.rules.score_limit, 100);
+            let changed = flow.set_time_left(start + Duration::from_millis(50010), Duration::from_secs(1200)).unwrap();
+            assert_eq!((changed.duration, changed.elapsed), (Duration::from_secs(1205), Duration::from_secs(5)), "the host extends the running match");
+            assert_eq!(flow.current(start + Duration::from_millis(51010)).duration, Duration::from_secs(1205));
+            assert_eq!(flow.score_kill(Team::Bravo), Some([0, 1]));
+            flow.set_scores([40, 2]);
+            assert_eq!(flow.score_kill(Team::Alpha), Some([41, 2]), "kills count on from the host's scores");
         }
     }
 
@@ -167,14 +210,14 @@ mod tests {
         let now = Instant::now();
         let plan = test_plan(season3(), 1, 0, 0, 2);
         let mut flow = Flow::new(plan, now);
+        assert!(flow.set_time_left(now, Duration::from_secs(60)).is_err(), "only a running match has time left");
         flow.depart();
         assert_eq!(flow.tick(now, 1)[0].state, GameModeState::LoadoutSelection);
-        let delayed = flow.tick(now + Duration::from_millis(58010), 1);
-        assert_eq!(delayed.iter().map(|s| s.state).collect::<Vec<_>>(), [GameModeState::MapIntro,
-            GameModeState::PreGamePlayerPresentation, GameModeState::FactionAndLoadoutSelection,
+        let delayed = flow.tick(now + Duration::from_millis(48010), 1);
+        assert_eq!(delayed.iter().map(|s| s.state).collect::<Vec<_>>(), [GameModeState::PreGamePlayerPresentation, GameModeState::FactionAndLoadoutSelection,
             GameModeState::RoundStart, GameModeState::PlayerPreparation, GameModeState::InGame]);
         assert_eq!(delayed.last().unwrap().elapsed, Duration::from_secs(3));
-        assert_eq!(flow.current(now + Duration::from_millis(59010)).state, GameModeState::InGame,
+        assert_eq!(flow.current(now + Duration::from_millis(49010)).state, GameModeState::InGame,
             "a late arrival receives the active state without re-entering WaitingForPlayers");
         let mut flow = Flow::new(plan, now);
         assert_eq!(flow.tick(now + Duration::from_secs(119), 1)[0].state, GameModeState::WaitingForPlayers);

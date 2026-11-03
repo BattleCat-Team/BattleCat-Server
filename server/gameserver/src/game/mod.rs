@@ -22,6 +22,7 @@ mod navmesh;
 mod npc;
 mod object_state;
 mod player;
+mod plausibility;
 pub(crate) mod playlists;
 pub mod practice;
 pub(crate) mod gameplay;
@@ -97,8 +98,10 @@ pub struct Shared {
     state: AgentState,
     /// Their ability uses still running.
     ongoing: Vec<Shown>,
-    name: String,
     profile: String,
+    name: String,
+    pose: Id,
+    card: Id,
 }
 
 /// What a session's connection task handles, in arrival order.
@@ -130,9 +133,15 @@ pub struct Member {
     mirror: Option<Mirror>,
     /// The newest of this player's input sequences relayed to the other members.
     relayed: Option<i32>,
+    /// The health the other members' soldiers of this player last received.
+    relayed_health: Option<i32>,
     /// Other members by connection, as shown to this player; None when this build cannot show them.
     remotes: HashMap<usize, Option<Remote>>,
     match_roster: Vec<match_roster::Entry>,
+    /// This player's match totals, shown in every member's roster.
+    stats: match_roster::Stats,
+    /// This player's latest death record until they react to it.
+    death_record: Option<Id>,
     /// One pool for all other players' deployed NPCs in this client's world.
     remote_npcs: npc::Handles,
     /// The agent state bits this player reported: which are known, and their values.
@@ -155,7 +164,7 @@ impl Member {
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
-            remotes: HashMap::new(), match_roster: Vec::new(), remote_npcs: npc::Handles::default(), state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, remote_npcs: npc::Handles::default(), state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, log, conn }
     }
 
@@ -188,8 +197,13 @@ impl Member {
         (if playing { "match-in-game" } else { "match-state" }, match_info::match_clock(self.build, snapshot))
     }
 
-    fn spawn(&self) -> crate::content::Spawn {
-        self.gameplay.as_ref().expect("a gameplay member has a spawn").spawn
+    /// Where this player's S3 input positions are measured from.
+    fn input_origin(&self) -> [f32; 3] {
+        self.gameplay.as_ref().expect("a gameplay member has an input origin").player.origin
+    }
+
+    fn health(&self) -> i32 {
+        self.gameplay.as_ref().expect("a gameplay member has health").player.shown_health()
     }
 
     /// Build WorldInfo only after the world's admission rule assigned the team.
@@ -224,7 +238,7 @@ impl Member {
     fn show_remote(&mut self, other: &Shared, entity: Id) -> anyhow::Result<(Vec<u8>, Inventory)> {
         let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: other.spawn,
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
-            name: other.name.clone(), team: other.team };
+            name: other.name.clone(), team: other.team, pose: other.pose, card: other.card };
         let server_clock = self.server_clock();
         let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, &mut self.ids, server_clock)?;
         if other.selected_weapon != inventory.selected_weapon {
@@ -235,14 +249,14 @@ impl Member {
     }
 
     /// The player's input replayed on their mirror, if they have one.
-    fn mirror_input(&mut self, body: &[u8], previous: Option<input::Checkpoint>) -> anyhow::Result<Option<Vec<u8>>> {
+    fn mirror_input(&mut self, body: &[u8], previous: Option<input::Checkpoint>, entry: [f32; 3]) -> anyhow::Result<Option<Vec<u8>>> {
         let (Some(mirror), Some(practice)) = (self.mirror.as_mut(), self.gameplay.as_ref()) else { return Ok(None) };
         // The player's input origin plus the offset, so they see the stand-in copy them.
-        let entry = practice.spawn.position;
         let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
-        let Some(mut relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, player::INITIAL_HEALTH, &mut mirror.relayed,
+        let health = practice.player.shown_health();
+        let Some(mut relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, health, &mut mirror.relayed,
             origin)? else { return Ok(None) };
-        relayed.complete_from(&practice.player.input_history, player::INITIAL_HEALTH, origin);
+        relayed.complete_from(&practice.player.input_history, health, origin);
         let relayed = relayed.translated(|id|
             remote_player::counterpart(id, mirror.entity, &practice.player.inventory, &mirror.inventory, |_| None));
         let Some(played) = relayed.play(&mut mirror.playback) else { return Ok(None) };
@@ -442,9 +456,10 @@ impl Member {
 
     fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         let previous = self.gameplay.as_ref()?.player.input;
+        let origin = self.input_origin();
         let reply = self.on_practice_input(event, server_clock);
         if self.input_checkpoint() == previous { return reply }
-        let mirrored = self.mirror_input(&event.message.body, previous);
+        let mirrored = self.mirror_input(&event.message.body, previous, origin);
         match mirrored {
             Ok(None) => reply,
             Ok(Some(frames)) => {
@@ -463,8 +478,13 @@ impl Member {
         let practice = self.gameplay.as_mut()?;
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
+        let suspicion = (practice.rejected_shots, practice.implausible_moves);
         match practice.on_input(self.build, &event.message.body, &mut self.ids, server_clock) {
             Ok(reply) => {
+                if (practice.rejected_shots, practice.implausible_moves) != suspicion {
+                    self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,
+                        "implausibleMoves": practice.implausible_moves}));
+                }
                 if let Some((input, elapsed)) = practice.player.clock_origin().filter(|origin| Some(*origin) != previous_origin) {
                     self.log.event("practice-clock-origin", json!({"conn": self.conn,
                         "inputClock": input as i64, "connectionElapsed": elapsed}));
@@ -542,10 +562,16 @@ impl Member {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
                 let reply = match &mut self.gameplay {
-                    Some(practice) => match practice.respawn(self.build, practice.spawn, &mut self.ids, server_clock) {
-                        Ok(reply) => reply,
-                        Err(error) => return self.rejected(event, error),
-                    },
+                    // Practice offers a respawn at any time; a match only after the mode's respawn delay.
+                    Some(practice) if practice.plan.as_ref().is_some_and(|plan| practice.died_at
+                        .is_none_or(|died_at| server_clock < died_at + plan.rules.respawn_delay_ms)) =>
+                        return self.rejected(event, anyhow::anyhow!("a match player respawns only after the respawn delay")),
+                    Some(practice) => {
+                        match practice.respawn_chosen(self.build, &mut self.ids, server_clock) {
+                            Ok(reply) => reply,
+                            Err(error) => return self.rejected(event, error),
+                        }
+                    }
                     None => request.message(self.build, &self.ids),
                 };
                 Some(("exit-afterlife", reply))
@@ -566,6 +592,10 @@ impl Member {
 }
 
 /// Each slot's saved cosmetic, otherwise the build's default.
+fn equipped_cosmetic(build: &Build, saved: &[(Slot, Id)], slot: Slot) -> Id {
+    equipped_cosmetics(build, saved).into_iter().find(|&(equipped, _)| equipped == slot).map_or(Id::NULL, |(_, item)| item)
+}
+
 fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
     Slot::ALL.into_iter().filter_map(|slot| {
         let item = saved.iter().find(|(saved, _)| *saved == slot).map(|&(_, item)| item);

@@ -55,6 +55,8 @@ struct Session {
     profile: String,
     world: String,
     practice: bool,
+    /// The world instance; players of one match share it.
+    instance: u64,
     connected: u64,
 }
 
@@ -103,6 +105,8 @@ pub struct App {
 
     health: i32,
     minutes_left: u32,
+    /// Alpha and Bravo.
+    scores: [i32; 2],
     disconnect: Option<u64>,
 
     /// Backend players, the one shown and its store item categories.
@@ -167,6 +171,7 @@ impl App {
             feedback: None,
             health: 100,
             minutes_left: 60,
+            scores: [0; 2],
             disconnect: None,
             players: Ok(Vec::new()),
             player: None,
@@ -361,6 +366,7 @@ impl App {
             profile: session["player"]["profile"].as_str()?.to_owned(),
             world: session["world"].as_str()?.to_owned(),
             practice: session["world"].as_str()? == "practice",
+            instance: session["instance"].as_u64()?,
             connected: session["connectedSeconds"].as_u64()?,
         })).collect();
         let current: HashSet<u64> = self.sessions.iter().map(|session| session.id).collect();
@@ -584,6 +590,9 @@ impl App {
         let name = self.player_name(id);
         let title = format!("{} - {}", world_name(&session.world), self.season(&session.build));
         let gameplay = session.world != "menu";
+        let in_match = session.world == "match";
+        let world_members: Vec<u64> = self.sessions.iter()
+            .filter(|other| other.instance == session.instance && other.world != "menu").map(|other| other.id).collect();
         let connected = session.connected;
         ui.label(RichText::new(title).size(18.0).strong());
         ui.label(format!("Running for {}", duration(connected)));
@@ -617,6 +626,37 @@ impl App {
                 });
             });
         }
+        if in_match {
+            card(ui, |ui| {
+                ui.label(RichText::new("Match").strong());
+                ui.label(RichText::new("Applies to everyone in this match.").weak());
+                ui.horizontal(|ui| {
+                    ui.label("Time left");
+                    ui.add(egui::DragValue::new(&mut self.minutes_left).range(1..=1440).suffix(" min"));
+                    if ui.button("Set").on_hover_text("Available once the match is running.").clicked() {
+                        commands.push((format!("timeleft {id} {}", self.minutes_left * 60),
+                            format!("Set the match's time left to {} min", self.minutes_left)));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Score");
+                    ui.add(egui::DragValue::new(&mut self.scores[0]).range(0..=100_000).prefix("Alpha "));
+                    ui.add(egui::DragValue::new(&mut self.scores[1]).range(0..=100_000).prefix("Bravo "));
+                    if ui.button("Set").on_hover_text("Kills keep counting from these scores.").clicked() {
+                        commands.push((format!("score {id} {} {}", self.scores[0], self.scores[1]),
+                            format!("Set the score to {} : {}", self.scores[0], self.scores[1])));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (label, verb, done) in [("Respawn everyone", "spawn", "Respawned everyone"),
+                        ("Heal everyone", "heal", "Restored everyone's health"), ("Refill everyone's ammo", "refill", "Refilled everyone's ammo")] {
+                        if ui.button(label).clicked() {
+                            commands.extend(world_members.iter().map(|member| (format!("{verb} {member}"), done.to_owned())));
+                        }
+                    }
+                });
+            });
+        }
         card(ui, |ui| {
             ui.label(RichText::new("Players").strong());
             ui.horizontal(|ui| {
@@ -637,7 +677,7 @@ impl App {
                 }
             }
             ui.add_space(4.0);
-            if practice {
+            if gameplay {
                 ui.add_enabled_ui(playing, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Health");
@@ -649,7 +689,7 @@ impl App {
                             commands.push((format!("heal {id}"), format!("Restored full health for {name}")));
                         }
                         if ui.button(RichText::new("Kill").color(RED))
-                            .on_hover_text("Sets health to zero. Use Respawn to return to the Practice entrance.").clicked() {
+                            .on_hover_text("Sets health to zero.").clicked() {
                             commands.push((format!("kill {id}"), format!("Set the health of {name} to zero")));
                         }
                     });
@@ -657,14 +697,14 @@ impl App {
                         if ui.button("Refill ammo").on_hover_text(REFILL_HELP).clicked() {
                             commands.push((format!("refill {id}"), format!("Refilled ammo for {name}")));
                         }
-                        if ui.button("Respawn").on_hover_text("Returns to the Practice entrance with full health and fresh equipment. Applies pending loadout and faction changes.").clicked() {
+                        if ui.button("Respawn").on_hover_text("Full health and fresh equipment, at the Practice entrance or the team spawn farthest from enemies. Applies pending loadout and faction changes.").clicked() {
                             commands.push((format!("spawn {id}"), format!("Respawned {name}")));
                         }
                     });
                 });
             }
             // A disconnect appears as a network error; in the menu it can leave an endless loader.
-            if practice {
+            if gameplay {
                 if self.disconnect == Some(id) {
                     ui.label(format!("Disconnect {name}? The game shows a connection error (DELTA-24)."));
                     ui.horizontal(|ui| {
@@ -760,6 +800,8 @@ impl App {
             };
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
+            let banned = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["banned"].as_bool() == Some(true));
+            let active: Vec<u64> = self.sessions.iter().filter(|session| session.profile == id).map(|session| session.id).collect();
             ui.vertical(|ui| {
                 for session in self.sessions.iter().filter(|session| session.profile == id && session.world != "menu") {
                     card(ui, |ui| {
@@ -783,6 +825,13 @@ impl App {
                         if ui.button("Reset to default").clicked() {
                             self.confirm_player = Some("reset");
                         }
+                        if banned {
+                            if ui.button("Unban").clicked() {
+                                commands.push((format!("unban {id}"), format!("Unbanned {name}")));
+                            }
+                        } else if ui.button(RichText::new("Ban").color(RED)).clicked() {
+                            self.confirm_player = Some("ban");
+                        }
                         if ui.button(RichText::new("Delete player").color(RED)).clicked() {
                             self.confirm_player = Some("delete");
                         }
@@ -793,6 +842,18 @@ impl App {
                             ui.horizontal(|ui| {
                                 if ui.button(RichText::new("Reset").color(YELLOW)).clicked() {
                                     commands.push((format!("reset {id}"), format!("Reset {name} to default")));
+                                    self.confirm_player = None;
+                                } else if ui.button("Cancel").clicked() {
+                                    self.confirm_player = None;
+                                }
+                            });
+                        }
+                        Some("ban") => {
+                            ui.label(format!("Ban {name}? They are disconnected and cannot sign in until unbanned."));
+                            ui.horizontal(|ui| {
+                                if ui.button(RichText::new("Ban").color(RED)).clicked() {
+                                    commands.push((format!("ban {id}"), format!("Banned {name}")));
+                                    game_commands.extend(active.iter().map(|session| (format!("kick {session} banned"), format!("Disconnected {name}"))));
                                     self.confirm_player = None;
                                 } else if ui.button("Cancel").clicked() {
                                     self.confirm_player = None;

@@ -24,6 +24,12 @@ function jsonBody(body, headers, fields) {
 
 export async function handleAuthRequest({ method, pathname, headers, body, address, auth }) {
   const route = pathname.slice("/revival/v1/auth".length);
+  const user = /^\/users\/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/u.exec(route);
+  if (user) {
+    if (method !== "GET") return { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
+    if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
+    return { status: 200, body: auth.userName(bearer(headers), user[1]) };
+  }
   const methods = { "/connect": "POST", "/register": "POST", "/login": "POST", "/session": "GET", "/logout": "POST",
     "/logout-all": "POST", "/password": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST" };
   if (!Object.hasOwn(methods, route)) return { status: 404, body: { error: "route_not_found" } };

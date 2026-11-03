@@ -203,6 +203,9 @@
     <None Include="src\game\object_state.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\plausibility.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\player.rs">
       <Filter>src\game</Filter>
     </None>
@@ -336,6 +339,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\grenade-ground-object-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\match-player-stats-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\player-spawn-completed-raw.hex">
@@ -513,6 +519,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-player-death-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-player-profile.json">
@@ -828,6 +837,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-partial-record-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-player-death-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-playlists-raw.hex">

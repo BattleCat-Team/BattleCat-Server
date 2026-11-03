@@ -271,7 +271,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   const main = await connect(ports.main);
   const box = inbox(main.socket, true);
   const send = (payload) => main.socket.write(lz4Block(frame(payload)));
-  golden.mainAnnouncements = hexOf(await box.next(7));
+  golden.mainAnnouncements = hexOf(await box.next(8));
   let requestId = 40;
   const open = async (name, service) => {
     send(Buffer.concat([Buffer.from([0]), varint(++requestId), string(name), string(service)]));

@@ -1094,7 +1094,7 @@ mod tests {
                 let consumed = before.clip - inventory.weapon(action.item).unwrap().0.clip;
                 if consumed > 0 && action.reload_state == 0 {
                     rounds += consumed;
-                    let frames = targets.on_shot(build, &action, consumed, bonus, true, &mut ids, now, now as i64);
+                    let frames = targets.on_shot(build, &action, consumed, bonus, true, &mut super::super::score_feedback::Popup::default(), &mut ids, now, now as i64);
                     let mut stream = crate::wire::FrameReader::default();
                     stream.push(&frames);
                     while let Some(frame) = stream.next_frame().unwrap() {
@@ -1139,7 +1139,7 @@ mod tests {
                 let rounds = before.clip - after.clip;
                 if rounds > 0 {
                     total_rounds += rounds;
-                    let frames = targets.on_shot(build, &action, rounds, bonus, true, &mut ids, now, now as i64);
+                    let frames = targets.on_shot(build, &action, rounds, bonus, true, &mut super::super::score_feedback::Popup::default(), &mut ids, now, now as i64);
                     let mut stream = crate::wire::FrameReader::default();
                     stream.push(&frames);
                     while let Some(frame) = stream.next_frame().unwrap() {

@@ -80,6 +80,17 @@ test("players own their inventory and the categories unlocked for everyone", (t)
   assert.throws(() => inventory.owned("nobody", "main_1963"), /no player/u);
 });
 
+test("a banned player is listed as banned until unbanned", (t) => {
+  const { auth, profile } = fixture(t);
+  const inventory = createInventory(auth, { unlocks: [] });
+  const banned = () => inventory.players().find((player) => player.id === profile).banned;
+  inventory.ban(profile, true);
+  assert.equal(banned(), true);
+  inventory.ban(profile, false);
+  assert.equal(banned(), false);
+  assert.throws(() => inventory.ban("nobody", true), /no player/u);
+});
+
 test("the UbiServices inventory lists the player's owned items", (t) => {
   const { auth, profile } = fixture(t);
   const inventory = createInventory(auth, { unlocks: ["Badges"] });

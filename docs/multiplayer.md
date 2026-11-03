@@ -120,8 +120,17 @@ Range stations, reserve-ammunition refill, Practice ability refills
 and the range's refill script do not run in matches. Initial faction and character
 reports are applied even when the automatic default loadout arrives first.
 Loadout/faction changes during selection apply immediately; during play they
-wait for respawn. Native match cooldowns, health/death simulation,
-score rules and match completion are separate unfinished work.
+wait for respawn. Player damage, health regeneration, deaths, respawns (forced
+after the mode's delay, in authored respawn sectors away from enemies), kill
+statistics and TDM team scores are server-owned
+([protocol.md](protocol.md#player-damage)); native match cooldowns and match
+completion are unfinished.
+
+The panel's Match card changes the running match for everyone: `timeleft`
+sets its time left and `score <session> <alpha> <bravo>` its team scores; later
+kills count on from there. Player actions (health, kill, refill, respawn,
+disconnect) work in matches as in Practice; a ban (backend `ban`/`unban`)
+also disconnects the player.
 
 The native match roster is independent of rendered soldier agents. It includes
 each admitted player, including self, before faction/loadout selection. Each
@@ -156,6 +165,6 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 ## Next steps
 
 1. Validate Arena/TDM loading, spawning, replication and menu return in both builds; then reconstruct other map/mode loading profiles.
-2. Add authoritative damage, deaths, respawns, scoring and completion, starting with TDM. Parties follow verified membership.
-3. Replace initial team-sector placement with an enemy-aware respawn evaluator when dynamic respawning is implemented.
+2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
+3. Add each further map's loading data, with its respawn sectors from the extracted spawn points of its world.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

@@ -154,6 +154,7 @@ export function createInventory(auth, config) {
     grant: (profileId, name) => auth.grantItems(account(profileId).id, categoryStores(category(name))),
     reset: (profileId) => auth.resetPlayer(account(profileId).id),
     remove: (profileId) => auth.deleteAccount(account(profileId).id),
+    ban: (profileId, banned) => auth.setAccountBanned(account(profileId).id, banned),
     revoke: (profileId, name) => auth.revokeItems(account(profileId).id, categoryStores(category(name))),
     /// What the game server needs at join: owned store UIDs, the equipped cosmetics and the
     /// custom loadouts.

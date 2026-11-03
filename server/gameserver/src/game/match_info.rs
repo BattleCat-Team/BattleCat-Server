@@ -135,8 +135,13 @@ pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<
 }
 
 pub(super) fn initial_scores(build: &Build) -> Vec<u8> {
+    team_scores(build, [0; 2])
+}
+
+/// One score per native team slot; Alpha and Bravo are slots 0 and 1.
+pub(super) fn team_scores(build: &Build, scores: [i32; 2]) -> Vec<u8> {
     let mut w = Writer::default();
-    for _ in 0..12 { w.int(0); }
+    for slot in 0..12 { w.int(scores.get(slot).copied().unwrap_or(0)); }
     w.into_message(build.events.team_scores)
 }
 

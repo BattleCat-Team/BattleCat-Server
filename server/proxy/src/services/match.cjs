@@ -4,7 +4,6 @@ const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGameInfo, resolveGameServer, matchAssignment } = require("./group.cjs");
 const { issueTicket, ticketPlayer, verifyTicket } = require("../tickets.cjs");
 const { findBuild } = require("../../../backend/src/build-policy.cjs");
-const { PROFILE_PROCESS_GUID } = require("./auth.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
 
@@ -81,10 +80,10 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
     if (request.custom || request.playlists.some(playlist => playlist.variant || playlist.flag) ||
         [request.map, request.mode].some(id => id && !id.equals(Buffer.alloc(16))))
       return { event: "match-request-rejected", fields: { reason: "unsupported-custom-match" }, response: packet(1, Buffer.from([5])) };
-    // The typed participant ID repeats the native identity advertised by auth;
+    // The typed participant ID repeats the platform identity advertised by auth;
     // the signed matchmaking grant binds the actual player to this login.
     if (!matchmaking || participant.identityType !== 2 ||
-        !participant.identity.equals(Buffer.from(PROFILE_PROCESS_GUID)))
+        !participant.identity.equals(Buffer.from(authentication.claims.userId)))
       return { event: "match-request-rejected", fields: { reason: "invalid-queue-identity" }, response: packet(1, Buffer.from([1])) };
     try {
       const response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token);

@@ -17,7 +17,11 @@ pub struct BasicAction {
     pub kind: i32,
 }
 
-const VERIFIED_LOCOMOTION: [i32; 11] = [1, 2, 7, 8, 9, 10, 16, 18, 19, 20, 21];
+/// The locomotion action a dying client sends.
+pub const DYING: i32 = 5;
+
+/// S3 serializer 25c6ff0 adds a payload only to 3, 11 and 14.
+const VERIFIED_LOCOMOTION: [i32; 12] = [1, 2, DYING, 7, 8, 9, 10, 16, 18, 19, 20, 21];
 
 impl BasicAction {
     /// The action's fields in wire order.
@@ -311,6 +315,11 @@ impl Echo {
         self
     }
 
+    /// Whether this is a locomotion action's echo with the dying kind.
+    pub fn is_dying(&self) -> bool {
+        matches!(self.fields.as_slice(), [Field::Id(_), Field::Long(_), Field::Uint(_), Field::Int(DYING)])
+    }
+
     /// IDs the event references; they must be in the session table before it is sent.
     pub fn ids(&self) -> Vec<Id> {
         self.fields.iter().filter_map(|field| match field {
@@ -449,6 +458,8 @@ pub struct WeaponAction {
     /// S3 reports ammo transactions separately from its animation/reload requests.
     pub ammo_operations: Option<Vec<AmmoOperation>>,
     pub echo: Echo,
+    /// The action for other players' views: each contact only as a world-space segment.
+    pub presentation: Echo,
 }
 
 impl WeaponAction {
@@ -465,13 +476,16 @@ impl WeaponAction {
                 ammo_operations.push(AmmoOperation::read(&mut f)?);
             }
             let projectiles = f.count()?;
-            let (hits, rays) = read_projectiles(&mut f, projectiles)?;
+            let start = f.fields.len();
+            let (hits, rays, shown) = read_projectiles(&mut f, projectiles)?;
+            let end = f.fields.len();
             if f.boolean()? { f.int()?; f.int()?; }
             if f.boolean()? { f.int()?; f.float()?; }
             f.int()?;
             let clip_ammo = ammo_operations.iter().rev().find_map(|operation| operation.clip).unwrap_or(0);
+            let presentation = Echo { sequence, fields: [&f.fields[..start], &shown, &f.fields[end..]].concat() };
             return Ok(Self { item, item_type, reload_state: 0, clip_ammo, projectiles: projectiles as usize,
-                hits, rays, ammo_operations: Some(ammo_operations), echo: Echo { sequence, fields: f.fields } });
+                hits, rays, ammo_operations: Some(ammo_operations), echo: Echo { sequence, fields: f.fields }, presentation });
         }
         let reload_state = f.byte()?; // +88
         if reload_state == 3 {
@@ -479,7 +493,9 @@ impl WeaponAction {
         }
         let clip_ammo = f.int()?; // +64
         let projectiles = f.count()?;
-        let (hits, rays) = read_projectiles(&mut f, projectiles)?;
+        let start = f.fields.len();
+        let (hits, rays, shown) = read_projectiles(&mut f, projectiles)?;
+        let end = f.fields.len();
         if f.boolean()? {
             f.int()?; // +90
             f.int()?; // +91
@@ -489,8 +505,9 @@ impl WeaponAction {
             f.float()?; // +100
         }
         f.int()?; // +104
+        let presentation = Echo { sequence, fields: [&f.fields[..start], &shown, &f.fields[end..]].concat() };
         Ok(Self { item, item_type, reload_state, clip_ammo, projectiles: projectiles as usize, hits, rays,
-            ammo_operations: None, echo: Echo { sequence, fields: f.fields } })
+            ammo_operations: None, echo: Echo { sequence, fields: f.fields }, presentation })
     }
 }
 
@@ -543,37 +560,45 @@ fn read_projectile_season3(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow
     let flags = f.uint()?;
     ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
     let set = |bit: u32| flags >> bit & 1 != 0;
-    let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
-        if set(11) { f.int().map(drop) } else { f.id().map(drop) }
-    };
     let (origin, clock) = if !set(10) { (Some(f.vec3()?), Some(f.uint()?)) } else { (None, None) };
     let end = f.vec3()?;
     for _ in 0..f.count()? { references.push(f.id()?); }
     ensure!(references.len() <= MAX_COLLECTION as usize, "projectile ID table too large");
     let counter = f.byte()?;
-    if !set(12) { f.id()?; f.int()?; f.int()?; }
-    if set(6) { f.uint()?; }
+    let skipped = if !set(12) { Some((f.id()?, f.int()?, f.int()?)) } else { None };
+    let sixth = if set(6) { Some(f.uint()?) } else { None };
     let mut hit = None;
+    let mut shown_hit = None;
     if set(0) {
+        let start = f.fields.len();
         let yaw = f32::from(f.short()?.max(-32767)) * (std::f32::consts::PI / 32767.);
         let pitch = f32::from(f.short()?.max(-32767)) * (std::f32::consts::PI / 32767.);
         let distance = f32::from(f.short()?) / 1024.;
         let position = [yaw.sin() * pitch.cos() * distance, pitch.sin() * distance,
             yaw.cos() * pitch.cos() * distance];
-        let entity = if set(11) {
-            let index = f.int()?;
-            usize::try_from(index).ok().and_then(|index| references.get(index)).copied()
-        } else { Some(f.id()?) };
-        hit = entity.filter(|&entity| entity != Id::NULL).map(|entity| ProjectileHit { entity, position });
+        let entity = reference(f, set(11), references)?;
         for _ in 0..2 { f.short()?; }
-        id_or_int(f)?;
-        if set(9) { id_or_int(f)?; }
+        let material = reference(f, set(11), references)?; // +288: the surface material.
+        let part = if set(9) { reference(f, set(11), references)? } else { None };
+        hit = entity.filter(|&entity| entity != Id::NULL).map(|entity| ProjectileHit { entity, position, part, impact: end });
+        shown_hit = hit_with_ids(&f.fields[start..], [(3, entity), (6, material)].into_iter().chain(set(9).then_some((7, part))));
     }
-    f.byte()?;
-    f.short()?;
+    let shorts = [Field::Byte(f.byte()?), Field::Int(f.short()?.into())];
     let agents = read_projectile_agents(f, set(1), set(11), references)?;
-    f.int()?;
-    Ok(ProjectileContact { hit, origin, end, agents, clock, counter })
+    let tail = f.int()?;
+    let mut shown = vec![Field::Uint(presented_flags(flags, shown_hit.is_some()))];
+    if let (Some(origin), Some(clock)) = (origin, clock) {
+        shown.extend(origin.map(Field::Float));
+        shown.push(Field::Uint(clock));
+    }
+    shown.extend(end.map(Field::Float));
+    shown.extend([Field::Uint(0), Field::Byte(counter)]);
+    if let Some((id, a, b)) = skipped { shown.extend([Field::Id(id), Field::Int(a), Field::Int(b)]); }
+    shown.extend(sixth.map(Field::Uint));
+    shown.extend(shown_hit.into_iter().flatten());
+    shown.extend(shorts);
+    shown.push(Field::Int(tail));
+    Ok(ProjectileContact { hit, origin, end, agents, clock, counter, shown })
 }
 
 fn read_customization(f: &mut Recorder) -> anyhow::Result<()> {
@@ -591,6 +616,10 @@ fn read_customization(f: &mut Recorder) -> anyhow::Result<()> {
 pub struct ProjectileHit {
     pub entity: Id,
     pub position: [f32; 3],
+    /// The body part UID the client reports for a character hit.
+    pub part: Option<Id>,
+    /// The contact's end point in world space.
+    pub impact: [f32; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -600,9 +629,29 @@ pub struct ProjectileRay {
     pub agents: Vec<Id>,
     /// The round: its clock and first pellet's counter, shared by all of its pellets.
     pub shot: Option<(u64, u8)>,
+    /// The pellet's reported entity contacts, in flight order.
+    pub hits: Vec<ProjectileHit>,
+}
+
+/// The broad-phase candidate agents (bit 1) stay with the shooter: a shot near the receiver lists
+/// its soldier, and the receiver then draws the tracer towards itself. Other views get IDs instead
+/// of indices into the action's ID table (bit 11).
+fn presented_flags(flags: u64, hit: bool) -> u64 {
+    let flags = flags & !(2 | 0x800);
+    if hit { flags } else { flags & !(1 | 0x200) }
+}
+
+/// A hit block's fields with each reference at its field index as an ID; None when an index lies
+/// outside the action's ID table, and the hit is then left out.
+fn hit_with_ids(fields: &[Field], references: impl Iterator<Item = (usize, Option<Id>)>) -> Option<Vec<Field>> {
+    let mut fields = fields.to_vec();
+    for (at, id) in references { fields[at] = Field::Id(id?); }
+    Some(fields)
 }
 
 struct ProjectileContact {
+    /// The contact as other views get it, in wire order: see `presented_flags`.
+    shown: Vec<Field>,
     hit: Option<ProjectileHit>,
     origin: Option<[f32; 3]>,
     end: [f32; 3],
@@ -612,7 +661,8 @@ struct ProjectileContact {
     counter: u8,
 }
 
-fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<ProjectileHit>, Vec<ProjectileRay>)> {
+fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<ProjectileHit>, Vec<ProjectileRay>, Vec<Field>)> {
+    let mut shown = Vec::new();
     let mut hits = Vec::new();
     let mut rays: Vec<ProjectileRay> = Vec::new();
     let mut references = Vec::new();
@@ -623,7 +673,9 @@ fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<Project
             Codec::Season2 => read_projectile(f, &mut references)?,
             Codec::Season3 => read_projectile_season3(f, &mut references)?,
         };
+        shown.extend_from_slice(&contact.shown);
         if let Some(hit) = contact.hit { hits.push(hit); }
+        let ray_hits = contact.hit.into_iter().collect::<Vec<_>>();
         // Only a round's first pellet carries the muzzle and clock; the round's other pellets
         // share them. A contact with the previous counter continues a penetrating pellet.
         if contact.origin.is_some() {
@@ -631,17 +683,22 @@ fn read_projectiles(f: &mut Recorder, count: u64) -> anyhow::Result<(Vec<Project
         }
         if contact.origin.is_some() || counter != Some(contact.counter) {
             let (origin, shot) = round.unwrap_or((None, None));
-            rays.push(ProjectileRay { origin, end: contact.end, agents: contact.agents, shot });
+            rays.push(ProjectileRay { origin, end: contact.end, agents: contact.agents, shot, hits: ray_hits });
         } else {
             let ray = rays.last_mut().unwrap();
             ray.end = contact.end;
+            ray.hits.extend(ray_hits);
             for agent in contact.agents {
                 if !ray.agents.contains(&agent) { ray.agents.push(agent); }
             }
         }
         counter = Some(contact.counter);
     }
-    Ok((hits, rays))
+    Ok((hits, rays, shown))
+}
+
+fn reference(f: &mut Recorder, indexed: bool, references: &[Id]) -> anyhow::Result<Option<Id>> {
+    Ok(if indexed { usize::try_from(f.int()?).ok().and_then(|index| references.get(index)).copied() } else { Some(f.id()?) })
 }
 
 fn read_projectile_agents(f: &mut Recorder, present: bool, indexed: bool, references: &[Id]) -> anyhow::Result<Vec<Id>> {
@@ -663,50 +720,54 @@ fn read_projectile(f: &mut Recorder, references: &mut Vec<Id>) -> anyhow::Result
     let flags = f.uint()?;
     ensure!(flags <= u64::from(u16::MAX), "projectile flags exceed 16 bits");
     let set = |bit: u32| flags >> bit & 1 != 0;
-    let id_or_int = |f: &mut Recorder| -> anyhow::Result<()> {
-        if set(11) { f.int().map(drop) } else { f.id().map(drop) }
-    };
-    let (origin, clock) = if !set(10) {
+    let (origin, clock, second) = if !set(10) {
         let origin = f.vec3()?; // +8 origin
         let clock = f.uint()?; // +184
-        f.uint()?; // +192
-        (Some(origin), Some(clock))
-    } else { (None, None) };
+        let second = f.uint()?; // +192
+        (Some(origin), Some(clock), Some(second))
+    } else { (None, None, None) };
     let end = f.vec3()?; // +32 endpoint
     for _ in 0..f.count()? { references.push(f.id()?); } // +64: additions to this action's projectile ID table.
     ensure!(references.len() <= MAX_COLLECTION as usize, "projectile ID table too large");
     let counter = f.byte()?; // +80
-    if !set(12) {
-        f.id()?; // +216
-        f.int()?; // +232
-        f.int()?; // +236
-    }
-    if set(6) {
-        f.uint()?; // +200
-    }
+    let skipped = if !set(12) {
+        Some((f.id()?, f.int()?, f.int()?)) // +216, +232, +236
+    } else { None };
+    let sixth = if set(6) { Some(f.uint()?) } else { None }; // +200
     let mut hit = None;
+    let mut shown_hit = None;
     if set(0) {
+        let start = f.fields.len();
         let position = f.vec3()?; // +20: position as reported, without interpreting its space.
-        let entity = if set(11) {
-            let index = f.int()?; // +264, index into +64, not the session ID table.
-            usize::try_from(index).ok().and_then(|index| references.get(index)).copied()
-        } else {
-            Some(f.id()?) // +88.
-        };
-        hit = entity.filter(|&id| id != Id::NULL).map(|entity| ProjectileHit { entity, position });
+        // Bit 11 replaces IDs with indices into +64, not into the session ID table.
+        let entity = reference(f, set(11), references)?; // +88 / +264
         f.vec3()?; // +104
-        id_or_int(f)?; // +152 / +288
-        if set(9) {
-            id_or_int(f)?; // +168 / +292
-        }
+        let material = reference(f, set(11), references)?; // +152 / +288: the surface material.
+        let part = if set(9) { reference(f, set(11), references)? } else { None }; // +168 / +292
+        hit = entity.filter(|&id| id != Id::NULL).map(|entity| ProjectileHit { entity, position, part, impact: end });
+        shown_hit = hit_with_ids(&f.fields[start..], [(3, entity), (7, material)].into_iter().chain(set(9).then_some((8, part))));
     }
-    f.byte()?; // +256, the pellet's index within its round
-    f.short()?; // +252, scaled by 1024
-    f.short()?; // +240 angle
-    f.short()?; // +244 angle
+    let shorts = [
+        Field::Byte(f.byte()?), // +256, the pellet's index within its round
+        Field::Int(f.short()?.into()), // +252, scaled by 1024
+        Field::Int(f.short()?.into()), // +240 angle
+        Field::Int(f.short()?.into()), // +244 angle
+    ];
     let agents = read_projectile_agents(f, set(1), set(11), references)?;
-    f.int()?; // +208
-    Ok(ProjectileContact { hit, origin, end, agents, clock, counter })
+    let tail = f.int()?; // +208
+    let mut shown = vec![Field::Uint(presented_flags(flags, shown_hit.is_some()))];
+    if let (Some(origin), Some(clock), Some(second)) = (origin, clock, second) {
+        shown.extend(origin.map(Field::Float));
+        shown.extend([Field::Uint(clock), Field::Uint(second)]);
+    }
+    shown.extend(end.map(Field::Float));
+    shown.extend([Field::Uint(0), Field::Byte(counter)]);
+    if let Some((id, a, b)) = skipped { shown.extend([Field::Id(id), Field::Int(a), Field::Int(b)]); }
+    shown.extend(sixth.map(Field::Uint));
+    shown.extend(shown_hit.into_iter().flatten());
+    shown.extend(shorts);
+    shown.push(Field::Int(tail));
+    Ok(ProjectileContact { hit, origin, end, agents, clock, counter, shown })
 }
 
 /// NavigationAction: mantling, vaulting and ladders. The navigation-action event confirms it.
@@ -771,6 +832,28 @@ mod tests {
     use crate::build::season2;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn other_views_receive_each_contact_with_its_hit_but_without_candidate_agents() {
+        for (build, capture) in [(crate::build::season3(), fixture!("season3-shield-player-shot-input")),
+            (crate::build::season3(), fixture!("season3-own-shield-shot-input")), (season2(), fixture!("season2-m870-shot-input")),
+            (season2(), fixture!("season2-weapon-input-hit"))] {
+            let body = Message::parse(&capture).unwrap().body;
+            let shot = crate::game::input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+            let mut w = Writer::default();
+            shot.presentation.write_in_record(&mut w, build.codec);
+            let bytes = w.into_bytes();
+            let mut r = Reader::new(&bytes);
+            let shown = WeaponAction::read(&mut r, LOCAL_PLAYER, build.codec).unwrap();
+            r.finish().unwrap();
+            assert!(shown.rays.iter().all(|ray| ray.agents.is_empty()));
+            assert!(!shot.hits.is_empty());
+            assert_eq!(shown.hits, shot.hits);
+            let segments = |action: &WeaponAction| action.rays.iter().map(|ray| (ray.origin, ray.end, ray.shot)).collect::<Vec<_>>();
+            assert_eq!(segments(&shown), segments(&shot));
+            assert_eq!((shown.item, shown.clip_ammo, shown.projectiles), (shot.item, shot.clip_ammo, shot.projectiles));
+        }
+    }
 
     #[test]
     fn the_menus_outfit_choice_is_a_preferred_outfit_request() {

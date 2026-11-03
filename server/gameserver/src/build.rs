@@ -63,6 +63,14 @@ pub struct Events {
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
+    /// A player's death for the kill feed: identities, killer and weapon.
+    pub death_info: u16,
+    /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
+    pub kill_reaction: Option<u16>,
+    /// The client's game clock in whole seconds (S3 334); the respawn timer is stamped with it.
+    pub game_clock: Option<u16>,
+    /// A dead agent's respawn and forced-respawn countdowns for the death screen (S3 480).
+    pub respawn_timer: Option<u16>,
     pub score_feedback: u16,
     pub agent_action: u16,
     pub navmesh_sync: u16,
@@ -203,6 +211,7 @@ pub struct Build {
     /// Maximum health of factions whose talent changes the base health, as the build's
     /// client computes it. The talent script raises only the maximum.
     pub faction_max_health: HashMap<i32, i32>,
+    pub event_actions: EventActions,
     pub event_sources: EventSources,
     pub world_info: WorldInfoLayout,
     /// The "Player" archetype resource referenced by WorldInfo.
@@ -259,6 +268,13 @@ pub struct MatchMode {
 pub struct MatchRules {
     pub state_durations_ms: [u64; 22],
     pub score_limit: i32,
+    /// Team score for killing another team's player; 0 when kills do not score.
+    pub kill_score: i32,
+    /// A dead player may ask to respawn after this delay: `myIndividualRespawnDelay`.
+    pub respawn_delay_ms: u64,
+    /// A dead player respawns after this delay without asking: `myIndividualRespawnDelay` plus
+    /// the additional `myIndividualForcedRespawnDelay` (pvprespawnsettings.fruit).
+    pub forced_respawn_delay_ms: u64,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -284,6 +300,19 @@ pub struct MapLoading {
     pub stream_tags: Vec<u16>,
     pub navmesh_states: Vec<NavMeshState>,
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
+    /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
+    pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
+}
+
+/// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that
+/// key a match player's statistics.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventActions {
+    pub damage: i32,
+    pub damage_received: i32,
+    pub death: i32,
+    pub kill: i32,
 }
 
 /// Values of the data-defined `BCShared_EventSourceType` enum (`tracked_statistics.fruit`),
@@ -295,9 +324,23 @@ pub struct EventSources {
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Combat {
+    pub health_regen: HealthRegen,
     pub weapons: HashMap<Id, WeaponCombat>,
     pub modifiers: HashMap<Id, CombatBonus>,
+}
+
+/// Player health regeneration (attribute_dictionary.mdict `HealthRegen*Final`): `per_tick` health
+/// every `tick_ms` from `delay_ms` after the last damage, or a faction's own delay.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthRegen {
+    pub delay_ms: u64,
+    pub tick_ms: u64,
+    pub per_tick: f32,
+    /// Native faction index to its delay.
+    pub faction_delays_ms: HashMap<i32, u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -307,6 +350,9 @@ pub struct WeaponCombat {
     pub ranges: [f32; 3],
     pub multipliers: [f32; 13],
     pub bullets_per_round: u32,
+    /// Rounds per minute; `burst_rpm` inside a burst, 0 for weapons without bursts.
+    pub rpm: f32,
+    pub burst_rpm: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -316,6 +362,8 @@ pub struct CombatBonus {
     pub head_flat: f32,
     pub head_mod: f32,
     pub ranges: [f32; 3],
+    /// Fire-rate change (WeaponRPMModBonus and WeaponNegativeRPMModBonus).
+    pub rpm: f32,
 }
 
 impl CombatBonus {
@@ -324,6 +372,7 @@ impl CombatBonus {
         self.head_flat += other.head_flat;
         self.head_mod += other.head_mod;
         for (range, other) in self.ranges.iter_mut().zip(other.ranges) { *range += other; }
+        self.rpm += other.rpm;
     }
 }
 

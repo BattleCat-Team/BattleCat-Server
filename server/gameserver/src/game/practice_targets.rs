@@ -9,10 +9,6 @@ use super::{actions::{ProjectileRay, WeaponAction}, damage_feedback, data_storag
 pub struct Targets {
     targets: Vec<Target>,
     stats: Stats,
-    kills: i32,
-    /// Kills still shown in the score popup, oldest first.
-    popup: Vec<score_feedback::Kill>,
-    score_expires_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,9 +66,6 @@ impl Targets {
         });
         self.targets = classic.chain(silhouettes).collect();
         self.stats = Stats::default();
-        self.kills = 0;
-        self.popup.clear();
-        self.score_expires_at = None;
         let mut frames = events::announce(build, ids, &build.practice.range_targets);
         for target in &self.targets {
             frames.extend(events::announce(build, ids, &[target.entity, target.definition.npc, target.definition.faction, target.prop]));
@@ -89,11 +82,6 @@ impl Targets {
 
     pub fn tick(&mut self, build: &Build, ids: &IdTable, now: u64, clock: i64) -> Vec<u8> {
         let mut frames = Vec::new();
-        if self.score_expires_at.is_some_and(|deadline| now >= deadline) {
-            self.popup.clear();
-            frames.extend(score_feedback::kills(build, &self.popup, self.kills, ids));
-            self.score_expires_at = None;
-        }
         for target in &mut self.targets {
             if target.health_pending {
                 frames.extend(events::health_snapshot(build, target.entity, clock, target.definition.max_health, ids));
@@ -113,7 +101,7 @@ impl Targets {
 
     /// Called only for a new, inventory-accepted shot that consumed ammunition.
     pub fn on_shot(&mut self, build: &Build, action: &WeaponAction, rounds: i32, bonus: CombatBonus,
-        record_stats: bool, ids: &mut IdTable, now: u64, clock: i64) -> Vec<u8> {
+        record_stats: bool, popup: &mut score_feedback::Popup, ids: &mut IdTable, now: u64, clock: i64) -> Vec<u8> {
         let Some(weapon) = build.combat.weapons.get(&action.item_type) else { return Vec::new(); };
         if action.rays.len() > rounds as usize * weapon.bullets_per_round as usize { return Vec::new(); }
         if record_stats { self.stats.shots = self.stats.shots.saturating_add(rounds); }
@@ -158,12 +146,8 @@ impl Targets {
                 self.stats.last_damage = damage;
             }
             if target.health == 0. {
-                self.kills = self.kills.saturating_add(1);
-                if self.popup.len() == score_feedback::MAX_RECORDS { self.popup.remove(0); }
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
-                self.popup.push(score_feedback::Kill { target: target.entity, source, clock });
-                self.score_expires_at = Some(now + score_feedback::LIFETIME_MS);
-                frames.extend(score_feedback::kills(build, &self.popup, self.kills, ids));
+                frames.extend(popup.add(build, score_feedback::Kill { target: target.entity, source, clock }, now, ids));
                 target.reset_at = Some(now + target.definition.reset_ms);
                 frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, false)], ids));
                 if record_stats {
@@ -195,13 +179,18 @@ impl Targets {
 }
 
 pub(super) fn damage(weapon: &WeaponCombat, bonus: CombatBonus, distance: f32, part: TargetPart) -> f32 {
-    let ranges: [f32; 3] = std::array::from_fn(|i| weapon.ranges[i] * (1. + bonus.ranges[i]));
-    let Some(band) = ranges.iter().position(|&limit| distance <= limit) else { return 0.; };
     let multiplier = match part {
         TargetPart::Head => (weapon.multipliers[0] + bonus.head_flat) * (1. + bonus.head_mod).max(0.),
         _ => weapon.multipliers[part.damage_index()],
     };
-    weapon.damage[band] * (1. + bonus.damage).max(0.) * multiplier
+    base_damage(weapon, bonus, distance) * multiplier
+}
+
+/// Damage at `distance` before the body part's multiplier; 0 beyond the weapon's range.
+pub(super) fn base_damage(weapon: &WeaponCombat, bonus: CombatBonus, distance: f32) -> f32 {
+    let ranges: [f32; 3] = std::array::from_fn(|i| weapon.ranges[i] * (1. + bonus.ranges[i]));
+    let Some(band) = ranges.iter().position(|&limit| distance <= limit) else { return 0.; };
+    weapon.damage[band] * (1. + bonus.damage).max(0.)
 }
 
 /// Segment versus the target's stationary NO_COVER collision state, in its local space.
@@ -281,7 +270,7 @@ mod tests {
         action.rays = vec![ProjectileRay {
             origin: Some([spawn.position[0] + 5. * sin, spawn.position[1] + height, spawn.position[2] + 5. * cos]),
             end: [spawn.position[0] - 5. * sin, spawn.position[1] + height, spawn.position[2] - 5. * cos],
-            agents: vec![target.entity], shot: Some((100, 1)),
+            agents: vec![target.entity], shot: Some((100, 1)), hits: Vec::new(),
         }];
         action
     }
@@ -304,7 +293,7 @@ mod tests {
                 assert_eq!(intersect_boxes(&action.rays[0], spawn, &target.hitboxes).unwrap().2, TargetPart::Head,
                     "{}", target.definition.npc.to_guid());
                 let previous = target.health;
-                targets.on_shot(build, &action, 1, CombatBonus::default(), false, &mut ids, 100, 100);
+                targets.on_shot(build, &action, 1, CombatBonus::default(), false, &mut score_feedback::Popup::default(), &mut ids, 100, 100);
                 assert!(targets.targets[index].health < previous);
             }
             assert_eq!((targets.stats.shots, targets.stats.hits), (0, 0));
@@ -317,7 +306,7 @@ mod tests {
         let frame = Message::parse(&fixture!("season3-practice-npc-shot-input")).unwrap();
         let action = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
         assert!(intersect(&action.rays[0], targets.targets[0].definition.spawn).is_none());
-        targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, &mut ids, 100, 100);
+        targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 100, 100);
         assert_eq!((targets.stats.shots, targets.stats.hits), (1, 0));
         assert!(targets.targets.iter().all(|target| target.health == target.definition.max_health as f32));
     }
@@ -328,9 +317,10 @@ mod tests {
         let mut action = shot(&targets.targets[0], 1.65);
         assert_eq!(intersect(&action.rays[0], targets.targets[0].definition.spawn).unwrap().2, TargetPart::Head);
         let count = ids.next_index();
+        let mut popup = score_feedback::Popup::default();
         for (index, now) in [100, 300, 500, 700].into_iter().enumerate() {
             action.rays[0].shot = Some((index as u64, 1));
-            let frames = targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, &mut ids, now, now as i64);
+            let frames = targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, &mut popup, &mut ids, now, now as i64);
             let mut stream = FrameReader::default();
             stream.push(&frames);
             let mut notifications = 0;
@@ -374,34 +364,35 @@ mod tests {
         assert_eq!(targets.targets[0].bullets, 0);
         assert_eq!(ids.next_index(), count + 1, "only the first head hit announces its body-part UID");
         assert!(targets.tick(season3(), &ids, 1701, 1701).is_empty());
-        assert!(targets.tick(season3(), &ids, 4699, 4699).is_empty());
-        let expired = targets.tick(season3(), &ids, 4700, 4700);
+        assert!(popup.tick(season3(), 4699, &ids).is_empty());
+        let expired = popup.tick(season3(), 4700, &ids);
         assert_eq!(expired, score_feedback::kills(season3(), &[], 1, &ids));
-        assert!(targets.tick(season3(), &ids, 4701, 4701).is_empty());
+        assert!(popup.tick(season3(), 4701, &ids).is_empty());
     }
 
     #[test]
     fn kills_within_the_lifetime_stack_in_one_popup_in_kill_order() {
         let (mut targets, mut ids) = setup(season3());
-        fn kill(targets: &mut Targets, ids: &mut IdTable, index: usize, height: f32, now: u64) -> Vec<u8> {
+        let mut popup = score_feedback::Popup::default();
+        fn kill(targets: &mut Targets, popup: &mut score_feedback::Popup, ids: &mut IdTable, index: usize, height: f32, now: u64) -> Vec<u8> {
             targets.targets[index].health = 1.;
             let action = shot(&targets.targets[index], height);
-            targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, ids, now, now as i64)
+            targets.on_shot(season3(), &action, 1, CombatBonus::default(), true, popup, ids, now, now as i64)
         }
-        kill(&mut targets, &mut ids, 0, 1., 1000);
-        let frames = kill(&mut targets, &mut ids, 1, 1.65, 4000);
+        kill(&mut targets, &mut popup, &mut ids, 0, 1., 1000);
+        let frames = kill(&mut targets, &mut popup, &mut ids, 1, 1.65, 4000);
         let body = score_feedback::Kill { target: targets.targets[0].entity, source: 0, clock: 1000 };
         let head = score_feedback::Kill { target: targets.targets[1].entity,
             source: season3().event_sources.headshot_kill, clock: 4000 };
-        assert_eq!(targets.popup, [body, head]);
+        assert_eq!(popup.shown(), [body, head]);
         let score = score_feedback::kills(season3(), &[body, head], 2, &ids);
         assert!(frames.windows(score.len()).any(|window| window == score));
-        targets.tick(season3(), &ids, 7999, 7999);
-        assert_eq!(targets.popup.len(), 2, "the lifetime restarts with each kill");
-        targets.tick(season3(), &ids, 8000, 8000);
-        assert!(targets.popup.is_empty());
-        kill(&mut targets, &mut ids, 2, 1., 9000);
-        assert_eq!(targets.popup.len(), 1);
+        popup.tick(season3(), 7999, &ids);
+        assert_eq!(popup.shown().len(), 2, "the lifetime restarts with each kill");
+        popup.tick(season3(), 8000, &ids);
+        assert!(popup.shown().is_empty());
+        kill(&mut targets, &mut popup, &mut ids, 2, 1., 9000);
+        assert_eq!(popup.shown().len(), 1);
     }
 
     #[test]
@@ -414,7 +405,7 @@ mod tests {
         assert_eq!(action.rays.len(), 12);
         assert!(action.rays.iter().all(|ray| ray.origin == action.rays[0].origin && ray.shot == Some((1110650, 49))));
         ids.add(&[action.item_type]); // Announced when the loadout granted it.
-        targets.on_shot(season2(), &action, 1, CombatBonus::default(), true, &mut ids, 100, 100);
+        targets.on_shot(season2(), &action, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 100, 100);
         let hit = targets.targets.iter().find(|target| target.health < target.definition.max_health as f32).unwrap();
         assert_eq!(hit.health, 0., "the round's pellets together kill at close range");
         assert_eq!((targets.stats.shots, targets.stats.hits, hit.bullets), (1, 1, 1), "statistics count rounds, not pellets");
@@ -437,18 +428,18 @@ mod tests {
     fn switching_targets_resets_measurements_once_and_publishes_a_new_reset_time() {
         let (mut targets, mut ids) = setup(season3());
         let first = shot(&targets.targets[0], 1.);
-        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut ids, 1000, 1000);
-        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut ids, 1200, 1200);
+        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 1000, 1000);
+        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 1200, 1200);
         assert_eq!((targets.stats.shots, targets.stats.hits, targets.stats.reset_time), (2, 2, 1.));
         let second = shot(&targets.targets[1], 1.);
-        let frames = targets.on_shot(season3(), &second, 1, CombatBonus::default(), true, &mut ids, 2000, 2000);
+        let frames = targets.on_shot(season3(), &second, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 2000, 2000);
         assert_eq!((targets.stats.shots, targets.stats.hits, targets.stats.reset_time), (1, 1, 2.));
         assert_eq!(targets.stats.current, targets.targets[1].entity);
         assert_eq!((targets.stats.ttk, targets.stats.bullets_to_kill), (0., 0));
         assert!(frames.windows(b"myResetTime".len()).any(|window| window == b"myResetTime"));
-        targets.on_shot(season3(), &second, 1, CombatBonus::default(), true, &mut ids, 2200, 2200);
+        targets.on_shot(season3(), &second, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 2200, 2200);
         assert_eq!((targets.stats.shots, targets.stats.hits, targets.stats.reset_time), (2, 2, 2.));
-        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut ids, 3000, 3000);
+        targets.on_shot(season3(), &first, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 3000, 3000);
         assert_eq!((targets.stats.shots, targets.stats.hits, targets.stats.reset_time), (1, 1, 3.));
         assert_eq!(targets.targets[0].first_hit, Some(3000));
         assert_eq!(targets.targets[0].bullets, 1);
@@ -459,9 +450,9 @@ mod tests {
         for build in [season2(), season3()] {
             let (mut targets, mut ids) = setup(build);
             let mut action = shot(&targets.targets[0], 1.);
-            targets.on_shot(build, &action, 0, CombatBonus::default(), true, &mut ids, 0, 0);
+            targets.on_shot(build, &action, 0, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 0, 0);
             action.rays.push(action.rays[0].clone());
-            targets.on_shot(build, &action, 1, CombatBonus::default(), true, &mut ids, 1, 1);
+            targets.on_shot(build, &action, 1, CombatBonus::default(), true, &mut score_feedback::Popup::default(), &mut ids, 1, 1);
             assert_eq!(targets.targets[0].health, 100.);
             assert_eq!(targets.stats.shots, 0);
         }

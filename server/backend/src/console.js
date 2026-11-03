@@ -9,6 +9,7 @@ const HELP = [
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
   "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
   "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
+  "ban <profile> | unban <profile>: a banned player cannot sign in, and connected sessions end at their next check",
   "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
@@ -44,6 +45,8 @@ export function createConsole({ address, auth, config, logger }) {
     revoke: (profile, category) => (inventory.revoke(profile, category), {}),
     reset: (profile) => (inventory.reset(profile), {}),
     delete: (profile) => (inventory.remove(profile), {}),
+    ban: (profile) => (inventory.ban(profile, true), {}),
+    unban: (profile) => (inventory.ban(profile, false), {}),
     player: (profile, build) => inventory.player(profile, build),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
@@ -56,7 +59,7 @@ export function createConsole({ address, auth, config, logger }) {
     const args = argumentsOf(line, command.length);
     if (args.length !== command.length) throw new Error(`${verb} takes ${command.length} arguments; see help`);
     const result = command(...args);
-    if (["grant", "revoke", "equip", "loadout", "reset", "delete"].includes(verb)) logger.info("console.changed", { command: verb, args });
+    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban"].includes(verb)) logger.info("console.changed", { command: verb, args });
     return result;
   }
 

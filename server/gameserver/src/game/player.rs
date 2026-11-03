@@ -37,6 +37,13 @@ pub struct Player {
     pub(super) input: Option<Checkpoint>,
     pub(super) input_history: super::input::History,
     pub(super) position: content::Spawn,
+    /// S3 input positions are offsets from the newest acknowledged position correction.
+    pub(super) origin: [f32; 3],
+    /// Server-owned health; the client neither predicts nor reports it.
+    pub(super) health: f32,
+    /// The server clock of the latest damage, and up to which regeneration has been applied.
+    damaged_at: u64,
+    regenerated_until: u64,
     pub(super) incarnation: u64,
     /// Rebase client movement at the next fresh input checkpoint after a respawn.
     pub(super) position_correction: Option<content::Spawn>,
@@ -85,7 +92,9 @@ pub struct Applied {
 
 impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
-        Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: content::get().practice_zone.spawn, incarnation: 0,
+        let spawn = content::get().practice_zone.spawn;
+        Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
+            origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, weapon_state: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None,
@@ -123,6 +132,68 @@ impl Player {
             .or_else(|| content::get().character(character).and_then(|known| known.default_outfit)));
         Some(Appearance { faction: applied.faction, ability: applied.ability, character: applied.character, outfit,
             loadout: self.loadout_contents.clone()?, health: max_health(build, Some(applied.faction)) })
+    }
+
+    /// Whether the applied faction has this passive talent.
+    pub fn has_talent(&self, talent: Id) -> bool {
+        self.applied.and_then(|applied| content::get().faction(applied.faction))
+            .is_some_and(|faction| faction.talents.iter().any(|known| known.id == talent))
+    }
+
+    /// Headshots on a Hard Headed player deal no head multiplier.
+    pub fn ignores_headshot_multiplier(&self) -> bool {
+        self.has_talent(super::talents::HARD_HEADED)
+    }
+
+    pub fn at_full_health(&self, build: &Build) -> bool {
+        self.health >= max_health(build, self.applied.map(|applied| applied.faction)) as f32
+    }
+
+    /// Heals up to the faction's maximum; true when the shown health changed.
+    pub fn heal(&mut self, build: &Build, amount: f32) -> bool {
+        let before = self.shown_health();
+        let max = max_health(build, self.applied.map(|applied| applied.faction)) as f32;
+        self.health = (self.health + amount).min(max).max(self.health);
+        self.shown_health() != before
+    }
+
+    pub fn alive(&self) -> bool {
+        self.phase == Phase::Playing && self.health > 0.
+    }
+
+    /// The health clients see: the HUD and other players' soldiers.
+    pub fn shown_health(&self) -> i32 {
+        self.health.ceil() as i32
+    }
+
+    /// Removes up to the remaining health; returns the damage applied and the shown health lost.
+    pub fn take_damage(&mut self, amount: f32, server_clock: u64) -> (f32, i32) {
+        let before = self.shown_health();
+        let applied = amount.min(self.health);
+        self.health -= applied;
+        (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
+        (applied, before - self.shown_health())
+    }
+
+    /// Regenerates a living player's health once the regeneration delay after the latest damage
+    /// has passed; true when the shown health changed.
+    pub fn regenerate(&mut self, build: &Build, server_clock: u64) -> bool {
+        let regen = &build.combat.health_regen;
+        let Some(applied) = self.applied.filter(|_| self.alive()) else { return false };
+        let max = max_health(build, Some(applied.faction)) as f32;
+        if self.health >= max { return false; }
+        let delay = regen.faction_delays_ms.get(&applied.faction).copied().unwrap_or(regen.delay_ms);
+        let from = self.regenerated_until.max(self.damaged_at + delay);
+        if server_clock < from + regen.tick_ms { return false; }
+        let ticks = (server_clock - from) / regen.tick_ms;
+        self.regenerated_until = from + ticks * regen.tick_ms;
+        let before = self.shown_health();
+        self.health = (self.health + ticks as f32 * regen.per_tick).min(max);
+        self.shown_health() != before
+    }
+
+    pub fn health_snapshot(&self, build: &Build, ids: &IdTable, server_clock: u64) -> Vec<u8> {
+        events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), self.shown_health(), ids)
     }
 
     pub fn playing(&self) -> anyhow::Result<()> {
@@ -253,8 +324,8 @@ impl Player {
         if previous.is_none_or(|applied| applied.faction != faction) {
             frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
             // As at a spawn, the player starts the new faction at its full health.
-            let health = max_health(build, Some(faction));
-            frames.extend(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids));
+            self.health = max_health(build, Some(faction)) as f32;
+            frames.extend(self.health_snapshot(build, ids, server_clock));
         }
         if let Some(character) = character_changed {
             let outfit = self.outfits.get(&character).copied()
@@ -298,12 +369,15 @@ impl Player {
         Ok(frames)
     }
 
-    pub fn admin_health(&self, build: &Build, health: i32, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
+    pub fn admin_health(&mut self, build: &Build, health: i32, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
         self.playing()?;
-        Ok(events::health_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), health, ids))
+        // Lowered health regenerates after the delay, as after damage.
+        if (health as f32) < self.health { (self.damaged_at, self.regenerated_until) = (server_clock, server_clock); }
+        self.health = health as f32;
+        Ok(self.health_snapshot(build, ids, server_clock))
     }
 
-    pub fn admin_heal(&self, build: &Build, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
+    pub fn admin_heal(&mut self, build: &Build, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
         self.admin_health(build, max_health(build, self.applied.map(|applied| applied.faction)), ids, server_clock)
     }
 
