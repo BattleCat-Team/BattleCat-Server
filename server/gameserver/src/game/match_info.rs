@@ -25,6 +25,7 @@ pub enum GameModeState {
     PostGameVictory = 15,
     PostGamePlayerPresentation = 16,
     PostGameResults = 17,
+    PostGameCleanUp = 18,
 }
 
 /// Native game-mode type ShootingRange, instead of the client's default unspecified mode.
@@ -154,15 +155,6 @@ pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<
 
 pub(super) fn initial_scores(build: &Build) -> Vec<u8> {
     team_scores(build, [0; 2])
-}
-
-/// The leave answer (S3 229, handler `17ff6d0`) with exit reason Finished (2): the client stays in
-/// its end-of-match state, as after leaving, until the proxy hands it the menu.
-pub(super) fn match_finished(build: &Build) -> Vec<u8> {
-    let Some(delimiter) = build.events.leave_match_reply else { return Vec::new() };
-    let mut w = Writer::default();
-    w.int(2);
-    w.into_message(delimiter)
 }
 
 /// The winning teams (S3 278, handler `1803fb0` → `1cd99b0` game mode +760), empty for a draw;

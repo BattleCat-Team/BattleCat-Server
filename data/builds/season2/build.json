@@ -14,7 +14,6 @@
     "clientSpawnState": 481,
     "exitAfterlife": 151,
     "leaveMatch": 227,
-    "leaveMatchReply": null,
     "teleport": 408,
     "playlists": 499,
     "matchmakingToken": 546,
@@ -111,7 +110,9 @@
       "textChat",
       "quickChat",
       "pingSystem",
-      "killCounter"
+      "killCounter",
+      "gameServerLobby",
+      "gameServerLobbyLooping"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",

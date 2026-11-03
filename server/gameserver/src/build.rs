@@ -38,8 +38,6 @@ pub struct Events {
     pub match_player: u16,
     pub exit_afterlife: u16,
     pub leave_match: u16,
-    /// The server's leave answer (S3 229); the Season 2 counterpart is not reconstructed.
-    pub leave_match_reply: Option<u16>,
     pub matchmaking_token: u16,
     pub request_matchmaking_token: u16,
     pub match_info: u16,

@@ -906,12 +906,6 @@ impl Instance {
                 seat.send(frames, &self.log);
             }
         }
-        if self.match_flow.as_mut().is_some_and(|flow| flow.take_finished(Instant::now())) {
-            for seat in &mut self.members {
-                let frames = super::match_info::match_finished(seat.member.build);
-                seat.send(("match-ended", frames), &self.log);
-            }
-        }
         self.force_respawns();
         self.proximity_heal();
         for index in 0..self.members.len() {

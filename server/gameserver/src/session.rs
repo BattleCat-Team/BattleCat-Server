@@ -100,19 +100,10 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     if let Some((game_session, id)) = match_lease.clone() {
         let proxy = server.proxy.clone();
         let log = log.clone();
-        let profile = profile.clone();
         tasks.spawn(async move {
             let mut checks = tokio::time::interval(Duration::from_secs(20));
             loop {
                 let phase = *phases.borrow();
-                // After the results the leave answer is written; the proxy then hands the player
-                // back to the menu, as when leaving.
-                if phase == "ended" {
-                    if let Err(error) = proxy.return_to_menu(&profile).await {
-                        log.event("match-end-return-failed", json!({"conn": conn, "reason": error.to_string()}));
-                    }
-                    return;
-                }
                 if let Err(error) = proxy.report_match(&game_session, &id, phase).await {
                     log.event("match-report-ended", json!({"conn": conn, "reason": error.to_string()}));
                     return;
@@ -256,7 +247,6 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
         let phase = match name {
             "match-enter-world" => Some("ready"),
             "match-in-game" => Some("playing"),
-            "match-ended" => Some("ended"),
             _ => None,
         };
         if let (Some(progress), Some(next)) = (&progress, phase) {

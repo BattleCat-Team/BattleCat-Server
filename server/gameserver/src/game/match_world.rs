@@ -67,9 +67,6 @@ pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot:
     Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), capacity, roster_size: capacity, team, slot }).unwrap()
 }
 
-/// After the results, the time the clients get to leave on their own before the server returns them.
-const RETURN_GRACE: Duration = Duration::from_secs(30);
-
 pub(super) struct Flow {
     rules: &'static crate::build::MatchRules,
     expected: usize,
@@ -80,7 +77,6 @@ pub(super) struct Flow {
     scores: [i32; 2],
     /// The InGame phase's length; the host can change the time left.
     game_duration: Duration,
-    finished: bool,
 }
 
 pub(super) struct Snapshot {
@@ -92,8 +88,7 @@ pub(super) struct Snapshot {
 impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None,
-            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
-            finished: false }
+            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
     }
 
     /// Gives the running match `left` from now on.
@@ -111,15 +106,6 @@ impl Flow {
             std::cmp::Ordering::Less => vec![Team::Bravo],
             std::cmp::Ordering::Equal => Vec::new(),
         }
-    }
-
-    /// True once, when the results have been shown for their authored time and the clients had
-    /// `RETURN_GRACE` to leave on their own (event 230) after their return countdown.
-    pub fn take_finished(&mut self, now: Instant) -> bool {
-        let finished = !self.finished && self.state == GameModeState::PostGameResults
-            && now.duration_since(self.since) >= self.duration(self.state) + RETURN_GRACE;
-        self.finished |= finished;
-        finished
     }
 
     pub fn in_game(&self) -> bool {
@@ -170,8 +156,8 @@ impl Flow {
             self.since = now;
             snapshots.push(self.current(now));
         }
-        // PostGameCleanUp (18) crashes the client; the match ends with the results instead.
-        while !matches!(self.state, GameModeState::WaitingForPlayers | GameModeState::InGame | GameModeState::PostGameResults) {
+        // With the game-server lobby switches, PostGameCleanUp makes each client leave (event 230, Finished).
+        while !matches!(self.state, GameModeState::WaitingForPlayers | GameModeState::InGame | GameModeState::PostGameCleanUp) {
             let duration = self.duration(self.state);
             if now.duration_since(self.since) < duration { break; }
             self.since += duration;
@@ -187,6 +173,7 @@ impl Flow {
                 GameModeState::PostGamePreVictory => GameModeState::PostGameVictory,
                 GameModeState::PostGameVictory => GameModeState::PostGamePlayerPresentation,
                 GameModeState::PostGamePlayerPresentation => GameModeState::PostGameResults,
+                GameModeState::PostGameResults => GameModeState::PostGameCleanUp,
                 _ => unreachable!("only pregame and postgame states advance here"),
             };
             snapshots.push(self.current(now));
@@ -272,16 +259,12 @@ mod tests {
             assert!(!flow.in_game());
             assert!(flow.score_kill(Team::Bravo).is_none(), "kills after the end do not score");
             assert_eq!(flow.winners(), if end_by_score { vec![Team::Alpha] } else { Vec::new() }, "a tie is a draw");
-            let results = end + Duration::from_millis(500 + 50 + 7000 + 9000);
-            let rest = flow.tick(results, 1);
+            let rest = flow.tick(end + Duration::from_millis(500 + 50 + 7000 + 9000 + 20000), 1);
             assert_eq!(ended.iter().chain(&rest).map(|s| s.state).collect::<Vec<_>>(), [GameModeState::PostRoundLogic,
                 GameModeState::RoundEnd, GameModeState::PostGamePreVictory, GameModeState::PostGameVictory,
-                GameModeState::PostGamePlayerPresentation, GameModeState::PostGameResults]);
-            assert!(!flow.take_finished(results + Duration::from_millis(49_999)));
-            assert!(flow.take_finished(results + Duration::from_secs(50)), "the results run 20 s, then the clients get 30 s");
-            assert!(!flow.take_finished(results + Duration::from_secs(51)), "the end is reported once");
-            assert_eq!(flow.tick(end + Duration::from_secs(120), 1).last().unwrap().state, GameModeState::PostGameResults,
-                "PostGameCleanUp crashes the client and is never sent");
+                GameModeState::PostGamePlayerPresentation, GameModeState::PostGameResults, GameModeState::PostGameCleanUp]);
+            assert_eq!(flow.tick(end + Duration::from_secs(120), 1).last().unwrap().state, GameModeState::PostGameCleanUp,
+                "the match stays cleaned up while the clients leave");
         }
     }
 
