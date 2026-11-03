@@ -103,7 +103,7 @@ impl World {
         if self.kind == WorldKind::Practice {
             wanted.extend(match_info::practice_ids());
         }
-        if let Some(plan) = plan { wanted.extend(match_info::lobby_ids(plan.mode, Some(plan.map))); }
+        if let Some(plan) = plan { wanted.extend(match_info::match_ids(plan.mode, plan.map)); }
         wanted.extend(loadout::ids(&loadouts));
         let mut ids = IdTable::default();
         let added = ids.add(&wanted);

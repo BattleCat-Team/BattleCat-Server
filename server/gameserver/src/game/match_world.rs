@@ -56,7 +56,7 @@ impl Plan {
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
         let teams = [TeamLayout { name: "Alpha", capacity: (self.capacity / 2) as i32 },
             TeamLayout { name: "Bravo", capacity: (self.capacity / 2) as i32 }];
-        match_info::match_definition(build, ids, self.mode, Some(self.map), &teams, self.rules.score_limit)
+        match_info::match_definition(build, ids, self.mode, Some(self.map), &teams, self.rules.score_limit, self.mode.playlist)
     }
 }
 
@@ -66,6 +66,9 @@ pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot:
     let text = format!("00000000-0000-0000-0000-{instance:012x}");
     Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), capacity, roster_size: capacity, team, slot }).unwrap()
 }
+
+/// After the results, the time the clients get to leave on their own before the server returns them.
+const RETURN_GRACE: Duration = Duration::from_secs(30);
 
 pub(super) struct Flow {
     rules: &'static crate::build::MatchRules,
@@ -77,6 +80,7 @@ pub(super) struct Flow {
     scores: [i32; 2],
     /// The InGame phase's length; the host can change the time left.
     game_duration: Duration,
+    finished: bool,
 }
 
 pub(super) struct Snapshot {
@@ -88,7 +92,8 @@ pub(super) struct Snapshot {
 impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None,
-            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
+            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
+            finished: false }
     }
 
     /// Gives the running match `left` from now on.
@@ -97,6 +102,28 @@ impl Flow {
         self.game_duration = now.duration_since(self.since) + left;
         self.sent = Some(now);
         Ok(self.current(now))
+    }
+
+    /// The team with the higher score; none on a draw.
+    pub fn winners(&self) -> Vec<Team> {
+        match self.scores[0].cmp(&self.scores[1]) {
+            std::cmp::Ordering::Greater => vec![Team::Alpha],
+            std::cmp::Ordering::Less => vec![Team::Bravo],
+            std::cmp::Ordering::Equal => Vec::new(),
+        }
+    }
+
+    /// True once, when the results have been shown for their authored time and the clients had
+    /// `RETURN_GRACE` to leave on their own (event 230) after their return countdown.
+    pub fn take_finished(&mut self, now: Instant) -> bool {
+        let finished = !self.finished && self.state == GameModeState::PostGameResults
+            && now.duration_since(self.since) >= self.duration(self.state) + RETURN_GRACE;
+        self.finished |= finished;
+        finished
+    }
+
+    pub fn in_game(&self) -> bool {
+        self.state == GameModeState::InGame
     }
 
     pub fn set_scores(&mut self, scores: [i32; 2]) {
@@ -128,13 +155,23 @@ impl Flow {
 
     pub fn tick(&mut self, now: Instant, loaded: usize) -> Vec<Snapshot> {
         let mut snapshots = Vec::new();
+        // The match ends when its time runs out or a team reaches the score limit.
+        if self.state == GameModeState::InGame {
+            let elapsed = now.duration_since(self.since);
+            if elapsed >= self.game_duration || self.scores.iter().any(|&score| score >= self.rules.score_limit) {
+                self.state = GameModeState::PostRoundLogic;
+                self.since += elapsed.min(self.game_duration);
+                snapshots.push(self.current(now));
+            }
+        }
         if self.state == GameModeState::WaitingForPlayers && loaded > 0 &&
             (loaded >= self.expected || now.duration_since(self.since) >= Duration::from_millis(self.rules.state_durations_ms[4])) {
             self.state = GameModeState::LoadoutSelection;
             self.since = now;
             snapshots.push(self.current(now));
         }
-        while self.state != GameModeState::WaitingForPlayers && self.state != GameModeState::InGame {
+        // PostGameCleanUp (18) crashes the client; the match ends with the results instead.
+        while !matches!(self.state, GameModeState::WaitingForPlayers | GameModeState::InGame | GameModeState::PostGameResults) {
             let duration = self.duration(self.state);
             if now.duration_since(self.since) < duration { break; }
             self.since += duration;
@@ -145,7 +182,12 @@ impl Flow {
                 GameModeState::FactionAndLoadoutSelection => GameModeState::RoundStart,
                 GameModeState::RoundStart => GameModeState::PlayerPreparation,
                 GameModeState::PlayerPreparation => GameModeState::InGame,
-                _ => unreachable!("only pregame states advance here"),
+                GameModeState::PostRoundLogic => GameModeState::RoundEnd,
+                GameModeState::RoundEnd => GameModeState::PostGamePreVictory,
+                GameModeState::PostGamePreVictory => GameModeState::PostGameVictory,
+                GameModeState::PostGameVictory => GameModeState::PostGamePlayerPresentation,
+                GameModeState::PostGamePlayerPresentation => GameModeState::PostGameResults,
+                _ => unreachable!("only pregame and postgame states advance here"),
             };
             snapshots.push(self.current(now));
         }
@@ -202,6 +244,44 @@ mod tests {
             assert_eq!(flow.score_kill(Team::Bravo), Some([0, 1]));
             flow.set_scores([40, 2]);
             assert_eq!(flow.score_kill(Team::Alpha), Some([41, 2]), "kills count on from the host's scores");
+        }
+    }
+
+    #[test]
+    fn the_match_ends_at_the_score_limit_or_time_and_runs_every_postgame_phase() {
+        for end_by_score in [true, false] {
+            let now = Instant::now();
+            let mut flow = Flow::new(test_plan(season3(), 1, 0, 0, 2), now);
+            flow.depart();
+            flow.tick(now, 1);
+            // The pregame phases take 45.01 s.
+            let start = now + Duration::from_millis(45_010);
+            assert_eq!(flow.tick(start, 1).last().unwrap().state, GameModeState::InGame);
+            let end = if end_by_score {
+                flow.set_scores([99, 0]);
+                assert_eq!(flow.score_kill(Team::Alpha), Some([100, 0]));
+                start + Duration::from_secs(60)
+            } else {
+                start + Duration::from_secs(600)
+            };
+            if !end_by_score {
+                assert!(flow.tick(end - Duration::from_millis(1), 1).iter().all(|s| s.state == GameModeState::InGame));
+            }
+            let ended = flow.tick(end, 1);
+            assert_eq!(ended.first().unwrap().state, GameModeState::PostRoundLogic);
+            assert!(!flow.in_game());
+            assert!(flow.score_kill(Team::Bravo).is_none(), "kills after the end do not score");
+            assert_eq!(flow.winners(), if end_by_score { vec![Team::Alpha] } else { Vec::new() }, "a tie is a draw");
+            let results = end + Duration::from_millis(500 + 50 + 7000 + 9000);
+            let rest = flow.tick(results, 1);
+            assert_eq!(ended.iter().chain(&rest).map(|s| s.state).collect::<Vec<_>>(), [GameModeState::PostRoundLogic,
+                GameModeState::RoundEnd, GameModeState::PostGamePreVictory, GameModeState::PostGameVictory,
+                GameModeState::PostGamePlayerPresentation, GameModeState::PostGameResults]);
+            assert!(!flow.take_finished(results + Duration::from_millis(49_999)));
+            assert!(flow.take_finished(results + Duration::from_secs(50)), "the results run 20 s, then the clients get 30 s");
+            assert!(!flow.take_finished(results + Duration::from_secs(51)), "the end is reported once");
+            assert_eq!(flow.tick(end + Duration::from_secs(120), 1).last().unwrap().state, GameModeState::PostGameResults,
+                "PostGameCleanUp crashes the client and is never sent");
         }
     }
 

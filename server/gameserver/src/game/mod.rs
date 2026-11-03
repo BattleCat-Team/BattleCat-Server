@@ -194,7 +194,11 @@ impl Member {
         let playing = snapshot.state == match_info::GameModeState::InGame;
         gameplay.match_started = playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
-        (if playing { "match-in-game" } else { "match-state" }, match_info::match_clock(self.build, snapshot))
+        let label = match snapshot.state {
+            match_info::GameModeState::InGame => "match-in-game",
+            _ => "match-state",
+        };
+        (label, match_info::match_clock(self.build, snapshot))
     }
 
     /// Where this player's S3 input positions are measured from.

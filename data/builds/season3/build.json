@@ -14,6 +14,7 @@
     "clientSpawnState": 483,
     "exitAfterlife": 155,
     "leaveMatch": 230,
+    "leaveMatchReply": 229,
     "teleport": 411,
     "playlists": 502,
     "matchmakingToken": 550,
@@ -64,6 +65,7 @@
     "mapVoteWinner": 277,
     "gameModeDurations": 273,
     "teamScores": 33,
+    "matchWinners": 278,
     "streamTags": 403,
     "matchPlayer": 35
   },
@@ -106,7 +108,11 @@
     "enabledSwitches": [
       "validateStoreItemOwnership",
       "validateStoreItemOwnership_Cosmetics",
-      "validateStoreItemOwnership_WeaponsAndAttachments"
+      "validateStoreItemOwnership_WeaponsAndAttachments",
+      "textChat",
+      "quickChat",
+      "pingSystem",
+      "killCounter"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",

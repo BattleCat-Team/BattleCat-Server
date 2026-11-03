@@ -38,12 +38,16 @@ pub struct Events {
     pub match_player: u16,
     pub exit_afterlife: u16,
     pub leave_match: u16,
+    /// The server's leave answer (S3 229); the Season 2 counterpart is not reconstructed.
+    pub leave_match_reply: Option<u16>,
     pub matchmaking_token: u16,
     pub request_matchmaking_token: u16,
     pub match_info: u16,
     pub game_mode_state: u16,
     pub game_mode_durations: u16,
     pub team_scores: u16,
+    /// The winning teams the post-game screens show (S3 278); the Season 2 counterpart is not reconstructed.
+    pub match_winners: Option<u16>,
     pub set_team: u16,
     pub teammates: u16,
     pub profile_operation: u16,
@@ -259,6 +263,10 @@ pub struct MatchMode {
     pub playlist: Id,
     pub label: Id,
     pub label_version: u32,
+    /// The mode's HUD and large icon sprites (`pvpgamemodes.juice` myIconSprite, myLargeIconSprite); the
+    /// Season 2 MatchInfo fields are not reconstructed.
+    pub icon_sprite: Option<String>,
+    pub large_icon_sprite: Option<String>,
     pub native_type: i32,
     pub rules: Option<MatchRules>,
 }

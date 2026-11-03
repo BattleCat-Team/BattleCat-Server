@@ -19,6 +19,12 @@ pub enum GameModeState {
     RoundStart = 9,
     PlayerPreparation = 10,
     InGame = 11,
+    PostRoundLogic = 12,
+    RoundEnd = 13,
+    PostGamePreVictory = 14,
+    PostGameVictory = 15,
+    PostGamePlayerPresentation = 16,
+    PostGameResults = 17,
 }
 
 /// Native game-mode type ShootingRange, instead of the client's default unspecified mode.
@@ -31,7 +37,8 @@ pub fn practice_ids() -> [Id; 2] {
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, mode_name: LocText::EMPTY,
-        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0 })
+        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, playlist: Id::NULL,
+        icons: ["", ""] })
 }
 
 pub fn lobby_ids(mode: &MatchMode, map: Option<&MatchMap>) -> Vec<Id> {
@@ -41,18 +48,27 @@ pub fn lobby_ids(mode: &MatchMode, map: Option<&MatchMap>) -> Vec<Id> {
 }
 
 pub fn lobby(build: &Build, ids: &IdTable, mode: &MatchMode, map: Option<&MatchMap>, teams: &[TeamLayout<'_>]) -> Vec<u8> {
-    match_definition(build, ids, mode, map, teams, 0)
+    match_definition(build, ids, mode, map, teams, 0, Id::NULL)
 }
 
+/// The IDs a match world's MatchInfo names.
+pub fn match_ids(mode: &MatchMode, map: &MatchMap) -> Vec<Id> {
+    let mut ids = lobby_ids(mode, Some(map));
+    ids.push(mode.playlist);
+    ids
+}
+
+/// `playlist` (event +624, game mode +1984) selects the team layout `OrganizedPvP:GetTeamLayout` reads.
 pub(super) fn match_definition(build: &Build, ids: &IdTable, mode: &MatchMode, map: Option<&MatchMap>, teams: &[TeamLayout<'_>],
-    score_limit: i32) -> Vec<u8> {
-    definition(build, ids, Definition {
+    score_limit: i32, playlist: Id) -> Vec<u8> {
+    definition(build, ids, Definition { playlist,
         mode: mode.id, mode_type: mode.native_type,
         mode_name: LocText { guid: mode.label, text: &mode.name, line_version: mode.label_version },
         map: map.map_or(Id::NULL, |m| m.id),
         map_name: map.map_or(LocText::EMPTY, |m| LocText { guid: m.label, text: &m.name, line_version: m.label_version }),
         map_description: map.map_or(LocText::EMPTY, |m| LocText { guid: m.description, text: "", line_version: m.description_version }),
         teams, score_limit,
+        icons: [mode.icon_sprite.as_deref().unwrap_or(""), mode.large_icon_sprite.as_deref().unwrap_or("")],
     })
 }
 
@@ -65,6 +81,9 @@ struct Definition<'a> {
     map_description: LocText<'a>,
     teams: &'a [TeamLayout<'a>],
     score_limit: i32,
+    /// Sprite strings the MatchInfo handler (`1cd89b0`) loads into the HUD mode icons.
+    icons: [&'a str; 2],
+    playlist: Id,
 }
 
 fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
@@ -92,8 +111,7 @@ fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     w.i64(0);
     w.int(info.score_limit); // Native GetGameModeMaxScore reads this field.
     w.int(0);
-    w.empty();
-    w.empty();
+    for icon in info.icons { w.string(icon); }
     w.int(1);
     w.boolean(false);
     w.uint(info.teams.len() as u32);
@@ -103,7 +121,7 @@ fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     if season3 {
         w.boolean(true);
     }
-    w.id(Id::NULL);
+    w.id(info.playlist);
     w.into_message(build.events.match_info)
 }
 
@@ -138,6 +156,26 @@ pub(super) fn initial_scores(build: &Build) -> Vec<u8> {
     team_scores(build, [0; 2])
 }
 
+/// The leave answer (S3 229, handler `17ff6d0`) with exit reason Finished (2): the client stays in
+/// its end-of-match state, as after leaving, until the proxy hands it the menu.
+pub(super) fn match_finished(build: &Build) -> Vec<u8> {
+    let Some(delimiter) = build.events.leave_match_reply else { return Vec::new() };
+    let mut w = Writer::default();
+    w.int(2);
+    w.into_message(delimiter)
+}
+
+/// The winning teams (S3 278, handler `1803fb0` → `1cd99b0` game mode +760), empty for a draw;
+/// `OrganizedPvp:GetWinningTeam` shows the first. The three trailing bools are left unset.
+pub(super) fn match_winners(build: &Build, winners: &[super::team::Team]) -> Vec<u8> {
+    let Some(delimiter) = build.events.match_winners else { return Vec::new() };
+    let mut w = Writer::default();
+    w.uint(winners.len() as u32);
+    for &team in winners { w.int(super::team::native(Some(team))); }
+    for _ in 0..3 { w.boolean(false); }
+    w.into_message(delimiter)
+}
+
 /// One score per native team slot; Alpha and Bravo are slots 0 and 1.
 pub(super) fn team_scores(build: &Build, scores: [i32; 2]) -> Vec<u8> {
     let mut w = Writer::default();
@@ -151,6 +189,15 @@ mod tests {
     use crate::build::{all, season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::{Message, hex};
+
+    #[test]
+    fn match_winners_list_the_native_teams_with_unset_flags() {
+        assert!(match_winners(crate::build::season2(), &[super::super::team::Team::Bravo]).is_empty());
+        let message = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[super::super::team::Team::Bravo])).unwrap();
+        assert_eq!((message.opcode, message.body), (278, vec![1, 2, 0]));
+        let draw = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[])).unwrap();
+        assert_eq!(draw.body, vec![0, 0], "the bools pack into one byte");
+    }
 
     #[test]
     fn lobby_selection_limits_and_clearing_match_both_original_codecs_and_validators() {
@@ -199,7 +246,7 @@ mod tests {
             let mut ids = IdTable::default();
             ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description]);
             let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
-            assert_eq!(Message::parse(&match_definition(build, &ids, mode, Some(map), &teams, rules.score_limit)).unwrap().body, info);
+            assert_eq!(Message::parse(&match_definition(build, &ids, mode, Some(map), &teams, rules.score_limit, Id::NULL)).unwrap().body, info);
             assert_eq!(Message::parse(&durations(build, rules)).unwrap().body, table);
             assert_eq!(Message::parse(&initial_scores(build)).unwrap().body, scores);
             for (state, elapsed, expected) in [(GameModeState::FactionAndLoadoutSelection, 0, selection),

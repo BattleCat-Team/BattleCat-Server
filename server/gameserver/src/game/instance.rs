@@ -795,6 +795,7 @@ impl Instance {
 
     /// Dead match players respawn on their own once the mode's forced respawn delay has passed.
     fn force_respawns(&mut self) {
+        if self.match_flow.as_ref().is_some_and(|flow| !flow.in_game()) { return; }
         for index in 0..self.members.len() {
             let member = &mut self.members[index].member;
             let Some(plan) = member.match_plan() else { continue; };
@@ -894,10 +895,21 @@ impl Instance {
         let loaded = self.members.iter().filter(|seat| seat.member.ready).count();
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(Instant::now(), loaded));
         for snapshot in snapshots {
+            let winners = (snapshot.state == super::match_info::GameModeState::PostRoundLogic)
+                .then(|| self.match_flow.as_ref().expect("a match world").winners());
             for seat in &mut self.members {
                 if !seat.member.ready { continue; }
+                if let Some(winners) = &winners {
+                    seat.send(("match-winners", super::match_info::match_winners(seat.member.build, winners)), &self.log);
+                }
                 let frames = seat.member.match_state(&snapshot);
                 seat.send(frames, &self.log);
+            }
+        }
+        if self.match_flow.as_mut().is_some_and(|flow| flow.take_finished(Instant::now())) {
+            for seat in &mut self.members {
+                let frames = super::match_info::match_finished(seat.member.build);
+                seat.send(("match-ended", frames), &self.log);
             }
         }
         self.force_respawns();

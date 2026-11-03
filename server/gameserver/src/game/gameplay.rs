@@ -461,7 +461,7 @@ mod tests {
             let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
             let mut game = Gameplay::for_match(plan, HashMap::new());
             let mut table = ids();
-            table.add(&super::super::match_info::lobby_ids(plan.mode, Some(plan.map)));
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
             game.on_player_ready(build, &table, 0).unwrap();
             game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
             let input = Message::parse(&match build.codec {
@@ -578,7 +578,7 @@ mod tests {
                 let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
                 let mut game = Gameplay::for_match(plan, HashMap::new());
                 let mut table = ids();
-                table.add(&super::super::match_info::lobby_ids(plan.mode, Some(plan.map)));
+                table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
                 game.on_player_ready(build, &table, 0).unwrap();
                 game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
                 game.on_teleport_finished();
@@ -643,7 +643,7 @@ mod tests {
                 let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
                 let mut game = Gameplay::for_match(plan, HashMap::new());
                 let mut table = ids();
-                table.add(&super::super::match_info::lobby_ids(plan.mode, Some(plan.map)));
+                table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
                 game.on_player_ready(build, &table, 0).unwrap();
                 game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap().unwrap();
                 game.selection_open = false;
@@ -680,7 +680,7 @@ mod tests {
             let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
             let mut game = Gameplay::for_match(plan, HashMap::new());
             let mut table = ids();
-            table.add(&super::super::match_info::lobby_ids(plan.mode, Some(plan.map)));
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
             game.on_player_ready(build, &table, 0).unwrap();
             game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
             game.selection_open = false;

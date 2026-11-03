@@ -422,8 +422,9 @@ mod tests {
         ] {
             let collections = build.world_info.collections_4008;
             let mut expected = switches(&game, collections);
-            expected.extend(switches(&menu, collections).into_iter().filter(|(name, _)| name.starts_with("validateStoreItemOwnership")));
+            expected.extend(switches(&menu, collections).into_iter().filter(|(name, _)| build.world_info.enabled_switches.contains(name)));
             assert_eq!(expected["validateStoreItemOwnership"], 1);
+            assert_eq!(expected["textChat"], 1, "IsTextChatAllowed reads the current world's switch");
             assert_eq!(expected["validateStoreItemOwnership_WeaponsAndAttachments"], 1);
             assert_eq!(expected["kickAFK"], 2);
             let mut w = Writer::default();
