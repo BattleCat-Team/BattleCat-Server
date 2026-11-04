@@ -15,6 +15,7 @@
 | `sdk` | C++ protocol library used by the client parts. Its tables are generated from `data/`. |
 | `data` | Facts about the game, read by every part (see below). |
 | `docs` | This documentation. |
+| `tools/asset-studio` | C# / WPF archive browser and asset editor; version-38 SDF reading, native data editing through JSON, table and texture views ([asset formats](assets.md)). |
 
 ## What happens when you play
 

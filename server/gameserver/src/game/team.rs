@@ -36,10 +36,38 @@ pub fn teammates(build: &Build, agents: &[Id], ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.teammates)
 }
 
+/// Sensor flag bit 1: the target is visible (`e8ecf0` keeps such targets in the sensor's visible set).
+const VISIBLE: u8 = 2;
+
+/// What `owner`'s visibility sensor sees (S3 7, handler `17f1040` → `e8ecf0`): target agent and visible flag. Overhead
+/// labels list only these agents (`BCVisibilitySensor:GetVisibleAgents`). Targets not named keep their state.
+pub fn sensor(build: &Build, owner: Id, targets: &[(Id, bool)], ids: &IdTable) -> Vec<u8> {
+    let Some(delimiter) = build.events.agent_visibility else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(owner);
+    w.uint(targets.len() as u32);
+    for &(agent, visible) in targets {
+        w.id(agent);
+        w.byte(if visible { VISIBLE } else { 0 });
+    }
+    w.into_message(delimiter)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::Message};
+
+    #[test]
+    fn sensor_targets_match_the_original_reader() {
+        let (teammate, enemy) = (Id { low: 0x30001, ..LOCAL_PLAYER }, Id { low: 0x30002, ..LOCAL_PLAYER });
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, teammate, enemy]);
+        let event = Message::parse(&sensor(season3(), LOCAL_PLAYER, &[(teammate, true), (enemy, false)], &ids)).unwrap();
+        assert_eq!(event.opcode, 7);
+        // The native reader 21775b0 consumes it completely: owner, then entries (vtable 4cbd898) with flags 2 and 0.
+        assert_eq!(event.body, fixture!("season3-sensor-targets"));
+        assert!(sensor(season2(), LOCAL_PLAYER, &[(teammate, true)], &ids).is_empty());
+    }
 
     #[test]
     fn assignments_match_both_native_encoders_decoders_and_validators() {

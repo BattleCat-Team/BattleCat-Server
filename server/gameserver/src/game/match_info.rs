@@ -62,7 +62,11 @@ pub fn match_ids(mode: &MatchMode, map: &MatchMap) -> Vec<Id> {
 /// `playlist` (event +624, game mode +1984) selects the team layout `OrganizedPvP:GetTeamLayout` reads.
 pub(super) fn match_definition(build: &Build, ids: &IdTable, mode: &MatchMode, map: Option<&MatchMap>, teams: &[TeamLayout<'_>],
     score_limit: i32, playlist: Id) -> Vec<u8> {
-    definition(build, ids, Definition { playlist,
+    definition(build, ids, played(mode, map, teams, score_limit, playlist))
+}
+
+fn played<'a>(mode: &'a MatchMode, map: Option<&'a MatchMap>, teams: &'a [TeamLayout<'a>], score_limit: i32, playlist: Id) -> Definition<'a> {
+    Definition { playlist,
         mode: mode.id, mode_type: mode.native_type,
         mode_name: LocText { guid: mode.label, text: &mode.name, line_version: mode.label_version },
         map: map.map_or(Id::NULL, |m| m.id),
@@ -70,7 +74,7 @@ pub(super) fn match_definition(build: &Build, ids: &IdTable, mode: &MatchMode, m
         map_description: map.map_or(LocText::EMPTY, |m| LocText { guid: m.description, text: "", line_version: m.description_version }),
         teams, score_limit,
         icons: [mode.icon_sprite.as_deref().unwrap_or(""), mode.large_icon_sprite.as_deref().unwrap_or("")],
-    })
+    }
 }
 
 struct Definition<'a> {
@@ -88,14 +92,21 @@ struct Definition<'a> {
 }
 
 fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
-    let season3 = build.codec == Codec::Season3;
     let mut w = Writer::with_ids(ids);
+    write_definition(&mut w, build.codec, &info);
+    w.id(info.playlist);
+    w.into_message(build.events.match_info)
+}
+
+/// The common match definition (S3 266be00); MatchInfo adds the playlist after it.
+fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>) {
+    let season3 = codec == Codec::Season3;
     w.id(info.mode);
     w.id(Id::NULL);
     w.int(info.mode_type);
     w.int(0);
-    info.mode_name.write(&mut w);
-    LocText::EMPTY.write(&mut w);
+    info.mode_name.write(w);
+    LocText::EMPTY.write(w);
     w.empty();
     w.i64(0);
     w.i64(0);
@@ -103,8 +114,8 @@ fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     w.int(1);
     w.int(1);
     w.id(info.map);
-    info.map_name.write(&mut w);
-    info.map_description.write(&mut w);
+    info.map_name.write(w);
+    info.map_description.write(w);
     w.empties(if season3 { 9 } else { 8 });
     w.int(0); // Default weather variant.
     w.int(0);
@@ -116,14 +127,12 @@ fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     w.int(1);
     w.boolean(false);
     w.uint(info.teams.len() as u32);
-    for team in info.teams { team.write(&mut w, build.codec); }
+    for team in info.teams { team.write(w, codec); }
     w.boolean(false);
     w.boolean(false);
     if season3 {
         w.boolean(true);
     }
-    w.id(info.playlist);
-    w.into_message(build.events.match_info)
 }
 
 /// GameModeState: state, duration, remaining/played milliseconds (ZigZag), paused.
@@ -168,6 +177,215 @@ pub(super) fn match_winners(build: &Build, winners: &[super::team::Team]) -> Vec
     w.into_message(delimiter)
 }
 
+/// A player's line in the match result.
+pub(super) struct ResultRow<'a> {
+    /// The player's match-roster entity in the recipient's ID table.
+    pub entity: Id,
+    pub profile: &'a str,
+    pub name: &'a str,
+    pub team: super::team::Team,
+    pub stats: super::match_roster::Stats,
+    /// What the post-game lineup dresses and arms the player's display character with; none before a loadout.
+    pub outfit: Option<Id>,
+    pub weapon: Option<&'a crate::content::LoadoutWeapon>,
+}
+
+impl ResultRow<'_> {
+    /// The UIDs a row names, which the recipient's ID table must hold.
+    pub fn items(&self) -> impl Iterator<Item = Id> + '_ {
+        self.outfit.into_iter().chain(self.weapon.into_iter().flat_map(|weapon| std::iter::once(weapon.item_type)
+            .chain(weapon.modifiers.iter().copied()))).chain(HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid))
+    }
+}
+
+/// Ranks a highlight variant asks for (`BCShared:PvPMatchResultStatVariant`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Variant {
+    OverallBest = 0,
+    OverallSecond = 1,
+    OverallThird = 2,
+    TeamBest = 3,
+    Fallback = 4,
+}
+
+/// One `PvPMatchResultHighlightInfo` of `pvpgamemodeconstantdata.juice`, for the statistics the server keeps: the
+/// `RShared:PvPMatchResultHighlight` type, its name, the least value, whether lower values are better, and the
+/// variants a player can earn with their display priority.
+struct HighlightRule {
+    kind: i32,
+    name: LocText<'static>,
+    value: fn(&super::match_roster::Stats) -> f32,
+    threshold: Option<f32>,
+    lower_is_better: bool,
+    variants: &'static [(Variant, i32)],
+}
+
+const fn line(low: u64, high: u64, text: &'static str, line_version: u32) -> LocText<'static> {
+    LocText { guid: Id { low, high }, text, line_version }
+}
+
+static HIGHLIGHT_RULES: [HighlightRule; 10] = [
+    HighlightRule { kind: 1, name: line(0x77CAF2155FDA4FB9, 0x00021FCABFBEC4B5, "Damage", 3), value: |s| s.damage as f32,
+        threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::OverallBest, 515), (Variant::TeamBest, 415),
+            (Variant::OverallSecond, 315), (Variant::OverallThird, 215), (Variant::Fallback, 115)] },
+    HighlightRule { kind: 3, name: line(0x77CAF2155FDA4FDA, 0x0002FBA83C14B326, "Least Damage Taken", 7), value: |s| s.damage_received as f32,
+        threshold: None, lower_is_better: true, variants: &[(Variant::OverallBest, 40)] },
+    HighlightRule { kind: 4, name: line(0x77CAF2155FDA4FDA, 0x0002FBA83C14B326, "Most Damage Taken", 8), value: |s| s.damage_received as f32,
+        threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::OverallBest, 410)] },
+    HighlightRule { kind: 7, name: line(0x77CAF2155FD3F57A, 0x000368E08FDF7737, "Fewest Deaths", 8), value: |s| s.deaths as f32,
+        threshold: None, lower_is_better: true, variants: &[(Variant::OverallBest, 50)] },
+    HighlightRule { kind: 8, name: line(0x77CAF2155FDA50C6, 0x00036B0F9A178D84, "Headshot Kills", 3), value: |s| s.headshot_kills as f32,
+        threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 520), (Variant::TeamBest, 420), (Variant::Fallback, 120)] },
+    HighlightRule { kind: 13, name: line(0x77CAF2155FD3F55A, 0x000368DCDB3E7E04, "Kills", 7), value: |s| s.kills as f32,
+        threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 550), (Variant::TeamBest, 450),
+            (Variant::OverallSecond, 350), (Variant::OverallThird, 250), (Variant::Fallback, 118)] },
+    HighlightRule { kind: 28, name: line(0x77CAF2155FDA5083, 0x00036B034EE62B03, "Score", 3), value: |s| s.score as f32,
+        threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::TeamBest, 540)] },
+    HighlightRule { kind: 30, name: line(0x77CAF2155FDA5069, 0x00036AFF845B24C8, "Assists", 4), value: |s| s.assists as f32,
+        threshold: Some(10.), lower_is_better: false, variants: &[(Variant::OverallBest, 525), (Variant::TeamBest, 425)] },
+    HighlightRule { kind: 40, name: line(0x77CAF2155FD3F495, 0x000368D03BAF2E12, "Kill/Death Ratio", 9),
+        value: |s| s.kills as f32 / s.deaths.max(1) as f32, threshold: Some(1.), lower_is_better: false,
+        variants: &[(Variant::OverallBest, 560), (Variant::TeamBest, 460), (Variant::Fallback, 160)] },
+    HighlightRule { kind: 43, name: line(0x77CAF2155FD3F508, 0x000368D4DCBF808C, "Killstreak", 5), value: |s| s.longest_streak as f32,
+        threshold: Some(4.), lower_is_better: false, variants: &[(Variant::OverallBest, 545), (Variant::TeamBest, 445)] },
+];
+
+/// `Participated` (type 116, priority 0): every player who earned nothing else.
+const PARTICIPATED: i32 = 116;
+
+/// One player's lineup highlight.
+#[derive(Debug, Clone, Copy)]
+struct Highlight {
+    kind: i32,
+    variant: Variant,
+    value: f32,
+    name: LocText<'static>,
+}
+
+/// Each player's highlight as the original rules pick it: among the variants the player earns, the one with the
+/// highest priority; `Participated` otherwise.
+fn highlights(rows: &[&ResultRow<'_>]) -> Vec<Highlight> {
+    rows.iter().map(|row| {
+        HIGHLIGHT_RULES.iter().flat_map(|rule| {
+            let value = (rule.value)(&row.stats);
+            let better = |other: &&&ResultRow<'_>| {
+                let theirs = (rule.value)(&other.stats);
+                if rule.lower_is_better { theirs < value } else { theirs > value }
+            };
+            let qualifies = if rule.lower_is_better { true } else { value > 0. && rule.threshold.is_none_or(|least| value >= least) };
+            let ahead = rows.iter().filter(better).count();
+            let team_ahead = rows.iter().filter(|other| other.team == row.team).filter(better).count();
+            rule.variants.iter().filter(move |&&(variant, _)| qualifies && match variant {
+                Variant::OverallBest => ahead == 0,
+                Variant::OverallSecond => ahead == 1,
+                Variant::OverallThird => ahead == 2,
+                Variant::TeamBest => team_ahead == 0,
+                Variant::Fallback => true,
+            }).map(move |&(variant, priority)| (priority, Highlight { kind: rule.kind, variant, value, name: rule.name }))
+        }).max_by_key(|&(priority, _)| priority).map(|(_, highlight)| highlight)
+            .unwrap_or(Highlight { kind: PARTICIPATED, variant: Variant::Fallback, value: 0., name: LocText::EMPTY })
+    }).collect()
+}
+
+/// What a match result shows to one recipient.
+pub(super) struct Results<'a> {
+    pub mode: &'a MatchMode,
+    pub map: &'a MatchMap,
+    pub teams: &'a [TeamLayout<'a>],
+    pub score_limit: i32,
+    pub scores: [i32; 2],
+    pub winners: &'a [super::team::Team],
+    pub local: Option<super::team::Team>,
+    pub rows: &'a [ResultRow<'a>],
+}
+
+/// Native PvPMatchResultStat indexes (enum string at S3 46dfde0) of the statistics the server keeps.
+const DAMAGE_DONE: usize = 0;
+const DAMAGE_RECEIVED: usize = 2;
+const DEATHS: usize = 5;
+const KILLS: usize = 11;
+const PVP_SCORE: usize = 26;
+const GENERAL_ASSISTS: usize = 28;
+const RESULT_STATS: usize = 59;
+
+/// The match result the post-game screens list (S3 285, retained by `115a570`). The top-level personal bests and the
+/// XP block stay zero: there is no progression yet. Teams list their players best first, and the MVP team is the
+/// team whose first player is the best (`264e9e0` takes that team's first player).
+pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>) -> Vec<u8> {
+    use super::team::native;
+    let Some(delimiter) = build.events.match_results else { return Vec::new() };
+    let mut ranked = results.rows.iter().collect::<Vec<_>>();
+    ranked.sort_by_key(|row| (std::cmp::Reverse(row.stats.kills), std::cmp::Reverse(row.stats.damage), row.stats.deaths));
+    let highlights = highlights(&ranked);
+    let mvp = ranked.first().filter(|row| row.stats.kills > 0).map(|row| row.team);
+    let local = results.local.map_or(0, |team| results.scores[team as usize]);
+    let other = results.local.map_or(0, |team| results.scores[1 - team as usize]);
+    let mut w = Writer::with_ids(ids);
+    for _ in 0..8 { w.int(0); } // Best score and XP overall and per category.
+    w.uint(0); // Best XP per award.
+    w.uint(1); // One result.
+    for value in [0, 0, 0, 0, 0, 0, local, other] { w.int(value); } // Levels and XP before and after, then the scores.
+    for _ in 0..3 {
+        for _ in 0..4 { w.int(0); }
+        w.uint(0);
+    }
+    w.int(native(results.winners.first().copied()));
+    w.int(native(mvp));
+    w.int(native(results.local));
+    for slot in 0..12 {
+        let members = ranked.iter().filter(|row| row.team as usize == slot).collect::<Vec<_>>();
+        w.uint(members.len() as u32);
+        for row in members {
+            let highlight = highlights[ranked.iter().position(|other| std::ptr::eq(*other, *row)).expect("a ranked row")];
+            write_result_row(&mut w, row, highlight);
+        }
+        w.int(results.scores.get(slot).copied().unwrap_or(0));
+        w.int(-1);
+    }
+    for _ in 0..3 { w.boolean(false); }
+    write_definition(&mut w, build.codec, &played(results.mode, Some(results.map), results.teams, results.score_limit, Id::NULL));
+    w.uint(0);
+    for _ in 0..43 { w.int(0); }
+    w.uint(0);
+    w.uint(0);
+    w.boolean(false);
+    w.into_message(delimiter)
+}
+
+fn write_result_row(w: &mut Writer, row: &ResultRow<'_>, highlight: Highlight) {
+    w.id(row.entity);
+    w.byte(2); // Native account identity represented as text.
+    w.string(row.profile);
+    // A literal text's line is -1 (S3 literal setter 676bb0); this reader takes it unsigned.
+    LocText { guid: super::match_roster::LITERAL_NAME, text: row.name, line_version: u32::MAX }.write(w);
+    LocText::EMPTY.write(w);
+    w.int(0);
+    w.id(Id::NULL);
+    w.id(row.outfit.unwrap_or(Id::NULL)); // Record +616, the lineup's player outfit (`19dc000` pin 40).
+    // Record +640/+644/+700/+648, the lineup highlight (`194e430`): type, variant, value and name.
+    w.int(highlight.kind);
+    w.int(highlight.variant as i32);
+    w.float(highlight.value);
+    highlight.name.write(w);
+    // Record +720/+736: attachments and weapon item UIDs (`19cb470`), which the lineup resolves as item types.
+    let modifiers = row.weapon.map_or(&[][..], |weapon| &weapon.modifiers);
+    w.uint(modifiers.len() as u32);
+    for &modifier in modifiers { w.id(modifier); }
+    w.id(row.weapon.map_or(Id::NULL, |weapon| weapon.item_type));
+    w.uint(0);
+    w.uint(0);
+    w.id(Id::NULL);
+    let mut stats = [0.; RESULT_STATS];
+    for (index, value) in [(DAMAGE_DONE, row.stats.damage), (DAMAGE_RECEIVED, row.stats.damage_received),
+        (DEATHS, row.stats.deaths), (KILLS, row.stats.kills), (PVP_SCORE, row.stats.score), (GENERAL_ASSISTS, row.stats.assists)] {
+        stats[index] = value as f32;
+    }
+    for value in stats { w.float(value); }
+    w.int(1); // Level (record +372); without progression every player is level 1, the client's own default.
+    for _ in 0..34 { w.int(-1); }
+    w.boolean(false);
+}
+
 /// One score per native team slot; Alpha and Bravo are slots 0 and 1.
 pub(super) fn team_scores(build: &Build, scores: [i32; 2]) -> Vec<u8> {
     let mut w = Writer::default();
@@ -183,12 +401,58 @@ mod tests {
     use crate::wire::{Message, hex};
 
     #[test]
+    fn highlights_follow_the_original_thresholds_and_priorities() {
+        use crate::game::match_roster::Stats;
+        use crate::game::team::Team;
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, outfit: None, weapon: None };
+        let rows = [row(Team::Alpha, Stats { kills: 9, deaths: 2, longest_streak: 6, ..Stats::default() }),
+            row(Team::Alpha, Stats { kills: 6, deaths: 6, damage: 1500, ..Stats::default() }),
+            row(Team::Bravo, Stats { kills: 2, deaths: 7, ..Stats::default() })];
+        let picked = highlights(&rows.iter().collect::<Vec<_>>()).iter().map(|highlight| (highlight.kind, highlight.variant)).collect::<Vec<_>>();
+        // Kill/Death Ratio's best (560) beats Kills (550) and Killstreak (545); damage over its threshold is the
+        // second player's best (515 beats Kills second 350); the third took no damage, as everyone (Least Damage Taken).
+        assert_eq!(picked, [(40, Variant::OverallBest), (1, Variant::OverallBest), (3, Variant::OverallBest)]);
+    }
+
+    #[test]
     fn match_winners_list_the_native_teams_with_unset_flags() {
         assert!(match_winners(crate::build::season2(), &[super::super::team::Team::Bravo]).is_empty());
         let message = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[super::super::team::Team::Bravo])).unwrap();
         assert_eq!((message.opcode, message.body), (278, vec![1, 2, 0]));
         let draw = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[])).unwrap();
         assert_eq!(draw.body, vec![0, 0], "the bools pack into one byte");
+    }
+
+    #[test]
+    fn match_results_match_the_original_reader() {
+        // The native reader 266cd50 consumed the fixture completely: Alpha's row in team 0, Zwei's in team 1, with the
+        // damage, received damage, deaths and kills stats, level 1, winner 0, MVP team 0 and local team 1. Alpha's
+        // record holds the outfit at +616, the attachment list at +720 and the weapon at +736.
+        use super::super::{match_roster::{LITERAL_NAME, Stats}, team::Team};
+        let build = season3();
+        let mode = build.matchmaking.modes.iter().find(|m| m.key == "tdm").unwrap();
+        let map = build.matchmaking.maps.iter().find(|m| m.key == "arena").unwrap();
+        let remote = Id { low: 0x30001, ..LOCAL_PLAYER };
+        let outfit = Id::from_guid("75CD3A246164C60A0002FE07D651E680").unwrap(); // player_gear_fac001_char016_var001
+        let g36 = crate::content::LoadoutWeapon { item_type: Id::from_guid("6945663662559D1C0002BC94AE29C372").unwrap(),
+            modifiers: vec![Id::from_guid("6ACD23B05FCE7DD10003210DA8CCB4BE").unwrap()] }; // with a reflex sight
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description, LITERAL_NAME, LOCAL_PLAYER, remote,
+            outfit, g36.item_type, g36.modifiers[0]]);
+        ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
+        let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+        let rows = [
+            ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
+                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, headshot_kills: 0 }, outfit: Some(outfit), weapon: Some(&g36) },
+            ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo,
+                stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, outfit: None, weapon: None },
+        ];
+        let results = Results { mode, map, teams: &teams, score_limit: mode.rules.as_ref().unwrap().score_limit, scores: [3, 1],
+            winners: &[Team::Alpha], local: Some(Team::Bravo), rows: &rows };
+        let message = Message::parse(&match_results(build, &ids, &results)).unwrap();
+        assert_eq!(message.opcode, 285);
+        assert_eq!(message.body, fixture!("season3-match-results"));
+        assert!(match_results(season2(), &ids, &results).is_empty());
     }
 
     #[test]

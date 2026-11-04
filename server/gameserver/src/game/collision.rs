@@ -1,0 +1,348 @@
+//! Static map collision: a triangle bounding-volume hierarchy for line-of-sight and shot segment queries.
+
+use std::{collections::HashMap, path::Path, sync::OnceLock};
+
+use anyhow::Context;
+
+use crate::build::{Build, MatchMap};
+
+type Vec3 = [f32; 3];
+
+/// Baked collision by build and match map.
+static MAPS: OnceLock<HashMap<(&'static str, &'static str), Collision>> = OnceLock::new();
+
+/// Reads `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
+/// at startup. Returns the maps without a baked file: their matches see no enemies and test no walls.
+pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
+    let (mut maps, mut missing) = (HashMap::new(), Vec::new());
+    for build in crate::build::all() {
+        for map in build.matchmaking.maps.iter().filter(|map| map.loading.is_some()) {
+            let path = data.join("collision").join(&build.name).join(format!("{}.bccol", map.key));
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let collision = Collision::read(&bytes).with_context(|| format!("invalid {}", path.display()))?;
+                    maps.insert((build.name.as_str(), map.key.as_str()), collision);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(format!("{}/{}", build.name, map.key)),
+                Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+            }
+        }
+    }
+    MAPS.set(maps).map_err(|_| anyhow::anyhow!("map collision is already loaded"))?;
+    Ok(missing)
+}
+
+pub fn for_map(build: &'static Build, map: &'static MatchMap) -> Option<&'static Collision> {
+    MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn dot(a: Vec3, b: Vec3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn cross(a: Vec3, b: Vec3) -> Vec3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    min: Vec3,
+    max: Vec3,
+}
+
+impl Bounds {
+    const EMPTY: Self = Self { min: [f32::INFINITY; 3], max: [f32::NEG_INFINITY; 3] };
+
+    fn grow(&mut self, p: Vec3) {
+        for (axis, value) in p.into_iter().enumerate() {
+            self.min[axis] = self.min[axis].min(value);
+            self.max[axis] = self.max[axis].max(value);
+        }
+    }
+
+    fn merge(&mut self, other: &Bounds) {
+        self.grow(other.min);
+        self.grow(other.max);
+    }
+
+    fn area(&self) -> f32 {
+        let d = sub(self.max, self.min);
+        if d[0] < 0. { return 0.; }
+        d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
+    }
+
+    /// Entry parameter of the segment `origin + t * direction` (t in [0, 1]), if it enters the box.
+    fn enter(&self, origin: Vec3, inverse: Vec3) -> Option<f32> {
+        let (mut near, mut far) = (0f32, 1f32);
+        for axis in 0..3 {
+            let a = (self.min[axis] - origin[axis]) * inverse[axis];
+            let b = (self.max[axis] - origin[axis]) * inverse[axis];
+            // NaN from 0 * inf (origin on a slab plane, parallel ray) keeps the previous interval.
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            if lo > near { near = lo; }
+            if hi < far { far = hi; }
+            if near > far { return None; }
+        }
+        Some(near)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    bounds: Bounds,
+    /// Leaf: first triangle index; inner: index of the second child (the first follows the node).
+    start: u32,
+    /// Triangle count of a leaf, 0 for an inner node.
+    count: u32,
+}
+
+/// What a surface stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Blocks {
+    pub sight: bool,
+    pub shots: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Triangle {
+    a: Vec3,
+    ab: Vec3,
+    ac: Vec3,
+    blocks: Blocks,
+}
+
+/// Which surfaces a query tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Query {
+    Sight,
+    Shot,
+}
+
+pub struct Collision {
+    triangles: Vec<Triangle>,
+    nodes: Vec<Node>,
+}
+
+const LEAF_SIZE: usize = 4;
+const BINS: usize = 12;
+/// Deeper ranges stay leaves, so a traversal never holds more than `MAX_DEPTH + 1` nodes.
+const MAX_DEPTH: usize = 60;
+
+impl Collision {
+    pub fn new(triangles: impl IntoIterator<Item = ([Vec3; 3], Blocks)>) -> Self {
+        let mut triangles: Vec<Triangle> = triangles.into_iter()
+            .map(|([a, b, c], blocks)| Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks })
+            .filter(|t| cross(t.ab, t.ac) != [0.; 3])
+            .collect();
+        let mut nodes = Vec::with_capacity(2 * triangles.len() / LEAF_SIZE + 1);
+        if !triangles.is_empty() {
+            let count = triangles.len();
+            build(&mut triangles, 0, count, 0, &mut nodes);
+        }
+        Self { triangles, nodes }
+    }
+
+    /// Our map collision file: magic, quantization origin and step, vertex and triangle counts, u16 vertices,
+    /// u32 triangle indices and one flag byte per triangle (bit 0 blocks sight, bit 1 blocks shots).
+    pub fn read(bytes: &[u8]) -> anyhow::Result<Self> {
+        let mut r = crate::wire::Reader::new(bytes);
+        anyhow::ensure!(r.bytes(8)? == b"BCCOL1\0\0", "not a BattleCat collision file");
+        let mut float = || -> anyhow::Result<f32> { Ok(f32::from_le_bytes(r.bytes(4)?.try_into()?)) };
+        let (origin, step) = ([float()?, float()?, float()?], [float()?, float()?, float()?]);
+        anyhow::ensure!(origin.iter().chain(&step).all(|v| v.is_finite()) && step.iter().all(|&s| s >= 0.), "invalid collision quantization");
+        let count = |r: &mut crate::wire::Reader| -> anyhow::Result<usize> { Ok(u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize) };
+        let (vertices, triangles) = (count(&mut r)?, count(&mut r)?);
+        anyhow::ensure!(vertices <= 1 << 24 && triangles <= 1 << 24, "collision file too large");
+        let vertex_bytes = r.bytes(6 * vertices)?;
+        let points: Vec<Vec3> = vertex_bytes.chunks_exact(6).map(|v| std::array::from_fn(|axis| {
+            origin[axis] + f32::from(u16::from_le_bytes([v[2 * axis], v[2 * axis + 1]])) * step[axis]
+        })).collect();
+        let index_bytes = r.bytes(12 * triangles)?;
+        let flags = r.bytes(triangles)?;
+        r.finish()?;
+        let mut list = Vec::with_capacity(triangles);
+        for (corners, &flag) in index_bytes.chunks_exact(12).zip(flags) {
+            let corner = |i: usize| -> anyhow::Result<Vec3> {
+                let index = u32::from_le_bytes(corners[4 * i..4 * i + 4].try_into()?) as usize;
+                points.get(index).copied().ok_or_else(|| anyhow::anyhow!("collision triangle index out of range"))
+            };
+            anyhow::ensure!(flag & !3 == 0 && flag != 0, "invalid collision triangle flags");
+            list.push(([corner(0)?, corner(1)?, corner(2)?], Blocks { sight: flag & 1 != 0, shots: flag & 2 != 0 }));
+        }
+        Ok(Self::new(list))
+    }
+
+    /// Whether a surface of the query's kind lies strictly between `from` and `to`.
+    pub fn blocked(&self, from: Vec3, to: Vec3, query: Query) -> bool {
+        if self.nodes.is_empty() { return false; }
+        let direction = sub(to, from);
+        let inverse = direction.map(|d| 1. / d);
+        let mut stack = [0u32; MAX_DEPTH + 2];
+        let mut depth = 1;
+        while depth > 0 {
+            depth -= 1;
+            let index = stack[depth];
+            let node = &self.nodes[index as usize];
+            if node.bounds.enter(from, inverse).is_none() { continue; }
+            if node.count > 0 {
+                let triangles = &self.triangles[node.start as usize..(node.start + node.count) as usize];
+                let applies = |t: &&Triangle| match query { Query::Sight => t.blocks.sight, Query::Shot => t.blocks.shots };
+                if triangles.iter().filter(applies).any(|t| intersect(t, from, direction)) { return true; }
+                continue;
+            }
+            // The first child follows its parent; the second is at `start`.
+            stack[depth] = index + 1;
+            stack[depth + 1] = node.start;
+            depth += 2;
+        }
+        false
+    }
+}
+
+/// Möller–Trumbore, both faces; the segment's own end points are excluded.
+fn intersect(t: &Triangle, origin: Vec3, direction: Vec3) -> bool {
+    const EPSILON: f32 = 1e-9;
+    let p = cross(direction, t.ac);
+    let det = dot(t.ab, p);
+    if det.abs() < EPSILON { return false; }
+    let inverse = 1. / det;
+    let s = sub(origin, t.a);
+    let u = dot(s, p) * inverse;
+    if !(0. ..=1.).contains(&u) { return false; }
+    let q = cross(s, t.ab);
+    let v = dot(direction, q) * inverse;
+    if v < 0. || u + v > 1. { return false; }
+    let hit = dot(t.ac, q) * inverse;
+    hit > 0. && hit < 1.
+}
+
+fn triangle_bounds(t: &Triangle) -> Bounds {
+    let mut b = Bounds::EMPTY;
+    b.grow(t.a);
+    for edge in [t.ab, t.ac] { b.grow([t.a[0] + edge[0], t.a[1] + edge[1], t.a[2] + edge[2]]); }
+    b
+}
+
+fn centroid(t: &Triangle) -> Vec3 {
+    std::array::from_fn(|axis| t.a[axis] + (t.ab[axis] + t.ac[axis]) / 3.)
+}
+
+/// Binned surface-area split of `triangles[start..end]`; returns the node's index.
+fn build(triangles: &mut [Triangle], start: usize, end: usize, level: usize, nodes: &mut Vec<Node>) -> u32 {
+    let index = nodes.len() as u32;
+    let mut bounds = Bounds::EMPTY;
+    let mut centers = Bounds::EMPTY;
+    for t in &triangles[start..end] {
+        bounds.merge(&triangle_bounds(t));
+        centers.grow(centroid(t));
+    }
+    nodes.push(Node { bounds, start: start as u32, count: (end - start) as u32 });
+    if end - start <= LEAF_SIZE || level == MAX_DEPTH { return index; }
+    let mut best: Option<(f32, usize, f32)> = None;
+    for axis in 0..3 {
+        let (lo, hi) = (centers.min[axis], centers.max[axis]);
+        if hi - lo < 1e-6 { continue; }
+        let scale = BINS as f32 / (hi - lo);
+        let bin = |t: &Triangle| (((centroid(t)[axis] - lo) * scale) as usize).min(BINS - 1);
+        let mut boxes = [Bounds::EMPTY; BINS];
+        let mut counts = [0usize; BINS];
+        for t in &triangles[start..end] {
+            let b = bin(t);
+            boxes[b].merge(&triangle_bounds(t));
+            counts[b] += 1;
+        }
+        let mut right_area = [0f32; BINS];
+        let mut right_count = [0usize; BINS];
+        let (mut acc, mut n) = (Bounds::EMPTY, 0);
+        for b in (1..BINS).rev() {
+            acc.merge(&boxes[b]);
+            n += counts[b];
+            right_area[b] = acc.area();
+            right_count[b] = n;
+        }
+        let (mut acc, mut n) = (Bounds::EMPTY, 0);
+        for split in 1..BINS {
+            acc.merge(&boxes[split - 1]);
+            n += counts[split - 1];
+            if n == 0 || right_count[split] == 0 { continue; }
+            let cost = acc.area() * n as f32 + right_area[split] * right_count[split] as f32;
+            if best.is_none_or(|(c, _, _)| cost < c) { best = Some((cost, axis, lo + split as f32 / scale)); }
+        }
+    }
+    let Some((_, axis, plane)) = best else { return index; };
+    let mut middle = start;
+    for i in start..end {
+        if centroid(&triangles[i])[axis] < plane {
+            triangles.swap(i, middle);
+            middle += 1;
+        }
+    }
+    if middle == start || middle == end { return index; }
+    nodes[index as usize].count = 0;
+    build(triangles, start, middle, level + 1, nodes);
+    let second = build(triangles, middle, end, level + 1, nodes);
+    nodes[index as usize].start = second;
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOLID: Blocks = Blocks { sight: true, shots: true };
+
+    fn wall(x: f32, blocks: Blocks) -> [([Vec3; 3], Blocks); 2] {
+        [([[x, 0., -5.], [x, 5., -5.], [x, 0., 5.]], blocks), ([[x, 5., -5.], [x, 5., 5.], [x, 0., 5.]], blocks)]
+    }
+
+    #[test]
+    fn segments_stop_at_surfaces_of_their_kind() {
+        let glass = Blocks { sight: false, shots: true };
+        let world = Collision::new(wall(2., glass).into_iter().chain(wall(6., SOLID)));
+        let from = [0., 1., 0.];
+        assert!(world.blocked(from, [3., 1., 0.], Query::Shot), "glass stops a shot");
+        assert!(!world.blocked(from, [5., 1., 0.], Query::Sight), "glass does not block sight");
+        assert!(world.blocked(from, [10., 1., 0.], Query::Sight), "the wall stops sight");
+        assert!(!world.blocked([0., 6., 0.], [10., 6., 0.], Query::Shot), "over the walls");
+        assert!(!world.blocked([3., 1., 0.], [4., 1., 0.], Query::Shot), "between the walls");
+        assert!(!world.blocked(from, [6., 1., 0.], Query::Sight), "a segment ending on a surface is not blocked by it");
+    }
+
+    #[test]
+    fn collision_files_carry_quantized_vertices_and_per_triangle_flags() {
+        let mut file = b"BCCOL1\0\0".to_vec();
+        for value in [2f32, 0., -5., 0., 0.001, 0.001] { file.extend(value.to_le_bytes()); }
+        file.extend(4u32.to_le_bytes());
+        file.extend(2u32.to_le_bytes());
+        for [y, z] in [[0u16, 0], [5000, 0], [5000, 10000], [0, 10000]] {
+            for v in [0, y, z] { file.extend(v.to_le_bytes()); }
+        }
+        for index in [0u32, 1, 2, 0, 2, 3] { file.extend(index.to_le_bytes()); }
+        file.extend([2, 3]);
+        let world = Collision::read(&file).unwrap();
+        assert!(world.blocked([0., 1., -4.], [4., 1., -4.], Query::Shot), "the first triangle stops shots");
+        assert!(world.blocked([0., 1., 2.], [4., 1., 2.], Query::Sight), "the second triangle also blocks sight");
+        assert!(!world.blocked([0., 1., -4.], [4., 1., -4.], Query::Sight), "but not sight");
+        file.pop();
+        assert!(Collision::read(&file).is_err(), "truncated");
+        file.push(4);
+        assert!(Collision::read(&file).is_err(), "unknown flags");
+    }
+
+    #[test]
+    fn the_hierarchy_finds_the_same_hits_as_testing_every_triangle() {
+        // A deterministic field of small triangles.
+        let mut seed = 12345u32;
+        let mut random = || { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345); (seed >> 8) as f32 / (1u32 << 24) as f32 };
+        let triangles: Vec<_> = (0..3000).map(|_| {
+            let c = [random() * 100., random() * 20., random() * 100.];
+            let p = |r: &mut dyn FnMut() -> f32| [c[0] + r() * 2. - 1., c[1] + r() * 2. - 1., c[2] + r() * 2. - 1.];
+            ([p(&mut random), p(&mut random), p(&mut random)], SOLID)
+        }).collect();
+        let world = Collision::new(triangles.clone());
+        let flat = Collision { triangles: world.triangles.clone(), nodes: vec![Node { bounds: world.nodes[0].bounds, start: 0,
+            count: world.triangles.len() as u32 }] };
+        for _ in 0..500 {
+            let from = [random() * 100., random() * 20., random() * 100.];
+            let to = [random() * 100., random() * 20., random() * 100.];
+            assert_eq!(world.blocked(from, to, Query::Sight), flat.blocked(from, to, Query::Sight));
+        }
+    }
+
+}

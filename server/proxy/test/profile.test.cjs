@@ -75,6 +75,18 @@ test("hosted proxies can retain more sessions than the local diagnostic limit", 
   assert.throws(() => authResponse(login, tokens, 64), /Session token limit/);
   assert.throws(() => authResponse(login, tokens, NaN), /Invalid session token limit/);
 });
+test("a new game start of the same player replaces its earlier login tokens", () => {
+  const tokens = new Map();
+  const claims = { exp: Math.floor(Date.now() / 1000) + 86400, userId: "00000000-0000-4000-8000-000000000029",
+    profileId: "12345678-1234-5678-9012-345678901234", sessionId: "00000000-0000-4000-8000-000000000001",
+    nameOnPlatform: "Friend", gameSessionId: "first" };
+  const login = (gameSessionId) => ({ claims: { ...claims, gameSessionId }, permissions: Buffer.alloc(9, 1), locales: [] });
+  authResponse(login("first"), tokens, 64);
+  authResponse(login("first"), tokens, 64);
+  assert.equal(tokens.size, 4, "a renewed login of the same game keeps its earlier tokens");
+  authResponse(login("second"), tokens, 64);
+  assert.deepEqual([...tokens.values()].map((session) => session.claims.gameSessionId), ["second", "second"]);
+});
 function replyReader(result, opcode) {
   const r = new Reader(result.response);
   const length = r.number();
@@ -173,19 +185,20 @@ test("profile descriptors carry the native 1abc20 token grant", () => {
   const token = r.string(1023);
   assert.ok(token.length >= 32);
   const lifetime = r.number();
-  assert.ok(lifetime > 3500 && lifetime <= 3600);
+  assert.ok(lifetime > 3500 && lifetime <= 3600, "the grant lasts as long as the login session");
   assert.equal(r.number(), 0);
   assert.equal(r.number(), 0);
   r.done();
 });
 test("profile token is stable until shortly before expiry, then renewed", () => {
   const profile = {};
-  const now = 1_000_000;
-  const first = profileToken(profile, now);
-  assert.equal(profileToken(profile, now + 1000).token, first.token);
-  assert.equal(profileToken(profile, now + 1000).remaining, 3599);
+  const now = 1_000_000, expires = now + 86400 * 1000;
+  const first = profileToken(profile, expires, now);
+  assert.equal(profileToken(profile, expires, now + 1000).token, first.token);
+  assert.equal(profileToken(profile, expires, now + 1000).remaining, 86399);
+  assert.equal(profileToken(profile, expires + 5000, now + 1000).remaining, 86404, "a later login extends the grant");
   assert.notEqual(
-    profileToken(profile, now + 3600 * 1000 - 30000).token,
+    profileToken(profile, expires + 86400 * 1000, expires + 5000 - 30000).token,
     first.token,
   );
 });

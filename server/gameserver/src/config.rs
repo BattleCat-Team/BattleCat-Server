@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 
 use crate::content;
+use crate::game::plausibility::HitChecks;
 use crate::game::practice::{LoadoutChange, Settings};
 use crate::wire::Id;
 
@@ -22,6 +23,7 @@ pub struct Config {
     pub max_worlds: usize,
     /// World ticks per second.
     pub tick_rate: u32,
+    pub hit_checks: HitChecks,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -48,6 +50,7 @@ impl Config {
             practice: practice_settings(&text)?,
             max_worlds: whole(text("XD_GAMESERVER_MAX_WORLDS").as_deref(), "XD_GAMESERVER_MAX_WORLDS", 1, 100_000)? as usize,
             tick_rate: whole(text("XD_GAMESERVER_TICK_RATE").as_deref(), "XD_GAMESERVER_TICK_RATE", 1, 128)? as u32,
+            hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
@@ -59,6 +62,14 @@ fn whole(text: Option<&str>, name: &str, min: u64, max: u64) -> anyhow::Result<u
     let text = text.with_context(|| format!("{name} is not set; start the server with Start-Server.bat"))?;
     text.parse::<u64>().ok().filter(|number| (min..=max).contains(number))
         .with_context(|| format!("{name} must be a whole number from {min} to {max}"))
+}
+
+fn hit_checks(text: Option<&str>) -> anyhow::Result<HitChecks> {
+    match text.map(str::to_ascii_lowercase).as_deref() {
+        Some("block") => Ok(HitChecks::Block),
+        Some("log") => Ok(HitChecks::Log),
+        _ => anyhow::bail!("XD_GAMESERVER_HIT_CHECKS must be Block or Log; start the server with Start-Server.bat"),
+    }
 }
 
 fn proxy_address(text: Option<&str>) -> anyhow::Result<SocketAddr> {
@@ -140,6 +151,15 @@ mod tests {
         assert_eq!(super::whole(Some("30"), "XD_GAMESERVER_TICK_RATE", 1, 128).unwrap(), 30);
         for value in [None, Some(""), Some("0"), Some("129"), Some("-1"), Some("thirty")] {
             assert!(super::whole(value, "XD_GAMESERVER_TICK_RATE", 1, 128).is_err(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn hit_checks_block_or_only_log() {
+        assert_eq!(super::hit_checks(Some("block")).unwrap(), crate::game::plausibility::HitChecks::Block);
+        assert_eq!(super::hit_checks(Some("Log")).unwrap(), crate::game::plausibility::HitChecks::Log);
+        for value in [None, Some(""), Some("off")] {
+            assert!(super::hit_checks(value).is_err(), "{value:?}");
         }
     }
 

@@ -1,5 +1,8 @@
 //! Server limits on what a client reports about its own shots and movement.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use crate::build::{CombatBonus, WeaponCombat};
 
 /// The weapon cadence a client may exceed, for timing and rounding.
@@ -12,6 +15,108 @@ const MAX_SPEED: f32 = 10.;
 const MAX_STRIDE: f32 = 10.;
 /// After implausible movement, the player's shots count again after this time.
 pub const SUSPECT_MS: u64 = 2000;
+/// How far a trail reaches back: past the rewind limit, to tell hits refused for it.
+const TRAIL_MS: u64 = 1000;
+/// Bounds a trail even when a client reports positions faster than its tick.
+const TRAIL_CAPACITY: usize = 128;
+/// How far a shooter's view of the other players lags behind the server beyond the round trip: the
+/// server tick, the client's interpolation and its frame. An estimate; `player-damaged` logs the rewind
+/// each hit matched.
+const VIEW_DELAY_MS: u64 = 150;
+/// Least allowance for network jitter on top of the measured round trip.
+const JITTER_FLOOR_MS: u64 = 50;
+/// Input arrivals are compared over this time; their spread is the connection's jitter.
+const ARRIVAL_WINDOW_MS: u64 = 1000;
+/// No hit is rewound further; a hit that matches only older positions is refused as "rewind-limit".
+pub const REWIND_LIMIT_MS: u64 = 300;
+/// A shot arrives together with the shooter's newest positions; this covers batching and reordering.
+pub const SHOOTER_WINDOW_MS: u64 = 150;
+
+/// What the server does with a player hit its checks refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitChecks {
+    /// The hit deals no damage.
+    Block,
+    /// The hit counts; the log and the panel record the refusal, to tune the checks.
+    Log,
+}
+
+/// How long ago a shooter may have seen the positions its hits are checked against, from its round trip
+/// and jitter in milliseconds.
+pub fn rewind(rtt: u64, jitter: u64) -> u64 {
+    rtt + VIEW_DELAY_MS + jitter.max(JITTER_FLOOR_MS)
+}
+
+/// A connection's smoothed round trip in milliseconds, shared between the session that samples the
+/// transport and the world that rewinds the player's hits.
+#[derive(Debug, Default)]
+pub struct Latency {
+    rtt: AtomicU64,
+}
+
+impl Latency {
+    pub fn sample(&self, rtt: Duration) {
+        self.rtt.store(rtt.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub fn rtt(&self) -> u64 {
+        self.rtt.load(Ordering::Relaxed)
+    }
+}
+
+/// When a player's inputs arrive against the client's input clock (milliseconds). The transport's
+/// round trip is smoothed; the spread of these arrivals shows every delay spike on the way in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Arrivals {
+    /// Session time of each arrival and how much later than its input time it came, in one clock epoch.
+    samples: std::collections::VecDeque<(u64, i64)>,
+    input: i64,
+}
+
+impl Arrivals {
+    pub fn record(&mut self, at: u64, input: i64) {
+        // A rebased input clock starts a new epoch.
+        if input < self.input { self.samples.clear(); }
+        self.input = input;
+        if self.samples.len() == TRAIL_CAPACITY { self.samples.pop_front(); }
+        self.samples.push_back((at, at as i64 - input));
+        while self.samples.front().is_some_and(|&(time, _)| at.saturating_sub(time) > ARRIVAL_WINDOW_MS) {
+            self.samples.pop_front();
+        }
+    }
+
+    /// The spread of the arrivals in the last second.
+    pub fn jitter(&self) -> u64 {
+        let lateness = self.samples.iter().map(|&(_, late)| late);
+        lateness.clone().max().zip(lateness.min()).map_or(0, |(latest, earliest)| latest.abs_diff(earliest))
+    }
+}
+
+/// A player's recent positions in the server's session time, for hit checks that allow for lag.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trail {
+    samples: std::collections::VecDeque<(u64, [f32; 3])>,
+}
+
+impl Trail {
+    pub fn record(&mut self, at: u64, position: [f32; 3]) {
+        if self.samples.len() == TRAIL_CAPACITY { self.samples.pop_front(); }
+        self.samples.push_back((at, position));
+        while self.samples.front().is_some_and(|&(time, _)| at.saturating_sub(time) > TRAIL_MS) {
+            self.samples.pop_front();
+        }
+    }
+
+    /// A placement: the player was nowhere else since.
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    /// The recorded positions with their age at `now`.
+    pub fn aged(&self, now: u64) -> impl Iterator<Item = (u64, [f32; 3])> + '_ {
+        self.samples.iter().map(move |&(time, position)| (now.saturating_sub(time), position))
+    }
+}
 
 /// Rounds a player can fire: the budget refills at the weapon's cadence (its burst cadence for burst
 /// weapons) and holds a few rounds.
@@ -89,6 +194,40 @@ mod tests {
 
     fn weapon(rpm: f32, burst_rpm: f32) -> WeaponCombat {
         WeaponCombat { damage: [10.; 3], ranges: [10., 20., 30.], multipliers: [1.; 13], bullets_per_round: 1, rpm, burst_rpm }
+    }
+
+    #[test]
+    fn trails_keep_a_second_of_positions_until_a_placement() {
+        let mut trail = Trail::default();
+        for at in (0..=2000).step_by(100) { trail.record(at, [at as f32, 0., 0.]); }
+        let aged: Vec<_> = trail.aged(2050).map(|(age, at)| (age, at[0] as u64)).collect();
+        assert_eq!(aged.first(), Some(&(1050, 1000)));
+        assert_eq!(aged.last(), Some(&(50, 2000)));
+        trail.clear();
+        assert_eq!(trail.aged(2000).count(), 0, "a respawn forgets where the player was before");
+    }
+
+    #[test]
+    fn hits_are_rewound_by_the_round_trip_the_view_delay_and_the_jitter() {
+        assert_eq!(rewind(0, 0), VIEW_DELAY_MS + JITTER_FLOOR_MS, "a local player still sees the others late");
+        assert_eq!(rewind(100, 10), 100 + VIEW_DELAY_MS + JITTER_FLOOR_MS);
+        assert_eq!(rewind(100, 80), 100 + VIEW_DELAY_MS + 80);
+    }
+
+    #[test]
+    fn input_arrivals_give_the_jitter_of_the_last_second() {
+        let mut arrivals = Arrivals::default();
+        let steady = |arrivals: &mut Arrivals, from: i64, count: i64| {
+            for input in (0..count).map(|frame| from + frame * 33) { arrivals.record(input as u64 + 5000, input); }
+        };
+        steady(&mut arrivals, 100, 30);
+        assert_eq!(arrivals.jitter(), 0);
+        arrivals.record(100 + 30 * 33 + 5080, 100 + 30 * 33);
+        assert_eq!(arrivals.jitter(), 80, "one late input counts at once");
+        steady(&mut arrivals, 100 + 31 * 33, 40);
+        assert_eq!(arrivals.jitter(), 0, "a second later it is forgotten");
+        arrivals.record(9000, 20);
+        assert_eq!(arrivals.jitter(), 0, "a rebased input clock starts over");
     }
 
     #[test]

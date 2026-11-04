@@ -112,3 +112,5 @@ __pycache__/
 
 # Tauri writes its permission schemas while building the launcher.
 client/launcher/gen/
+# Map collision baked from local game files
+/data/collision/

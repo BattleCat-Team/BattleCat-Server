@@ -104,7 +104,8 @@ pub struct App {
     feedback: Option<(bool, String)>,
 
     health: i32,
-    minutes_left: u32,
+    /// Time left to set for a Practice session or match, in seconds.
+    time_left: u32,
     /// Alpha and Bravo.
     scores: [i32; 2],
     disconnect: Option<u64>,
@@ -170,7 +171,7 @@ impl App {
             activity: VecDeque::new(),
             feedback: None,
             health: 100,
-            minutes_left: 60,
+            time_left: 3600,
             scores: [0; 2],
             disconnect: None,
             players: Ok(Vec::new()),
@@ -609,10 +610,13 @@ impl App {
                 ui.add_enabled_ui(playing, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Time left");
-                        ui.add(egui::DragValue::new(&mut self.minutes_left).range(1..=1440).suffix(" min"));
-                        if ui.button("Set").clicked() {
-                            commands.push((format!("timeleft {id} {}", self.minutes_left * 60),
-                                format!("Set the time left for {name} to {} min", self.minutes_left)));
+                        time_left_field(ui, &mut self.time_left);
+                        if ui.button("Set").on_hover_text("When the time runs out, the player returns to the main menu.").clicked() {
+                            commands.push((format!("timeleft {id} {}", self.time_left),
+                                format!("Set the time left for {name} to {}", minutes_seconds(self.time_left))));
+                        }
+                        if ui.button("End session").on_hover_text("Returns the player to the main menu.").clicked() {
+                            commands.push((format!("timeleft {id} 1"), format!("Ended the Practice session of {name}")));
                         }
                     });
                     ui.horizontal(|ui| {
@@ -632,10 +636,13 @@ impl App {
                 ui.label(RichText::new("Applies to everyone in this match.").weak());
                 ui.horizontal(|ui| {
                     ui.label("Time left");
-                    ui.add(egui::DragValue::new(&mut self.minutes_left).range(1..=1440).suffix(" min"));
+                    time_left_field(ui, &mut self.time_left);
                     if ui.button("Set").on_hover_text("Available once the match is running.").clicked() {
-                        commands.push((format!("timeleft {id} {}", self.minutes_left * 60),
-                            format!("Set the match's time left to {} min", self.minutes_left)));
+                        commands.push((format!("timeleft {id} {}", self.time_left),
+                            format!("Set the match's time left to {}", minutes_seconds(self.time_left))));
+                    }
+                    if ui.button("End match").on_hover_text("Ends the match now: results, then everyone returns to the main menu.").clicked() {
+                        commands.push((format!("timeleft {id} 1"), "Ended the match".to_owned()));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -675,6 +682,7 @@ impl App {
                         ui.label(format!("{label}: {value}"));
                     }
                 }
+                anti_cheat(ui, &state["antiCheat"]);
             }
             ui.add_space(4.0);
             if gameplay {
@@ -1212,7 +1220,11 @@ impl eframe::App for App {
         egui::Panel::left("navigation").resizable(false).exact_size(190.0).show(ui, |ui| self.navigation(ui));
         egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
             Page::Overview => self.overview(ui),
-            Page::Matches => self.matches.show(ui, &self.admin),
+            Page::Matches => {
+                let players: Vec<(String, u64)> = self.sessions.iter().filter(|session| session.world == "match")
+                    .map(|session| (session.profile.clone(), session.id)).collect();
+                self.matches.show(ui, &self.admin, &players)
+            }
             Page::Sessions => self.sessions_page(ui),
             Page::Players => self.players_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -1277,6 +1289,15 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.end_row();
             ui.label("Map voting");
             ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s"));
+            ui.end_row();
+            ui.label("Impossible player hits");
+            egui::ComboBox::from_id_salt("hit checks").width(200.0)
+                .selected_text(if form.log_hit_checks { "Count, only log them" } else { "Refuse their damage" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut form.log_hit_checks, false, "Refuse their damage");
+                    ui.selectable_value(&mut form.log_hit_checks, true, "Count, only log them");
+                }).response.on_hover_text("Hits off their shot, through walls, from behind cover or rewound past 300 ms of lag, \
+                    in matches and Practice.");
         });
         ui.add_space(8.0);
         ui.label(RichText::new("Practice").strong());
@@ -1453,6 +1474,37 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
 
 fn world_name(world: &str) -> &str {
     match world { "menu" => "Main menu", "practice" => "Practice", "match" => "Match", other => other }
+}
+
+/// Minutes and seconds, as the field shows a time left.
+pub(crate) fn minutes_seconds(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// A time left from one second to a day, typed and shown as minutes:seconds (a plain number means minutes).
+pub(crate) fn time_left_field(ui: &mut egui::Ui, seconds: &mut u32) {
+    ui.add(egui::DragValue::new(seconds).range(1..=86_400).speed(1.0)
+        .custom_formatter(|value, _| minutes_seconds(value as u32))
+        .custom_parser(|text| match text.trim().split_once(':') {
+            Some((minutes, seconds)) => Some(minutes.trim().parse::<f64>().ok()? * 60. + seconds.trim().parse::<f64>().ok()?),
+            None => Some(text.trim().parse::<f64>().ok()? * 60.),
+        }))
+        .on_hover_text("Minutes:seconds, for example 0:10 for ten seconds.");
+}
+
+/// What the game server refused from this player, shots beyond the weapon's cadence and implausible movement,
+/// and the player hits that failed its checks (refused unless [AntiCheat] HitChecks=Log).
+fn anti_cheat(ui: &mut egui::Ui, counts: &Value) {
+    let count = |key: &str| counts[key].as_u64().unwrap_or(0);
+    let hits: Vec<String> = counts["rejectedHits"].as_object().map(|reasons| reasons.iter()
+        .map(|(reason, count)| format!("{count} {}", reason.replace('-', " "))).collect()).unwrap_or_default();
+    let (cadence, moves) = (count("shotsOverCadence"), count("implausibleMoves"));
+    if cadence == 0 && moves == 0 && hits.is_empty() {
+        ui.label(RichText::new("Anti-cheat: nothing flagged").weak());
+        return;
+    }
+    ui.colored_label(RED, format!("Anti-cheat refused {cadence} shots over the fire rate and {moves} implausible moves{}",
+        if hits.is_empty() { String::new() } else { format!("; hits failing the checks: {}", hits.join(", ")) }));
 }
 
 fn team_controls(ui: &mut egui::Ui, id: u64, name: &str, state: Option<&Value>, commands: &mut Vec<(String, String)>) {

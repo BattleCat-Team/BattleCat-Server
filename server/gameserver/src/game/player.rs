@@ -37,6 +37,14 @@ pub struct Player {
     pub(super) input: Option<Checkpoint>,
     pub(super) input_history: super::input::History,
     pub(super) position: content::Spawn,
+    /// Where the player was during the lag window, for hit checks.
+    pub(super) trail: super::plausibility::Trail,
+    /// Kills in this life, for the Kill Streak bonus.
+    pub(super) streak: i32,
+    /// Members who damaged this life, for assists.
+    pub(super) attackers: Vec<Attacker>,
+    /// When the player's inputs arrived, for the jitter allowance of its hits.
+    pub(super) arrivals: super::plausibility::Arrivals,
     /// S3 input positions are offsets from the newest acknowledged position correction.
     pub(super) origin: [f32; 3],
     /// Server-owned health; the client neither predicts nor reports it.
@@ -65,6 +73,8 @@ pub struct Player {
     pub(super) faction: Option<(i32, Id, u32)>,
     /// The faction, ability and character this client last received.
     pub(super) applied: Option<Applied>,
+    /// A choice made during play that the client was told applies at the next respawn.
+    confirmed: Option<Applied>,
     pub(super) inventory: Inventory,
     pub(super) abilities: Abilities,
     talents: Talents,
@@ -83,6 +93,14 @@ pub struct Appearance {
     pub health: i32,
 }
 
+/// A member's damage to a player during one life and when it last hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attacker {
+    pub conn: usize,
+    pub damage: i32,
+    pub at: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
     pub faction: i32,
@@ -94,10 +112,10 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, weapon_state: None, equip: None, loadout: None, loadout_contents: None,
-            respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None,
+            respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
             inventory: Inventory::default(), abilities: Abilities::new(refill), talents: Talents::default(), outfits }
     }
 
@@ -155,6 +173,11 @@ impl Player {
         let max = max_health(build, self.applied.map(|applied| applied.faction)) as f32;
         self.health = (self.health + amount).min(max).max(self.health);
         self.shown_health() != before
+    }
+
+    /// The current position and the trail's, with their age at `now`.
+    pub fn positions(&self, now: u64) -> impl Iterator<Item = (u64, [f32; 3])> + '_ {
+        std::iter::once((0, self.position.position)).chain(self.trail.aged(now))
     }
 
     pub fn alive(&self) -> bool {
@@ -279,28 +302,40 @@ impl Player {
         frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
         self.position_correction = Some(spawn);
         self.position = spawn;
+        self.trail.clear();
+        self.streak = 0;
+        self.attackers.clear();
         self.incarnation += 1;
         Ok(frames)
     }
 
-    /// Grant skills before confirming faction, character and outfit with immediate actions.
-    /// Only changed selections are sent.
-    pub fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
-        let Some((faction, requested, _)) = self.faction else { return Vec::new() };
-        let Some(data) = content::get().faction(faction) else { return Vec::new() };
-        let Some(ability) = data.ability(requested) else { return Vec::new() };
-        let wanted = Applied { faction, ability, character: self.character() };
-        let previous = self.applied;
-        if previous == Some(wanted) {
+    /// The faction, ability and character the player's requests ask for.
+    fn wanted(&self) -> Option<Applied> {
+        let (faction, requested, _) = self.faction?;
+        let ability = content::get().faction(faction)?.ability(requested)?;
+        Some(Applied { faction, ability, character: self.character() })
+    }
+
+    /// Confirms a choice made during play for the next respawn, where `apply_faction` performs it. The
+    /// client announces the equipment change when the confirmation arrives.
+    pub fn confirm_on_respawn(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let Some(wanted) = self.wanted() else { return Vec::new() };
+        let told = self.confirmed.or(self.applied);
+        if told == Some(wanted) {
             return Vec::new();
         }
+        let mut frames = events::announce(build, ids, &[wanted.ability]);
+        frames.extend(self.selection_updates(build, wanted, told, ids));
+        self.confirmed = (self.applied != Some(wanted)).then_some(wanted);
+        frames
+    }
+
+    /// The preferred character and the on-respawn faction and character that `wanted` changes from `previous`.
+    fn selection_updates(&mut self, build: &Build, wanted: Applied, previous: Option<Applied>, ids: &mut IdTable) -> Vec<u8> {
+        let Applied { faction, ability, character } = wanted;
+        let faction_changed = previous.is_none_or(|previous| (previous.faction, previous.ability) != (faction, ability));
+        let character_changed = character.filter(|&character| previous.is_none_or(|previous| previous.character != Some(character)));
         let mut frames = Vec::new();
-        let faction_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
-        let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
-        if faction_changed {
-            frames.extend(self.abilities.end_skill_uses(build, ids));
-            frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
-        }
         if let Some(character) = character_changed {
             frames.extend(events::announce(build, ids, &[character]));
             let update = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::PREFERRED_CHARACTER, faction) };
@@ -313,6 +348,30 @@ impl Player {
         if let Some(character) = character_changed {
             let pending = FactionUpdate { character, ..FactionUpdate::new(FactionUpdate::CHARACTER_ON_RESPAWN, faction) };
             frames.extend(pending.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        }
+        frames
+    }
+
+    /// Grant skills before confirming faction, character and outfit with immediate actions.
+    /// Only changed selections are sent.
+    pub fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
+        let Some(wanted) = self.wanted() else { return Vec::new() };
+        let Applied { faction, ability, .. } = wanted;
+        let Some(data) = content::get().faction(faction) else { return Vec::new() };
+        let previous = self.applied;
+        if previous == Some(wanted) {
+            return Vec::new();
+        }
+        let mut frames = Vec::new();
+        let faction_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
+        let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
+        if faction_changed {
+            frames.extend(self.abilities.end_skill_uses(build, ids));
+            frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
+        }
+        // A choice confirmed during play is not announced a second time.
+        if self.confirmed.take() != Some(wanted) {
+            frames.extend(self.selection_updates(build, wanted, previous, ids));
         }
         if faction_changed {
             let skills = self.inventory.skill_items().expect("granted skills");

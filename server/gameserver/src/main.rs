@@ -59,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
     let data = PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?);
     build::load(&data)?;
     content::load(&data)?;
+    let missing_collision = game::collision::load(&data)?;
     let config = Config::from_env()?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
@@ -73,11 +74,14 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate));
+    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate, config.hit_checks));
     let server = Arc::new(Server { instances, backend: backend::Backend::new(config.backend.clone()), proxy: proxy::Proxy::new(config.proxy), config,
         log: EventLog::open(&log_dir)?, sessions: Default::default(),
         started: Instant::now(), listeners: listeners.clone() });
 
+    if !missing_collision.is_empty() {
+        server.log.event("collision-missing", json!({"maps": missing_collision}));
+    }
     let mut endpoints = Vec::new();
     for (build, bind) in listeners {
         let endpoint = keel::server_endpoint(bind)?;

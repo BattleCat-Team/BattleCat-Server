@@ -197,7 +197,7 @@ impl Member {
             self.playlists.clone_from(definitions);
             return Ok((json!({"playlists": lists.len()}), frames));
         }
-        let Member { build, ids, gameplay: practice, in_game_since, bots, mirror, remotes, team, ready, .. } = self;
+        let Member { build, ids, gameplay: practice, in_game_since, session_ends_at, bots, mirror, remotes, team, ready, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(), "team": team, "ready": ready,
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -219,7 +219,9 @@ impl Member {
             }
             Command::TimeLeft(time_left) => {
                 let started = in_game_since.context("the session's match has not started")?;
-                practice.admin_time_left(build, *time_left, Duration::from_millis(server_clock.saturating_sub(started)))?
+                let frames = practice.admin_time_left(build, *time_left, Duration::from_millis(server_clock.saturating_sub(started)))?;
+                *session_ends_at = Some(server_clock + time_left.as_millis() as u64);
+                frames
             }
             Command::Bot(role, spawn) => {
                 practice.player.playing()?;

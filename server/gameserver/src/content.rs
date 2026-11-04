@@ -634,6 +634,18 @@ mod tests {
     }
 
     #[test]
+    fn the_season_3_factions_wolves_assassins_and_omega_force_are_selectable() {
+        // The S3 client requests these numbers with these abilities and characters (fac003, fac010, fac015).
+        for (faction, ability, character) in [(2, "3AB3094D62EC7C86000492DBA7C3C2B2", "C520FEC060392FD700050A09BA12D0CE"),
+            (9, "271647AA62F456620002E18B7C7075F2", "1D0A18986481FE620004DC7B2583EBFD"),
+            (15, "E514ACF964F55F5800049ED5172BDADD", "864C3987668CA41200030A68150E4317")] {
+            let data = get().faction(faction).unwrap();
+            assert_eq!(data.ability(guid(ability)), Some(guid(ability)));
+            assert_eq!(get().character(guid(character)).unwrap().faction, faction);
+        }
+    }
+
+    #[test]
     fn characters_name_their_faction_and_default_outfit() {
         // Fac001_Char016 (Cleaners) wears player_gear_fac001_char016_var001 by default.
         let char016 = get().character(guid("75CD3A246160DE670002FE2E1349B63B")).unwrap();

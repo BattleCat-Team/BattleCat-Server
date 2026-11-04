@@ -64,7 +64,9 @@
     "mapVoteWinner": 277,
     "gameModeDurations": 273,
     "teamScores": 33,
+    "agentVisibility": 7,
     "matchWinners": 278,
+    "matchResults": 285,
     "streamTags": 403,
     "matchPlayer": 35
   },

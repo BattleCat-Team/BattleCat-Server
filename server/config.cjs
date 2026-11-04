@@ -68,6 +68,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
+  const hitChecks = String(value("HitChecks", "XD_GAMESERVER_HIT_CHECKS", "Block")).toLowerCase();
+  if (!["block", "log"].includes(hitChecks)) throw new Error("HitChecks must be 'Block' or 'Log'");
+  const antiCheat = Object.freeze({ hitChecks });
   // Each build's listener: <Name>Port in server.ini, otherwise the profile's default port.
   const gamePorts = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.name,
     port(build.name[0].toUpperCase() + build.name.slice(1) + "Port", `XD_GAMESERVER_${build.name.toUpperCase()}_PORT`, build.defaultPort)])));
@@ -142,7 +145,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, lobbyMinutes, votingSeconds, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, certDirectory, logDirectory, backend, logging });
 }
 
 const settings = loadServerConfig();
@@ -211,6 +214,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),
     XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
     XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
+    XD_GAMESERVER_HIT_CHECKS: settings.antiCheat.hitChecks,
     // QUIC transport tracing is opt-in, e.g. XD_GAMESERVER_TRACE=quinn_proto=trace,quinn=debug.
     LOG_LEVEL: backend.logLevel,
     LOG_REQUEST_BODIES: String(backend.logRequestBodies),

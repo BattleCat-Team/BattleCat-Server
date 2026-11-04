@@ -147,7 +147,7 @@ impl Targets {
             }
             if target.health == 0. {
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
-                frames.extend(popup.add(build, score_feedback::Kill { target: target.entity, source, clock }, now, ids));
+                frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, target: target.entity, source, clock }, now, ids));
                 target.reset_at = Some(now + target.definition.reset_ms);
                 frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, false)], ids));
                 if record_stats {
@@ -348,9 +348,9 @@ mod tests {
             }
             assert_eq!(notifications, 1);
             if index == 3 {
-                let kill = score_feedback::Kill { target: targets.targets[0].entity,
+                let kill = score_feedback::Record { streak: 0, kill_assist: false, target: targets.targets[0].entity,
                     source: season3().event_sources.headshot_kill, clock: now as i64 };
-                let score = score_feedback::kills(season3(), &[kill], 1, &ids);
+                let score = score_feedback::records(season3(), score_feedback::Kind::Kill, &[kill], 1, &[], &ids);
                 assert!(frames.windows(score.len()).any(|window| window == score), "headshot kill icon");
             }
         }
@@ -366,7 +366,7 @@ mod tests {
         assert!(targets.tick(season3(), &ids, 1701, 1701).is_empty());
         assert!(popup.tick(season3(), 4699, &ids).is_empty());
         let expired = popup.tick(season3(), 4700, &ids);
-        assert_eq!(expired, score_feedback::kills(season3(), &[], 1, &ids));
+        assert_eq!(expired, score_feedback::records(season3(), score_feedback::Kind::Kill, &[], 1, &[], &ids));
         assert!(popup.tick(season3(), 4701, &ids).is_empty());
     }
 
@@ -381,11 +381,11 @@ mod tests {
         }
         kill(&mut targets, &mut popup, &mut ids, 0, 1., 1000);
         let frames = kill(&mut targets, &mut popup, &mut ids, 1, 1.65, 4000);
-        let body = score_feedback::Kill { target: targets.targets[0].entity, source: 0, clock: 1000 };
-        let head = score_feedback::Kill { target: targets.targets[1].entity,
+        let body = score_feedback::Record { streak: 0, kill_assist: false, target: targets.targets[0].entity, source: 0, clock: 1000 };
+        let head = score_feedback::Record { streak: 0, kill_assist: false, target: targets.targets[1].entity,
             source: season3().event_sources.headshot_kill, clock: 4000 };
         assert_eq!(popup.shown(), [body, head]);
-        let score = score_feedback::kills(season3(), &[body, head], 2, &ids);
+        let score = score_feedback::records(season3(), score_feedback::Kind::Kill, &[body, head], 2, &[], &ids);
         assert!(frames.windows(score.len()).any(|window| window == score));
         popup.tick(season3(), 7999, &ids);
         assert_eq!(popup.shown().len(), 2, "the lifetime restarts with each kill");

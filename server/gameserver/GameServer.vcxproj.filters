@@ -149,6 +149,9 @@
     <None Include="src\game\clock.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\collision.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\connection.rs">
       <Filter>src\game</Filter>
     </None>
@@ -509,6 +512,9 @@
     <None Include="test\fixtures\season2-map-vote.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-match-player-assists.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-match-player-left.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -603,6 +609,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-target-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-target-score-streak-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-target-score-two-kills-raw.hex">
@@ -815,10 +824,16 @@
     <None Include="test\fixtures\season3-match-late-faction-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-match-player-assists.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-match-player-left.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-match-player-present.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-match-results.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-menu-feature-rollout.hex">
@@ -869,6 +884,9 @@
     <None Include="test\fixtures\season3-remote-barrier-create-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-sensor-targets.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-shield-player-shot-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -903,6 +921,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-target-score-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-target-score-streak-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-target-score-two-kills-raw.hex">

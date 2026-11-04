@@ -27,6 +27,7 @@ const QUEUE_CAPACITY: usize = 32;
 /// Room for the replies to a burst of inputs while the stream is briefly blocked.
 const OUTGOING_CAPACITY: usize = 256;
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const LATENCY_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
 const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
 
@@ -84,6 +85,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let player_connection = Connection::new(build, profile.clone(), world.kind != WorldKind::Menu, player.loadouts.clone(),
         log.clone(), conn);
     let member = Member::new(build, world, IdTable::default(), admission, log.clone(), conn, config.practice, player, playlists);
+    let latency = Arc::new(crate::game::plausibility::Latency::default());
+    let member = member.with_latency(latency.clone());
     let member = match plan { Some(plan) => member.with_match(plan), None => member };
     let capacity = plan.map_or_else(|| if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 }, |p| p.capacity);
     let (instance, instance_inputs, bootstrap) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
@@ -96,7 +99,28 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
     let (progress, mut phases) = tokio::sync::watch::channel("loading");
-    let mut progress = plan.map(|_| progress);
+    let mut progress = (plan.is_some() || world.kind == WorldKind::Practice).then_some(progress);
+    if world.kind != WorldKind::Menu {
+        // Hits are rewound by the connection's round trip.
+        let connection = connection.clone();
+        tasks.spawn(async move {
+            let mut samples = tokio::time::interval(LATENCY_SAMPLE_INTERVAL);
+            loop {
+                samples.tick().await;
+                latency.sample(connection.rtt());
+            }
+        });
+    }
+    if world.kind == WorldKind::Practice {
+        // A Practice session whose time is up returns to the menu, as a leave request would.
+        let (proxy, profile, log, mut phases) = (server.proxy.clone(), profile.clone(), log.clone(), phases.clone());
+        tasks.spawn(async move {
+            if phases.wait_for(|phase| *phase == "ended").await.is_ok()
+                && let Err(error) = proxy.return_to_menu(&profile).await {
+                log.event("practice-menu-return-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
+            }
+        });
+    }
     if let Some((game_session, id)) = match_lease.clone() {
         let proxy = server.proxy.clone();
         let log = log.clone();
@@ -247,6 +271,7 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
         let phase = match name {
             "match-enter-world" => Some("ready"),
             "match-in-game" => Some("playing"),
+            "practice-session-ended" => Some("ended"),
             _ => None,
         };
         if let (Some(progress), Some(next)) = (&progress, phase) {

@@ -13,6 +13,10 @@ pub struct Entry {
     pub name: String,
     pub team: Option<Team>,
     pub stats: Stats,
+    /// Whether the player's loadout and faction changes wait for the next respawn. The client's
+    /// `DoesAgentRequireRespawnForEquipmentChange` reads it (record +260) and announces such changes;
+    /// without an entry it assumes they wait.
+    pub equipment_needs_respawn: bool,
 }
 
 /// A player's match totals; the client assigns them rather than adding them (S3 263bcd0).
@@ -23,13 +27,21 @@ pub struct Stats {
     /// Health removed from and lost to other players.
     pub damage: i32,
     pub damage_received: i32,
+    /// Kills of enemies this player damaged and another player finished.
+    pub assists: i32,
+    /// Match score from kills, streak bonuses and assists (`score_data.juice`).
+    pub score: i32,
+    pub longest_streak: i32,
+    pub headshot_kills: i32,
 }
 
 pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
-    let stats = entry.stats != Stats::default();
-    // Name, presence, team, departure and account identity; 0x40000 adds the statistics.
-    w.u64(if stats { 0x4_001f } else { 0x1f });
+    let Stats { kills, deaths, damage, damage_received, assists, .. } = entry.stats;
+    let stats = (kills, deaths, damage, damage_received) != (0, 0, 0, 0);
+    // Name, presence, team, departure, account identity and the equipment respawn flag; 0x100 adds the scoreboard's
+    // assists (record +228, S3 `26502c0` stat 28), 0x40000 the statistics.
+    w.u64(0x201f | if assists > 0 { 0x100 } else { 0 } | if stats { 0x4_0000 } else { 0 });
     w.id(entry.entity);
     LocText { guid: LITERAL_NAME, text: &entry.name, line_version: 0 }.write(&mut w);
     w.int(0); // Present, rather than the constructor's Missing state (3).
@@ -37,6 +49,8 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     w.boolean(departed);
     w.byte(2); // Native account identity represented as text.
     w.string(&entry.profile);
+    if assists > 0 { w.int(assists); }
+    w.boolean(entry.equipment_needs_respawn);
     if stats {
         let actions = &build.event_actions;
         let values = [(actions.kill, entry.stats.kills), (actions.death, entry.stats.deaths),
@@ -73,7 +87,7 @@ mod tests {
     #[test]
     fn present_and_departed_players_match_both_native_codecs_and_validators() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default() };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, present, left) in [(season2(), fixture!("season2-match-player-present"), fixture!("season2-match-player-left")),
             (season3(), fixture!("season3-match-player-present"), fixture!("season3-match-player-left"))] {
@@ -86,9 +100,21 @@ mod tests {
     }
 
     #[test]
+    fn assists_follow_the_identity_in_both_builds() {
+        let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { assists: 3, ..Stats::default() },
+            equipment_needs_respawn: true };
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
+        for (build, expected) in [(season2(), fixture!("season2-match-player-assists")), (season3(), fixture!("season3-match-player-assists"))] {
+            assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, expected);
+        }
+    }
+
+    #[test]
     fn match_statistics_follow_the_identity_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { kills: 3, deaths: 1, damage: 287, damage_received: 100 } };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { kills: 3, deaths: 1, damage: 287, damage_received: 100, ..Stats::default() },
+            equipment_needs_respawn: true };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for build in [season2(), season3()] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, fixture!("match-player-stats-raw"));

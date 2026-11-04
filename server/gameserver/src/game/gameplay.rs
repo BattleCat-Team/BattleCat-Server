@@ -48,9 +48,11 @@ pub struct Gameplay {
     movement_budget: super::plausibility::MovementBudget,
     /// Shots before this server clock deal no damage, after implausible movement.
     suspect_until: u64,
-    /// Counts for the session log: shots beyond the weapon's cadence and implausible moves.
+    /// Counts for the session log and the panel: shots beyond the weapon's cadence, implausible moves and the
+    /// player hits the server refused, by reason.
     pub(super) rejected_shots: u64,
     pub(super) implausible_moves: u64,
+    pub(super) rejected_hits: std::collections::BTreeMap<&'static str, u64>,
     pub(super) selection_open: bool,
     pub(super) match_started: bool,
     initial_spawn: InitialSpawn,
@@ -58,6 +60,7 @@ pub struct Gameplay {
     shots: Vec<AcceptedShot>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
+    pub(super) assist_popup: score_feedback::Popup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,8 +91,10 @@ impl Gameplay {
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, selection_open: false, match_started: true, initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default() }
+            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
+            initial_spawn: InitialSpawn::Completed,
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default(),
+            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
     }
 
     pub fn for_match(plan: Plan, outfits: HashMap<Id, Id>) -> Self {
@@ -98,8 +103,9 @@ impl Gameplay {
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default() }
+            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default(),
+            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
@@ -135,6 +141,16 @@ impl Gameplay {
 
     /// Grant the first loadout before spawning. Practice starts here; a match also waits for
     /// its character. Later selections replace the initial grant.
+    /// How long a Practice session lasts once it began.
+    pub fn session(&self) -> Duration {
+        self.session
+    }
+
+    /// Whether a loadout or faction chosen during play waits for the next respawn.
+    pub fn equipment_needs_respawn(&self) -> bool {
+        self.loadout_change == LoadoutChange::Respawn
+    }
+
     pub fn on_loadout(&mut self, build: &Build, loadout: LoadoutId, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if self.player.phase == Phase::AwaitingPlayer {
             return Ok(None);
@@ -219,6 +235,7 @@ impl Gameplay {
         }
         let clock = player.clock.now(server_clock);
         let mut frames = self.popup.tick(build, server_clock, ids);
+        frames.extend(self.assist_popup.tick(build, server_clock, ids));
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
@@ -237,7 +254,10 @@ impl Gameplay {
         let mut reply = input::receipts(build, &batch.received_sequences);
         let checkpoint = batch.newest(player.input);
         let clock = match checkpoint {
-            Some(checkpoint) => player.clock.observe(checkpoint.clock, server_clock),
+            Some(checkpoint) => {
+                player.arrivals.record(server_clock, checkpoint.clock);
+                player.clock.observe(checkpoint.clock, server_clock)
+            }
             None => player.clock.now(server_clock),
         };
         player.on_faction_requests(&batch.faction_requests);
@@ -315,6 +335,8 @@ impl Gameplay {
         let initializing = plan.is_some() && *initial_spawn != InitialSpawn::Completed;
         if player.phase == Phase::Playing && (*selection_open || initializing || *loadout_change == LoadoutChange::Immediate) {
             echoes.extend(player.apply_faction(build, ids, server_clock));
+        } else if player.phase == Phase::Playing {
+            echoes.extend(player.confirm_on_respawn(build, ids));
         }
         if let Some(checkpoint) = checkpoint {
             if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
@@ -331,6 +353,7 @@ impl Gameplay {
                 }
                 if movement != Movement::Stale {
                     player.position.position = position;
+                    player.trail.record(server_clock, position);
                     if let Some(stations) = stations.as_mut() { echoes.extend(stations.position(build, ids, position)); }
                 }
             }
@@ -341,6 +364,7 @@ impl Gameplay {
             let reason = if *match_started { events::SpawnReason::PvP } else { events::SpawnReason::Placement };
             if *initial_spawn == InitialSpawn::WaitingForCharacter {
                 player.position = *spawn;
+                player.trail.clear();
                 player.position_correction = Some(*spawn);
             }
             echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, reason, ids));
@@ -376,6 +400,8 @@ impl Gameplay {
             "firingRange": self.stations.as_ref().map(|s| s.targets.state()),
             "ammunition": player.inventory.ammunition().iter().map(|(item, ammo)|
                 serde_json::json!({"item": item.to_guid(), "clip": ammo.clip, "reserve": ammo.reserve})).collect::<Vec<_>>(),
+            "antiCheat": {"shotsOverCadence": self.rejected_shots, "implausibleMoves": self.implausible_moves,
+                "rejectedHits": &self.rejected_hits},
         })
     }
 
@@ -1720,15 +1746,36 @@ mod tests {
         let mut practice = started(Gameplay::practice(settings, HashMap::new()));
         let mut table = ids();
         let reply = step(&mut practice, season2(), &input.body, &mut table, 0).unwrap().unwrap();
-        assert_eq!(opcodes(&reply), [33]);
+        assert_eq!(opcodes(&reply), [33, 23, 23, 12, 12, 12], "preferred character, on-respawn faction and character at once");
         let respawn = practice.player.on_respawn(season2(), &mut table, 0).unwrap();
-        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 23, 12, 12, 12, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
+        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
         assert!(practice.player.on_respawn(season2(), &mut table, 0).unwrap().is_empty(), "applied once");
         // The S3 action list has its own registry and inherited actor header.
         let faction = practice.player.faction;
         let mut practice = playing();
         practice.player.faction = faction;
         assert!(!practice.player.apply_faction(season3(), &mut ids(), 0).is_empty());
+    }
+
+    #[test]
+    fn a_faction_chosen_during_a_match_is_confirmed_at_once_and_applied_at_the_respawn() {
+        let (phantoms, echelon) = (content::get().faction(8).unwrap(), content::get().faction(0).unwrap());
+        for build in [season2(), season3()] {
+            let (mut confirmed, mut table) = (playing(), ids());
+            confirmed.player.faction = Some((8, phantoms.abilities[0], 1));
+            confirmed.player.apply_faction(build, &mut table, 0);
+            let (mut unconfirmed, mut other_table) = (confirmed.clone(), table.clone());
+            for practice in [&mut confirmed, &mut unconfirmed] { practice.player.faction = Some((0, echelon.abilities[0], 2)); }
+            let frames = messages(&confirmed.player.confirm_on_respawn(build, &mut table));
+            assert_eq!(frames.iter().filter(|frame| frame.opcode == build.events.agent_actions).count(), 1,
+                "{}: the on-respawn faction alone, which the client announces", build.name);
+            assert!(confirmed.player.confirm_on_respawn(build, &mut table).is_empty(), "confirmed once");
+            assert_eq!(confirmed.player.applied.map(|applied| applied.faction), Some(8), "play goes on with the old faction");
+            let applied = messages(&confirmed.player.apply_faction(build, &mut table, 0));
+            assert_eq!(applied.len() + 1, messages(&unconfirmed.player.apply_faction(build, &mut other_table, 0)).len(),
+                "{}: the respawn applies the faction without confirming it again", build.name);
+            assert_eq!(confirmed.player.applied.map(|applied| applied.faction), Some(0));
+        }
     }
 
     #[test]

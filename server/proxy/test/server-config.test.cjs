@@ -50,6 +50,12 @@ test("Practice settings have working defaults, accept the documented values and 
     assert.throws(() => loadServerConfig(root, overrides));
 });
 
+test("hit checks block by default and can only log", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).antiCheat.hitChecks, "block");
+  assert.equal(loadServerConfig(directory(t, "[AntiCheat]\nHitChecks=Log\n"), {}).antiCheat.hitChecks, "log");
+  assert.throws(() => loadServerConfig(directory(t, ""), { XD_GAMESERVER_HIT_CHECKS: "off" }));
+});
+
 test("match lobby lifetime comes from host settings and rejects invalid limits", t => {
   assert.equal(loadServerConfig(directory(t, ""), {}).lobbyMinutes, 15);
   const root = directory(t, "[Matches]\nLobbyMinutes=45\n");

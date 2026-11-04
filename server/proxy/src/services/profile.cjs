@@ -3,13 +3,14 @@
 const { randomBytes } = require("node:crypto");
 const { Reader, varint, string, lease, packet, nativeUuid } = require("../wire.cjs");
 const profiles = new Map();
-const PROFILE_TOKEN_LIFETIME_SECONDS = 3600;
-// Empty or expired profile grants block both game-server join paths.
-function profileToken(profile, now = Date.now()) {
+// Empty or expired profile grants block both game-server join paths. The client keeps the grant
+// from its login, so the grant lasts as long as the login session.
+function profileToken(profile, expires, now = Date.now()) {
   if (!profile.token || profile.tokenExpires - now < 60000) {
     profile.token = randomBytes(32).toString("base64url");
-    profile.tokenExpires = now + PROFILE_TOKEN_LIFETIME_SECONDS * 1000;
+    profile.tokenExpires = expires;
   }
+  profile.tokenExpires = Math.max(profile.tokenExpires, expires);
   return {
     token: profile.token,
     remaining: Math.floor((profile.tokenExpires - now) / 1000),
@@ -20,8 +21,8 @@ function isProfileToken(token, userId, now = Date.now()) {
   return !!profile && profile.token === token && profile.tokenExpires > now;
 }
 // Descriptor order: GPID, uint, bool, uint64 x2, strings x2, bools x2, optional grant.
-function descriptor(profile) {
-  const { token, remaining } = profileToken(profile);
+function descriptor(profile, expires) {
+  const { token, remaining } = profileToken(profile, expires);
   return Buffer.concat([
     profile.id,
     varint(0),
@@ -72,7 +73,7 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     // Both state flags and the short string are mandatory even for an empty profile.
     const entries =
       !count || requested.some((id) => id.equals(profile.id))
-        ? [descriptor(profile)]
+        ? [descriptor(profile, channel.profileSession.claims.exp * 1000)]
         : [];
     const response = packet(
       2,
@@ -110,7 +111,7 @@ function handleProfile(opcode, body, channel, issuedTokens) {
         varint(0),
         profile.id,
         varint(1),
-        descriptor(profile),
+        descriptor(profile, channel.profileSession.claims.exp * 1000),
       ]),
     );
     return {

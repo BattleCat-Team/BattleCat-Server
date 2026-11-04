@@ -54,6 +54,30 @@
    ]
   },
   {
+   "faction": 2,
+   "abilities": [
+    {
+     "id": "3AB3094D62EC7C86000492DBA7C3C2B2",
+     "name": "player_weapon_skill018_v2"
+    },
+    {
+     "id": "2705146762F33EE90002FC1610ACC35B",
+     "name": "player_weapon_Skill019_v2"
+    }
+   ],
+   "ultimate": {
+    "id": "2705146762B0FA620002BD559797469A",
+    "name": "player_weapon_ultimate_ultra006"
+   },
+   "talents": [
+    {
+     "id": "3AB3094D62B4FACD0002FBDD18DC1FB5",
+     "name": "factionattribute_trait009",
+     "script": "3AB3094D62B11A250002BD6535BF6C16"
+    }
+   ]
+  },
+  {
    "faction": 3,
    "abilities": [
     {
@@ -194,6 +218,30 @@
    ]
   },
   {
+   "faction": 9,
+   "abilities": [
+    {
+     "id": "271647AA62F456620002E18B7C7075F2",
+     "name": "player_weapon_skill_skill022"
+    },
+    {
+     "id": "D678526962E956370002E13FA9E01A0D",
+     "name": "player_weapon_skill_skill021"
+    }
+   ],
+   "ultimate": {
+    "id": "2736EF8C643512F500030654DF92D201",
+    "name": "player_weapon_ultimate_ultra008"
+   },
+   "talents": [
+    {
+     "id": "64F4C54962E9F94E00030282052A1175",
+     "name": "factionAttribute_trait010",
+     "script": "64F4C54962E9EDA40002FD71E7C23E77"
+    }
+   ]
+  },
+  {
    "faction": 11,
    "abilities": [
     {
@@ -238,6 +286,30 @@
      "id": "5C421F5C60DC648400066D70BC613AA0",
      "name": "factionattribute_disruptMirror",
      "script": "5C421F5C60DC634B0004BB02F9E2C6D3"
+    }
+   ]
+  },
+  {
+   "faction": 15,
+   "abilities": [
+    {
+     "id": "E514ACF964F55F5800049ED5172BDADD",
+     "name": "player_weapon_skill_skill023"
+    },
+    {
+     "id": "E514ACF964F528D800063CA415DE0130",
+     "name": "player_weapon_skill_Skill024"
+    }
+   ],
+   "ultimate": {
+    "id": "E514ACF964F68BC10005E3CDB7AB8853",
+    "name": "player_weapon_Ultimate_Ultra009"
+   },
+   "talents": [
+    {
+     "id": "3AB3094D650B7C1300049EED7A0BD2AD",
+     "name": "factionattribute_trait013",
+     "script": "3AB3094D650B7E410004DFDBBA1C6FD4"
     }
    ]
   }

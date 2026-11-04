@@ -64,7 +64,9 @@
     "mapVoteWinner": null,
     "gameModeDurations": 270,
     "teamScores": 30,
+    "agentVisibility": null,
     "matchWinners": null,
+    "matchResults": null,
     "streamTags": 400,
     "matchPlayer": 32
   },

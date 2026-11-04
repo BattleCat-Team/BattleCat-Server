@@ -44,8 +44,12 @@ pub struct Events {
     pub game_mode_state: u16,
     pub game_mode_durations: u16,
     pub team_scores: u16,
+    /// The agents a visibility sensor sees (S3 7); not reconstructed for Season 2.
+    pub agent_visibility: Option<u16>,
     /// The winning teams the post-game screens show (S3 278); the Season 2 counterpart is not reconstructed.
     pub match_winners: Option<u16>,
+    /// The retained match result the post-game screens list (S3 285); not reconstructed for Season 2.
+    pub match_results: Option<u16>,
     pub set_team: u16,
     pub teammates: u16,
     pub profile_operation: u16,

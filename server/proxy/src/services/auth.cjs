@@ -30,16 +30,21 @@ function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
   if (!Number.isSafeInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > 40000) throw Error("Invalid session token limit");
   const { claims } = login;
   if (!Number.isSafeInteger(claims.exp)) throw Error("Invalid game session expiry");
-  const remaining = Math.min(3600, claims.exp - Math.floor(Date.now() / 1000));
+  // The client logs in again shortly before this lease ends, and its server_list client does not
+  // survive that new login, so the lease runs until the backend session ends.
+  const remaining = claims.exp - Math.floor(Date.now() / 1000);
   if (remaining <= 0) throw Error("Expired game session");
   const token = () => {
     const value = randomBytes(32).toString("base64url");
     if (issuedTokens) {
       const now = Date.now();
+      // A newer game start of the same player replaces the tokens of its previous one.
       for (const [key, session] of issuedTokens)
-        if (!session || session.expires <= now) issuedTokens.delete(key);
+        if (!session || session.expires <= now ||
+            (session.claims.userId === claims.userId && session.claims.gameSessionId !== claims.gameSessionId))
+          issuedTokens.delete(key);
       if (issuedTokens.size >= tokenLimit) throw Error("Session token limit");
-      const expires = Math.min(now + 3600000, claims.exp * 1000);
+      const expires = claims.exp * 1000;
       issuedTokens.set(value, { claims, get expires() { return !verify || verify(login.ticket) ? expires : 0; } });
     }
     return lease(value, remaining);

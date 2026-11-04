@@ -54,9 +54,18 @@ impl Plan {
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
-        let teams = [TeamLayout { name: "Alpha", capacity: (self.capacity / 2) as i32 },
-            TeamLayout { name: "Bravo", capacity: (self.capacity / 2) as i32 }];
-        match_info::match_definition(build, ids, self.mode, Some(self.map), &teams, self.rules.score_limit, self.mode.playlist)
+        match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, self.mode.playlist)
+    }
+
+    pub(super) fn results(&self, build: &Build, ids: &crate::wire::IdTable, scores: [i32; 2], winners: &[Team], local: Option<Team>,
+        rows: &[match_info::ResultRow<'_>]) -> Vec<u8> {
+        match_info::match_results(build, ids, &match_info::Results { mode: self.mode, map: self.map, teams: &self.teams(),
+            score_limit: self.rules.score_limit, scores, winners, local, rows })
+    }
+
+    fn teams(&self) -> [TeamLayout<'static>; 2] {
+        let capacity = (self.capacity / 2) as i32;
+        [TeamLayout { name: "Alpha", capacity }, TeamLayout { name: "Bravo", capacity }]
     }
 }
 
@@ -106,6 +115,10 @@ impl Flow {
             std::cmp::Ordering::Less => vec![Team::Bravo],
             std::cmp::Ordering::Equal => Vec::new(),
         }
+    }
+
+    pub fn scores(&self) -> [i32; 2] {
+        self.scores
     }
 
     pub fn in_game(&self) -> bool {

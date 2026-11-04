@@ -19,7 +19,8 @@ const PING = Object.freeze({ ready: 0, request: 1, reply: 2 });
 const AUTH_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-c0d3c0d3c0d3";
 /// Announced services carry a process GUID; one process hosts all but auth.
 const SERVICE_PROCESS_GUID = "c0d3c0d3-c0d3-c0d3-c0d3-000000000001";
-const MAX_CHANNELS = 32;
+/// The client leaves the three group channels of every world change open for its whole login session.
+const MAX_CHANNELS = 256;
 const MAX_CHANNEL_DATA = 65536;
 const MAX_MESSAGE = MAX_CHANNEL_DATA + 16;
 const BLOCK_LENGTH_MASK = 0x1fff;
@@ -159,6 +160,7 @@ function serveMain(socket, context) {
     if (opened) state.matchmaking?.leave(opened);
     state.groupChannels.delete(channels.get(channel));
     channels.delete(channel);
+    log("channel-closed", { port, id, channel, name: opened?.name });
   };
 
   const onMessage = (payload) => {

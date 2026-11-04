@@ -135,6 +135,8 @@ pub struct Form {
     pub session_minutes: u32,
     pub change_on_respawn: bool,
     pub practice_players: u32,
+    /// Impossible player hits count and are only logged ([AntiCheat] HitChecks=Log).
+    pub log_hit_checks: bool,
     pub lobby_minutes: u32,
     pub voting_seconds: u32,
     /// Store item category -> every player owns its items ([Unlocks]).
@@ -217,6 +219,7 @@ impl Form {
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
             practice_players: number(settings, "PlayersPerWorld", 1)?,
+            log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
@@ -263,6 +266,7 @@ impl Form {
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
         settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
+        settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());
         for (category, unlocked) in &self.unlocks {

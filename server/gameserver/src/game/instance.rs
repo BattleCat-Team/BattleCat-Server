@@ -20,7 +20,9 @@ use super::world::{LOCAL_PLAYER, WorldKind};
 use super::inventory::Inventory;
 use super::remote_player::Remote;
 use crate::content::TargetPart;
-use super::{ClientEvent, Choice, Member, Shared, admin, input, remote_player, score_feedback, team};
+use super::collision::{Collision, Query};
+use super::plausibility::{self, HitChecks, REWIND_LIMIT_MS, SHOOTER_WINDOW_MS};
+use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, score_feedback, team};
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
@@ -30,6 +32,22 @@ const FIRST_REMOTE: u64 = 0x3_0000;
 /// position and the impact from the victim's, both as the server last received them.
 const MUZZLE_TOLERANCE: f32 = 4.;
 const IMPACT_TOLERANCE: f32 = 4.;
+/// A reported impact lies on its reported flight segment; logged hits lie within a centimetre of it.
+const RAY_TOLERANCE: f32 = 0.05;
+/// Height above a shooter's feet from which the reported shot origin must be reachable.
+const BODY_HEIGHT: f32 = 1.;
+/// The part of a hit segment before the impact that map collision must leave clear; hitboxes reach past
+/// the collision of a wall a soldier stands against.
+const IMPACT_CLEARANCE: f32 = 0.3;
+/// The part after the origin: the muzzle of a soldier pressed against a door lies on its surface, and the
+/// client's shot passes it (live hits at a garage door crossed it 1 cm from the origin).
+const ORIGIN_CLEARANCE: f32 = 0.1;
+/// The original server's sensor rules are lost. Ours: the camera of a standing soldier (logged shot
+/// origins lie 1.5-1.6 m above the floor standing, 1.1 m crouching) sees a soldier when its head,
+/// a crouching head or chest, or its hips are in sight, ten times a second.
+const EYE_HEIGHT: f32 = 1.55;
+const SIGHT_POINTS: [f32; 3] = [1.55, 1.1, 0.6];
+const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
 
@@ -48,6 +66,7 @@ pub enum Input {
 pub struct Instances {
     limit: usize,
     tick_rate: u32,
+    hit_checks: HitChecks,
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
 }
@@ -72,8 +91,8 @@ struct Status {
 }
 
 impl Instances {
-    pub fn new(limit: usize, tick_rate: u32) -> Self {
-        Self { limit, tick_rate, next: AtomicU64::new(1),
+    pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
+        Self { limit, tick_rate, hit_checks, next: AtomicU64::new(1),
             running: Mutex::new(HashMap::new()) }
     }
 
@@ -179,11 +198,70 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
 }
 
+fn above(feet: [f32; 3], height: f32) -> [f32; 3] {
+    [feet[0], feet[1] + height, feet[2]]
+}
+
+/// Whether a soldier standing at `observer` sees one standing at `target` (feet positions).
+fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool {
+    let eye = above(observer, EYE_HEIGHT);
+    SIGHT_POINTS.iter().any(|&height| !collision.blocked(eye, above(target, height), Query::Sight))
+}
+
+/// `PvPGameModeConstantData` (`pvpgamemodeconstantdata.juice`): an attacker's least share of a life's damage for a
+/// Damage Assist and for a Kill Assist, and how long after its last hit it still counts.
+const DAMAGE_ASSIST_SHARE: f32 = 0.10;
+const KILL_ASSIST_SHARE: f32 = 0.66;
+const ASSIST_WINDOW_MS: u64 = 5_000;
+
+/// The members other than the killer who earned an assist on a death at `now`, and whether it is a Kill Assist.
+fn assisters(attackers: &[super::player::Attacker], killer: usize, now: u64) -> Vec<(usize, bool)> {
+    let total = attackers.iter().map(|attacker| attacker.damage).sum::<i32>().max(1) as f32;
+    attackers.iter().filter(|attacker| attacker.conn != killer && now.saturating_sub(attacker.at) <= ASSIST_WINDOW_MS)
+        .filter_map(|attacker| {
+            let share = attacker.damage as f32 / total;
+            (share >= DAMAGE_ASSIST_SHARE).then_some((attacker.conn, share >= KILL_ASSIST_SHARE))
+        }).collect()
+}
+
+/// The age of the victim position a hit's impact is nearest to, among those the shooter may have seen
+/// `rewind` ago at most and never past the rewind limit; otherwise why the hit is refused.
+fn rewound_impact(positions: &[(u64, [f32; 3])], impact: [f32; 3], rewind: u64) -> Result<u64, &'static str> {
+    let nearest = |limit: u64| positions.iter().filter(|&&(age, _)| age <= limit)
+        .map(|&(age, at)| (distance(impact, at), age)).min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|&(offset, _)| offset <= IMPACT_TOLERANCE);
+    match nearest(rewind.min(REWIND_LIMIT_MS)) {
+        Some((_, age)) => Ok(age),
+        None if nearest(rewind).is_some() => Err("rewind-limit"),
+        None => Err("impact-offset"),
+    }
+}
+
+/// Why a reported player hit cannot have happened, beyond the offset bounds: its impact is off the
+/// reported segment, map collision separates the origin from every recent shooter position, or it lies between
+/// the origin and the impact.
+fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [f32; 3], end: [f32; 3], impact: [f32; 3])
+    -> Option<&'static str> {
+    let segment: [f32; 3] = std::array::from_fn(|axis| end[axis] - origin[axis]);
+    let length_squared = segment.iter().map(|v| v * v).sum::<f32>();
+    let along = (0..3).map(|axis| (impact[axis] - origin[axis]) * segment[axis]).sum::<f32>() / length_squared.max(1e-6);
+    let closest: [f32; 3] = std::array::from_fn(|axis| origin[axis] + segment[axis] * along.clamp(0., 1.));
+    if distance(impact, closest) > RAY_TOLERANCE { return Some("off-ray"); }
+    let collision = collision?;
+    if shooter.iter().all(|&at| collision.blocked(above(at, BODY_HEIGHT), origin, Query::Shot)) { return Some("origin-behind-wall"); }
+    let range = distance(origin, impact);
+    let (start, end) = (ORIGIN_CLEARANCE / range.max(1e-6), (range - IMPACT_CLEARANCE) / range.max(1e-6));
+    let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
+    (start < end && collision.blocked(along(start), along(end), Query::Shot)).then_some("through-wall")
+}
+
 struct PlayerHit {
     origin: [f32; 3],
     impact: [f32; 3],
     part: TargetPart,
     amount: f32,
+    /// Age of the victim position the first impact matched: the shooter's actual view delay.
+    rewind: u64,
 }
 
 struct DeploymentView {
@@ -404,16 +482,81 @@ impl Instance {
 
     fn sync_match_roster(&mut self, resend: bool) {
         let roster = self.members.iter().map(|seat| (seat.member.conn(), seat.slot,
-            seat.member.admission.player.clone(), seat.member.team, seat.member.stats)).collect::<Vec<_>>();
+            seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
+            seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.equipment_needs_respawn()))).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.match_plan().is_none() { continue; }
-            let entries = roster.iter().map(|(conn, slot, player, team, stats)| super::match_roster::Entry {
-                entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
-                profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
-            }).collect();
+            let entries = roster.iter()
+                .map(|(conn, slot, player, team, stats, equipment_needs_respawn)| super::match_roster::Entry {
+                    entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
+                    profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
+                    equipment_needs_respawn: *equipment_needs_respawn,
+                }).collect();
             let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
+        }
+    }
+
+    /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight.
+    /// Only changes are sent; a dead observer or target keeps what the sensor last held.
+    fn sense(&mut self) {
+        let soldiers: Vec<_> = self.members.iter().map(|seat| (seat.member.conn(), seat.member.team,
+            seat.member.gameplay.as_ref().map(|gameplay| (gameplay.player.position.position, gameplay.player.alive())))).collect();
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let now = member.server_clock();
+            let (Some(plan), Some(gameplay)) = (member.match_plan(), member.gameplay.as_ref()) else { continue };
+            if !member.ready || member.build.events.agent_visibility.is_none()
+                || member.sensor.refreshed.is_some_and(|refreshed| now < refreshed + SENSOR_INTERVAL_MS) { continue; }
+            member.sensor.refreshed = Some(now);
+            if gameplay.player.incarnation != member.sensor.incarnation {
+                member.sensor.incarnation = gameplay.player.incarnation;
+                member.sensor.targets.clear();
+            }
+            let collision = collision::for_map(member.build, plan.map);
+            let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
+            let seen: Vec<_> = soldiers.iter().filter_map(|&(conn, team, soldier)| {
+                let remote = member.remotes.get(&conn)?.as_ref()?;
+                let visible = if member.team.is_some() && team == member.team {
+                    Some(true)
+                } else {
+                    match soldier {
+                        Some((target, true)) if observer_alive => Some(collision.is_some_and(|collision| in_sight(collision, observer, target))),
+                        _ => None,
+                    }
+                };
+                Some((remote.entity, visible))
+            }).collect();
+            let changed = member.sensor.update(seen);
+            if !changed.is_empty() {
+                let frames = team::sensor(member.build, LOCAL_PLAYER, &changed, &member.ids);
+                seat.send(("sensor", frames), log);
+            }
+        }
+    }
+
+    /// The winners and every player's result, before the post-game screens show them.
+    fn send_results(&mut self) {
+        let flow = self.match_flow.as_ref().expect("a match world");
+        let (winners, scores) = (flow.winners(), flow.scores());
+        let players = self.members.iter().filter_map(|seat| Some((seat.member.conn(), seat.slot,
+            seat.member.admission.player.clone(), seat.member.team?, seat.member.stats, seat.member.appearance()))).collect::<Vec<_>>();
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let Some(plan) = member.match_plan().filter(|_| member.ready) else { continue; };
+            let rows = players.iter().map(|(conn, slot, player, team, stats, appearance)| super::match_info::ResultRow {
+                entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
+                profile: &player.profile, name: &player.name, team: *team, stats: *stats,
+                outfit: appearance.as_ref().and_then(|appearance| appearance.outfit),
+                weapon: appearance.as_ref().map(|appearance| &appearance.loadout.primary),
+            }).collect::<Vec<_>>();
+            let mut frames = super::match_info::match_winners(member.build, &winners);
+            let items = rows.iter().flat_map(|row| row.items()).collect::<Vec<_>>();
+            frames.extend(super::events::announce(member.build, &mut member.ids, &items));
+            frames.extend(plan.results(member.build, &member.ids, scores, &winners, member.team, &rows));
+            seat.send(("match-results", frames), &self.log);
         }
     }
 
@@ -460,7 +603,10 @@ impl Instance {
         let Some(team) = sender.team else { return; };
         let Some(weapon) = sender.build.combat.weapons.get(&shot.action.item_type) else { return; };
         if shot.action.rays.len() > shot.rounds as usize * weapon.bullets_per_round as usize { return; }
-        let muzzle = sender.gameplay.as_ref().expect("a shooter plays").player.position.position;
+        let player = &sender.gameplay.as_ref().expect("a shooter plays").player;
+        let trail = player.positions(sender.server_clock()).filter(|&(age, _)| age <= SHOOTER_WINDOW_MS).map(|(_, at)| at).collect::<Vec<_>>();
+        let rewind = plausibility::rewind(sender.latency.rtt(), player.arrivals.jitter());
+        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
         let victims: Vec<(Id, usize, bool)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
             let player = &seat.member.gameplay.as_ref()?.player;
@@ -468,11 +614,13 @@ impl Instance {
                 .then_some((remote.entity, index, player.ignores_headshot_multiplier()))
         }).collect();
         let mut hits = HashMap::<usize, PlayerHit>::new();
+        let mut refused = Vec::new();
         for ray in &shot.action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
             let Some((hit, victim, hard_headed)) = ray.hits.iter().find_map(|hit| victims.iter()
                 .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed))) else { continue; };
-            let position = self.members[victim].member.gameplay.as_ref().expect("a victim plays").player.position.position;
+            let target = &self.members[victim].member;
+            let positions = target.gameplay.as_ref().expect("a victim plays").player.positions(target.server_clock()).collect::<Vec<_>>();
             let part = hit.part.and_then(super::damage_feedback::part_of);
             let range = distance(origin, hit.impact);
             let amount = part.map_or(0., |part| if part == TargetPart::Head && hard_headed {
@@ -480,16 +628,30 @@ impl Instance {
             } else {
                 super::practice_targets::damage(weapon, shot.bonus, range, part)
             });
-            let (muzzle_offset, impact_offset) = (distance(origin, muzzle), distance(hit.impact, position));
-            let Some(part) = part.filter(|_| muzzle_offset <= MUZZLE_TOLERANCE && impact_offset <= IMPACT_TOLERANCE && amount > 0.) else {
-                self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "part": hit.part.map(Id::to_guid),
-                    "muzzle": muzzle_offset, "impact": impact_offset, "range": range}));
-                continue;
+            let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
+            let matched = rewound_impact(&positions, hit.impact, rewind);
+            let rejected = if part.is_none() || amount <= 0. {
+                Some("part")
+            } else if muzzle_offset > MUZZLE_TOLERANCE {
+                Some("muzzle-offset")
+            } else {
+                matched.err().or_else(|| shot_violation(collision, &trail, origin, ray.end, hit.impact))
             };
-            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0. });
+            // Log mode lets refused hits count, to tune the checks against real matches.
+            let blocked = rejected.filter(|&reason| reason == "part" || self.instances.hit_checks == HitChecks::Block);
+            if let Some(reason) = rejected {
+                self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "reason": reason, "blocked": blocked.is_some(),
+                    "part": hit.part.map(Id::to_guid), "muzzle": muzzle_offset, "rewind": rewind, "range": range}));
+                if reason != "part" { refused.push(reason); }
+            }
+            let (Some(part), None) = (part, blocked) else { continue; };
+            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0.,
+                rewind: matched.unwrap_or(REWIND_LIMIT_MS) });
             entry.amount += amount;
             if part == TargetPart::Head { entry.part = part; }
         }
+        let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
+        for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
         for (victim, hit) in hits { self.damage_player(shooter, victim, &shot.action, hit); }
     }
 
@@ -500,6 +662,11 @@ impl Instance {
         let player = &mut member.gameplay.as_mut().expect("a victim plays").player;
         let (applied, health_lost) = player.take_damage(hit.amount, now);
         let killed = !player.alive();
+        match player.attackers.iter_mut().find(|attacker| attacker.conn == shooter_conn) {
+            Some(attacker) => { attacker.damage += health_lost; attacker.at = now; }
+            None => player.attackers.push(super::player::Attacker { conn: shooter_conn, damage: health_lost, at: now }),
+        }
+        let assisters = if killed { assisters(&std::mem::take(&mut player.attackers), shooter_conn, now) } else { Vec::new() };
         member.stats.damage_received += health_lost;
         member.stats.deaths += i32::from(killed);
         let (incarnation, position) = (player.incarnation, player.position.position);
@@ -513,6 +680,14 @@ impl Instance {
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
         member.stats.kills += i32::from(killed);
+        let streak = if killed {
+            let player = &mut member.gameplay.as_mut().expect("a shooter plays").player;
+            player.streak += 1;
+            member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
+            member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
+            member.stats.score += score_feedback::Kind::Kill.score() + score_feedback::streak_bonus(player.streak);
+            player.streak
+        } else { 0 };
         let now = member.server_clock();
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
@@ -521,12 +696,16 @@ impl Instance {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let source = if hit.part == TargetPart::Head { member.build.event_sources.headshot_kill } else { 0 };
             let clock = gameplay.player.snapshot_clock(member.build, now);
-            frames.extend(gameplay.popup.add(member.build, score_feedback::Kill { target, source, clock }, now, &member.ids));
+            let record = score_feedback::Record { target, source, clock, streak, kill_assist: false };
+            frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
-            "part": format!("{:?}", hit.part), "damage": applied, "killed": killed}));
+            "part": format!("{:?}", hit.part), "damage": applied, "killed": killed, "rewind": hit.rewind,
+            "rtt": self.members[shooter].member.latency.rtt(),
+            "jitter": self.members[shooter].member.gameplay.as_ref().expect("a shooter plays").player.arrivals.jitter()}));
         if killed {
+            for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
             self.sync_match_roster(true);
             self.report_death(shooter, victim, action.item_type, incarnation, position);
@@ -561,6 +740,24 @@ impl Instance {
                 seat.send(("team-scores", super::match_info::team_scores(seat.member.build, scores)), &self.log);
             }
         }
+    }
+
+    /// A member who helped kill a player another member killed: a Kill Assist counts as a kill in the Kill popup,
+    /// a Damage Assist has its own.
+    fn credit_assist(&mut self, conn: usize, victim_conn: usize, kill_assist: bool) {
+        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
+        let member = &mut seat.member;
+        let now = member.server_clock();
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let kind = if kill_assist { score_feedback::Kind::Kill } else { score_feedback::Kind::DamageAssist };
+        member.stats.assists += 1;
+        member.stats.score += kind.score();
+        let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
+        let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
+            streak: 0, kill_assist };
+        let popup = if kill_assist { &mut gameplay.popup } else { &mut gameplay.assist_popup };
+        let frames = popup.add(member.build, record, now, &member.ids);
+        seat.send(("player-assist", frames), &self.log);
     }
 
     fn score_kill(&mut self, shooter: usize) {
@@ -866,6 +1063,7 @@ impl Instance {
         let log = &self.log;
         for seat in &mut self.members {
             if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
+                seat.member.sensor.targets.remove(&remote.entity);
                 let frames = remote.remove(seat.member.build, &seat.member.ids);
                 seat.send(("remote-player-left", frames), log);
             }
@@ -895,13 +1093,9 @@ impl Instance {
         let loaded = self.members.iter().filter(|seat| seat.member.ready).count();
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(Instant::now(), loaded));
         for snapshot in snapshots {
-            let winners = (snapshot.state == super::match_info::GameModeState::PostRoundLogic)
-                .then(|| self.match_flow.as_ref().expect("a match world").winners());
+            if snapshot.state == super::match_info::GameModeState::PostRoundLogic { self.send_results(); }
             for seat in &mut self.members {
                 if !seat.member.ready { continue; }
-                if let Some(winners) = &winners {
-                    seat.send(("match-winners", super::match_info::match_winners(seat.member.build, winners)), &self.log);
-                }
                 let frames = seat.member.match_state(&snapshot);
                 seat.send(frames, &self.log);
             }
@@ -911,6 +1105,7 @@ impl Instance {
         for index in 0..self.members.len() {
             self.show(index);
         }
+        self.sense();
         let log = &self.log;
         for seat in &mut self.members {
             let frames = seat.member.render_pending();
@@ -1009,7 +1204,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
                 joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
-                next_slot: 1, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                next_slot: 1, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             let frame = crate::wire::message(build.events.client_player_ready, &[]);
             instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2,
                 message: Message::parse(&frame).unwrap(), frame } });
@@ -1021,6 +1216,73 @@ mod tests {
             assert_eq!(states, [GameModeState::InGame as i32]);
             assert!(!instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
         }
+    }
+
+    /// A wall from x = 5 to 6 between z = -10 and 10, `height` metres high above the floor at y = 0.
+    fn wall(height: f32) -> Collision {
+        let solid = super::super::collision::Blocks { sight: true, shots: true };
+        let corners = [[5., 0., -10.], [5., height, -10.], [5., height, 10.], [5., 0., 10.]];
+        Collision::new([([corners[0], corners[1], corners[2]], solid), ([corners[0], corners[2], corners[3]], solid)])
+    }
+
+    #[test]
+    fn soldiers_see_each_other_over_low_cover_but_not_through_walls() {
+        let (observer, target) = ([0., 0., 0.], [10., 0., 0.]);
+        assert!(!in_sight(&wall(3.), observer, target));
+        assert!(in_sight(&wall(1.), observer, target), "a standing soldier's head shows over waist-high cover");
+        assert!(in_sight(&wall(3.), observer, [10., 0., 25.]), "past the wall's end");
+    }
+
+    #[test]
+    fn assists_follow_the_original_damage_shares_and_time_limit() {
+        use super::super::player::Attacker;
+        let attackers = [Attacker { conn: 1, damage: 80, at: 10_000 }, Attacker { conn: 2, damage: 15, at: 9_000 },
+            Attacker { conn: 3, damage: 5, at: 10_000 }, Attacker { conn: 4, damage: 0, at: 0 }];
+        assert_eq!(super::assisters(&attackers, 4, 10_000), [(1, true), (2, false)], "most damage counts as a kill, little as nothing");
+        assert_eq!(super::assisters(&attackers, 1, 13_500), [(2, false)]);
+        assert!(super::assisters(&attackers, 1, 15_000).is_empty(), "the last hit was more than five seconds ago");
+    }
+
+    #[test]
+    fn hits_count_where_the_shooter_saw_the_victim_but_no_further_back_than_the_limit() {
+        let positions = [(0, [10., 0., 0.]), (100, [6., 0., 0.]), (250, [2., 0., 0.]), (400, [0., 0., 0.])];
+        assert_eq!(super::rewound_impact(&positions, [0., 1., 0.], 200), Err("impact-offset"),
+            "the victim was there before the shooter could have seen it");
+        assert_eq!(super::rewound_impact(&positions, [0., 1., 0.], 300), Ok(250));
+        assert_eq!(super::rewound_impact(&positions, [-3., 1., 0.], 500), Err("rewind-limit"),
+            "a slow connection's view is older than any hit is rewound");
+        assert_eq!(super::rewound_impact(&positions, [-3., 1., 0.], 300), Err("impact-offset"));
+        assert_eq!(super::rewound_impact(&positions, [10., 1., 0.], 500), Ok(0));
+    }
+
+    #[test]
+    fn hits_through_walls_from_behind_corners_or_off_their_segment_are_rejected() {
+        let wall = wall(3.);
+        let (shooter, origin) = ([0., 0., 0.], [0., 1.55, 0.]);
+        let impact = |x: f32| [x, 1.5, 0.];
+        let shooter = &[shooter];
+        assert_eq!(shot_violation(Some(&wall), shooter, origin, [20., 1.5, 0.], impact(4.)), None);
+        assert_eq!(shot_violation(Some(&wall), shooter, origin, [20., 1.5, 0.], impact(10.)), Some("through-wall"));
+        assert_eq!(shot_violation(Some(&wall), shooter, origin, [4.9, 1.5, 0.], impact(4.9)), None,
+            "a soldier against the wall is hit where the hitbox meets its collision");
+        assert_eq!(shot_violation(Some(&wall), shooter, origin, [20., 1.5, 0.], [4., 1.5, 1.]), Some("off-ray"));
+        assert_eq!(shot_violation(Some(&wall), &[[4.5, 0., 0.]], [4.95, 1.55, 0.], [20., 1.5, 0.], impact(6.)), None,
+            "a muzzle pressed against a door shoots past it");
+        assert_eq!(shot_violation(Some(&wall), shooter, [6., 1.55, 0.], [20., 1.5, 0.], impact(10.)), Some("origin-behind-wall"),
+            "an origin on the far side of a wall cannot be reached from the shooter's body");
+        assert_eq!(shot_violation(Some(&wall), &[[0., 0., 0.], [6., 0., 0.]], [6., 1.55, 0.], [20., 1.5, 0.], impact(10.)), None,
+            "a shooter who peeked past the wall within the lag window reaches the origin");
+        assert_eq!(shot_violation(None, shooter, origin, [20., 1.5, 0.], impact(10.)), None, "maps without collision test no walls");
+    }
+
+    #[test]
+    fn sensors_change_only_on_new_sightings_and_keep_what_a_dead_view_last_saw() {
+        let mut sensor = super::super::Sensor::default();
+        let (a, b) = (Id { low: 0x30001, ..LOCAL_PLAYER }, Id { low: 0x30002, ..LOCAL_PLAYER });
+        assert_eq!(sensor.update([(a, Some(true)), (b, None)]), [(a, true), (b, false)], "unknown targets start hidden");
+        assert!(sensor.update([(a, Some(true)), (b, Some(false))]).is_empty(), "unchanged visibility is not resent");
+        assert_eq!(sensor.update([(a, None), (b, Some(true))]), [(b, true)]);
+        assert!(sensor.update([(a, None), (b, None)]).is_empty(), "a dead observer or target keeps the last state");
     }
 
     #[tokio::test]
@@ -1056,7 +1318,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2], joining: Vec::new(),
                 match_id: members[0].member.match_plan().map(|p| p.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             for (index, queue) in queues.iter_mut().enumerate() {
                 let member = &instance.members[index].member;
@@ -1083,7 +1345,7 @@ mod tests {
         }
         fn entry(member: &Member, message: &Message, entity: Id, name: &str, team: team::Team, departed: bool) {
             let mut r = Reader::new(&message.body);
-            assert_eq!(r.u64().unwrap(), 0x1f);
+            assert_eq!(r.u64().unwrap(), 0x201f);
             assert_eq!(r.uint().unwrap(), member.ids.index(entity).unwrap());
             assert_eq!(r.uint().unwrap(), member.ids.index(super::super::match_roster::LITERAL_NAME).unwrap());
             assert_eq!(r.string(128).unwrap(), name);
@@ -1093,6 +1355,7 @@ mod tests {
             assert_eq!(r.boolean().unwrap(), departed);
             assert_eq!(r.byte().unwrap(), 2);
             assert!(crate::tickets::profile_id(r.string(36).unwrap()));
+            assert!(r.boolean().unwrap(), "a match player's equipment changes wait for the respawn");
             r.finish().unwrap();
         }
         for build in [season2(), season3()] {
@@ -1112,7 +1375,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2], joining: Vec::new(),
                 match_id: Some(Id { low: 0, high: 1 }), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.sync_match_roster(false);
             for (index, queue) in queues.iter_mut().enumerate() {
                 let sent = packets(queue, build.events.match_player);
@@ -1143,7 +1406,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_instances_are_isolated_and_preserve_roster_teams_even_when_bravo_arrives_first() {
         let log = log("match-isolation");
-        let instances = Arc::new(Instances::new(4, 30));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block));
         let plan = |id, team| super::super::match_world::test_plan(crate::build::season3(), id, team, 0, 2);
         let (tx1, rx1) = channel(8); let (tx2, rx2) = channel(8); let (tx3, rx3) = channel(8);
         let a = instances.join(WorldKind::Match, 2, match_member(1, plan(1, 1), &log), tx1, log.clone()).await.unwrap();
@@ -1181,7 +1444,7 @@ mod tests {
     #[tokio::test]
     async fn a_full_process_refuses_worlds_until_a_player_leaves() {
         let log = log("limit");
-        let instances = Arc::new(Instances::new(1, 30));
+        let instances = Arc::new(Instances::new(1, 30, HitChecks::Block));
         let (outgoing, queue) = channel(1);
         let (_, inputs, _) = instances.join(WorldKind::Menu, 1, member(WorldKind::Menu, 1, &log), outgoing, log.clone()).await.unwrap();
         let (other, _other_queue) = channel(1);
@@ -1215,7 +1478,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33), status,
-            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let healing = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().proximity_healing;
         let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
         instance.proximity_heal();
@@ -1235,7 +1498,7 @@ mod tests {
     #[tokio::test]
     async fn practice_players_share_a_world_up_to_its_capacity() {
         let log = log("shared");
-        let instances = Arc::new(Instances::new(8, 30));
+        let instances = Arc::new(Instances::new(8, 30, HitChecks::Block));
         let mut queues = Vec::new();
         let mut join = async |kind, conn| {
             let (outgoing, queue) = channel(8);
@@ -1258,7 +1521,7 @@ mod tests {
         for build in [crate::build::season2(), crate::build::season3()] {
             for kind in [WorldKind::Menu, WorldKind::Match] {
                 let log = log(&format!("teams-{:?}-{}", kind, build.name));
-                let instances = Arc::new(Instances::new(2, 30));
+                let instances = Arc::new(Instances::new(2, 30, HitChecks::Block));
                 let (outgoing, _queue) = channel(64);
                 let mut member = member(kind, 1, &log); member.build = build;
                 let (_, inputs, _) = instances.join(kind, 1, member, outgoing, log).await.unwrap();
@@ -1285,7 +1548,7 @@ mod tests {
         }
         for build in [crate::build::season2(), crate::build::season3()] {
             let log = log(&format!("admission-teams-{}", build.name));
-            let instances = Arc::new(Instances::new(8, 30));
+            let instances = Arc::new(Instances::new(8, 30, HitChecks::Block));
             let mut queues = Vec::new();
             let mut world_id = 0;
             let mut inputs = None;
@@ -1369,7 +1632,7 @@ mod tests {
                 load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: first, outgoing: owner, slot: 0 },
                 Seat { member: second, outgoing: observer, slot: 1 }], next_slot: 2, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share(); messages(&mut owner_queue); messages(&mut observer_queue);
             for assigned in [Some(Team::Alpha), Some(Team::Bravo), None, Some(Team::Alpha)] {
                 let (answer, reply) = oneshot::channel();
@@ -1435,7 +1698,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3, 4],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             for queue in &mut queues {
                 assert_eq!(opcodes(queue).iter().filter(|&&opcode| Some(opcode) == build.events.create_player).count(), 3);
@@ -1517,7 +1780,7 @@ mod tests {
             load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
             Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, tick: Duration::from_millis(33), status,
-            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let events = &crate::build::season3().events;
         instance.share();
         for queue in [&mut first_queue, &mut second_queue] {
@@ -1555,7 +1818,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0., slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: owner, outgoing: first, slot: 0 }],
-            next_slot: 2, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+            next_slot: 2, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let send = |instance: &mut Instance, frame: Vec<u8>| {
             let event = ClientEvent { stream_type: 4, message: Message::parse(&frame).unwrap(), frame };
             instance.handle(Input::Client { conn: 1, event });
@@ -1602,7 +1865,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2], joining: vec![], match_id: None, profiles: HashMap::new(),
                 load: 0., slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             let (_, frames) = queues[1].try_recv().unwrap();
             let receiver = &instance.members[1].member;
@@ -1669,7 +1932,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33), status,
-                log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+                log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             for queue in &mut queues { opcodes(queue); }
             for (owner, frame) in throws.into_iter().take(2).enumerate() {
@@ -1804,7 +2067,7 @@ mod tests {
             load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
             Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, tick: Duration::from_millis(33), status,
-            log: log.clone(), instances: Arc::new(Instances::new(4, 30)) };
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let events = &crate::build::season3().events;
         // The first member holds the frag preset, which the captured throw uses.
         let member = &mut instance.members[0].member;

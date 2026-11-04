@@ -307,7 +307,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   assert.equal(loginReader.number(), 0, "login succeeded");
   const token = loginReader.string();
   const remaining = loginReader.number();
-  assert.ok(token.length >= 32 && remaining > 3500 && remaining <= 3600);
+  assert.ok(token.length >= 32 && remaining > 86300 && remaining <= 86400, "the lease runs until the backend session ends");
   const lease = Buffer.concat([string(token), varint(remaining), varint(0), varint(0)]);
 
   const group = await open("group", "revival-local-group");

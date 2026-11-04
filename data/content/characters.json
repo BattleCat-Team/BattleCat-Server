@@ -217,6 +217,106 @@
     "id": "EBD6BCB5624C16340002BC7C34E4B35B",
     "name": "player_gear_fac012_char036_var01"
    }
+  },
+  {
+   "id": "C520FEC060392FD700050A09BA12D0CE",
+   "name": "Wolves_Sidney",
+   "faction": 2,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "DF2CC1695F089C830003475F3653E743",
+    "name": "player_gear_lmb_sidney_var01"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A0A1CD80758",
+   "name": "Wolves_Cypress",
+   "faction": 2,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "96727D4C60B0D71C0003079842D53C91",
+    "name": "player_gear_wolf_cypress_var01"
+   }
+  },
+  {
+   "id": "C520FEC060392FD700050A0B128E3813",
+   "name": "Wolves_Jules",
+   "faction": 2,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "96727D4C5F7766DF00032C1042FA909E",
+    "name": "player_gear_lmb_jules_var01"
+   }
+  },
+  {
+   "id": "75CD3A2461735FC00002F9A48FA90E43",
+   "name": "Fac003_Char018",
+   "faction": 2,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "75CD3A2461735B990002F992495EE842",
+    "name": "player_gear_fac003_char018_var001"
+   }
+  },
+  {
+   "id": "1D0A189864872EC6000499078748A21F",
+   "name": "fac10_char037",
+   "faction": 9,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "1D0A189864872E64000498FA4C58CC29",
+    "name": "player_gear_fac010_char037_v001"
+   }
+  },
+  {
+   "id": "1D0A18986481FE620004DC7B2583EBFD",
+   "name": "Fac10_char038",
+   "faction": 9,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "1D0A18986481F7DE0004DC635DEA860A",
+    "name": "player_gear_fac010_char038_v001"
+   }
+  },
+  {
+   "id": "1D0A18986487337E00049902C13C700D",
+   "name": "fac10_char039",
+   "faction": 9,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "1D0A1898648732F7000498FB4568DF50",
+    "name": "player_gear_fac010_char039_v001"
+   }
+  },
+  {
+   "id": "864C3987668CA41200030A68150E4317",
+   "name": "fac015_char043",
+   "faction": 15,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "864C3987668CA71C00030A740AFB3E9B",
+    "name": "player_gear_fac015_char043_v001"
+   }
+  },
+  {
+   "id": "864C3987668CA46300030A6C9A07777E",
+   "name": "fac015_char044",
+   "faction": 15,
+   "gender": 0,
+   "defaultOutfit": {
+    "id": "864C3987668CA76E00030A798E889B71",
+    "name": "player_gear_fac015_char044_v001"
+   }
+  },
+  {
+   "id": "864C3987668CA4B300030A70D59F580F",
+   "name": "fac015_char045",
+   "faction": 15,
+   "gender": 1,
+   "defaultOutfit": {
+    "id": "864C3987668CA79700030A7EF8BE305F",
+    "name": "player_gear_fac015_char045_v001"
+   }
   }
  ]
 }

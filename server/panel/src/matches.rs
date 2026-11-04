@@ -62,7 +62,7 @@ struct RunningMatch {
 }
 
 #[derive(Deserialize)]
-struct MatchPlayer { name: String, team: usize, state: String }
+struct MatchPlayer { profile: String, name: String, team: usize, state: String }
 
 #[derive(Deserialize)]
 struct Candidate { map: Option<String>, mode: Option<String>, random: bool, votes: u32 }
@@ -85,12 +85,14 @@ pub struct Matches {
     mode: String,
     map: String,
     capacity: u32,
+    /// Time left to set for a running match, in seconds.
+    time_left: u32,
 }
 
 impl Default for Matches {
     fn default() -> Self {
         Self { playlists: crate::playlists::Editor::default(), edit_playlists: false, snapshot: Snapshot::default(), error: None, feedback: None, polled: None, pending: false, action: false,
-            selected: None, select_after_refresh: None, build: String::new(), mode: String::new(), map: String::new(), capacity: 12 }
+            selected: None, select_after_refresh: None, build: String::new(), mode: String::new(), map: String::new(), capacity: 12, time_left: 600 }
     }
 }
 
@@ -145,7 +147,8 @@ impl Matches {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, admin: &Admin) {
+    /// `players` are the game-server sessions in matches, by profile; a running match's controls address one of them.
+    pub fn show(&mut self, ui: &mut egui::Ui, admin: &Admin, players: &[(String, u64)]) {
         ui.horizontal(|ui| {
             ui.heading("Matches");
             ui.add_space(12.0);
@@ -170,6 +173,23 @@ impl Matches {
                                     column.label(format!("{} · {}", player.name, player.state));
                                 }
                             }
+                        });
+                        let session = players.iter().find(|(profile, _)| active.players.iter().any(|player| &player.profile == profile))
+                            .map(|&(_, session)| session);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(session.is_some(), |ui| {
+                                ui.label("Time left");
+                                crate::app::time_left_field(ui, &mut self.time_left);
+                                if ui.button("Set").on_hover_text("Available once the match is running.").clicked()
+                                    && let Some(session) = session {
+                                    admin.send(Purpose::Action(format!("Set the match's time left to {}", crate::app::minutes_seconds(self.time_left))),
+                                        &format!("timeleft {session} {}", self.time_left));
+                                }
+                                if ui.button("End match").on_hover_text("Ends the match now: results, then everyone returns to the main menu.").clicked()
+                                    && let Some(session) = session {
+                                    admin.send(Purpose::Action("Ended the match".to_owned()), &format!("timeleft {session} 1"));
+                                }
+                            });
                         });
                         if ui.add_enabled(!self.action, egui::Button::new("Return players to menu")).clicked() {
                             self.action = true;

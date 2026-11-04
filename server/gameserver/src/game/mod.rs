@@ -5,6 +5,7 @@ mod actions;
 mod agent_state;
 pub mod admin;
 mod clock;
+pub mod collision;
 pub mod connection;
 mod data_storage;
 mod damage_feedback;
@@ -22,7 +23,7 @@ mod navmesh;
 mod npc;
 mod object_state;
 mod player;
-mod plausibility;
+pub mod plausibility;
 pub(crate) mod playlists;
 pub mod practice;
 pub(crate) mod gameplay;
@@ -37,6 +38,7 @@ mod world_info;
 mod world_layers;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -125,8 +127,12 @@ pub struct Member {
     gameplay: Option<Gameplay>,
     /// Session time is measured from the moment the player joined.
     started: Instant,
+    /// The connection's round trip, measured by the session.
+    latency: Arc<plausibility::Latency>,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    /// Session time at which the Practice session's time is up.
+    session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
     bots: u64,
     /// A stand-in that replays this player's own input (admin `mirror`).
@@ -142,6 +148,8 @@ pub struct Member {
     stats: match_roster::Stats,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
+    /// What this player's visibility sensor holds.
+    sensor: Sensor,
     /// One pool for all other players' deployed NPCs in this client's world.
     remote_npcs: npc::Handles,
     /// The agent state bits this player reported: which are known, and their values.
@@ -155,6 +163,32 @@ pub struct Member {
     conn: usize,
 }
 
+/// The visibility a client's sensor holds, by remote soldier, as last sent.
+#[derive(Default)]
+struct Sensor {
+    /// Server clock of the newest refresh.
+    refreshed: Option<u64>,
+    /// The player's incarnation the targets were sent to; a new life resends them.
+    incarnation: u64,
+    targets: HashMap<Id, bool>,
+}
+
+impl Sensor {
+    /// Records what the sensor sees now (None keeps the last state, initially not visible); returns the changes.
+    fn update(&mut self, seen: impl IntoIterator<Item = (Id, Option<bool>)>) -> Vec<(Id, bool)> {
+        let mut changed = Vec::new();
+        for (target, visible) in seen {
+            let previous = self.targets.get(&target).copied();
+            let visible = visible.or(previous).unwrap_or(false);
+            if previous != Some(visible) {
+                self.targets.insert(target, visible);
+                changed.push((target, visible));
+            }
+        }
+        changed
+    }
+}
+
 impl Member {
     pub fn new(build: &'static Build, world: World, ids: IdTable, admission: Admission, log: EventLog, conn: usize,
         settings: practice::Settings, player: PlayerData, playlists: Vec<playlists::Definition>) -> Self {
@@ -163,13 +197,19 @@ impl Member {
             practice.player.set_custom_loadouts(player.loadouts.clone());
             practice
         });
-        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), in_game_since: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, remote_npcs: npc::Handles::default(), state: AgentState::default(), state_incarnation: 0,
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, log, conn }
     }
 
     pub fn conn(&self) -> usize {
         self.conn
+    }
+
+    /// The session's measurement of the connection, for the player's hits.
+    pub fn with_latency(mut self, latency: Arc<plausibility::Latency>) -> Self {
+        self.latency = latency;
+        self
     }
 
     pub fn with_match(mut self, plan: match_world::Plan) -> Self {
@@ -350,7 +390,16 @@ impl Member {
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
         let frames = self.gameplay.as_mut()?.tick(self.build, &mut self.ids, server_clock);
-        (!frames.is_empty()).then_some((self.gameplay_label("practice-tick", "match-tick"), frames))
+        if !frames.is_empty() {
+            return Some((self.gameplay_label("practice-tick", "match-tick"), frames));
+        }
+        // The session sends a player whose Practice time is up back to the menu.
+        if self.session_ends_at.is_some_and(|end| server_clock >= end) {
+            self.session_ends_at = None;
+            self.log.event("practice-session-ended", json!({"conn": self.conn}));
+            return Some(("practice-session-ended", Vec::new()));
+        }
+        None
     }
 
     pub fn confirm(&mut self, choice: Choice) -> Outgoing {
@@ -544,7 +593,11 @@ impl Member {
                     Ok(reply) => reply?,
                     Err(error) => return self.rejected(event, error),
                 };
-                if self.world.kind == WorldKind::Practice { self.in_game_since.get_or_insert(server_clock); }
+                if self.world.kind == WorldKind::Practice && self.in_game_since.is_none() {
+                    self.in_game_since = Some(server_clock);
+                    let session = self.gameplay.as_ref()?.session();
+                    self.session_ends_at = Some(server_clock + session.as_millis() as u64);
+                }
                 Some((self.gameplay_label("practice-match-start", "match-player-start"), reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
@@ -612,6 +665,19 @@ mod tests {
     use super::*;
     use crate::build::season3;
     use std::time::Duration;
+
+    #[test]
+    fn a_practice_session_ends_once_its_time_is_up() {
+        let build = season3();
+        let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
+        let folder = std::env::temp_dir().join(format!("battlecat-practice-end-{}", std::process::id()));
+        let mut member = Member::new(build, world, IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
+        member.session_ends_at = Some(5000);
+        assert!(member.tick(4999).is_none());
+        assert_eq!(member.tick(5000), Some(("practice-session-ended", Vec::new())));
+        assert!(member.tick(6000).is_none(), "the session ends once");
+    }
 
     #[test]
     fn a_late_match_spawn_request_rebases_prediction_once() {
