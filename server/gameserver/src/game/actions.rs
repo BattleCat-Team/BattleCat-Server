@@ -538,22 +538,42 @@ impl AmmoOperation {
 pub struct SkillCooldownAction {
     pub script: Id,
     pub attribute: Id,
+    pub seconds: f32,
     pub operation: i32,
     pub echo: Echo,
 }
 
 impl SkillCooldownAction {
+    /// Starts a cooldown on the owner's HUD through the action list, as the client's own graph
+    /// would. Some graphs report 0 s; the server's cooldown is the real one.
+    pub fn start(build: &Build, agent: Id, sequence: u32, script: Id, seconds: f32, ids: &IdTable) -> Option<Vec<u8>> {
+        let index = build.actions.skill_cooldown?;
+        let mut w = Writer::with_ids(ids);
+        w.id(agent);
+        w.u64(0);
+        w.byte(1); // Action count.
+        w.u16(index);
+        w.uint(sequence);
+        w.id(agent);
+        w.id(script);
+        w.id(Id::NULL);
+        w.float(seconds);
+        w.int(1);
+        w.boolean(true);
+        Some(w.into_message(build.events.agent_actions))
+    }
+
     pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
         let mut f = Recorder::new(r, Codec::Season3);
         let sequence = f.base(player)?;
         ensure!(f.id()? == player, "skill cooldown targets a different player");
         let script = f.id()?;
         let attribute = f.id()?;
-        f.float()?;
+        let seconds = f.float()?;
         let operation = f.int()?;
         ensure!((0..=5).contains(&operation), "unsupported skill cooldown operation");
         f.boolean()?;
-        Ok(Self { script, attribute, operation, echo: Echo { sequence, fields: f.fields } })
+        Ok(Self { script, attribute, seconds, operation, echo: Echo { sequence, fields: f.fields } })
     }
 }
 

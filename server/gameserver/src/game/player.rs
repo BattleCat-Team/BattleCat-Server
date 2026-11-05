@@ -20,6 +20,9 @@ use super::skills::{self, StartRequest};
 use super::talents::Talents;
 use super::world::LOCAL_PLAYER;
 
+/// The client reports held melee about every 0.5 s or slower.
+const MELEE_INTERVAL_MS: u64 = 450;
+
 pub const INITIAL_HEALTH: i32 = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,6 +44,11 @@ pub struct Player {
     pub(super) trail: super::plausibility::Trail,
     /// Kills in this life, for the Kill Streak bonus.
     pub(super) streak: i32,
+    next_melee: u64,
+    /// The running "you were detected" warning graph.
+    pub(super) warning_graph: Option<Id>,
+    /// Groups of the pulses that reveal this player to its own HUD.
+    pub(super) revealed_by: Vec<Id>,
     /// Members who damaged this life, for assists.
     pub(super) attackers: Vec<Attacker>,
     /// When the player's inputs arrived, for the jitter allowance of its hits.
@@ -111,10 +119,17 @@ pub struct Applied {
 }
 
 impl Player {
+    /// Accepts one melee per native swing.
+    pub fn take_melee(&mut self, now: u64) -> bool {
+        if now < self.next_melee { return false; }
+        self.next_melee = now + MELEE_INTERVAL_MS;
+        true
+    }
+
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,

@@ -9,9 +9,11 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 mod deployment;
 mod equipped;
 mod grenade;
+mod status;
 pub use deployment::Deployment;
 pub use equipped::{EquippedSkill, Field};
 pub use grenade::Grenade;
+pub use status::UserStatus;
 
 /// Starts a client graph the server owns, such as a passive talent or the Practice refill graph.
 pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
@@ -34,6 +36,67 @@ pub fn stop(build: &Build, actor: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
     w.id(instance);
     w.boolean(false);
     w.into_message(build.events.skill_stop)
+}
+
+/// RShared_SkillScriptPulseCreationNetworkEvent: the reply a graph's CreatePulse node waits for.
+pub fn pulse_created(build: &Build, actor: Id, instance: Id, node: i32, pulse: i32, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.pulse_creation else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.int(pulse);
+    w.into_message(event)
+}
+
+/// Confirms networked graph variables before their five-second local predictions expire.
+pub fn sync_floats(build: &Build, actor: Id, instance: Id, values: &[(i32, f32)], ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.skill_variables else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(0);
+    w.boolean(false);
+    w.uint(values.len() as u32);
+    for &(index, value) in values {
+        w.int(index);
+        w.string("float");
+        w.string(&value.to_string());
+    }
+    w.into_message(event)
+}
+
+/// RShared_PulseStateNetworkEvent with one entry: `Entity:PulseActive` and the HUD's reveal text
+/// read it. Client 142772E00 adds an active entry and removes the one with the same IDs otherwise.
+pub fn pulse_state(build: &Build, target: Id, group: Id, source: Id, active: Option<u64>, pulse_type: i32, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.pulse_state else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(0);
+    w.uint(1);
+    w.id(target);
+    w.id(group);
+    w.id(source);
+    w.boolean(active.is_some());
+    if let Some(duration_ms) = active { w.i64(duration_ms as i64); }
+    w.int(pulse_type);
+    w.into_message(event)
+}
+
+/// Tells a client that `actor` no longer holds a shield.
+pub fn shield_lowered(build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.shield_state else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(actor);
+    w.boolean(false);
+    w.boolean(false);
+    w.int(0);
+    w.int(0);
+    w.float(0.);
+    w.boolean(false);
+    w.into_message(event)
 }
 
 #[derive(Debug, Clone, PartialEq)]

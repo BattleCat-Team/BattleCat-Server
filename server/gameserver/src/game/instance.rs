@@ -31,6 +31,10 @@ const FIRST_REMOTE: u64 = 0x3_0000;
 /// Plausibility bounds for a reported hit on a player, in metres: the muzzle from the shooter's
 /// position and the impact from the victim's, both as the server last received them.
 const MUZZLE_TOLERANCE: f32 = 4.;
+/// `MeleeDamagePvPFinal` and `MeleeRangeFinal`; server positions trail by up to this much more.
+const MELEE_DAMAGE: f32 = 70.;
+const MELEE_RANGE: f32 = 2.25;
+const MELEE_TOLERANCE: f32 = 1.5;
 const IMPACT_TOLERANCE: f32 = 4.;
 /// A reported impact lies on its reported flight segment; logged hits lie within a centimetre of it.
 const RAY_TOLERANCE: f32 = 0.05;
@@ -262,6 +266,7 @@ struct PlayerHit {
     amount: f32,
     /// Age of the victim position the first impact matched: the shooter's actual view delay.
     rewind: u64,
+    melee: bool,
 }
 
 struct DeploymentView {
@@ -381,6 +386,10 @@ impl Instance {
         }
         if let Input::Client { event, .. } = &input && event.message.opcode == self.members[index].member.build.events.exit_afterlife {
             self.choose_respawn(index);
+        }
+        if let Input::Client { event, .. } = &input && Some(event.message.opcode) == self.members[index].member.build.events.melee_push {
+            self.melee(index, &event.message.body);
+            return;
         }
         if let Input::Client { event, .. } = &input && Some(event.message.opcode) == self.members[index].member.build.events.kill_reaction {
             self.share_reaction(index, &event.message.body);
@@ -618,6 +627,7 @@ impl Instance {
                 .then_some((remote.entity, index, player.ignores_headshot_multiplier()))
         }).collect();
         let mut hits = HashMap::<usize, PlayerHit>::new();
+        let mut shield_hits = Vec::new();
         let mut refused = Vec::new();
         for ray in &shot.action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
@@ -627,6 +637,13 @@ impl Instance {
             let positions = target.gameplay.as_ref().expect("a victim plays").player.positions(target.server_clock()).collect::<Vec<_>>();
             let part = hit.part.and_then(super::damage_feedback::part_of);
             let range = distance(origin, hit.impact);
+            // Blitz Shield's mod is indestructible: the hit registers but costs nothing.
+            let shield = target.gameplay.as_ref().expect("a victim plays").player.abilities.shield_part();
+            if shield.is_some() && shield == hit.part {
+                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part: TargetPart::Body,
+                    amount: super::practice_targets::damage(weapon, shot.bonus, range, TargetPart::Body), rewind: 0, melee: false }));
+                continue;
+            }
             let amount = part.map_or(0., |part| if part == TargetPart::Head && hard_headed {
                 super::practice_targets::base_damage(weapon, shot.bonus, range)
             } else {
@@ -650,16 +667,119 @@ impl Instance {
             }
             let (Some(part), None) = (part, blocked) else { continue; };
             let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0.,
-                rewind: matched.unwrap_or(REWIND_LIMIT_MS) });
+                rewind: matched.unwrap_or(REWIND_LIMIT_MS), melee: false });
             entry.amount += amount;
             if part == TargetPart::Head { entry.part = part; }
         }
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
         for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
-        for (victim, hit) in hits { self.damage_player(shooter, victim, &shot.action, hit); }
+        for (victim, hit) in hits { self.damage_player(shooter, victim, shot.action.item_type, hit); }
+        for (victim, hit) in shield_hits { self.confirm_shield_hit(shooter, victim, &shot.action, hit); }
     }
 
-    fn damage_player(&mut self, shooter: usize, victim: usize, action: &super::actions::WeaponAction, hit: PlayerHit) {
+    /// RShared_MeleePushNetworkEvent: the client names the soldier its melee reached. This is also
+    /// Blitz Shield's bash; `myCanImpact` is off, so the shield adds no impact damage of its own.
+    fn melee(&mut self, index: usize, body: &[u8]) {
+        let parsed = (|| -> anyhow::Result<(Id, [f32; 3])> {
+            let mut r = crate::wire::Reader::new(body);
+            Ok((r.raw_id()?, r.finite_vec3()?))
+        })();
+        let sender = &self.members[index].member;
+        let Ok((target, _)) = parsed else {
+            self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": "malformed"}));
+            return;
+        };
+        let (Some(team), Some(gameplay)) = (sender.team, sender.gameplay.as_ref()) else { return };
+        let player = &gameplay.player;
+        if !player.alive() { return; }
+        let origin = player.position.position;
+        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
+        let Some((victim, impact)) = self.members.iter().enumerate().find_map(|(other, seat)| {
+            let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
+            let victim = &seat.member.gameplay.as_ref()?.player;
+            (remote.entity == target && victim.alive() && seat.member.team.is_some_and(|other| other != team))
+                .then_some((other, victim.position.position))
+        }) else { return };
+        let range = distance(origin, impact);
+        let reason = if range > MELEE_RANGE + MELEE_TOLERANCE { Some("range") }
+            else if collision.is_some_and(|collision| !in_sight(collision, origin, impact)) { Some("sight") } else { None };
+        if let Some(reason) = reason {
+            self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": reason, "range": range}));
+            return;
+        }
+        let member = &mut self.members[index].member;
+        let now = member.server_clock();
+        let player = &mut member.gameplay.as_mut().expect("the attacker plays").player;
+        if !player.take_melee(now) { return; }
+        // A bash credits the held shield, not the stowed weapon.
+        let shield = player.abilities.shield_part().and(player.inventory.ability()).map(|(_, item_type)| item_type);
+        let weapon = shield.unwrap_or(Id::NULL);
+        let frames = player.abilities.end_status(member.build, &member.ids, now);
+        if !frames.is_empty() { self.members[index].send(("melee-end-status", frames), &self.log); }
+        self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: MELEE_DAMAGE, rewind: 0, melee: true });
+    }
+
+    /// Adds a reveal to hostile players in range, or with no duration removes the group's reveal.
+    fn reveal(&mut self, index: usize, group: Id, detection: crate::content::Detection, duration_ms: Option<u64>) {
+        let sender = &self.members[index].member;
+        let (Some(team), Some(gameplay)) = (sender.team, sender.gameplay.as_ref()) else { return };
+        let (at, conn) = (gameplay.player.position.position, sender.conn());
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if member.team.is_none_or(|other| other == team) { continue; }
+            let Some(Some(source)) = member.remotes.get(&conn).map(|remote| remote.as_ref().map(|remote| remote.entity)) else { continue };
+            let build = member.build;
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let player = &mut gameplay.player;
+            let revealed = player.revealed_by.contains(&group);
+            match duration_ms {
+                Some(_) if revealed || !player.alive() || distance(at, player.position.position) > detection.radius as f32 => continue,
+                Some(_) => player.revealed_by.push(group),
+                None if !revealed => continue,
+                None => player.revealed_by.retain(|&other| other != group),
+            }
+            let mut frames = super::events::announce(build, &mut member.ids, &[group]);
+            frames.extend(super::skills::pulse_state(build, LOCAL_PLAYER, group, source, duration_ms, detection.pulse_type, &member.ids));
+            seat.send(("pulse-state", frames), log);
+        }
+    }
+
+    /// Starts the native "you were detected" warning on hostile players in range.
+    fn warn_detected(&mut self, index: usize, script: Id, radius: f32) {
+        let sender = &self.members[index].member;
+        let (Some(team), Some(gameplay)) = (sender.team, sender.gameplay.as_ref()) else { return };
+        let at = gameplay.player.position.position;
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if member.team.is_none_or(|other| other == team) { continue; }
+            let build = member.build;
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let player = &mut gameplay.player;
+            if !player.alive() || distance(at, player.position.position) > radius { continue; }
+            // The graph allows one instance, so the previous warning must go for this one to show.
+            let previous = player.warning_graph.replace(player.inventory.instance());
+            let graph = player.warning_graph.expect("just replaced");
+            let mut frames = previous.map_or_else(Vec::new, |previous| super::skills::stop(build, LOCAL_PLAYER, previous, &member.ids));
+            frames.extend(super::events::announce(build, &mut member.ids, &[script, graph]));
+            frames.extend(super::skills::start(build, LOCAL_PLAYER, script, graph, &member.ids));
+            seat.send(("pulse-warning", frames), log);
+        }
+    }
+
+    /// The shooter's hit marker for a shot its target's shield stopped.
+    fn confirm_shield_hit(&mut self, shooter: usize, victim: usize, action: &super::actions::WeaponAction, hit: PlayerHit) {
+        let victim_conn = self.members[victim].member.conn();
+        let member = &mut self.members[shooter].member;
+        let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
+        let feedback = super::damage_feedback::Hit { source: LOCAL_PLAYER, target: remote.entity, weapon: action.item_type, origin: hit.origin,
+            position: hit.impact, part: hit.part, damage: hit.amount, health_lost: 0, killed: false };
+        let frames = feedback.message(member.build, &mut member.ids);
+        self.members[shooter].send(("shield-hit", frames), &self.log);
+    }
+
+    fn damage_player(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit) {
         let (shooter_conn, victim_conn) = (self.members[shooter].member.conn(), self.members[victim].member.conn());
         let member = &mut self.members[victim].member;
         let now = member.server_clock();
@@ -675,7 +795,8 @@ impl Instance {
         member.stats.deaths += i32::from(killed);
         let (incarnation, position) = (player.incarnation, player.position.position);
         let mut frames = player.health_snapshot(member.build, &member.ids, now);
-        let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon: action.item_type, origin: hit.origin,
+        frames.extend(player.abilities.end_status(member.build, &member.ids, now));
+        let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
         if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
             frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
@@ -712,7 +833,7 @@ impl Instance {
             for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
             self.sync_match_roster(true);
-            self.report_death(shooter, victim, action.item_type, incarnation, position);
+            self.report_death(shooter, victim, weapon, hit.melee, incarnation, position);
         }
     }
 
@@ -771,7 +892,7 @@ impl Instance {
     }
 
     /// Every member who sees both players learns of the death in their own IDs.
-    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, incarnation: u64, position: [f32; 3]) {
+    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, melee: bool, incarnation: u64, position: [f32; 3]) {
         // One death per life: the victim's place and life name the record.
         let record = Id { low: 0x6_0000_0000 | self.members[victim].slot << 20 | incarnation & 0xF_FFFF, ..LOCAL_PLAYER };
         self.members[victim].member.death_record = Some(record);
@@ -787,7 +908,7 @@ impl Instance {
             };
             let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
-                victim_profile: &victim_profile, weapon, position }.message(member.build, &mut member.ids);
+                victim_profile: &victim_profile, weapon, position, melee }.message(member.build, &mut member.ids);
             seat.send(("player-death", frames), log);
         }
     }
@@ -869,6 +990,19 @@ impl Instance {
     fn show(&mut self, index: usize) {
         let sender = &mut self.members[index].member;
         let shown = sender.take_shown();
+        for use_ in &shown {
+            match use_ {
+                remote_player::Shown::Pulse { kind, .. } => {
+                    self.warn_detected(index, kind.warning_script, kind.radius);
+                }
+                remote_player::Shown::Detected { group, detection, duration_ms, .. } => self.reveal(index, *group, *detection, Some(*duration_ms)),
+                remote_player::Shown::SkillStopped(skill) => {
+                    if let Some(detection) = skill.detection() { self.reveal(index, skill.instance, detection, None); }
+                }
+                _ => {}
+            }
+        }
+        let sender = &mut self.members[index].member;
         let deployments = shown.iter().any(|shown| matches!(shown, remote_player::Shown::Deployment(_)));
         let Some(items) = sender.inventory().cloned().filter(|_| !shown.is_empty()) else { return };
         let conn = sender.conn();
@@ -1657,7 +1791,7 @@ mod tests {
         instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.field = None;
         // Use the status deadline directly; the member's clock need not advance in this test.
         let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
-        gameplay.area_healing.iter_mut().find(|status| status.heal == supremo.area_heal).unwrap().until = 0;
+        gameplay.area_healing.iter_mut().find(|status| Some(status.heal) == supremo.area_heal).unwrap().until = 0;
         instance.area_heal();
         assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.health, 100.);
     }
@@ -1741,7 +1875,7 @@ mod tests {
         instance.area_heal();
         assert!(healing(&instance, 0).is_some());
         instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.grenades.clear();
-        instance.members[1].member.gameplay.as_mut().unwrap().area_healing.first_mut().unwrap().healed_until -= 3 * thrown.area_heal.tick_ms;
+        instance.members[1].member.gameplay.as_mut().unwrap().area_healing.first_mut().unwrap().healed_until -= 3 * thrown.area_heal.unwrap().tick_ms;
         instance.area_heal();
         assert_eq!(health(&instance, 1), 58., "the status outlasts the graph");
         let member = &mut instance.members[1].member;
@@ -1751,7 +1885,7 @@ mod tests {
         let member = &mut instance.members[1].member;
         let rule_instance = Id { low: 0x300, high: LOCAL_PLAYER.high };
         member.ids.add(&[rule_instance]);
-        let healing_status = super::super::talents::AreaHealing { heal: thrown.area_heal, instance: rule_instance,
+        let healing_status = super::super::talents::AreaHealing { heal: thrown.area_heal.unwrap(), instance: rule_instance,
             graph: None, until: member.server_clock() + 1000, healed_until: member.server_clock() - 500, damage_sequence: 0 };
         let gameplay = member.gameplay.as_mut().unwrap();
         gameplay.area_healing = vec![healing_status];
@@ -1772,7 +1906,7 @@ mod tests {
         player.set_health_bonus(crate::build::season3(), bonus, 0, &ids, now);
         assert_eq!(player.health, 100., "leaving takes the bonus along");
         instance.members[0].member.gameplay.as_mut().unwrap().player.health = 99.9;
-        instance.members[0].member.gameplay.as_mut().unwrap().area_healing.first_mut().unwrap().healed_until -= thrown.area_heal.tick_ms;
+        instance.members[0].member.gameplay.as_mut().unwrap().area_healing.first_mut().unwrap().healed_until -= thrown.area_heal.unwrap().tick_ms;
         instance.area_heal();
         assert!(healing(&instance, 0).is_none(), "full health ends the status");
     }

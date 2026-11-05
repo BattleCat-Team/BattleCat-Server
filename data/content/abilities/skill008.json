@@ -1,0 +1,22 @@
+{
+  "name": "Blitz Shield",
+  "item": "08F4C1EE61D65F310002D0A725C42BFD",
+  "itemName": "player_weapon_skill008",
+  "module": {
+    "id": "08F4C1EE61D89FCF0002D0B7D3338E6C",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "08F4C1EE61D76A380003148BA67F3919",
+    "deployScript": "08F4C1EE61D7BAF2000316295B73D6D5",
+    "flags": 10,
+    "durationMs": 10000,
+    "cooldownMs": 20000,
+    "shield": {
+      "module": "08F4C1EE61D89FCF0002D0B7D3338E6C",
+      "health": 800.0,
+      "bodyPart": "84B8EF74508E9B980000014069DCC9AF"
+    }
+  }
+}

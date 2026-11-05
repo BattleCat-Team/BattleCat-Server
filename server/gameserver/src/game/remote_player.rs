@@ -17,7 +17,7 @@ use super::inventory::Inventory;
 use super::npc;
 use super::object_state::{self, WorldSkillObject};
 use super::player::Appearance;
-use super::skills::{Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest};
+use super::skills::{Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest, UserStatus};
 use super::world::LOCAL_PLAYER;
 
 /// What other players see of a player beyond the relayed input, in that player's own IDs.
@@ -38,6 +38,14 @@ pub enum Shown {
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
+    /// A status on the player. Its graph follows the rule by a tick, in each client.
+    /// The server created a sonar pulse in a graph.
+    Pulse { instance: Id, kind: content::Pulse, pulse: i32 },
+    /// A sweep that reveals hostile players in range; the instance picks them.
+    Detected { group: Id, detection: content::Detection, duration_ms: u64, pulse: i32 },
+    Status(UserStatus),
+    StatusGraph { rule: Id },
+    StatusEnded { rule: Id },
     /// An accepted ultimate graph and its child graph.
     SkillStarted { request: StartRequest, skill: EquippedSkill },
     /// The ultimate's object, such as the Aegis dome, joined persistent state.
@@ -71,8 +79,13 @@ pub struct Remote {
     deployments: HashMap<Id, Deployment>,
     /// Its ultimates by graph instance, under this client's child graph, and whether they stopped.
     skills: HashMap<Id, (EquippedSkill, bool)>,
-    fields: HashMap<Id, Id>,
+    /// Its deployed fields by graph instance, under this client's IDs, and whether they hold a shield.
+    fields: HashMap<Id, (Id, bool)>,
     grenades: HashMap<Id, GroundGrenade>,
+    /// Its pulsing graphs by the owner's graph instance, under this client's IDs.
+    pulses: HashMap<Id, Id>,
+    /// Its statuses by the owner's rule instance, under this client's IDs.
+    statuses: HashMap<Id, UserStatus>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
     /// Uses this client receives with the next tick, in order.
@@ -101,7 +114,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -141,8 +154,11 @@ impl Remote {
                 if let Some(kind) = grenade.object_kind {
                     self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None });
                 }
+                if grenade.pulse.is_some() { self.pulses.insert(*instance, local); }
                 frames
             }
+            Shown::Pulse { instance, kind, pulse } => self.pulses.get(instance)
+                .map_or_else(Vec::new, |&local| super::skills::pulse_created(build, self.entity, local, kind.node, *pulse, ids)),
             Shown::GrenadeObject(object) => {
                 let Some(grenade) = self.grenades.get_mut(&object.source) else { return Ok(Vec::new()); };
                 let object = WorldSkillObject { source: grenade.instance, owner: self.entity,
@@ -152,8 +168,15 @@ impl Remote {
                 grenade.object = Some(object);
                 frames
             }
-            Shown::GrenadeRemoved { instance } => self.grenades.remove(instance).and_then(|grenade| grenade.object)
-                .map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids)),
+            Shown::Detected { group, pulse, .. } => self.skills.get(group)
+                .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
+            Shown::GrenadeRemoved { instance } => {
+                if let Some(local) = self.pulses.remove(instance) {
+                    return Ok(super::skills::stop(build, self.entity, local, ids));
+                }
+                self.grenades.remove(instance).and_then(|grenade| grenade.object)
+                    .map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids))
+            }
             Shown::Deployment(deployment) => {
                 let mut frames = Vec::new();
                 let was_linked = self.deployments.get(&deployment.instance).is_some_and(Deployment::linked);
@@ -207,11 +230,29 @@ impl Remote {
                 let mut frames = events::announce(build, ids, &field.resources());
                 frames.extend(events::announce(build, ids, &[instance]));
                 frames.extend(field.start(self.entity, instance, ids, build));
-                self.fields.insert(field.instance, instance);
+                frames.extend(field.shield_raised(self.entity, ids, build));
+                self.fields.insert(field.instance, (instance, field.holds_shield()));
                 frames
             }
-            Shown::FieldStopped { instance } => self.fields.remove(instance)
-                .map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids)),
+            Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield)| {
+                let mut frames = super::skills::stop(build, self.entity, local, ids);
+                if shield { frames.extend(super::skills::shield_lowered(build, self.entity, ids)); }
+                frames
+            }),
+            Shown::Status(status) => {
+                if self.statuses.contains_key(&status.rule) { return Ok(Vec::new()); }
+                let view = UserStatus { rule: self.inventory.instance(), graph: None, ..*status };
+                self.statuses.insert(status.rule, view);
+                self.pending.push(Shown::StatusGraph { rule: status.rule });
+                view.activate(build, self.entity, ids)
+            }
+            Shown::StatusGraph { rule } => {
+                let graph = self.inventory.instance();
+                let Some(view) = self.statuses.get_mut(rule) else { return Ok(Vec::new()) };
+                view.start_graph(build, self.entity, graph, ids)
+            }
+            Shown::StatusEnded { rule } => self.statuses.remove(rule)
+                .map_or_else(Vec::new, |view| view.end(build, self.entity, ids)),
             Shown::SkillStarted { request, skill } => {
                 let view = skill.with_instances(self.inventory.instance(), self.inventory.instance());
                 let request = StartRequest { actor: self.entity, instance: view.instance, ..request.clone() };
@@ -266,7 +307,9 @@ impl Remote {
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, ids)).collect();
         frames.extend(self.skills.values().flat_map(|(view, _)| view.remove_object(ids, build)));
-        frames.extend(self.fields.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
+        frames.extend(self.fields.values().flat_map(|&(instance, _)| super::skills::stop(build, self.entity, instance, ids)));
+        frames.extend(self.pulses.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
+        frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
             .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
@@ -570,7 +613,7 @@ mod tests {
         let mut handles = npc::Handles::default();
         let start = remote.render(build, &Shown::Field(field), &mut ids, &mut handles, 9000).unwrap();
         assert!(opcodes(&start).contains(&build.events.skill_start));
-        let local = remote.fields[&instance];
+        let local = remote.fields[&instance].0;
         assert_ne!(local, instance);
         assert!(remote.render(build, &Shown::Field(field), &mut ids, &mut handles, 9001).unwrap().is_empty());
         let stopped = remote.render(build, &Shown::FieldStopped { instance }, &mut ids, &mut handles, 10_000).unwrap();
@@ -609,7 +652,7 @@ mod tests {
         assert_ne!(view.object(), skill.object());
         assert_eq!(opcodes(&remote.render(season3(), &Shown::SkillObject(skill), &mut ids, &mut handles, 0).unwrap()), [events.object_state]);
         assert_eq!(remote.skills[&skill.instance].0.object(), view.object(), "a repeated update keeps the same object");
-        let query = ObjectRequest { source: view.child(), node: timed.object.spawn_node, type_id: timed.object.type_id,
+        let query = ObjectRequest { source: view.child(), node: timed.object.unwrap().spawn_node, type_id: timed.object.unwrap().type_id,
             object: Id { low: 99, high: 0x55 }, bound: false };
         let count = ids.next_index();
         let refreshed = remote.requested_object(season3(), &query, &ids).unwrap().unwrap();

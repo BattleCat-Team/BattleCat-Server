@@ -153,7 +153,7 @@ mod tests {
         let source = Id { low: 0x331, high: LOCAL_PLAYER.high };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, object, source]);
-        let dome = items::equipped_timed().object;
+        let dome = items::equipped_timed().object.unwrap();
         for (build, opcode) in [(season2(), 40), (season3(), 43)] {
             let message = Message::parse(&attached_skill_object(build, object, &dome, LOCAL_PLAYER, source, &ids)).unwrap();
             assert_eq!(message.opcode, opcode);

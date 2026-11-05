@@ -81,6 +81,8 @@ pub struct Inventory {
     next_instance: u64,
     next_sequence: u32,
     weapons: [Option<Weapon>; 2],
+    /// An ultimate that is itself a weapon, with its own ammunition.
+    signature: Option<Weapon>,
     pub(super) selected_weapon: usize,
     gadget: Option<Item>,
     gadget_ammo: Option<Ammo>,
@@ -93,7 +95,7 @@ pub struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
-        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], selected_weapon: 0, gadget: None, gadget_ammo: None,
+        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], signature: None, selected_weapon: 0, gadget: None, gadget_ammo: None,
             skills: None, skill_modules: [None; 2], outfit: None }
     }
 }
@@ -221,6 +223,7 @@ impl Inventory {
             frames.extend(equip_item(equip, self.sequence(), item, module.as_slice(), EQUIP_STOWED, ids));
         }
         self.skill_modules = modules;
+        self.signature = content::get().ammo(ultimate).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
         for item in self.skills.replace(skills).into_iter().flatten() {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), item.instance, ids));
         }
@@ -318,7 +321,7 @@ impl Inventory {
     /// The caller deduplicates actions. None rejects ownership/ammo violations; Some(true) requests
     /// an ammo snapshot. Every reload end needs that snapshot to release the client's firing gate.
     pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
-        let weapon = self.weapons.iter_mut().flatten().find(|weapon|
+        let weapon = self.weapons.iter_mut().chain([&mut self.signature]).flatten().find(|weapon|
             weapon.item.instance == action.item && weapon.item.item_type == action.item_type)?;
         let mut next = weapon.clone();
         if let Some(operations) = &action.ammo_operations {
@@ -365,12 +368,20 @@ impl Inventory {
         Some(confirm)
     }
 
+    /// A signature weapon starts each use full (`myRefillClipAmmoOnUnEquip`, `myRefillReserveAmmoOnUnEquip`).
+    pub fn refill_signature(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let Some(weapon) = &mut self.signature else { return Vec::new() };
+        weapon.ammo = Ammo { clip: weapon.capacity, reserve: weapon.starting_reserve };
+        weapon.reloading = false;
+        ammo_snapshot(build, agent, &[(weapon.item.instance, weapon.ammo)], ids)
+    }
+
     pub fn ammunition(&self) -> Vec<(Id, Ammo)> {
-        self.weapons.iter().flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
+        self.weapons.iter().chain([&self.signature]).flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
     }
 
     pub fn weapon(&self, item: Id) -> Option<(Ammo, CombatBonus)> {
-        self.weapons.iter().flatten().find(|weapon| weapon.item.instance == item)
+        self.weapons.iter().chain([&self.signature]).flatten().find(|weapon| weapon.item.instance == item)
             .map(|weapon| (weapon.ammo, weapon.bonus))
     }
 

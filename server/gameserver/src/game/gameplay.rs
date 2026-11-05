@@ -305,6 +305,7 @@ impl Gameplay {
                             continue;
                         }
                         shots.push(AcceptedShot { action: action.clone(), rounds, bonus });
+                        echoes.extend(player.abilities.end_status(build, ids, server_clock));
                         if let Some(stations) = stations.as_mut() {
                             let record_stats = stations.inside_classic();
                             echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
@@ -323,6 +324,7 @@ impl Gameplay {
                 }
             }
             echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock));
+            echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(confirm(build, ids, confirmed));

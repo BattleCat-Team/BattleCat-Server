@@ -1186,6 +1186,37 @@
       "bulletsPerRound": 1,
       "rpm": 36,
       "burstRpm": 0
+    },
+    "5C421F5C6009992D0002D57F52953835": {
+      "name": "player_weapon_ultimate_globalpulse",
+      "damage": [
+        120.0,
+        90.0,
+        75.0
+      ],
+      "ranges": [
+        15.0,
+        40.0,
+        300.0
+      ],
+      "multipliers": [
+        1.35,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1,
+      "rpm": 250,
+      "burstRpm": 0
     }
   },
   "modifiers": {

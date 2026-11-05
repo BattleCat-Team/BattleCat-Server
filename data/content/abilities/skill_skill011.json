@@ -1,8 +1,24 @@
 {
+  "name": "Intel Suit",
   "item": "2736EF8C61C252530003009F21A099C2",
   "itemName": "player_weapon_skill_skill011",
   "module": {
     "id": "2736EF8C61C2529F0003015EBA3A051D",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "2736EF8C61C250C90002FF838CE72ABF",
+    "impactScript": "2736EF8C61C24F690002FD7FB437990B",
+    "maxFlightMs": 1000,
+    "durationMs": 14900,
+    "cooldownMs": 40000,
+    "pulse": {
+      "variables": { "duration": 0, "range": 2, "cooldown": 3, "interval": 4 },
+      "node": 2662,
+      "intervalMs": 4000,
+      "radius": 20,
+      "warningScript": "2736EF8C5F59B89000033CEEA671A3B5"
+    }
   }
 }

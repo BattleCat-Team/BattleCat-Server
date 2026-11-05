@@ -3,6 +3,8 @@
 
 use crate::{build::{Build, Codec}, content::TargetPart, wire::{Id, IdTable, Reader, Writer}};
 
+const COMBAT_SOURCE_MELEE: i32 = 4;
+
 pub struct Hit {
     pub source: Id,
     pub target: Id,
@@ -65,6 +67,7 @@ pub struct Death<'a> {
     pub victim_profile: &'a str,
     pub weapon: Id,
     pub position: [f32; 3],
+    pub melee: bool,
 }
 
 /// A victim's emoji reaction to their death. The S3 handler (17fc530 → 1b70df0) sets the emoji on
@@ -120,7 +123,9 @@ impl Death<'_> {
         w.id(self.weapon);
         if codec == Codec::Season3 { w.id(Id::NULL); } // Source object.
         w.uint(0); // Attachments.
-        w.int(0);
+        // SOURCE_MELEE (+296) carries an extra byte; the death screen and kill feed name it.
+        w.int(if self.melee { COMBAT_SOURCE_MELEE } else { 0 });
+        if self.melee { w.byte(0); }
         w.int(14);
         w.int(0);
         for _ in 0..3 { w.boolean(false); }
@@ -215,7 +220,7 @@ mod tests {
         ids.add(&[Id::NULL, super::super::world::LOCAL_PLAYER, record, attacker, weapon]);
         let death = Death { record, attacker, victim: super::super::world::LOCAL_PLAYER,
             attacker_profile: "12345678-1234-5678-9012-345678901234", victim_profile: "87654321-4321-8765-2109-876543210987",
-            weapon, position: [-779.84, 26.55, 278.03] };
+            weapon, position: [-779.84, 26.55, 278.03], melee: false };
         for (codec, expected) in [(Codec::Season2, fixture!("season2-player-death-raw")), (Codec::Season3, fixture!("season3-player-death-raw"))] {
             let mut w = Writer::with_ids(&ids);
             death.write(codec, &mut w);
