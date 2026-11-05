@@ -1,8 +1,28 @@
 {
+  "name": "Biovida Boost",
   "item": "271647AA623A91630002DF77126361F6",
   "itemName": "player_weapon_skill005",
   "module": {
     "id": "271647AA623A91E70002DF7D26665EEB",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "271647AA623A95C7000487E68D68C042",
+    "impactScript": "271647AA61955DA30005BFF4B9F31DB8",
+    "maxFlightMs": 1000,
+    "durationMs": 2000,
+    "cooldownMs": 20000,
+    "areaHeal": {
+      "statusRule": "271647AA623AA3BA0006121552FF5A04",
+      "statusScript": "271647AA6269B90F0002F6575D64FF9F",
+      "radius": 10,
+      "height": 4,
+      "healPerTick": 2,
+      "tickMs": 100,
+      "durationMs": 6000,
+      "refreshes": false,
+      "cancelledByDamage": true
+    }
   }
 }

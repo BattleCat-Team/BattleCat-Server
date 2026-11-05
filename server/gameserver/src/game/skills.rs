@@ -10,13 +10,20 @@ mod deployment;
 mod equipped;
 mod grenade;
 pub use deployment::Deployment;
-pub use equipped::EquippedSkill;
+pub use equipped::{EquippedSkill, Field};
 pub use grenade::Grenade;
 
 /// Starts a client graph the server owns, such as a passive talent or the Practice refill graph.
 pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
     StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance, arguments: Vec::new(), flags: 0,
         reused_instance: false }.message(ids, build)
+}
+
+/// Starts a talent rule's graph, which reads its time left from the rule instance on the client.
+pub fn start_for_rule(build: &Build, actor: Id, script: Id, instance: Id, rule_instance: Id, ids: &IdTable) -> Vec<u8> {
+    StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,
+        arguments: vec![Argument { type_name: "uid".to_owned(), text: format!("#{}", rule_instance.to_guid()) }],
+        flags: 0, reused_instance: false }.message(ids, build)
 }
 
 /// Ends a running graph. False includes locally created instances in the native cleanup queue.

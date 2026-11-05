@@ -2,7 +2,7 @@
 
 use super::{Argument, StartRequest};
 use crate::build::Build;
-use crate::content::DeployedNpc;
+use crate::content::{AreaHeal, DeployedNpc};
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::game::events;
 use crate::wire::{Id, IdTable, Writer};
@@ -53,8 +53,19 @@ impl Deployment {
 
     pub fn expired(&self, now: u64) -> bool { now >= self.expires_at }
 
+    /// The area the device applies while it stands, how long it still does and where.
+    pub fn area_heal(&self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
+        if self.phase != Phase::Linked || self.expired(now) { return None; }
+        Some((self.npc.area_heal?, self.expires_at - now, self.end.position))
+    }
+
     /// Native cooldown starts when the deployed skill ends, not while it is being thrown.
     pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at + delay_ms }
+
+    /// The game mode's refill delay, or the native cooldown without one.
+    pub fn refill_delay(&self, refill: Option<crate::game::abilities::Refill>) -> u64 {
+        refill.map_or(self.npc.cooldown_ms, |refill| refill.ability_ms)
+    }
 
     /// Advances to the next phase when it is due and returns what the owner's client receives.
     /// Creation is delivered before the spawn result, in separate input replies.
@@ -94,6 +105,23 @@ impl Deployment {
     /// The same deployment under another client's graph instance and entity.
     pub fn with_ids(&self, instance: Id, entity: Id) -> Self {
         Self { instance, entity, ..*self }
+    }
+
+    pub fn linked(&self) -> bool { self.phase == Phase::Linked }
+
+    pub fn remote_script(&self) -> Option<Id> { self.npc.remote_script }
+
+    /// The metadata the deployment graph sets on its NPC in the owner's client.
+    pub fn replicated(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        use events::MetaValue;
+        self.npc.replicated.map_or_else(Vec::new, |metadata| events::metadata_sync(build, self.entity,
+            &[(metadata.deployed, MetaValue::Bool(true)), (metadata.number_in_radius, MetaValue::Int(1))], ids))
+    }
+
+    /// How far a shot reached before something stopped it, without the client naming the device.
+    pub fn reported_distance(ray: &crate::game::actions::ProjectileRay) -> Option<f32> {
+        let origin = ray.origin?;
+        Some(std::array::from_fn::<_, 3, _>(|i| ray.end[i] - origin[i]).iter().map(|n| n * n).sum::<f32>().sqrt())
     }
 
     pub fn hit(&self, ray: &crate::game::actions::ProjectileRay, max_distance: f32) -> Option<(f32, f32)> {
@@ -146,8 +174,9 @@ impl Deployment {
 
     /// Original common-agent factory defaults followed by NPC ownership.
     fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
+        let [x, y, z] = self.end.position;
         crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
-            spawn: crate::content::Spawn { position: self.end.position, angle: self.heading },
+            spawn: crate::content::Spawn { position: [x, y + self.npc.spawn_height, z], angle: self.heading },
             owner: actor, instance: self.instance }.create(build, ids)
     }
 
@@ -257,6 +286,26 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.instance, barrier.entity]);
         assert_eq!(barrier.spawn_result(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-spawn-result"));
         assert_eq!(barrier.spawn_result(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-spawn-result"));
+    }
+
+    #[test]
+    fn a_device_spawns_at_its_graph_offset_and_heals_from_the_impact_point_while_linked() {
+        let npc = crate::content::get().ability(Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap()).unwrap().mechanic;
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = npc else { panic!("El Remedio mechanic") };
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [1., 2., 3.];
+        let mut remedio = Deployment::accepted(&request, npc, MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, remedio.entity, remedio.instance]);
+        ids.add(&remedio.npc_resources());
+        assert_eq!(npc.spawn_height, -0.5);
+        assert!(remedio.area_heal(remedio.deploy_at).is_none(), "a flying device heals nobody");
+        remedio.update(LOCAL_PLAYER, remedio.deploy_at, 0, season3(), &ids);
+        remedio.update(LOCAL_PLAYER, remedio.deploy_at + 1, 0, season3(), &ids);
+        let (heal, remaining, at) = remedio.area_heal(remedio.deploy_at + 1).unwrap();
+        assert_eq!((heal.radius, remaining, at), (6., npc.lifetime_ms - 1, [1., 2., 3.]));
+        assert!(remedio.area_heal(remedio.expires_at).is_none());
     }
 
     #[test]

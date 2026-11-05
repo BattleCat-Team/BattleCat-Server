@@ -1,7 +1,7 @@
 //! Starts and stops native passive-talent scripts when the faction changes.
 
 use crate::build::Build;
-use crate::content::Faction;
+use crate::content::{AreaHeal, Faction};
 use crate::wire::{Id, IdTable};
 
 use super::events;
@@ -32,6 +32,21 @@ pub struct ProximityHealing {
     pub started: u64,
     /// The server clock up to which healing has been applied.
     pub healed_until: u64,
+}
+
+/// An ability's healing status on a player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaHealing {
+    pub heal: AreaHeal,
+    /// The talent-rule instance that shows the status on this player.
+    pub instance: Id,
+    /// The status graph, started after the client has processed the rule.
+    pub graph: Option<Id>,
+    pub until: u64,
+    /// The server clock up to which healing has been applied.
+    pub healed_until: u64,
+    /// Health after the last tick; less than this means damage, which cancels the status.
+    pub health: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

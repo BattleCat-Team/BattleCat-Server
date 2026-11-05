@@ -53,6 +53,8 @@
     "throwConfirmation": 543,
     "skillStart": 37,
     "skillStop": 34,
+    "talentRule": null,
+    "metadataSync": null,
     "skillObjectRequest": 365,
     "dataStorage": 513,
     "spawnResult": 36,

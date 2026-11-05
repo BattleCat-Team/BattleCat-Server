@@ -49,6 +49,8 @@ pub struct Player {
     pub(super) origin: [f32; 3],
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
+    /// What an active status adds to the faction's maximum health.
+    health_bonus: i32,
     /// The server clock of the latest damage, and up to which regeneration has been applied.
     damaged_at: u64,
     regenerated_until: u64,
@@ -112,7 +114,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, weapon_state: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -164,13 +166,26 @@ impl Player {
     }
 
     pub fn at_full_health(&self, build: &Build) -> bool {
-        self.health >= max_health(build, self.applied.map(|applied| applied.faction)) as f32
+        self.health >= self.maximum_health(build)
+    }
+
+    fn maximum_health(&self, build: &Build) -> f32 {
+        (max_health(build, self.applied.map(|applied| applied.faction)) + self.health_bonus) as f32
+    }
+
+    /// Applies or, with an amount of 0, removes a status's bonus: a raised maximum fills at once,
+    /// a removed one takes the health above it along.
+    pub fn set_health_bonus(&mut self, build: &Build, bonus: content::HealthBonus, amount: i32, ids: &IdTable, server_clock: u64) -> Vec<u8> {
+        self.health_bonus = amount;
+        let max = self.maximum_health(build);
+        self.health = if amount > 0 { max } else { self.health.min(max) };
+        events::health_bonus_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), self.shown_health(), bonus.attribute, amount as f32, ids)
     }
 
     /// Heals up to the faction's maximum; true when the shown health changed.
     pub fn heal(&mut self, build: &Build, amount: f32) -> bool {
         let before = self.shown_health();
-        let max = max_health(build, self.applied.map(|applied| applied.faction)) as f32;
+        let max = self.maximum_health(build);
         self.health = (self.health + amount).min(max).max(self.health);
         self.shown_health() != before
     }
@@ -233,7 +248,7 @@ impl Player {
         if self.phase != Phase::Playing {
             return None;
         }
-        self.abilities.on_skill_start(build, &mut self.inventory, request, ids, now)
+        self.abilities.on_skill_start(build, &mut self.inventory, request, ids, now, self.position.position)
     }
 
     pub fn on_skill_object(&mut self, build: &Build, request: &skills::ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {

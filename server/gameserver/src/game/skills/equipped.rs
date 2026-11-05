@@ -3,11 +3,64 @@
 //! the local object prediction (the Aegis dome), drains the charge and ends the use.
 
 use crate::build::Build;
-use crate::content::{self, EquippedTimed, Mechanic};
+use crate::content::{self, AreaHeal, DeployedField, EquippedTimed, Mechanic};
 use crate::game::object_state;
 use crate::wire::{Id, IdTable};
 
-use super::{ObjectRequest, StartRequest};
+use super::{Argument, ObjectRequest, StartRequest};
+
+/// A running ultimate of the mechanic "deployed-field". The client's own start runs its graph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Field {
+    item_type: Id,
+    position: [f32; 3],
+    until: u64,
+    field: DeployedField,
+}
+
+impl Field {
+    /// The granted ultimate's item type and mechanic when the client deployed it. The deployment
+    /// data stays the client's; the server builds its own.
+    pub fn matches(request: &StartRequest, skills: [(Id, Id); 2]) -> Option<(Id, DeployedField)> {
+        let (_, item_type) = skills[0];
+        let Some(Mechanic::DeployedField(field)) = content::get().ability(item_type)?.mechanic else { return None };
+        (request.scripts == [field.deploy_script, field.equip_script, field.equip_script]
+            && request.flags == field.flags && !request.reused_instance)
+            .then_some((item_type, field))
+    }
+
+    pub fn accepted(item_type: Id, field: DeployedField, position: [f32; 3], now: u64) -> Self {
+        Self { item_type, position, until: now + field.duration_ms, field }
+    }
+
+    /// Resources the deployment's start references, in announcement order.
+    pub fn resources(self) -> [Id; 2] {
+        [self.field.deploy_script, self.field.equip_script]
+    }
+
+    pub fn start(self, actor: Id, instance: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
+        let [x, y, z] = self.position;
+        let text = format!(
+            "{{ BodyPartUID = #00000000000000000000000000000000, HitEntity = #00000000000000000000000000000000, \
+            HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, HitSurfaceNormal = 0 0 0, ThrowId = 0, \
+            TimeLeftMS = 0, TrajectoryDirectionOnEnd = 0 0 0, \
+            Transform = {{ 1 0 0 {x}, 0 1 0 {y}, 0 0 1 {z}, 0 0 0 1, }}, Type = \"Quick\", \
+            WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
+            myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}", self.item_type.to_guid());
+        let equip = self.field.equip_script;
+        StartRequest { actor, scripts: [self.field.deploy_script, equip, equip], instance,
+            arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
+            flags: self.field.flags, reused_instance: false }.message(ids, build)
+    }
+
+    pub fn expired(self, now: u64) -> bool { now >= self.until }
+
+    pub fn charge(self) -> i32 { self.field.charge }
+
+    pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
+        (!self.expired(now)).then_some((self.field.area_heal, self.until - now, self.position))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EquippedSkill {
@@ -140,6 +193,30 @@ mod tests {
     fn skill(started_at: u64) -> EquippedSkill {
         let id = |low| Id { low, high: LOCAL_PLAYER.high };
         EquippedSkill::accepted(Id::NULL, id(0x220), items::equipped_timed(), started_at, id(0x221))
+    }
+
+    #[test]
+    fn a_captured_field_deployment_needs_the_granted_ultimate_and_keeps_its_area_where_it_began() {
+        let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+        let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        let item = Id { low: 0x10c, high: LOCAL_PLAYER.high };
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let (item_type, field) = Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).unwrap();
+        assert_eq!(item_type, supremo);
+        assert!(Field::matches(&request, [(item, AEGIS), (Id::NULL, Id::NULL)]).is_none());
+        request.flags = 0;
+        assert!(Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).is_none());
+        let use_ = Field::accepted(item_type, field, [1., 2., 3.], 1000);
+        let (heal, remaining, at) = use_.area_heal(1000).unwrap();
+        assert_eq!((heal.radius, remaining, at), (6., field.duration_ms, [1., 2., 3.]));
+        assert!(use_.area_heal(1000 + field.duration_ms).is_none());
+        let instance = Id { low: 0x201, high: LOCAL_PLAYER.high };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&use_.resources());
+        ids.add(&[instance]);
+        let frames = frames(&use_.start(LOCAL_PLAYER, instance, &ids, season3()));
+        assert_eq!(opcodes(&frames), [season3().events.skill_start]);
     }
 
     #[test]

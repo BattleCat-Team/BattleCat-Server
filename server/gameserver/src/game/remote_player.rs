@@ -17,7 +17,7 @@ use super::inventory::Inventory;
 use super::npc;
 use super::object_state::{self, WorldSkillObject};
 use super::player::Appearance;
-use super::skills::{Deployment, EquippedSkill, Grenade, ObjectRequest, StartRequest};
+use super::skills::{Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest};
 use super::world::LOCAL_PLAYER;
 
 /// What other players see of a player beyond the relayed input, in that player's own IDs.
@@ -35,6 +35,8 @@ pub enum Shown {
     Deployment(Deployment),
     DeploymentRemoved(Deployment),
     DeploymentHealth(Deployment),
+    /// A deployed ultimate; its graph ends itself in every client.
+    Field(Field),
     /// An accepted ultimate graph and its child graph.
     SkillStarted { request: StartRequest, skill: EquippedSkill },
     /// The ultimate's object, such as the Aegis dome, joined persistent state.
@@ -127,9 +129,11 @@ impl Remote {
             }
             Shown::Grenade { grenade, instance, server_clock } => {
                 let local = self.inventory.instance();
-                let mut frames = events::announce(build, ids, &[grenade.script, local]);
+                let mut frames = events::announce(build, ids, &[grenade.script, grenade.equip, local]);
                 frames.extend(grenade.message(self.entity, local, *server_clock, ids, build));
-                self.grenades.insert(*instance, GroundGrenade { instance: local, kind: grenade.object_kind, object: None });
+                if let Some(kind) = grenade.object_kind {
+                    self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None });
+                }
                 frames
             }
             Shown::GrenadeObject(object) => {
@@ -145,6 +149,7 @@ impl Remote {
                 .map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids)),
             Shown::Deployment(deployment) => {
                 let mut frames = Vec::new();
+                let was_linked = self.deployments.get(&deployment.instance).is_some_and(Deployment::linked);
                 let view = match self.deployments.get(&deployment.instance) {
                     Some(view) => deployment.with_ids(view.instance, view.entity),
                     None => {
@@ -164,6 +169,12 @@ impl Remote {
                     }
                 };
                 frames.extend(view.entered(self.entity, clock, build, ids));
+                if view.linked() && !was_linked { frames.extend(view.replicated(build, ids)); }
+                if let Some(script) = view.remote_script().filter(|_| view.linked() && !was_linked) {
+                    let instance = self.inventory.instance();
+                    frames.extend(events::announce(build, ids, &[script, instance]));
+                    frames.extend(super::skills::start(build, view.entity, script, instance, ids));
+                }
                 self.deployments.insert(deployment.instance, view);
                 frames
             }
@@ -183,6 +194,13 @@ impl Remote {
                 }
                 None => Vec::new(),
             },
+            Shown::Field(field) => {
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &field.resources());
+                frames.extend(events::announce(build, ids, &[instance]));
+                frames.extend(field.start(self.entity, instance, ids, build));
+                frames
+            }
             Shown::SkillStarted { request, skill } => {
                 let view = skill.with_instances(self.inventory.instance(), self.inventory.instance());
                 let request = StartRequest { actor: self.entity, instance: view.instance, ..request.clone() };

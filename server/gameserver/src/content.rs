@@ -94,8 +94,10 @@ pub struct Module {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Mechanic {
     ThrownImpact(ThrownImpact),
+    ThrownScript(ThrownScript),
     DeployedNpc(DeployedNpc),
     EquippedTimed(EquippedTimed),
+    DeployedField(DeployedField),
 }
 
 /// A grenade whose native impact graph keeps it on the ground and explodes it.
@@ -106,6 +108,49 @@ pub struct ThrownImpact {
     pub variant: u8,
     pub max_fuse_ms: i64,
     pub ground_object: PredictedObject,
+}
+
+/// An ability the client reports as a throw without flight or fuse, such as a canister used on
+/// the player. Its native impact graph runs the whole use, including its cooldown.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThrownScript {
+    /// Inherited by the impact graph as its HUD resource.
+    pub equip_script: Id,
+    pub impact_script: Id,
+    pub max_flight_ms: i64,
+    /// The impact graph's AttrDuration, after which its native cooldown starts.
+    pub duration_ms: u64,
+    pub cooldown_ms: u64,
+    pub area_heal: AreaHeal,
+}
+
+/// A healing status the impact graph's AreaOfEffect applies around its user.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AreaHeal {
+    /// The status's talent rule and graph, which show it on the healed player; health belongs to
+    /// the server.
+    pub status_rule: Id,
+    pub status_script: Id,
+    pub radius: f32,
+    pub height: f32,
+    pub heal_per_tick: f32,
+    pub tick_ms: u64,
+    pub duration_ms: u64,
+    /// The area keeps renewing the status on players it covers.
+    pub refreshes: bool,
+    pub cancelled_by_damage: bool,
+    /// Raises maximum health while the status lasts and fills it as it starts. Without one the
+    /// status has nothing left to do at full health.
+    pub health_bonus: Option<HealthBonus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthBonus {
+    pub attribute: Id,
+    pub amount: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -126,11 +171,29 @@ pub struct DeployedNpc {
     /// The deployment graph's SpawnNPC node, which receives the spawned UID.
     pub spawn_node: i32,
     pub lifetime_ms: u64,
+    /// The native cooldown, which starts when the deployment ends.
+    pub cooldown_ms: u64,
     pub max_flight_ms: i64,
+    /// The deployment graph's offset of the NPC from the impact point.
+    pub spawn_height: f32,
     pub max_health: u16,
     pub base_health: u16,
     pub health_attribute: Id,
     pub hitboxes: [RangeHitbox; 3],
+    pub area_heal: Option<AreaHeal>,
+    /// Runs on the NPC once the deployment graph's area exists. That area is local to the owner's
+    /// client, so other clients get this script from the server.
+    pub remote_script: Option<Id>,
+    pub replicated: Option<ReplicatedMetadata>,
+}
+
+/// Network IDs of the replicated metadata a deployment graph sets on its NPC. The owner's client
+/// sets them itself; other clients receive them from the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplicatedMetadata {
+    pub deployed: i32,
+    pub number_in_radius: i32,
 }
 
 /// An ultimate the client equips and the server drains over its duration.
@@ -141,6 +204,19 @@ pub struct EquippedTimed {
     pub duration_ms: u64,
     pub charge: i32,
     pub object: SkillObject,
+}
+
+/// An ultimate whose deployment graph the client starts itself, leaving an area where it stood.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployedField {
+    pub equip_script: Id,
+    pub deploy_script: Id,
+    /// Start flags of the client's own deployment.
+    pub flags: u8,
+    pub duration_ms: u64,
+    pub charge: i32,
+    pub area_heal: AreaHeal,
 }
 
 /// A skill object that a child graph of the equipment graph waits for, such as the Aegis dome.
@@ -546,11 +622,17 @@ pub mod items {
 
     pub const MAG_BARRIER: Id = Id { low: 0x2736_EF8C_5E72_F0C5, high: 0x0003_224B_F992_71FD };
     pub const AEGIS: Id = Id { low: 0xD68B_02A4_5F6B_22DD, high: 0x0002_F702_AE7F_DD86 };
+    pub const BIOVIDA_BOOST: Id = Id { low: 0x2716_47AA_623A_9163, high: 0x0002_DF77_1263_61F6 };
     pub const FRAG: Id = Id { low: 0x5C42_1F5C_5FCD_F460, high: 0x0002_D876_115C_6466 };
 
     pub fn grenade() -> super::ThrownImpact {
         let Some(super::Mechanic::ThrownImpact(grenade)) = super::get().ability(FRAG).unwrap().mechanic else { panic!("Frag mechanic") };
         grenade
+    }
+
+    pub fn thrown_script() -> super::ThrownScript {
+        let Some(super::Mechanic::ThrownScript(thrown)) = super::get().ability(BIOVIDA_BOOST).unwrap().mechanic else { panic!("Biovida Boost mechanic") };
+        thrown
     }
 
     pub fn deployed_npc() -> super::DeployedNpc {
@@ -662,6 +744,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 12);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 13);
     }
 }

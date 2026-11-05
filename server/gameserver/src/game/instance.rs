@@ -575,8 +575,12 @@ impl Instance {
                 let entity = if index == shooter { deployment.entity } else {
                     sender.remotes.get(&seat.member.conn())?.as_ref()?.deployment_entity(deployment.instance)?
                 };
-                if !ray.agents.contains(&entity) { return None; }
-                let (fraction, distance) = deployment.hit(ray, max_distance)?;
+                // A blocking contact ends before the server's panels, so a named device gets the
+                // weapon's range; a shot that did not name it must reach it on its own path.
+                let reach = if ray.agents.contains(&entity) { max_distance } else {
+                    super::skills::Deployment::reported_distance(ray)?.min(max_distance)
+                };
+                let (fraction, distance) = deployment.hit(ray, reach)?;
                 Some((index, fraction, distance))
             }).min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((index, _, distance)) = hit {
@@ -1057,6 +1061,83 @@ impl Instance {
         }
     }
 
+    /// An ability's area heal: while its graph runs, a living user or their device applies the
+    /// status to living friendly players, the user included, in a vertically centred cylinder. The
+    /// status heals for its duration, until the player reaches full health or, where it applies,
+    /// takes damage, which also keeps the same area from applying it again.
+    fn area_heal(&mut self) {
+        use super::{events::{self, TalentRuleState}, skills, talents::AreaHealing};
+        use crate::content::AreaHeal;
+        let sources: Vec<(usize, Option<team::Team>, [f32; 3], AreaHeal, u64)> = self.members.iter().filter_map(|seat| {
+            let player = &seat.member.gameplay.as_ref()?.player;
+            let (heal, remaining, device) = player.abilities.area_heal(seat.member.server_clock())?;
+            if device.is_none() && !player.alive() { return None; }
+            Some((seat.member.conn(), seat.member.team, device.unwrap_or(player.position.position), heal, remaining))
+        }).collect();
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let player = &mut gameplay.player;
+            let position = player.position.position;
+            let mut frames = Vec::new();
+            let source = sources.iter().find(|&&(user, user_team, at, heal, _)| (user == conn || team.is_some() && user_team == team)
+                && distance([at[0], 0., at[2]], [position[0], 0., position[2]]) <= heal.radius
+                && (at[1] - position[1]).abs() <= heal.height / 2.);
+            let end = |healing: &AreaHealing, player: &mut super::player::Player, ids: &crate::wire::IdTable| {
+                let mut frames = events::talent_rule(build, LOCAL_PLAYER, healing.instance, healing.heal.status_rule, TalentRuleState::End, ids);
+                if let Some(graph) = healing.graph { frames.extend(skills::stop(build, LOCAL_PLAYER, graph, ids)); }
+                if let Some(bonus) = healing.heal.health_bonus { frames.extend(player.set_health_bonus(build, bonus, 0, ids, now)); }
+                frames
+            };
+            // Healing a dead player would raise it from zero and let later shots kill it again.
+            if let Some(healing) = gameplay.area_healing.filter(|healing| !player.alive()
+                || healing.heal.cancelled_by_damage && player.health < healing.health) {
+                frames.extend(end(&healing, player, &member.ids));
+                gameplay.area_healing = None;
+                if let Some(&(.., remaining)) = source { gameplay.area_heal_blocked_until = now + remaining; }
+            }
+            if let (Some(healing), Some(&(.., heal, _))) = (gameplay.area_healing.as_mut(), source) {
+                if heal.refreshes { healing.until = now + heal.duration_ms; }
+            }
+            if let Some(&(.., heal, _)) = source.filter(|&&(.., heal, _)| gameplay.area_healing.is_none() && player.alive()
+                && (heal.health_bonus.is_some() || !player.at_full_health(build)) && now >= gameplay.area_heal_blocked_until) {
+                let instance = player.inventory.instance();
+                frames.extend(events::announce(build, &mut member.ids, &[heal.status_rule, instance]));
+                frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, heal.status_rule, TalentRuleState::Activate { remaining_ms: heal.duration_ms }, &member.ids));
+                if let Some(bonus) = heal.health_bonus {
+                    frames.extend(events::announce(build, &mut member.ids, &[bonus.attribute]));
+                    frames.extend(player.set_health_bonus(build, bonus, bonus.amount, &member.ids, now));
+                }
+                // The status graph's timer ticks once as it starts.
+                gameplay.area_healing = Some(AreaHealing { heal, instance, graph: None, until: now + heal.duration_ms,
+                    healed_until: now.saturating_sub(heal.tick_ms), health: player.health });
+            } else if let Some(healing) = gameplay.area_healing.as_mut().filter(|healing| healing.graph.is_none() && build.events.talent_rule.is_some()) {
+                // The client queues rule records for its next frame; the graph reads the rule as it starts.
+                let graph = player.inventory.instance();
+                frames.extend(events::announce(build, &mut member.ids, &[healing.heal.status_script, graph]));
+                frames.extend(skills::start_for_rule(build, LOCAL_PLAYER, healing.heal.status_script, graph, healing.instance, &member.ids));
+                healing.graph = Some(graph);
+            }
+            let Some(healing) = gameplay.area_healing.as_mut() else {
+                if !frames.is_empty() { seat.send(("area-heal", frames), log); }
+                continue;
+            };
+            let ticks = (now.min(healing.until) - healing.healed_until.min(healing.until)) / healing.heal.tick_ms;
+            healing.healed_until += ticks * healing.heal.tick_ms;
+            if ticks > 0 && player.heal(build, ticks as f32 * healing.heal.heal_per_tick) {
+                frames.extend(player.health_snapshot(build, &member.ids, now));
+            }
+            healing.health = player.health;
+            if healing.heal.health_bonus.is_none() && player.at_full_health(build) || now >= healing.until {
+                frames.extend(end(healing, player, &member.ids));
+                gameplay.area_healing = None;
+            }
+            if !frames.is_empty() { seat.send(("area-heal", frames), log); }
+        }
+    }
+
     /// Removes a member who left from the other members' views.
     fn forget(&mut self, conn: usize) {
         if let Some(flow) = &mut self.match_flow { flow.depart(); }
@@ -1102,6 +1183,7 @@ impl Instance {
         }
         self.force_respawns();
         self.proximity_heal();
+        self.area_heal();
         for index in 0..self.members.len() {
             self.show(index);
         }
@@ -1493,6 +1575,92 @@ mod tests {
         instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [10., 0., 0.];
         instance.proximity_heal();
         assert!(healing(&instance, 1).is_none(), "leaving the healer's radius ends the effect");
+    }
+
+    #[tokio::test]
+    async fn an_area_heal_reaches_friendly_players_around_its_user_and_outlasts_its_graph() {
+        use super::super::team::Team;
+        use crate::content::items;
+        let log = log("area-heal");
+        let thrown = items::thrown_script();
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for (conn, team, x) in [(1, Team::Alpha, 0.), (2, Team::Alpha, 9.), (3, Team::Bravo, 2.), (4, Team::Alpha, 11.)] {
+            let mut member = playing(conn, &log);
+            member.team = Some(team);
+            member.started -= Duration::from_secs(10);
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.position.position = [x, 0., 0.];
+            player.health = 50.;
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let frame = crate::wire::Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
+        let request = super::super::input::decode(crate::build::season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let now = members[0].member.server_clock();
+        members[0].member.gameplay.as_mut().unwrap().player.abilities.start_impact(
+            super::super::skills::Grenade::ability(&request, thrown, items::BIOVIDA_BOOST, request.input_clock, now.saturating_sub(10)));
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3, 4], joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33), status,
+            log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        let healing = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().area_healing;
+        let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
+        instance.area_heal();
+        assert!(healing(&instance, 0).is_some(), "the user heals itself");
+        assert!(healing(&instance, 1).is_some());
+        assert!(healing(&instance, 2).is_none(), "enemies are not healed");
+        assert!(healing(&instance, 3).is_none(), "the area ends at its radius");
+        assert_eq!((health(&instance, 0), health(&instance, 1)), (52., 52.), "the timer ticks as it starts");
+        assert!(healing(&instance, 0).unwrap().graph.is_none(), "the graph waits for the client to process the rule");
+        instance.area_heal();
+        assert!(healing(&instance, 0).unwrap().graph.is_some());
+        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 40.;
+        instance.area_heal();
+        assert!(healing(&instance, 0).is_none(), "damage cancels the status");
+        assert!(instance.members[0].member.gameplay.as_ref().unwrap().area_heal_blocked_until > 0);
+        instance.area_heal();
+        assert!(healing(&instance, 0).is_none(), "the same area cannot apply it again");
+        assert_eq!(health(&instance, 0), 40.);
+        instance.members[0].member.gameplay.as_mut().unwrap().area_heal_blocked_until = 0;
+        instance.area_heal();
+        assert!(healing(&instance, 0).is_some());
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.grenades.clear();
+        instance.members[1].member.gameplay.as_mut().unwrap().area_healing.as_mut().unwrap().healed_until -= 3 * thrown.area_heal.tick_ms;
+        instance.area_heal();
+        assert_eq!(health(&instance, 1), 58., "the status outlasts the graph");
+        let member = &mut instance.members[1].member;
+        member.gameplay.as_mut().unwrap().area_healing.as_mut().unwrap().until = member.server_clock();
+        instance.area_heal();
+        assert!(healing(&instance, 1).is_none(), "the status expires");
+        let member = &mut instance.members[1].member;
+        let rule_instance = Id { low: 0x300, high: LOCAL_PLAYER.high };
+        member.ids.add(&[rule_instance]);
+        let healing_status = super::super::talents::AreaHealing { heal: thrown.area_heal, instance: rule_instance,
+            graph: None, until: member.server_clock() + 1000, healed_until: member.server_clock() - 500, health: 10. };
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.area_healing = Some(healing_status);
+        gameplay.player.health = 0.;
+        instance.area_heal();
+        assert_eq!(health(&instance, 1), 0., "a dead player is not healed back to life");
+        assert!(healing(&instance, 1).is_none());
+        let bonus = crate::content::HealthBonus { attribute: Id { low: 0x301, high: LOCAL_PLAYER.high }, amount: 100 };
+        let member = &mut instance.members[1].member;
+        member.ids.add(&[bonus.attribute]);
+        let now = member.server_clock();
+        let ids = member.ids.clone();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.health = 30.;
+        player.set_health_bonus(crate::build::season3(), bonus, 100, &ids, now);
+        assert_eq!(player.health, 200., "a raised maximum fills at once");
+        assert!(!player.heal(crate::build::season3(), 50.), "healing stops at the raised maximum");
+        player.set_health_bonus(crate::build::season3(), bonus, 0, &ids, now);
+        assert_eq!(player.health, 100., "leaving takes the bonus along");
+        instance.members[0].member.gameplay.as_mut().unwrap().player.health = 99.9;
+        instance.members[0].member.gameplay.as_mut().unwrap().area_healing.as_mut().unwrap().healed_until -= thrown.area_heal.tick_ms;
+        instance.area_heal();
+        assert!(healing(&instance, 0).is_none(), "full health ends the status");
     }
 
     #[tokio::test]
