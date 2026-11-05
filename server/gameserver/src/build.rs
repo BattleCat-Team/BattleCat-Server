@@ -29,6 +29,7 @@ pub struct Events {
     pub map_vote_winner: Option<u16>,
     pub talent_rule: Option<u16>,
     pub metadata_sync: Option<u16>,
+    pub skill_node_finished: Option<u16>,
     pub id_table: u16,
     pub world_info: u16,
     pub client_player_ready: u16,
@@ -221,6 +222,8 @@ pub struct Build {
     pub faction_max_health: HashMap<i32, i32>,
     /// Ability mechanics whose client scripts have been verified for this build.
     pub ability_mechanics: HashSet<Id>,
+    /// Native match charge rules; absent for builds whose rules are not reconstructed.
+    pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.
     pub faction_announcers: HashMap<i32, Id>,
     pub event_actions: EventActions,
@@ -236,6 +239,16 @@ pub struct Build {
     pub combat: Combat,
     #[serde(skip)]
     pub matchmaking: MatchCatalog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UltimateCharge {
+    pub starting_charge: i32,
+    pub kill: i32,
+    pub damage_assist: i32,
+    pub kill_assist: i32,
+    pub skill_destroyed: i32,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -429,6 +442,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let path = folder.join("build.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let mut build: Build = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        anyhow::ensure!(build.ultimate_charge.is_none_or(|rules|
+            [rules.starting_charge, rules.kill, rules.damage_assist, rules.kill_assist, rules.skill_destroyed].iter().all(|&value| value >= 0)),
+            "invalid ultimate charge in {}", path.display());
         anyhow::ensure!(build.faction_announcers.iter().all(|(&faction, &announcer)|
             (0..build.layout.faction_none).contains(&faction) && announcer != Id::NULL),
             "invalid faction announcer in {}", path.display());

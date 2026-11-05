@@ -15,6 +15,8 @@ pub struct Field {
     pub instance: Id,
     item_type: Id,
     position: [f32; 3],
+    deploy_at: u64,
+    deployed: bool,
     until: u64,
     field: DeployedField,
 }
@@ -31,7 +33,8 @@ impl Field {
     }
 
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
-        Self { instance, item_type, position, until: now + field.duration_ms, field }
+        let deploy_at = now + field.activation.timeout_ms;
+        Self { instance, item_type, position, deploy_at, deployed: false, until: deploy_at + field.duration_ms, field }
     }
 
     /// Resources the deployment's start references, in announcement order.
@@ -56,6 +59,25 @@ impl Field {
 
     pub fn expired(self, now: u64) -> bool { now >= self.until }
 
+    pub fn deployed(self) -> bool { self.deployed }
+    pub fn deploy_at(self) -> u64 { self.deploy_at }
+    pub fn deploy_node(self) -> i32 { self.field.activation.deploy_node }
+    pub fn item_type(self) -> Id { self.item_type }
+
+    /// The authored animation event ends protection and starts the field's lifetime.
+    pub fn deploy(&mut self, now: u64) -> bool {
+        if self.deployed { return false; }
+        self.deployed = true;
+        self.until = now.min(self.deploy_at) + self.field.duration_ms;
+        true
+    }
+
+    pub fn minimum_health(self, maximum: f32, now: u64) -> f32 {
+        if self.deployed || now >= self.deploy_at { return 0.; }
+        maximum + self.field.area_heal.health_bonus.map_or(0, |bonus| bonus.amount) as f32
+            - self.field.activation.minimum_health_margin as f32
+    }
+
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
         super::stop(build, actor, self.instance, ids)
     }
@@ -63,7 +85,7 @@ impl Field {
     pub fn charge(self) -> i32 { self.field.charge }
 
     pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
-        if self.expired(now) { return None; }
+        if !self.deployed || self.expired(now) { return None; }
         Some((self.field.area_heal, self.until - now, self.position))
     }
 }
@@ -212,10 +234,12 @@ mod tests {
         assert!(Field::matches(&request, [(item, AEGIS), (Id::NULL, Id::NULL)]).is_none());
         request.flags = 0;
         assert!(Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).is_none());
-        let use_ = Field::accepted(item_type, field, item, [1., 2., 3.], 1000);
-        let (heal, remaining, at) = use_.area_heal(1000).unwrap();
+        let mut use_ = Field::accepted(item_type, field, item, [1., 2., 3.], 1000);
+        assert!(use_.area_heal(1499).is_none(), "the activation animation does not heal yet");
+        use_.deploy(1500);
+        let (heal, remaining, at) = use_.area_heal(1500).unwrap();
         assert_eq!((heal.radius, remaining, at), (6., field.duration_ms, [1., 2., 3.]));
-        assert!(use_.area_heal(1000 + field.duration_ms).is_none());
+        assert!(use_.area_heal(1500 + field.duration_ms).is_none());
         let instance = Id { low: 0x201, high: LOCAL_PLAYER.high };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);

@@ -4,6 +4,13 @@
   "protocolVersion": 144395,
   "codec": "season3",
   "defaultPort": 20003,
+  "ultimateCharge": {
+    "startingCharge": 0,
+    "kill": 100,
+    "damageAssist": 50,
+    "killAssist": 50,
+    "skillDestroyed": 50
+  },
   "events": {
     "idTable": 26,
     "worldInfo": 147,
@@ -52,6 +59,7 @@
     "throwConfirmation": 547,
     "skillStart": 40,
     "skillStop": 37,
+    "skillNodeFinished": 358,
     "talentRule": 45,
     "metadataSync": 25,
     "skillObjectRequest": 367,

@@ -592,11 +592,18 @@ impl Instance {
             let member = &mut self.members[index].member;
             let now = member.server_clock();
             let practice = member.gameplay.as_mut().expect("deployment owner");
-            practice.player.abilities.damage_deployment(amount, now);
+            let destroyed = practice.player.abilities.damage_deployment(amount, now);
             let deployment = practice.player.abilities.deployment.expect("hit deployment");
             let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
             self.members[index].send(("deployment-health", frames), &self.log);
             self.show(index);
+            if destroyed {
+                let member = &mut self.members[shooter].member;
+                let gameplay = member.gameplay.as_mut().expect("a shooter plays");
+                let frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
+                    super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
+                self.members[shooter].send(("skill-destroyed-charge", frames), &self.log);
+            }
         }
     }
 
@@ -664,7 +671,7 @@ impl Instance {
         let member = &mut self.members[victim].member;
         let now = member.server_clock();
         let player = &mut member.gameplay.as_mut().expect("a victim plays").player;
-        let (applied, health_lost) = player.take_damage(hit.amount, now);
+        let (applied, health_lost) = player.take_damage(member.build, hit.amount, now);
         let killed = !player.alive();
         match player.attackers.iter_mut().find(|attacker| attacker.conn == shooter_conn) {
             Some(attacker) => { attacker.damage += health_lost; attacker.at = now; }
@@ -702,6 +709,8 @@ impl Instance {
             let clock = gameplay.player.snapshot_clock(member.build, now);
             let record = score_feedback::Record { target, source, clock, streak, kill_assist: false };
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
+            frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
+                super::abilities::ChargeEvent::Kill, &member.ids));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -760,7 +769,9 @@ impl Instance {
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist };
         let popup = if kill_assist { &mut gameplay.popup } else { &mut gameplay.assist_popup };
-        let frames = popup.add(member.build, record, now, &member.ids);
+        let mut frames = popup.add(member.build, record, now, &member.ids);
+        let event = if kill_assist { super::abilities::ChargeEvent::KillAssist } else { super::abilities::ChargeEvent::DamageAssist };
+        frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory, event, &member.ids));
         seat.send(("player-assist", frames), &self.log);
     }
 
@@ -1039,6 +1050,10 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let player = &mut gameplay.player;
             let position = player.position.position;
+            if gameplay.area_healing.iter().any(|healing| healing.heal.suppresses_proximity_heal) {
+                gameplay.proximity_healing = None;
+                continue;
+            }
             if let Some(healing) = gameplay.proximity_healing {
                 let healer = healers.iter().find(|(healer, ..)| *healer == healing.source);
                 let keeps = player.alive() && !player.at_full_health(build) && now < healing.started + PROXIMITY_DURATION_MS
@@ -1214,8 +1229,8 @@ impl Instance {
             }
         }
         self.force_respawns();
-        self.proximity_heal();
         self.area_heal();
+        self.proximity_heal();
         for index in 0..self.members.len() {
             self.show(index);
         }
@@ -1575,6 +1590,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_supremo_completion_deploys_the_owned_field_before_timeout() {
+        use crate::wire::{Message, message};
+        let log = log("supremo-node-completion");
+        let mut member = playing(1, &log);
+        let build = member.build;
+        let libertad = crate::content::get().faction(7).unwrap();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.inventory.grant_skills(build, LOCAL_PLAYER, libertad.abilities[0], libertad.ultimate, &mut member.ids);
+
+        let start = fixture!("season3-supremo-skill-start");
+        let event = ClientEvent { stream_type: 3, message: Message::parse(&start).unwrap(), frame: start };
+        assert_eq!(member.handle(&event, 1000).unwrap().0, "practice-skill-instance");
+        let areas = |member: &Member, now| member.gameplay.as_ref().unwrap().player.abilities.healing_areas(now);
+        assert!(areas(&member, 1499).is_empty());
+
+        let done = message(build.events.skill_node_finished.unwrap(), &fixture!("season3-skill-node-finished-raw"));
+        let event = ClientEvent { stream_type: 3, message: Message::parse(&done).unwrap(), frame: done };
+        assert_eq!(member.handle(&event, 1500).unwrap().0, "skill-node-finished");
+        assert_eq!(areas(&member, 1500)[0].remaining_ms, 10_000);
+        assert!(member.handle(&event, 1501).is_none(), "a repeated completion does not restart the field");
+        assert!(areas(&member, 11_500).is_empty());
+    }
+
+    #[tokio::test]
+    async fn player_kills_credit_native_charge_to_the_killer_and_both_assist_types() {
+        use crate::{build::season3, content::items, game::{abilities::Abilities, player::{Applied, Attacker}}, wire::Message};
+        let build = season3();
+        let log = log("combat-ultimate-charge");
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for conn in 1..=4 {
+            let mut member = playing(conn, &log);
+            member.team = Some(if conn == 4 { team::Team::Bravo } else { team::Team::Alpha });
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.applied = Some(Applied { faction: 7, ability: items::BIOVIDA_BOOST, character: None });
+            player.abilities = Abilities::new(None);
+            player.inventory.grant_skills(build, LOCAL_PLAYER, items::BIOVIDA_BOOST, crate::content::get().faction(7).unwrap().ultimate, &mut member.ids);
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "season3", members: vec![1, 2, 3, 4], joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33), status,
+            log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        instance.share();
+        for queue in &mut queues { while queue.try_recv().is_ok() {} }
+        let victim = &mut instance.members[3].member;
+        let now = victim.server_clock();
+        let player = &mut victim.gameplay.as_mut().unwrap().player;
+        player.health = 10.;
+        player.attackers = vec![Attacker { conn: 2, damage: 30, at: now }, Attacker { conn: 3, damage: 80, at: now }];
+        let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        instance.damage_player(0, 3, &action, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0 });
+        for (index, amount) in [(0, 100), (1, 50), (2, 50)] {
+            let expected = Message::parse(&super::super::events::ultimate_snapshot(build, LOCAL_PLAYER, amount, &instance.members[index].member.ids)).unwrap();
+            let mut frames = crate::wire::FrameReader::default();
+            while let Ok((_, bytes)) = queues[index].try_recv() { frames.push(&bytes); }
+            let sent = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect::<Vec<_>>();
+            assert!(sent.contains(&expected), "combat reward for player {}", index + 1);
+        }
+        assert_eq!(instance.members[0].member.stats.kills, 1);
+        assert_eq!(instance.members[1].member.stats.assists, 1);
+        assert_eq!(instance.members[2].member.stats.assists, 1);
+    }
+
+    #[tokio::test]
     async fn proximity_heal_heals_friendly_players_near_a_healer_until_they_leave() {
         use super::super::{player::Applied, talents::PROXIMITY_TICK_MS, team::Team};
         let log = log("proximity-heal");
@@ -1607,6 +1690,28 @@ mod tests {
         }
         instance.proximity_heal();
         assert_eq!((health(&instance, 0), health(&instance, 1), health(&instance, 2)), (53., 53., 50.));
+        for guid in ["271647AA623A91630002DF77126361F6", "2736EF8C5E3874D00004E7BEEE0A72DB", "D67852696238E74E0002BB4D2BB8C7B7"] {
+            use crate::content::Mechanic;
+            let heal = match crate::content::get().ability(Id::from_guid(guid).unwrap()).unwrap().mechanic.unwrap() {
+                Mechanic::ThrownScript(skill) => skill.area_heal,
+                Mechanic::DeployedNpc(skill) => skill.area_heal.unwrap(),
+                Mechanic::DeployedField(skill) => skill.area_heal,
+                _ => unreachable!(),
+            };
+            let member = &mut instance.members[1].member;
+            let now = member.server_clock();
+            let gameplay = member.gameplay.as_mut().unwrap();
+            gameplay.proximity_healing.as_mut().unwrap().healed_until -= PROXIMITY_TICK_MS;
+            gameplay.area_healing.push(super::super::talents::AreaHealing { heal, instance: LOCAL_PLAYER, graph: None,
+                until: now + heal.duration_ms, healed_until: now, damage_sequence: gameplay.player.damage_sequence });
+            instance.proximity_heal();
+            assert!(healing(&instance, 1).is_none(), "active {guid} ends the passive, including a due heal tick");
+            assert_eq!(health(&instance, 1), 53.);
+            instance.members[1].member.gameplay.as_mut().unwrap().area_healing.clear();
+            instance.proximity_heal();
+            assert_eq!(healing(&instance, 1).unwrap().source, 1, "the passive resumes when the status ends");
+            assert_eq!(health(&instance, 1), 53., "suppressed time does not accumulate healing");
+        }
         instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [10., 0., 0.];
         instance.proximity_heal();
         assert!(healing(&instance, 1).is_none(), "leaving the healer's radius ends the effect");
@@ -1643,7 +1748,7 @@ mod tests {
         let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
         assert_eq!(gameplay.area_healing.len(), 2, "Remedio does not mask Biovida");
         assert_eq!(gameplay.player.health, 56., "each status contributes its own tick");
-        gameplay.player.take_damage(2., now);
+        gameplay.player.take_damage(season3(), 2., now);
         gameplay.player.heal(season3(), 2.);
         instance.area_heal();
         let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
@@ -1651,8 +1756,9 @@ mod tests {
         assert_eq!(gameplay.area_healing[0].heal, remedio.area_heal.unwrap());
         let supremo_id = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
         let Some(Mechanic::DeployedField(supremo)) = crate::content::get().ability(supremo_id).unwrap().mechanic else { panic!("Supremo") };
-        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.field = Some(super::super::skills::Field::accepted(
-            supremo_id, supremo, Id { low: 0x252, ..LOCAL_PLAYER }, [0.; 3], now));
+        let mut field = super::super::skills::Field::accepted(supremo_id, supremo, Id { low: 0x252, ..LOCAL_PLAYER }, [0.; 3], now);
+        field.deploy(now);
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.field = Some(field);
         instance.area_heal();
         let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
         assert_eq!(gameplay.area_healing.len(), 2, "Supremo can raise maximum health while Remedio is active");
@@ -1687,7 +1793,7 @@ mod tests {
         let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
         assert_eq!(gameplay.player.health, 100.);
         assert!(gameplay.area_healing.is_empty());
-        gameplay.player.take_damage(20., now);
+        gameplay.player.take_damage(season3(), 20., now);
         instance.area_heal();
         let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
         assert_eq!(gameplay.player.health, 80.);
@@ -1733,7 +1839,7 @@ mod tests {
         assert!(healing(&instance, 0).unwrap().graph.is_none(), "the graph waits for the client to process the rule");
         instance.area_heal();
         assert!(healing(&instance, 0).unwrap().graph.is_some());
-        instance.members[0].member.gameplay.as_mut().unwrap().player.take_damage(12., now);
+        instance.members[0].member.gameplay.as_mut().unwrap().player.take_damage(crate::build::season3(), 12., now);
         instance.area_heal();
         assert!(healing(&instance, 0).is_none(), "damage cancels the status");
         assert!(instance.members[0].member.gameplay.as_ref().unwrap().applied_healing_areas.len() == 1);

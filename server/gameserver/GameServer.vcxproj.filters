@@ -923,6 +923,9 @@
     <None Include="test\fixtures\season3-skill-module-selection.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-skill-node-finished-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-skill-stop-unconditional.hex">
       <Filter>test\fixtures</Filter>
     </None>

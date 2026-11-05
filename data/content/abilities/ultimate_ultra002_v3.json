@@ -11,6 +11,11 @@
     "equipScript": "D67852696238F1C20002FAD8B67C85B3",
     "deployScript": "D6785269623A258D0002FA8CC5329751",
     "flags": 12,
+    "activation": {
+      "deployNode": 42785,
+      "timeoutMs": 1000,
+      "minimumHealthMargin": 1
+    },
     "durationMs": 10000,
     "charge": 2000,
     "areaHeal": {
@@ -23,6 +28,7 @@
       "durationMs": 200,
       "refreshes": true,
       "endsAtFullHealth": false,
+      "suppressesProximityHeal": true,
       "cancelledByDamage": false,
       "healthBonus": {
         "attribute": "BAE5695B514B73410000001317336172",

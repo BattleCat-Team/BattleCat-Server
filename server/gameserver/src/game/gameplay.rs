@@ -733,19 +733,19 @@ mod tests {
             let mut game = playing();
             game.player.applied = Some(Applied { faction, ability: Id::NULL, character: None });
             game.player.health = 50.;
-            game.player.take_damage(10., 1000);
+            game.player.take_damage(build, 10., 1000);
             assert!(!game.player.regenerate(build, 1000 + delay), "no tick has passed yet");
             assert!(game.player.regenerate(build, 1000 + delay + 50));
             assert_eq!(game.player.health, 41.5);
             // A hit restarts the delay; time already passed does not count twice.
-            game.player.take_damage(1.5, 2000);
+            game.player.take_damage(build, 1.5, 2000);
             assert!(!game.player.regenerate(build, 2000 + delay - 1));
             assert!(game.player.regenerate(build, 2000 + delay + 1000));
             assert_eq!(game.player.health, 40. + 20. * 1.5);
             assert!(game.player.regenerate(build, 1_000_000));
             assert!(!game.player.regenerate(build, 1_000_050), "full health stays");
             let full = game.player.health;
-            game.player.take_damage(full, 1_000_100);
+            game.player.take_damage(build, full, 1_000_100);
             assert!(!game.player.regenerate(build, 2_000_000), "the dead do not regenerate");
         }
     }
@@ -763,7 +763,7 @@ mod tests {
     fn only_a_player_who_has_spawned_can_be_dead() {
         let plan = super::super::match_world::test_plan(crate::build::season3(), 1, 0, 0, 2);
         let mut game = Gameplay::for_match(plan, std::collections::HashMap::new());
-        game.player.take_damage(10_000., 0);
+        game.player.take_damage(crate::build::season3(), 10_000., 0);
         assert!(!game.dead(), "before the first spawn");
         game.initial_spawn = InitialSpawn::Completed;
         assert!(game.dead());

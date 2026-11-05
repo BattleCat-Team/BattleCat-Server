@@ -478,6 +478,15 @@ impl Member {
             self.on_agent_report(event)
         } else if opcode == events.skill_start && self.gameplay.is_some() {
             self.on_skill_start(event, server_clock)
+        } else if Some(opcode) == events.skill_node_finished && self.gameplay.is_some() {
+            match skills::NodeFinished::parse(&event.message.body, world::LOCAL_PLAYER) {
+                Ok(request) => {
+                    let player = &mut self.gameplay.as_mut()?.player;
+                    let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock);
+                    (!frames.is_empty()).then_some(("skill-node-finished", frames))
+                }
+                Err(error) => self.rejected(event, error),
+            }
         } else if opcode == events.skill_object_request && self.gameplay.is_some() {
             let request = skills::ObjectRequest::actor(self.build, &event.message.body).and_then(|actor| {
                 let request = skills::ObjectRequest::parse(self.build, &event.message.body, actor)?;

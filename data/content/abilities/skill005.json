@@ -23,6 +23,7 @@
       "durationMs": 6000,
       "refreshes": false,
       "endsAtFullHealth": true,
+      "suppressesProximityHeal": true,
       "cancelledByDamage": true
     }
   }

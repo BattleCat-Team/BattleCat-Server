@@ -137,9 +137,10 @@ impl Deployment {
         crate::game::practice_targets::intersect_segment(origin, end, spawn, &self.npc.hitboxes).map(|(fraction, distance, _)| (fraction, distance))
     }
 
-    pub fn damage(&mut self, damage: f32, now: u64) {
+    pub fn damage(&mut self, damage: f32, now: u64) -> bool {
         self.health = (self.health - damage).max(0.);
         if self.health == 0. { self.expires_at = now; }
+        self.health == 0.
     }
 
     pub fn health(&self, build: &Build, clock: i64, ids: &IdTable) -> Vec<u8> {

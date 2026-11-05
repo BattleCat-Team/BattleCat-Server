@@ -85,6 +85,7 @@
       "durationMs": 200,
       "refreshes": true,
       "endsAtFullHealth": false,
+      "suppressesProximityHeal": true,
       "cancelledByDamage": false
     },
     "remoteScript": "2736EF8C5F5B0DCC00033FD42DC2FFFB",

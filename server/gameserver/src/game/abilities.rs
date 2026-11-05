@@ -14,6 +14,9 @@ const MAX_ACTIVE_GRENADES: usize = 16;
 /// After a timed ultimate ends, its object waits at most this long for the client's weapon change.
 const OBJECT_REMOVAL_DELAY_MS: u64 = 1000;
 
+#[derive(Debug, Clone, Copy)]
+pub enum ChargeEvent { Kill, DamageAssist, KillAssist, SkillDestroyed }
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ActiveGrenade {
     pub grenade: Grenade,
@@ -51,7 +54,7 @@ pub struct HealingArea {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Abilities {
     refill: Option<Refill>,
-    ultimate_spent: bool,
+    ultimate_charge: i32,
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<ActiveGrenade>,
@@ -70,8 +73,47 @@ pub struct Abilities {
 
 impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_spent: false, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, field: None, object_removal: None,
+        Self { refill, ultimate_charge: 0, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, field: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, shown: Vec::new() }
+    }
+
+    /// Publishes charge for newly granted skills; only a faction change resets native match charge.
+    pub fn select_ultimate(&mut self, build: &Build, ultimate: Id, faction_changed: bool, ids: &IdTable) -> Vec<u8> {
+        let Some(maximum) = maximum_charge(ultimate) else { self.ultimate_charge = 0; return Vec::new(); };
+        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none()) else {
+            self.ultimate_charge = maximum;
+            return Vec::new();
+        };
+        if faction_changed { self.ultimate_charge = rules.starting_charge.min(maximum); }
+        events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids)
+    }
+
+    pub fn add_charge(&mut self, build: &Build, inventory: &Inventory, event: ChargeEvent, ids: &IdTable) -> Vec<u8> {
+        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none() && self.equipped.is_none()
+            && self.field.is_none_or(Field::deployed)) else { return Vec::new(); };
+        let Some(maximum) = inventory.skill_items().and_then(|skills| maximum_charge(skills[0].1)) else { return Vec::new(); };
+        let amount = match event {
+            ChargeEvent::Kill => rules.kill,
+            ChargeEvent::DamageAssist => rules.damage_assist,
+            ChargeEvent::KillAssist => rules.kill_assist,
+            ChargeEvent::SkillDestroyed => rules.skill_destroyed,
+        };
+        let charge = self.ultimate_charge.saturating_add(amount).min(maximum);
+        if charge == self.ultimate_charge { return Vec::new(); }
+        self.ultimate_charge = charge;
+        events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids)
+    }
+
+    pub fn minimum_health(&self, maximum: f32, now: u64) -> f32 {
+        self.field.map_or(0., |field| field.minimum_health(maximum, now))
+    }
+
+    pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64) -> Vec<u8> {
+        let Some(field) = self.field.as_mut().filter(|field|
+            field.instance == request.instance && field.deploy_node() == request.node) else { return Vec::new(); };
+        if !field.deploy(now) { return Vec::new(); }
+        self.ultimate_charge = 0;
+        events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids)
     }
 
     #[cfg(test)]
@@ -103,12 +145,13 @@ impl Abilities {
         std::mem::take(&mut self.shown)
     }
 
-    pub fn damage_deployment(&mut self, damage: f32, now: u64) {
+    pub fn damage_deployment(&mut self, damage: f32, now: u64) -> bool {
         let deployment = self.deployment.as_mut().expect("validated deployment hit");
-        deployment.damage(damage, now);
+        let destroyed = deployment.damage(damage, now);
         let delay = deployment.refill_delay(self.refill);
         self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
         self.shown.push(Shown::DeploymentHealth(*deployment));
+        destroyed
     }
 
     /// What a player who starts seeing this one needs of the uses still running.
@@ -146,7 +189,8 @@ impl Abilities {
             let field = Field::accepted(item_type, deployed, request.instance, position, now);
             let mut frames = events::announce(build, ids, &field.resources());
             frames.extend(events::announce(build, ids, &[request.instance]));
-            if self.ultimate_spent || self.field.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+            if self.refill.is_none() && self.ultimate_charge < deployed.charge
+                || self.field.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
                 frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
                 return Some(frames);
             }
@@ -155,12 +199,12 @@ impl Abilities {
             frames.extend(field.start(LOCAL_PLAYER, request.instance, ids, build));
             self.shown.push(Shown::Field(field));
             self.field = Some(field);
-            self.ultimate_spent = self.refill.is_none();
             return Some(frames);
         }
         let (item, timed) = EquippedSkill::matches(request, skills)?;
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-        if self.ultimate_spent || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+        if self.refill.is_none() && self.ultimate_charge < timed.charge
+            || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
@@ -177,7 +221,7 @@ impl Abilities {
         frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
         self.shown.push(Shown::SkillStarted { request: request.clone(), skill });
         self.equipped = Some(skill);
-        self.ultimate_spent = self.refill.is_none();
+        self.ultimate_charge = 0;
         Some(frames)
     }
 
@@ -209,9 +253,9 @@ impl Abilities {
         let skill = self.equipped.take();
         let refill = self.ultra_refill.take();
         let mut frames = self.remove_object(build, ids);
-        if let Some(field) = self.field.take() {
+        if let Some(field) = self.field.filter(|field| !field.deployed()) {
+            self.field = None;
             frames.extend(field.stop(LOCAL_PLAYER, ids, build));
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
             self.shown.push(Shown::FieldStopped { instance: field.instance });
         }
         if let Some(skill) = skill {
@@ -219,7 +263,8 @@ impl Abilities {
             frames.extend(self.stop_skill(skill, build, ids));
         }
         if let Some(charge) = skill.map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER,
+                if self.refill.is_some() || build.ultimate_charge.is_none() { charge } else { self.ultimate_charge }, ids));
         }
         frames
     }
@@ -231,7 +276,6 @@ impl Abilities {
             self.shown.push(Shown::DeploymentRemoved(deployment));
         }
         self.deployment_refill = None;
-        self.ultimate_spent = false;
         frames
     }
 
@@ -278,15 +322,20 @@ impl Abilities {
         if self.object_removal.is_some_and(|(_, at)| server_clock >= at) {
             frames.extend(self.remove_object(build, ids));
         }
+        if let Some(field) = self.field.as_mut().filter(|field| !field.deployed() && server_clock >= field.deploy_at()) {
+            field.deploy(field.deploy_at());
+            self.ultimate_charge = 0;
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+        }
         if let Some(field) = self.field.filter(|field| field.expired(server_clock)) {
             self.field = None;
             frames.extend(field.stop(LOCAL_PLAYER, ids, build));
             self.shown.push(Shown::FieldStopped { instance: field.instance });
-            if let Some(refill) = self.refill {
+            if let Some(refill) = self.refill.filter(|_| inventory.skill_items().is_some_and(|skills| skills[0].1 == field.item_type())) {
                 let item = inventory.skill_items().map_or(Id::NULL, |skills| skills[0].0);
                 self.ultra_refill = Some(UltraRefill { item, charge: field.charge(), at: server_clock + refill.ultimate_ms });
             }
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids));
         }
         if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
             frames.extend(self.finish_ultimate(build, ids, server_clock, false));
@@ -296,6 +345,7 @@ impl Abilities {
         }
         if let Some(refill) = self.ultra_refill.filter(|refill| server_clock >= refill.at) {
             if inventory.skill_items().is_some_and(|skills| skills[0].0 == refill.item) {
+                self.ultimate_charge = refill.charge;
                 frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, refill.charge, ids));
             }
             self.ultra_refill = None;
@@ -405,6 +455,15 @@ impl Abilities {
     }
 }
 
+/// The native resource limit of a reconstructed ultimate.
+fn maximum_charge(item: Id) -> Option<i32> {
+    match content::get().ability(item)?.mechanic? {
+        Mechanic::EquippedTimed(skill) => Some(skill.charge),
+        Mechanic::DeployedField(skill) => Some(skill.charge),
+        _ => None,
+    }
+}
+
 /// The granted ability's item type and mechanic, when this throw uses it.
 fn granted_ability(build: &Build, inventory: &Inventory, request: &ThrowRequest) -> Option<(Id, Mechanic)> {
     let (_, item_type) = inventory.ability().filter(|&(instance, _)| instance == request.item)?;
@@ -423,18 +482,131 @@ mod tests {
     }
 
     #[test]
+    fn match_rewards_recharge_a_spent_field_without_expiry_erasing_earned_charge() {
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut inventory = Inventory::default();
+        inventory.grant_skills(build, LOCAL_PLAYER, content::items::BIOVIDA_BOOST, supremo, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.select_ultimate(build, supremo, true, &ids);
+        let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+        let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        for _ in 0..19 { abilities.add_charge(build, &inventory, ChargeEvent::Kill, &ids); }
+        assert_eq!(abilities.ultimate_charge, 1900);
+        assert_eq!(abilities.select_ultimate(build, supremo, false, &ids),
+            events::ultimate_snapshot(build, LOCAL_PLAYER, 1900, &ids), "replacing skills preserves earned charge in the HUD");
+        let rejected = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap();
+        assert!(opcodes(&rejected).contains(&build.events.skill_stop));
+        assert!(abilities.field.is_none(), "a predicted ultimate cannot spend more than the server awarded");
+        abilities.add_charge(build, &inventory, ChargeEvent::DamageAssist, &ids);
+        abilities.add_charge(build, &inventory, ChargeEvent::KillAssist, &ids);
+        assert_eq!(abilities.ultimate_charge, 2000);
+        assert!(abilities.add_charge(build, &inventory, ChargeEvent::SkillDestroyed, &ids).is_empty(), "charge is bounded");
+        request.instance.low += 1;
+        abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap();
+        abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500);
+        assert_eq!(abilities.ultimate_charge, 0);
+        for _ in 0..10 { abilities.add_charge(build, &inventory, ChargeEvent::Kill, &ids); }
+        abilities.tick(build, &mut inventory, &mut ids, 10_500, 10_500);
+        assert!(abilities.field.is_none());
+        assert_eq!(abilities.ultimate_charge, 1000, "the field consumes charge on deployment, not on expiry");
+        abilities.end_skill_uses(build, &ids);
+        assert_eq!(abilities.ultimate_charge, 1000, "changing the selected ability cannot refill an ultimate");
+        for _ in 0..20 { abilities.add_charge(build, &inventory, ChargeEvent::SkillDestroyed, &ids); }
+        request.instance.low += 1;
+        let accepted = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 10_501, [0.; 3]).unwrap();
+        assert!(opcodes(&accepted).contains(&build.events.skill_start), "earned charge permits another use");
+    }
+
+    #[test]
+    fn supremo_protection_is_bounded_by_its_owned_deploy_event_and_native_timeout() {
+        use crate::game::player::{Applied, Phase, Player};
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        for event in [false, true] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let mut player = Player::new(None, Default::default());
+            player.phase = Phase::Playing;
+            player.applied = Some(Applied { faction: 7, ability: content::items::BIOVIDA_BOOST, character: None });
+            player.inventory.grant_skills(build, LOCAL_PLAYER, content::items::BIOVIDA_BOOST, supremo, &mut ids);
+            player.abilities.ultimate_charge = 2000;
+            let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+            let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+            player.on_skill_start(build, &request, &mut ids, 1000).unwrap();
+            assert!(player.abilities.healing_areas(1000).is_empty());
+            assert_eq!(player.take_damage(build, 1000., 1100), (0., 0));
+            assert_eq!(player.health, 100., "protection cannot heal through an incoming hit");
+            let wrong_instance = skills::NodeFinished { instance: Id::NULL, node: 42785 };
+            let wrong_node = skills::NodeFinished { instance: request.instance, node: 39936 };
+            assert!(player.abilities.on_node_finished(build, wrong_instance, &ids, 1200).is_empty());
+            assert!(player.abilities.on_node_finished(build, wrong_node, &ids, 1200).is_empty());
+            let deployed_at = if event {
+                let done = skills::NodeFinished { instance: request.instance, node: 42785 };
+                assert!(!player.abilities.on_node_finished(build, done, &ids, 1500).is_empty());
+                assert!(player.abilities.on_node_finished(build, done, &ids, 1501).is_empty());
+                1500
+            } else {
+                player.abilities.tick(build, &mut player.inventory, &mut ids, 2000, 2000);
+                2000
+            };
+            assert_eq!(player.abilities.healing_areas(deployed_at)[0].remaining_ms, 10_000);
+            assert_eq!(player.take_damage(build, 1000., deployed_at), (100., 100), "deployed fields do not keep activation protection");
+            assert!(!player.alive());
+        }
+    }
+
+    #[test]
+    fn deployed_supremo_survives_respawn_and_faction_changes_without_free_charge() {
+        use crate::game::player::{Applied, Phase, Player};
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let biovida = content::items::BIOVIDA_BOOST;
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut player = Player::new(None, Default::default());
+        player.phase = Phase::Playing;
+        player.applied = Some(Applied { faction: 7, ability: biovida, character: None });
+        player.faction = Some((7, biovida, 1));
+        player.inventory.grant_skills(build, LOCAL_PLAYER, biovida, supremo, &mut ids);
+        player.abilities.ultimate_charge = 2000;
+        let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+        let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        player.on_skill_start(build, &request, &mut ids, 0).unwrap();
+        player.abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500);
+        player.on_respawn(build, &mut ids, 1000).unwrap();
+        assert_eq!(player.abilities.field.unwrap().instance, request.instance);
+        assert_eq!(player.abilities.ultimate_charge, 0);
+        player.faction = Some((8, content::items::MAG_BARRIER, 2));
+        player.apply_faction(build, &mut ids, 2000);
+        assert_eq!(player.applied.unwrap().faction, 8);
+        assert_eq!(player.abilities.field.unwrap().instance, request.instance);
+        assert_eq!(player.abilities.ultimate_charge, 0);
+        player.faction = Some((7, biovida, 3));
+        player.apply_faction(build, &mut ids, 2500);
+        player.abilities.add_charge(build, &player.inventory, ChargeEvent::Kill, &ids);
+        player.faction = Some((7, Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap(), 4));
+        player.apply_faction(build, &mut ids, 3000);
+        assert_eq!(player.abilities.ultimate_charge, 100, "an ability change preserves earned charge");
+        assert_eq!(player.abilities.healing_areas(3000).len(), 1);
+        player.abilities.tick(build, &mut player.inventory, &mut ids, 10_500, 10_500);
+        assert!(player.abilities.field.is_none());
+        assert_eq!(player.abilities.ultimate_charge, 100);
+    }
+
+    #[test]
     fn a_deployed_field_stays_spent_in_a_match_after_it_ends() {
         let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
         let Some(Mechanic::DeployedField(deployed)) = content::get().ability(supremo).unwrap().mechanic else { panic!("Medico Supremo mechanic") };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         let mut abilities = Abilities::new(None);
-        abilities.field = Some(Field::accepted(supremo, deployed, LOCAL_PLAYER, [0.; 3], 0));
-        abilities.ultimate_spent = true;
+        let mut field = Field::accepted(supremo, deployed, LOCAL_PLAYER, [0.; 3], 0);
+        field.deploy(0);
+        abilities.field = Some(field);
         abilities.tick(season3(), &mut Inventory::default(), &mut ids, deployed.duration_ms - 1, 0);
-        assert!(abilities.ultimate_spent, "it stays spent while it runs");
+        assert_eq!(abilities.ultimate_charge, 0, "it stays spent while it runs");
         abilities.tick(season3(), &mut Inventory::default(), &mut ids, deployed.duration_ms, 0);
-        assert!(abilities.ultimate_spent && abilities.field.is_none());
+        assert!(abilities.ultimate_charge == 0 && abilities.field.is_none());
     }
 
     #[test]
@@ -446,10 +618,12 @@ mod tests {
             let mut inventory = Inventory::default();
             inventory.grant_skills(build, LOCAL_PLAYER, content::items::BIOVIDA_BOOST, supremo, &mut ids);
             let mut abilities = Abilities::new(refill);
+            abilities.ultimate_charge = 2000;
             let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
             let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
             assert!(opcodes(&abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap())
                 .contains(&build.events.skill_start));
+            abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 0);
             let ended = abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
             assert!(opcodes(&ended).contains(&build.events.skill_stop));
             request.instance.low += 1;
@@ -504,7 +678,9 @@ mod tests {
         assert_eq!(abilities.healing_areas(1).len(), 1);
         let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
         let Some(Mechanic::DeployedField(field)) = content::get().ability(supremo).unwrap().mechanic else { panic!("Supremo") };
-        abilities.field = Some(Field::accepted(supremo, field, Id { low: 42, ..LOCAL_PLAYER }, [0.; 3], 0));
+        let mut deployed = Field::accepted(supremo, field, Id { low: 42, ..LOCAL_PLAYER }, [0.; 3], 0);
+        deployed.deploy(0);
+        abilities.field = Some(deployed);
         let areas = abilities.healing_areas(1);
         assert_eq!(areas.len(), 2);
         assert!(areas.iter().any(|area| area.heal == items::thrown_script().area_heal));

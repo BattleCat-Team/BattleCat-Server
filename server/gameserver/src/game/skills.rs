@@ -42,6 +42,27 @@ pub struct Argument {
     pub text: String,
 }
 
+/// The completion of one node in an owned graph; it does not authorize another script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeFinished {
+    pub instance: Id,
+    pub node: i32,
+}
+
+impl NodeFinished {
+    pub fn parse(body: &[u8], actor: Id) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        ensure!(r.int()? == 1, "unsupported skill-node actor count");
+        ensure!(r.raw_id()? == actor, "skill node targets another player");
+        let result = Self { instance: r.raw_id()?, node: r.int()? };
+        // The network wrapper appends a packed flag and an unsigned value (S3 2781bc0).
+        r.boolean()?;
+        r.uint()?;
+        r.finish()?;
+        Ok(result)
+    }
+}
+
 /// A local skill-object prediction, identified by its server-owned graph and spawn node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectRequest {
@@ -164,6 +185,22 @@ mod tests {
     use crate::build::season3;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn node_completion_includes_the_full_native_network_wrapper() {
+        let body = fixture!("season3-skill-node-finished-raw");
+        let expected = NodeFinished { instance: Id { low: 0xaacc2eb46aebed8c, high: 0x1096552128f89 }, node: 42785 };
+        assert_eq!(NodeFinished::parse(&body, LOCAL_PLAYER).unwrap(), expected);
+        for length in 0..body.len() { assert!(NodeFinished::parse(&body[..length], LOCAL_PLAYER).is_err()); }
+        assert!(NodeFinished::parse(&body, Id::NULL).is_err());
+        let mut extra = body.clone(); extra.push(0);
+        assert!(NodeFinished::parse(&extra, LOCAL_PLAYER).is_err());
+        // The original wrapper emits this suffix for flag=true and value=300.
+        let extended = [&body[..body.len() - 2], &[1, 0xac, 2]].concat();
+        assert_eq!(NodeFinished::parse(&extended, LOCAL_PLAYER).unwrap(), expected);
+        let mut actors = body; actors[0] = 4;
+        assert!(NodeFinished::parse(&actors, LOCAL_PLAYER).is_err());
+    }
 
     #[test]
     fn unbound_grenade_requests_match_both_native_codecs() {

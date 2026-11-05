@@ -205,9 +205,10 @@ impl Player {
     }
 
     /// Removes up to the remaining health; returns the damage applied and the shown health lost.
-    pub fn take_damage(&mut self, amount: f32, server_clock: u64) -> (f32, i32) {
+    pub fn take_damage(&mut self, build: &Build, amount: f32, server_clock: u64) -> (f32, i32) {
         let before = self.shown_health();
-        let applied = amount.min(self.health);
+        let minimum = self.abilities.minimum_health(self.maximum_health(build), server_clock);
+        let applied = amount.min((self.health - minimum).max(0.));
         self.health -= applied;
         if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
@@ -219,7 +220,7 @@ impl Player {
     pub fn regenerate(&mut self, build: &Build, server_clock: u64) -> bool {
         let regen = &build.combat.health_regen;
         let Some(applied) = self.applied.filter(|_| self.alive()) else { return false };
-        let max = max_health(build, Some(applied.faction)) as f32;
+        let max = self.maximum_health(build);
         if self.health >= max { return false; }
         let delay = regen.faction_delays_ms.get(&applied.faction).copied().unwrap_or(regen.delay_ms);
         let from = self.regenerated_until.max(self.damaged_at + delay);
@@ -379,9 +380,10 @@ impl Player {
             return Vec::new();
         }
         let mut frames = Vec::new();
-        let faction_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
+        let faction_changed = previous.is_none_or(|applied| applied.faction != faction);
+        let skills_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
         let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
-        if faction_changed {
+        if skills_changed {
             frames.extend(self.abilities.end_skill_uses(build, ids));
             frames.extend(self.inventory.grant_skills(build, LOCAL_PLAYER, ability, data.ultimate, ids));
         }
@@ -389,14 +391,14 @@ impl Player {
         if self.confirmed.take() != Some(wanted) {
             frames.extend(self.selection_updates(build, wanted, previous, ids));
         }
-        if faction_changed {
+        if skills_changed {
             let skills = self.inventory.skill_items().expect("granted skills");
             let update = FactionUpdate { ability, skills, skill_modules: self.inventory.skill_modules(),
                 ..FactionUpdate::new(FactionUpdate::FACTION, faction) };
             frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
         }
         // Ability and character changes within a faction keep its passive talents running.
-        if previous.is_none_or(|applied| applied.faction != faction) {
+        if faction_changed {
             if let Some(&announcer) = build.faction_announcers.get(&faction) {
                 frames.extend(events::announce(build, ids, &[announcer]));
                 let update = FactionUpdate { announcer, ..FactionUpdate::new(FactionUpdate::ANNOUNCER, faction) };
@@ -407,6 +409,7 @@ impl Player {
             self.health = max_health(build, Some(faction)) as f32;
             frames.extend(self.health_snapshot(build, ids, server_clock));
         }
+        if skills_changed { frames.extend(self.abilities.select_ultimate(build, data.ultimate, faction_changed, ids)); }
         if let Some(character) = character_changed {
             let outfit = self.outfits.get(&character).copied()
                 .or_else(|| content::get().character(character).and_then(|character| character.default_outfit));

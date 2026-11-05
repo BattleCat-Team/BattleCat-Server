@@ -141,6 +141,8 @@ pub struct AreaHeal {
     pub refreshes: bool,
     pub cancelled_by_damage: bool,
     pub ends_at_full_health: bool,
+    /// The passive ProximityHeal rule blacklists this healing status.
+    pub suppresses_proximity_heal: bool,
     /// Raises maximum health while the status lasts and fills it as it starts.
     pub health_bonus: Option<HealthBonus>,
 }
@@ -213,9 +215,19 @@ pub struct DeployedField {
     pub deploy_script: Id,
     /// Start flags of the client's own deployment.
     pub flags: u8,
+    pub activation: FieldActivation,
     pub duration_ms: u64,
     pub charge: i32,
     pub area_heal: AreaHeal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldActivation {
+    pub deploy_node: i32,
+    pub timeout_ms: u64,
+    /// The activation graph caps health at maximum + the field bonus - this margin.
+    pub minimum_health_margin: i32,
 }
 
 /// A skill object that a child graph of the equipment graph waits for, such as the Aegis dome.
