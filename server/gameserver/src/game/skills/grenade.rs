@@ -22,6 +22,9 @@ pub struct Grenade {
     pub object_kind: Option<crate::content::PredictedObject>,
     /// What the graph applies around its user while it runs.
     pub area_heal: Option<AreaHeal>,
+    pub self_status: Option<crate::content::SelfStatus>,
+    pub cooldown_ms: u64,
+    pub pulse: Option<crate::content::Pulse>,
 }
 
 impl Grenade {
@@ -36,7 +39,7 @@ impl Grenade {
         let remaining = request.fuse_ms.saturating_sub(elapsed).max(0) as u64;
         let flight_left = end.elapsed_ms.min(request.fuse_ms).saturating_sub(elapsed).max(0) as u64;
         Self { handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
-            end, counter: request.counter, overcooked, script: grenade.impact_script, equip: Id::NULL, weapon, object_kind: Some(grenade.ground_object), area_heal: None }
+            end, counter: request.counter, overcooked, script: grenade.impact_script, equip: Id::NULL, weapon, object_kind: Some(grenade.ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None }
     }
 
     /// Syntax alone does not authorize a use: the caller also checks the granted item, cooldown,
@@ -50,7 +53,7 @@ impl Grenade {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let handover_at = server_clock + request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         Self { handover_at, explode_at: handover_at + thrown.duration_ms, end: request.end, counter: request.counter,
-            overcooked: false, script: thrown.impact_script, equip: thrown.equip_script, weapon, object_kind: None, area_heal: Some(thrown.area_heal) }
+            overcooked: false, script: thrown.impact_script, equip: thrown.equip_script, weapon, object_kind: None, area_heal: thrown.area_heal, self_status: thrown.self_status, cooldown_ms: thrown.cooldown_ms, pulse: thrown.pulse }
     }
 
     pub fn world_object(self, object: Id, source: Id) -> crate::game::object_state::WorldSkillObject {
@@ -75,9 +78,19 @@ impl Grenade {
             WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, \
             myFireEventIndex = 0, myInitialOrientation = 0 0 0, myOvercooked = {overcooked}, myTimedOut = {timed_out}, }}",
             self.counter, self.weapon.to_guid());
-        StartRequest { actor, scripts: [self.script, self.equip, self.equip], instance,
+        let mut frames = StartRequest { actor, scripts: [self.script, self.equip, self.equip], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: 0, reused_instance: false }.message(ids, build)
+            flags: 0, reused_instance: false }.message(ids, build);
+        if let Some(pulse) = self.pulse {
+            let variables = pulse.variables;
+            frames.extend(super::sync_floats(build, actor, instance, &[
+                (variables.duration, (self.explode_at - self.handover_at) as f32 / 1000.),
+                (variables.range, pulse.radius),
+                (variables.cooldown, self.cooldown_ms as f32 / 1000.),
+                (variables.interval, pulse.interval_ms as f32 / 1000.),
+            ], ids));
+        }
+        frames
     }
 }
 
@@ -128,6 +141,42 @@ mod tests {
     }
 
     #[test]
+    fn intel_confirms_the_network_variables_that_otherwise_roll_back_after_five_seconds() {
+        let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
+        let batch = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        let item = Id::from_guid("2736EF8C61C252530003009F21A099C2").unwrap();
+        let Some(crate::content::Mechanic::ThrownScript(thrown)) = crate::content::get().ability(item).unwrap().mechanic
+            else { panic!("Intel mechanic") };
+        let grenade = Grenade::ability(&batch.throws[0], thrown, item, batch.throws[0].input_clock, 1000);
+        let instance = Id { low: 0x201, high: LOCAL_PLAYER.high };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, thrown.impact_script, thrown.equip_script, instance]);
+        let bytes = grenade.message(LOCAL_PLAYER, instance, 1000, &ids, season3());
+        let mut frames = crate::wire::FrameReader::default();
+        frames.push(&bytes);
+        let start = frames.next_frame().unwrap().unwrap();
+        assert_eq!(Message::parse(&start).unwrap().opcode, season3().events.skill_start);
+        let variables = frames.next_frame().unwrap().unwrap();
+        assert_eq!(variables, fixture!("season3-intel-graph-variables"));
+        assert!(frames.next_frame().unwrap().is_none());
+
+        let message = Message::parse(&variables).unwrap();
+        let mut reader = crate::wire::Reader::new(&message.body);
+        assert_eq!(reader.int().unwrap(), 1);
+        assert_eq!(reader.uint().unwrap(), 1);
+        assert_eq!(reader.uint().unwrap(), 4);
+        assert_eq!(reader.int().unwrap(), 0);
+        assert!(!reader.boolean().unwrap());
+        assert_eq!(reader.uint().unwrap(), 4);
+        for (index, value) in [(0, 14.9_f32), (2, 20.), (3, 40.), (4, 4.)] {
+            assert_eq!(reader.int().unwrap(), index);
+            assert_eq!(reader.string(5).unwrap(), "float");
+            assert_eq!(reader.string(16).unwrap().parse::<f32>().unwrap(), value);
+        }
+        reader.finish().unwrap();
+    }
+
+    #[test]
     fn the_fuse_accounts_for_time_already_elapsed_and_never_waits_past_expiry() {
         let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
         let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
@@ -157,7 +206,7 @@ mod tests {
     #[test]
     fn impact_effect_matches_the_original_encoder() {
         let frag = Grenade { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
-            script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), area_heal: None,
+            script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 500 } };
         let instance = Id { low: 0x200, high: 0x100000000 };
         let mut ids = IdTable::default();

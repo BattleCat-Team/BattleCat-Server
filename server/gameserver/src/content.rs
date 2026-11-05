@@ -122,7 +122,52 @@ pub struct ThrownScript {
     /// The impact graph's AttrDuration, after which its native cooldown starts.
     pub duration_ms: u64,
     pub cooldown_ms: u64,
-    pub area_heal: AreaHeal,
+    pub area_heal: Option<AreaHeal>,
+    /// A status the graph keeps on its user.
+    pub self_status: Option<SelfStatus>,
+    /// Repeating sonar pulses; such a graph runs until the server stops it.
+    pub pulse: Option<Pulse>,
+}
+
+/// The graph's CreatePulse node waits for the server to create each pulse.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pulse {
+    pub variables: PulseVariables,
+    pub node: i32,
+    pub interval_ms: u64,
+    pub radius: f32,
+    /// Shows hostile players inside the radius that a pulse detected them.
+    pub warning_script: Id,
+}
+
+/// Network-variable indices declared by the pulsing deployment graph.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PulseVariables {
+    pub duration: i32,
+    pub range: i32,
+    pub cooldown: i32,
+    pub interval: i32,
+}
+
+/// A held shield's native mod. Other clients learn of the shield through RShared_ShieldState.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldShield {
+    pub module: Id,
+    pub health: f32,
+    /// What a client names as the hit body part of a shot that struck the shield.
+    pub body_part: Id,
+}
+
+/// A talent-rule status on the ability's user, shown to every client that sees that user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfStatus {
+    /// A dummy talent action and the status graph, as in `AreaHeal`.
+    pub status_action: Id,
+    pub status_script: Id,
 }
 
 /// A healing status the impact graph's AreaOfEffect applies around its user.
@@ -204,10 +249,24 @@ pub struct EquippedTimed {
     pub equip_script: Id,
     pub duration_ms: u64,
     pub charge: i32,
-    pub object: SkillObject,
+    /// The child graph's object, when the ultimate has one.
+    pub object: Option<SkillObject>,
+    pub detection: Option<Detection>,
 }
 
-/// An ultimate whose deployment graph the client starts itself, leaving an area where it stood.
+/// Reveals hostile players in range for as long as the ultimate runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detection {
+    /// CreatePulse in the equipment graph's first independently started child.
+    pub pulse_node: i32,
+    /// `PulseType`: the HUD names the source from it.
+    pub pulse_type: i32,
+    pub radius: u32,
+    pub interval_ms: u64,
+}
+
+/// A skill whose deployment graph the client starts itself.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployedField {
@@ -215,10 +274,16 @@ pub struct DeployedField {
     pub deploy_script: Id,
     /// Start flags of the client's own deployment.
     pub flags: u8,
-    pub activation: FieldActivation,
     pub duration_ms: u64,
-    pub charge: i32,
-    pub area_heal: AreaHeal,
+    #[serde(flatten)]
+    pub effect: FieldEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum FieldEffect {
+    Healing { activation: FieldActivation, charge: i32, area_heal: AreaHeal },
+    Shield { cooldown_ms: u64, shield: HeldShield },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -755,6 +820,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 13);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 15);
     }
 }

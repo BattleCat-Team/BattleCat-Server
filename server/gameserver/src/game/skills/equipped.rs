@@ -2,14 +2,16 @@
 //! acknowledges the client's predicted equipment graph, starts its child graph, confirms
 //! the local object prediction (the Aegis dome), drains the charge and ends the use.
 
+use anyhow::Context;
+
 use crate::build::Build;
-use crate::content::{self, AreaHeal, DeployedField, EquippedTimed, Mechanic};
+use crate::content::{self, AreaHeal, DeployedField, EquippedTimed, FieldEffect, Mechanic};
 use crate::game::object_state;
-use crate::wire::{Id, IdTable};
+use crate::wire::{Id, IdTable, Writer};
 
 use super::{Argument, ObjectRequest, StartRequest};
 
-/// A running ultimate of the mechanic "deployed-field". The client's own start runs its graph.
+/// A running skill of the mechanic "deployed-field". The client's own start runs its graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field {
     pub instance: Id,
@@ -22,19 +24,23 @@ pub struct Field {
 }
 
 impl Field {
-    /// The granted ultimate's item type and mechanic when the client deployed it. The deployment
-    /// data stays the client's; the server builds its own.
-    pub fn matches(request: &StartRequest, skills: [(Id, Id); 2]) -> Option<(Id, DeployedField)> {
-        let (_, item_type) = skills[0];
-        let Some(Mechanic::DeployedField(field)) = content::get().ability(item_type)?.mechanic else { return None };
-        (request.scripts == [field.deploy_script, field.equip_script, field.equip_script]
-            && request.flags == field.flags && !request.reused_instance)
-            .then_some((item_type, field))
+    /// The granted skill's item instance, type and mechanic when the client deployed it. The
+    /// deployment data stays the client's; the server builds its own.
+    pub fn matches(request: &StartRequest, skills: [(Id, Id); 2]) -> Option<(Id, Id, DeployedField)> {
+        skills.into_iter().find_map(|(item, item_type)| {
+            let Some(Mechanic::DeployedField(field)) = content::get().ability(item_type)?.mechanic else { return None };
+            (request.scripts == [field.deploy_script, field.equip_script, field.equip_script]
+                && request.flags == field.flags && !request.reused_instance)
+                .then_some((item, item_type, field))
+        })
     }
 
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
-        let deploy_at = now + field.activation.timeout_ms;
-        Self { instance, item_type, position, deploy_at, deployed: false, until: deploy_at + field.duration_ms, field }
+        let (deploy_at, deployed) = match field.effect {
+            FieldEffect::Healing { activation, .. } => (now + activation.timeout_ms, false),
+            FieldEffect::Shield { .. } => (now, true),
+        };
+        Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field }
     }
 
     /// Resources the deployment's start references, in announcement order.
@@ -61,7 +67,10 @@ impl Field {
 
     pub fn deployed(self) -> bool { self.deployed }
     pub fn deploy_at(self) -> u64 { self.deploy_at }
-    pub fn deploy_node(self) -> i32 { self.field.activation.deploy_node }
+    pub fn deploy_node(self) -> Option<i32> {
+        let FieldEffect::Healing { activation, .. } = self.field.effect else { return None; };
+        Some(activation.deploy_node)
+    }
     pub fn item_type(self) -> Id { self.item_type }
 
     /// The authored animation event ends protection and starts the field's lifetime.
@@ -74,19 +83,62 @@ impl Field {
 
     pub fn minimum_health(self, maximum: f32, now: u64) -> f32 {
         if self.deployed || now >= self.deploy_at { return 0.; }
-        maximum + self.field.area_heal.health_bonus.map_or(0, |bonus| bonus.amount) as f32
-            - self.field.activation.minimum_health_margin as f32
+        let FieldEffect::Healing { activation, area_heal, .. } = self.field.effect else { return 0.; };
+        maximum + area_heal.health_bonus.map_or(0, |bonus| bonus.amount) as f32
+            - activation.minimum_health_margin as f32
     }
 
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
         super::stop(build, actor, self.instance, ids)
     }
 
-    pub fn charge(self) -> i32 { self.field.charge }
+    pub fn charge(self) -> Option<i32> {
+        let FieldEffect::Healing { charge, .. } = self.field.effect else { return None; };
+        Some(charge)
+    }
+
+    pub fn holds_shield(self) -> bool { matches!(self.field.effect, FieldEffect::Shield { .. }) }
+
+    pub fn shield_part(self) -> Option<Id> {
+        let FieldEffect::Shield { shield, .. } = self.field.effect else { return None; };
+        Some(shield.body_part)
+    }
+
+    /// RShared_ShieldStateNetworkEvent: client handler 142426460 raises the shield on a remote
+    /// agent and, on the owner, cancels the timer that otherwise lowers its local prediction
+    /// after about 6 s.
+    pub fn shield_raised(self, actor: Id, instance: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
+        let (FieldEffect::Shield { shield, .. }, Some(event)) = (self.field.effect, build.events.shield_state) else { return Vec::new() };
+        let mut frames = crate::game::events::announce(build, ids, &[shield.module, self.item_type, instance, self.field.equip_script]);
+        let mut w = Writer::with_ids(ids);
+        w.id(actor);
+        w.boolean(true);
+        w.boolean(false);
+        w.int(0);
+        w.int(0);
+        w.id(shield.module);
+        w.id(instance);
+        w.id(self.item_type);
+        w.float(shield.health);
+        w.byte(0);
+        w.id(self.field.equip_script);
+        w.byte(0);
+        w.float(shield.health);
+        w.boolean(false);
+        frames.extend(w.into_message(event));
+        frames
+    }
+    pub fn cooldown_ms(self) -> Option<u64> {
+        let FieldEffect::Shield { cooldown_ms, .. } = self.field.effect else { return None; };
+        Some(cooldown_ms)
+    }
+
+    pub fn equip_script(self) -> Id { self.field.equip_script }
 
     pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
         if !self.deployed || self.expired(now) { return None; }
-        Some((self.field.area_heal, self.until - now, self.position))
+        let FieldEffect::Healing { area_heal, .. } = self.field.effect else { return None; };
+        Some((area_heal, self.until - now, self.position))
     }
 }
 
@@ -99,6 +151,7 @@ pub struct EquippedSkill {
     object: Option<Id>,
     started_at: u64,
     last_charge: i32,
+    next_detection: u64,
     timed: EquippedTimed,
 }
 
@@ -114,26 +167,29 @@ impl EquippedSkill {
     }
 
     pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
-        Self { item, instance, child, object: None, started_at: now, last_charge: timed.charge, timed }
+        Self { item, instance, child, object: None, started_at: now, last_charge: timed.charge,
+            next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed }
     }
 
     /// Resources the use's server events reference, in announcement order.
-    pub fn resources(self) -> [Id; 2] {
-        [self.timed.object.script, self.child]
+    pub fn resources(self) -> Vec<Id> {
+        self.timed.object.map_or_else(Vec::new, |object| vec![object.script, self.child])
     }
 
     /// The client predicts the object after the child starts; on_object confirms its UID.
     pub fn spawn(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
+        let Some(object) = self.timed.object else { return Vec::new() };
         let equip = self.timed.equip_script;
         // Native child graphs inherit their equipment resource for HUD lookup.
-        StartRequest { actor, scripts: [self.timed.object.script, equip, equip], instance: self.child,
+        StartRequest { actor, scripts: [object.script, equip, equip], instance: self.child,
             arguments: Vec::new(), flags: 0, reused_instance: false }.message(ids, build)
     }
 
     /// Adopt the local prediction into persistent state, so expiry removes that same object.
     pub fn on_object(&mut self, request: &ObjectRequest, actor: Id, ids: &mut IdTable, build: &Build) -> anyhow::Result<Option<Vec<u8>>> {
-        anyhow::ensure!(request.source == self.child && request.node == self.timed.object.spawn_node
-            && request.type_id == self.timed.object.type_id && request.bound, "skill object does not match the active ultimate");
+        let kind = self.timed.object.context("the active ultimate has no skill object")?;
+        anyhow::ensure!(request.source == self.child && request.node == kind.spawn_node
+            && request.type_id == kind.type_id && request.bound, "skill object does not match the active ultimate");
         if self.object == Some(request.object) { return Ok(None); }
         anyhow::ensure!(self.object.is_none(), "the active ultimate already has an object");
         anyhow::ensure!(ids.index(request.object).is_none(), "predicted skill-object ID is already in use");
@@ -142,8 +198,9 @@ impl EquippedSkill {
 
     /// Attaches `object` to the ultimate's child graph in persistent state.
     pub fn attach(&mut self, object: Id, actor: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
+        let kind = self.timed.object.expect("only an ultimate with an object attaches one");
         let mut frames = crate::game::events::announce(build, ids, &[object]);
-        frames.extend(object_state::attached_skill_object(build, object, &self.timed.object, actor, self.child, ids));
+        frames.extend(object_state::attached_skill_object(build, object, &kind, actor, self.child, ids));
         self.object = Some(object);
         frames
     }
@@ -153,9 +210,10 @@ impl EquippedSkill {
 
     /// Remote nodes request the server-owned object by source, rather than authorizing a second one.
     pub fn requested_object(self, request: &ObjectRequest, actor: Id, ids: &IdTable, build: &Build) -> anyhow::Result<Option<Vec<u8>>> {
-        anyhow::ensure!(request.source == self.child && request.node == self.timed.object.spawn_node
-            && request.type_id == self.timed.object.type_id, "skill object does not match the remote ultimate");
-        Ok(self.object.map(|object| object_state::attached_skill_object(build, object, &self.timed.object, actor, self.child, ids)))
+        let kind = self.timed.object.context("the remote ultimate has no skill object")?;
+        anyhow::ensure!(request.source == self.child && request.node == kind.spawn_node
+            && request.type_id == kind.type_id, "skill object does not match the remote ultimate");
+        Ok(self.object.map(|object| object_state::attached_skill_object(build, object, &kind, actor, self.child, ids)))
     }
 
     /// The start this use accepted, as `matches` requires it.
@@ -177,6 +235,31 @@ impl EquippedSkill {
     pub fn charge(self) -> i32 { self.timed.charge }
 
     pub fn expired(self, now: u64) -> bool { now >= self.started_at + self.timed.duration_ms }
+
+    pub fn detection(self) -> Option<content::Detection> { self.timed.detection }
+    pub fn duration_ms(self) -> u64 { self.timed.duration_ms }
+
+    /// Native contexts seed their child counter with 100 times the instance's third dword.
+    /// Sonar's vision graph is the equipment graph's first child.
+    fn detection_instance(self) -> Id {
+        let counter = (self.instance.high as u32).wrapping_mul(100).wrapping_add(1);
+        Id { low: self.instance.low, high: (self.instance.high & 0xffff_ffff_0000_0000) | u64::from(counter) }
+    }
+
+    pub fn pulse_created(self, actor: Id, pulse: i32, ids: &mut IdTable, build: &Build) -> Vec<u8> {
+        let Some(detection) = self.timed.detection else { return Vec::new() };
+        let instance = self.detection_instance();
+        let mut frames = crate::game::events::announce(build, ids, &[instance]);
+        frames.extend(super::pulse_created(build, actor, instance, detection.pulse_node, pulse, ids));
+        frames
+    }
+
+    /// The detection sweep due now, if any.
+    pub fn take_detection(&mut self, now: u64) -> Option<content::Detection> {
+        let detection = self.timed.detection.filter(|_| now >= self.next_detection)?;
+        self.next_detection = now + detection.interval_ms;
+        Some(detection)
+    }
 
     /// Publish each percentage change; input frequency cannot change the drain rate.
     pub fn update(&mut self, now: u64) -> Option<i32> {
@@ -229,7 +312,7 @@ mod tests {
         let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
         let item = Id { low: 0x10c, high: LOCAL_PLAYER.high };
         let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
-        let (item_type, field) = Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).unwrap();
+        let (_, item_type, field) = Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).unwrap();
         assert_eq!(item_type, supremo);
         assert!(Field::matches(&request, [(item, AEGIS), (Id::NULL, Id::NULL)]).is_none());
         request.flags = 0;
@@ -277,7 +360,7 @@ mod tests {
             let frames = frames(&skill.spawn(LOCAL_PLAYER, &ids, build));
             assert_eq!(opcodes(&frames), [build.events.skill_start]);
             let equip = items::equipped_timed().equip_script;
-            let start = StartRequest { actor: LOCAL_PLAYER, scripts: [items::equipped_timed().object.script, equip, equip],
+            let start = StartRequest { actor: LOCAL_PLAYER, scripts: [items::equipped_timed().object.unwrap().script, equip, equip],
                 instance: skill.child, arguments: Vec::new(), flags: 0, reused_instance: false };
             assert_eq!(frames[0], start.message(&ids, build));
         }
@@ -340,5 +423,53 @@ mod tests {
         assert!(!skill.expired(15_999));
         assert!(skill.expired(16_000));
         assert_eq!(skill.update(16_000), Some(0));
+    }
+
+    fn sonar(instance: Id) -> EquippedSkill {
+        let item = Id::from_guid("5C421F5C6009992D0002D57F52953835").unwrap();
+        let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item).unwrap().mechanic else { panic!("Sonar mechanic") };
+        EquippedSkill::accepted(item, instance, timed, 0, Id::NULL)
+    }
+
+    #[test]
+    fn sonar_replies_address_the_native_first_child_for_owner_and_observer() {
+        // Captured parent/vision IDs; the counter wraps within the third dword.
+        for (parent, child) in [
+            (Id { low: 0xaacc_2eb4_6aec_e7bd, high: 0x0001_0943_83ed_6b18 },
+             Id { low: 0xaacc_2eb4_6aec_e7bd, high: 0x0001_0943_88bd_d561 }),
+            (Id { low: 0x0003_0000_0000_0018, high: 0x0000_0001_0000_0000 },
+             Id { low: 0x0003_0000_0000_0018, high: 0x0000_0001_0000_0001 }),
+        ] {
+            let skill = sonar(parent);
+            assert_eq!(skill.detection_instance(), child);
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, parent]);
+            let reply = frames(&skill.pulse_created(LOCAL_PLAYER, 7, &mut ids, season3()));
+            assert_eq!(opcodes(&reply), [season3().events.id_table, season3().events.pulse_creation.unwrap()]);
+            let message = Message::parse(reply.last().unwrap()).unwrap();
+            let mut reader = crate::wire::Reader::new(&message.body);
+            assert_eq!(reader.int().unwrap(), 1);
+            assert_eq!(reader.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
+            assert_eq!(reader.uint().unwrap(), ids.index(child).unwrap());
+            assert_eq!(reader.int().unwrap(), 42959);
+            assert!(!reader.boolean().unwrap());
+            assert_eq!(reader.int().unwrap(), 7);
+            reader.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn sonar_pulses_continue_past_half_charge_until_the_ten_second_deadline() {
+        let mut skill = sonar(Id { low: 0x115, high: LOCAL_PLAYER.high });
+        assert!(skill.take_detection(0).is_none());
+        for now in (500..10_000).step_by(500) {
+            assert!(!skill.expired(now));
+            assert_eq!(skill.take_detection(now).unwrap().pulse_node, 42959);
+            assert!(skill.take_detection(now).is_none());
+        }
+        assert_eq!(skill.update(5000), Some(1000));
+        assert!(!skill.expired(9999));
+        assert!(skill.expired(10_000));
+        assert_eq!(skill.update(10_000), Some(0));
     }
 }

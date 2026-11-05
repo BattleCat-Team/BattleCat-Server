@@ -219,6 +219,11 @@
       "clipSize": 1,
       "reserve": 1
     },
+    "5C421F5C6009992D0002D57F52953835": {
+      "name": "player_weapon_ultimate_globalpulse",
+      "clipSize": 10,
+      "reserve": 40
+    },
     "5C421F5C5FCDF94F0002D8AE59999EB6": {
       "name": "player_weapon_gadget_smoke_grenade",
       "clipSize": 1,

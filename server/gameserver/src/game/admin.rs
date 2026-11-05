@@ -44,6 +44,8 @@ pub enum Command {
     Health(i32),
     Kill,
     Heal,
+    /// Sets the ultimate meter, 2000 when full.
+    Charge(i32),
     /// Refills the magazines of weapons not reloading, reserve ammunition and the gadget.
     Refill,
     /// Respawns the player, at the Practice entry spawn unless a position is given.
@@ -81,6 +83,12 @@ impl Command {
             }
             ("kill", []) => Self::Kill,
             ("heal", []) => Self::Heal,
+            ("charge", []) => Self::Charge(2000),
+            ("charge", [value]) => {
+                let charge: i32 = value.parse().context("charge must be a number")?;
+                ensure!((0..=2000).contains(&charge), "charge must be 0 to 2000");
+                Self::Charge(charge)
+            }
             ("refill", []) => Self::Refill,
             ("spawn", []) => Self::Spawn(None),
             ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(position(x, y, z, heading)?)),
@@ -101,7 +109,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "refill" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -212,6 +220,10 @@ impl Member {
             Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
             Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
             Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,
+            Command::Charge(charge) => {
+                practice.player.playing()?;
+                practice.player.abilities.admin_charge(build, &practice.player.inventory, *charge, ids)?
+            }
             Command::Refill => practice.player.admin_refill(build, ids)?,
             Command::Spawn(spawn) => {
                 let spawn = spawn.or(practice.respawn_at.take()).unwrap_or(practice.spawn);

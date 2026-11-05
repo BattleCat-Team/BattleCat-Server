@@ -57,6 +57,9 @@
     <None Include="..\..\data\content\abilities\skill005.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill008.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_activecamo.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -82,6 +85,9 @@
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\abilities\skill_techhack.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_globalpulse.json">
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\abilities\ultimate_tankshield.json">
@@ -243,6 +249,9 @@
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\grenade.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\status.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\talents.rs">
@@ -789,6 +798,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-input-receipt-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-intel-graph-variables.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-late-observer-relay-raw.hex">

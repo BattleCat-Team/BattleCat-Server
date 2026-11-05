@@ -285,6 +285,10 @@ impl Gameplay {
             let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
             weapons.sort_by_key(|action| action.echo.sequence);
             for action in weapons {
+                if player.inventory.is_signature(action.item)
+                    && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock)) {
+                    continue;
+                }
                 if player.weapon.is_none_or(|newest| action.echo.sequence > newest)
                     && let Some((before, bonus)) = player.inventory.weapon(action.item)
                     && let Some(confirm) = player.inventory.on_weapon(action)
@@ -305,6 +309,7 @@ impl Gameplay {
                             continue;
                         }
                         shots.push(AcceptedShot { action: action.clone(), rounds, bonus });
+                        echoes.extend(player.abilities.end_status(build, ids, server_clock));
                         if let Some(stations) = stations.as_mut() {
                             let record_stats = stations.inside_classic();
                             echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
@@ -323,6 +328,7 @@ impl Gameplay {
                 }
             }
             echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock));
+            echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(confirm(build, ids, confirmed));

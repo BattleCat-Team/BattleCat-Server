@@ -1,5 +1,10 @@
 {
   "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict; rounds per minute (burstRpm inside a burst) and attachment rate bonuses (WeaponRPMModBonus, WeaponNegativeRPMModBonus) follow the weapon descriptors.",
+  "melee": {
+    "damage": 70.0,
+    "range": 2.25,
+    "intervalMs": 450
+  },
   "healthRegen": {
     "delayMs": 4000,
     "tickMs": 50,
@@ -1185,6 +1190,37 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 36,
+      "burstRpm": 0
+    },
+    "5C421F5C6009992D0002D57F52953835": {
+      "name": "player_weapon_ultimate_globalpulse",
+      "damage": [
+        120.0,
+        90.0,
+        75.0
+      ],
+      "ranges": [
+        15.0,
+        40.0,
+        300.0
+      ],
+      "multipliers": [
+        1.35,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1,
+      "rpm": 250,
       "burstRpm": 0
     }
   },

@@ -1,8 +1,21 @@
 {
+  "name": "Digital Ghillie Suit",
   "item": "2736EF8C5DA4EE3000032CABA2AE0648",
   "itemName": "player_weapon_skill_activecamo",
   "module": {
     "id": "2736EF8C5DA4EA2600032CA5EB540122",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "2736EF8C5DA4E63D00052F51B2BECA4A",
+    "impactScript": "2736EF8C5DA4D63F00117972A7A2C3B6",
+    "maxFlightMs": 1000,
+    "durationMs": 10000,
+    "cooldownMs": 30000,
+    "selfStatus": {
+      "statusAction": "2736EF8C5E0E413600059700A724C251",
+      "statusScript": "2736EF8C5E0E44100005C03C99D07EBA"
+    }
   }
 }

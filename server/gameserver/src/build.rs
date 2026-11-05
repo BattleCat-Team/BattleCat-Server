@@ -28,6 +28,11 @@ pub struct Events {
     pub map_ballot: u16,
     pub map_vote_winner: Option<u16>,
     pub talent_rule: Option<u16>,
+    pub shield_state: Option<u16>,
+    pub pulse_creation: Option<u16>,
+    pub skill_variables: Option<u16>,
+    pub melee_push: Option<u16>,
+    pub pulse_state: Option<u16>,
     pub metadata_sync: Option<u16>,
     pub skill_node_finished: Option<u16>,
     pub id_table: u16,
@@ -356,8 +361,18 @@ pub struct EventSources {
 #[serde(rename_all = "camelCase")]
 pub struct Combat {
     pub health_regen: HealthRegen,
+    pub melee: Option<MeleeCombat>,
     pub weapons: HashMap<Id, WeaponCombat>,
     pub modifiers: HashMap<Id, CombatBonus>,
+}
+
+/// Native melee damage and range with the server's minimum swing interval.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeleeCombat {
+    pub damage: f32,
+    pub range: f32,
+    pub interval_ms: u64,
 }
 
 /// Player health regeneration (attribute_dictionary.mdict `HealthRegen*Final`): `per_tick` health

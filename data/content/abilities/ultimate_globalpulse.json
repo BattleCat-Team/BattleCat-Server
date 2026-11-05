@@ -1,0 +1,21 @@
+{
+  "name": "Sonar Goggles",
+  "item": "5C421F5C6009992D0002D57F52953835",
+  "itemName": "player_weapon_ultimate_globalpulse",
+  "module": {
+    "id": "5C421F5C6009992D0002D5804963EC5A",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "5C421F5C6009990F0002D57A58DF6A04",
+    "durationMs": 10000,
+    "charge": 2000,
+    "detection": {
+      "pulseNode": 42959,
+      "pulseType": 1,
+      "radius": 500,
+      "intervalMs": 500
+    }
+  }
+}
