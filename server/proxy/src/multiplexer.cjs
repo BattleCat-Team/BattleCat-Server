@@ -97,7 +97,7 @@ function serveMain(socket, context) {
     if (opened.name === "group") {
       const delayMs = opcode === 42 ? settings.groupTokenDelayMs : 0;
       scheduleGroupRequest(opcode, body, opened, state.issuedTokens,
-        () => ({ gameServer: settings.gameServer, assignments, matches: state.matches, latestChannel: nextChannel - 1 }), {
+        () => ({ gameServer: settings.gameServer, assignments, matches: state.matches }), {
           delayMs,
           isActive: () => !socket.destroyed && channels.get(opened.channel) === opened,
           onResult: (result) => reply(opened.channel, result, { responseDelayMs: delayMs }),

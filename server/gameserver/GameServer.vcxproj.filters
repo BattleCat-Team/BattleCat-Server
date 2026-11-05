@@ -668,6 +668,9 @@
     <None Include="test\fixtures\season3-aegis-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-announcer-action.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-arena-navmesh-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>

@@ -78,6 +78,7 @@ The client numbers its events by registration order, and the names are obfuscate
   - `layout`: counts that differ
   - `factionMaxHealth`: maximum health of factions whose talent changes it
   - `abilityMechanics`: abilities whose mechanic scripts have been verified for this build
+  - `factionAnnouncers`: reconstructed default announcer item IDs by faction; an empty table marks an unverified build
   - `eventSources`: values of the client's event-source enum (score popup icons)
   - `worldInfo`: the WorldInfo layout
   - `customLoadouts`: slot count and initial equipment

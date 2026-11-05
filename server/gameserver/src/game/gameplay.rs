@@ -440,7 +440,7 @@ mod tests {
     use crate::game::skills::StartRequest;
     use crate::build::{all, season2, season3};
     use crate::content::items;
-    use crate::game::actions::BasicAction;
+    use crate::game::actions::{BasicAction, FactionUpdate};
     use crate::wire::{FrameReader, Message, Reader, Writer};
 
     #[test]
@@ -507,19 +507,23 @@ mod tests {
                 assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
                 let kind = r.int().unwrap();
                 let character = r.uint().unwrap();
-                r.uint().unwrap();
+                let announcer = r.uint().unwrap();
                 assert_eq!(r.int().unwrap(), applied.faction);
                 r.boolean().unwrap();
                 let ability = r.uint().unwrap();
                 let outfit = r.uint().unwrap();
-                (kind, character, ability, outfit)
+                (kind, character, ability, outfit, announcer)
             }).collect();
-            assert_eq!(selections.iter().map(|s| s.0).collect::<Vec<_>>(), [8, 1, 5, 0, 4, 9, 6, 7]);
+            let mut expected = vec![8, 1, 5, 0];
+            if build.faction_announcers.contains_key(&applied.faction) { expected.push(FactionUpdate::ANNOUNCER); }
+            expected.extend([4, 9, 6, 7]);
+            assert_eq!(selections.iter().map(|s| s.0).collect::<Vec<_>>(), expected);
             for selection in &selections {
                 match selection.0 {
                     8 | 5 | 4 => assert_eq!(selection.1, table.index(applied.character.unwrap()).unwrap()),
                     1 | 0 => assert_eq!(selection.2, table.index(applied.ability).unwrap()),
                     9 | 6 | 7 => assert_eq!(selection.3, table.index(appearance.outfit.unwrap()).unwrap()),
+                    FactionUpdate::ANNOUNCER => assert_eq!(selection.4, table.index(build.faction_announcers[&applied.faction]).unwrap()),
                     _ => unreachable!(),
                 }
             }
@@ -1774,6 +1778,34 @@ mod tests {
                 "{}: the respawn applies the faction without confirming it again", build.name);
             assert_eq!(confirmed.player.applied.map(|applied| applied.faction), Some(0));
         }
+    }
+
+    #[test]
+    fn announcers_change_with_the_applied_faction_and_not_an_ability_choice() {
+        let build = season3();
+        let phantoms = content::get().faction(8).unwrap();
+        let mut practice = playing();
+        let mut table = ids();
+        let selections = |frames: &[u8]| {
+            messages(frames).into_iter().filter(|frame| frame.opcode == build.events.agent_actions).map(|frame| {
+                let mut r = Reader::new(&frame.body);
+                r.uint().unwrap(); r.u64().unwrap(); r.byte().unwrap(); r.u16().unwrap();
+                r.uint().unwrap(); r.uint().unwrap();
+                let kind = r.int().unwrap();
+                r.uint().unwrap();
+                (kind, r.uint().unwrap())
+            }).filter(|&(kind, _)| kind == FactionUpdate::ANNOUNCER).map(|(_, voice)| voice).collect::<Vec<_>>()
+        };
+        practice.player.faction = Some((8, phantoms.abilities[0], 1));
+        let first = practice.player.apply_faction(build, &mut table, 0);
+        assert_eq!(selections(&first), [table.index(build.faction_announcers[&8]).unwrap()]);
+        practice.player.faction = Some((8, phantoms.abilities[1], 2));
+        assert!(selections(&practice.player.apply_faction(build, &mut table, 0)).is_empty());
+        practice.player.faction = Some((0, content::get().faction(0).unwrap().abilities[0], 3));
+        assert!(selections(&practice.player.confirm_on_respawn(build, &mut table)).is_empty());
+        let changed = practice.player.apply_faction(build, &mut table, 0);
+        assert_eq!(selections(&changed), [table.index(build.faction_announcers[&0]).unwrap()]);
+        assert!(practice.player.apply_faction(build, &mut table, 0).is_empty());
     }
 
     #[test]

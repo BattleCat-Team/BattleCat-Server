@@ -135,6 +135,7 @@ pub struct FactionUpdate {
     pub character: Id,
     pub ability: Id,
     pub outfit: Id,
+    pub announcer: Id,
     /// Skill items as (instance, item type): the ultimate (skill index 0), then the ability
     /// (index 1), in the action's wire order (+168, +8).
     pub skills: [(Id, Id); 2],
@@ -142,8 +143,7 @@ pub struct FactionUpdate {
 }
 
 impl FactionUpdate {
-    /// RequestChangeImmediate: SetFaction 1643af0 sets the faction and stores the ability
-    /// only if the ability's item resolves (1643d70); both items enter the skill presets.
+    /// RequestChangeImmediate: faction and ability; both skill items enter the presets.
     pub const FACTION: i32 = 0;
     pub const FACTION_ON_RESPAWN: i32 = 1;
     pub const CHARACTER: i32 = 4;
@@ -153,9 +153,11 @@ impl FactionUpdate {
     pub const PREFERRED_CHARACTER: i32 = 8;
     /// A character's preferred outfit, applied with the kind the menu requests it with.
     pub const PREFERRED_OUTFIT: i32 = 9;
+    pub const ANNOUNCER: i32 = 10;
 
     pub fn new(kind: i32, faction: i32) -> Self {
-        Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
+        Self { kind, faction, character: Id::NULL, ability: Id::NULL, outfit: Id::NULL, announcer: Id::NULL,
+            skills: [(Id::NULL, Id::NULL); 2], skill_modules: [None; 2] }
     }
 
     /// Lists require a nonzero counter and an action. Send one action per list because booleans share a byte.
@@ -175,7 +177,7 @@ impl FactionUpdate {
         w.id(agent); // +328 target
         w.int(self.kind); // +408
         w.id(self.character); // +344
-        w.id(Id::NULL); // +360 announcer
+        w.id(self.announcer); // +360
         w.int(self.faction); // +412
         w.boolean(false); // +436
         w.id(self.ability); // +416
@@ -829,7 +831,7 @@ fn read_selection_item(f: &mut Recorder) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::season2;
+    use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
 
@@ -881,6 +883,18 @@ mod tests {
         }).collect();
         ids.add(&filler);
         ids
+    }
+
+    #[test]
+    fn announcer_selection_matches_the_original_season3_codec() {
+        let voice = Id::from_guid("D45163A662BA19220002E474D5D39DF2").unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, voice]);
+        let update = FactionUpdate { announcer: voice, ..FactionUpdate::new(FactionUpdate::ANNOUNCER, 8) };
+        let packet = Message::parse(&update.message(season3(), LOCAL_PLAYER, 7, &ids)).unwrap();
+        assert_eq!(packet.opcode, season3().events.agent_actions);
+        assert_eq!(&packet.body[..4], &[1, 0, 1, 16]);
+        assert_eq!(&packet.body[4..], fixture!("season3-announcer-action"));
     }
 
     #[test]

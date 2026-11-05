@@ -397,6 +397,11 @@ impl Player {
         }
         // Ability and character changes within a faction keep its passive talents running.
         if previous.is_none_or(|applied| applied.faction != faction) {
+            if let Some(&announcer) = build.faction_announcers.get(&faction) {
+                frames.extend(events::announce(build, ids, &[announcer]));
+                let update = FactionUpdate { announcer, ..FactionUpdate::new(FactionUpdate::ANNOUNCER, faction) };
+                frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+            }
             frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
             // As at a spawn, the player starts the new faction at its full health.
             self.health = max_health(build, Some(faction)) as f32;

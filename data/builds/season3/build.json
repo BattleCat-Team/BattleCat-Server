@@ -97,6 +97,18 @@
     "2736EF8C5E3874D00004E7BEEE0A72DB",
     "D67852696238E74E0002BB4D2BB8C7B7"
   ],
+  "factionAnnouncers": {
+    "0": "D45163A662BA178E0002E449A0E3E540",
+    "1": "D45163A662BA18A90002E4652CA057D9",
+    "2": "D45163A662C83F510002E431BE8DA1D0",
+    "4": "D45163A662BA18210002E450E3658540",
+    "5": "D45163A662BA1A530002E4929677A259",
+    "7": "D45163A662BA18E10002E46C90DBAB2C",
+    "8": "D45163A662BA19220002E474D5D39DF2",
+    "11": "D45163A662BA195F0002E47A15A6A68C",
+    "12": "D45163A662BA18A90002E4652CA057D9",
+    "15": "D45163A666D0C7370003392AC756F643"
+  },
   "eventActions": {
     "damage": 1,
     "damageReceived": 3,
@@ -170,6 +182,16 @@
       "pendingWorld": "0x978",
       "loadRequested": "0x998",
       "requestLoad": "0x137c1b0",
+      "playerReady": {
+        "request": "0x1384600",
+        "localPlayer": "0x17ca5a0",
+        "worldFirst": "0x5d0",
+        "worldSecond": "0x5d8",
+        "managerFirst": "0x918",
+        "managerSecond": "0x920",
+        "worldXor": "0x7abe9754c3a072e7",
+        "managerSubtract": "0x5706c69c8d5ef847"
+      },
       "context": {
         "cipher": "SubtractRotate",
         "first": "0x73b1738",

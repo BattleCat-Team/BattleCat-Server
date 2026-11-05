@@ -128,7 +128,6 @@ function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DE
 function handleGroup(opcode, body, channel, issuedTokens, {
   gameServer = DEFAULT_GAME_SERVER,
   assignments = new Map(),
-  latestChannel = channel.channel,
   matches = new Map(),
 } = {}) {
   if (opcode === 0) {
@@ -155,21 +154,19 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     gameServer: `${gameServer.address}:${gameServer.port}/type${gameServer.connectionType}`,
     instance: match?.instance ?? LOCAL_INSTANCE_NAME,
   };
-  // Replays start another join job. Only replay to late channels until two hold the token.
+  // The third channel watches for a world change; replying starts another join job.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
   let assignment = assignments.get(key);
   if (!assignment || assignment.ticket !== match?.ticket)
-    assignments.set(key, (assignment = { latestChannel, delivered: new Set(), ticket: match?.ticket }));
-  const cohort = channel.channel <= assignment.latestChannel || assignment.delivered.size < JOIN_TOKEN_CHANNELS;
-  if (!cohort || assignment.delivered.has(channel.channel))
-    return { event: "group-server-play-token-already-assigned", fields: { ...fields, assignedThroughChannel: assignment.latestChannel } };
+    assignments.set(key, (assignment = { delivered: new Set(), ticket: match?.ticket }));
+  if (assignment.delivered.has(channel.channel) || assignment.delivered.size >= JOIN_TOKEN_CHANNELS)
+    return { event: "group-server-play-token-already-assigned", fields: { ...fields, assignedThroughChannel: Math.max(...assignment.delivered) } };
   assignment.delivered.add(channel.channel);
   const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match);
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
 }
 
-/// Startup opens several group channels; a play-token request is resolved after
-/// `delayMs`, so channels that open meanwhile are included in its cohort.
+/// Play-token requests wait `delayMs`; other group operations run immediately.
 function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
   { delayMs = 0, isActive = () => true, onResult, onError, schedule = setTimeout }) {
   const processRequest = () => {

@@ -221,6 +221,8 @@ pub struct Build {
     pub faction_max_health: HashMap<i32, i32>,
     /// Ability mechanics whose client scripts have been verified for this build.
     pub ability_mechanics: HashSet<Id>,
+    /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.
+    pub faction_announcers: HashMap<i32, Id>,
     pub event_actions: EventActions,
     pub event_sources: EventSources,
     pub world_info: WorldInfoLayout,
@@ -427,6 +429,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let path = folder.join("build.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let mut build: Build = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        anyhow::ensure!(build.faction_announcers.iter().all(|(&faction, &announcer)|
+            (0..build.layout.faction_none).contains(&faction) && announcer != Id::NULL),
+            "invalid faction announcer in {}", path.display());
         let path = folder.join("combat.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         build.combat = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;

@@ -60,7 +60,7 @@ test("validated server-token request yields an opcode 44 frame with the requeste
     /Invalid server-token request/,
   );
 });
-test("an assignment reaches each group channel open when it was made, not a later one", () => {
+test("an assignment reaches two group channels without replaying to a watcher", () => {
   const session = { expires: Date.now() + 60000, claims: {} },
     assignments = new Map();
   const request = Buffer.concat([
@@ -68,27 +68,28 @@ test("an assignment reaches each group channel open when it was made, not a late
     Buffer.from("c0d3c0d3c0d3c0d3c0d3c0d3c0d3c0d3", "hex"),
   ]);
   // Open a third channel after assignment to verify the push is not replayed.
-  const ask = (id, latestChannel) => {
+  const ask = (id) => {
     const channel = { channel: id };
     handleGroup(0, hello(), channel, new Map([["local-test", session]]));
     return handleGroup(42, request, channel, new Map(), {
       serverPlayToken: true,
       assignments,
-      latestChannel,
     });
   };
-  const [first, second, later] = [ask(4, 5), ask(5, 5), ask(6, 6)];
+  const first = ask(4);
+  assert.equal(ask(4).response, undefined);
+  const second = ask(5), later = ask(6);
   assert.ok(first.response);
   assert.ok(second.response);
   assert.equal(later.event, "group-server-play-token-already-assigned");
   assert.equal(later.response, undefined);
-  assert.equal(ask(5, 6).response, undefined);
+  assert.equal(ask(5).response, undefined);
   // After the hourly re-login one channel asked alone; the next one completes the pair.
   const relogin = new Map();
   const askAgain = (id) => {
     const channel = { channel: id };
     handleGroup(0, hello(), channel, new Map([["local-test", session]]));
-    return handleGroup(42, request, channel, new Map(), { serverPlayToken: true, assignments: relogin, latestChannel: id });
+    return handleGroup(42, request, channel, new Map(), { assignments: relogin });
   };
   assert.ok(askAgain(2).response);
   assert.ok(askAgain(3).response);
@@ -102,15 +103,14 @@ test("an assignment reaches each group channel open when it was made, not a late
     }).response,
   );
 });
-test("queued assignment discovers concurrent opens but never replays to a late channel", () => {
+test("reconnecting with three concurrent group requests still receives only two assignments", () => {
   const assignments = new Map(),
     pending = [],
     results = [];
   const tokens = new Map([
     ["local-test", { expires: Date.now() + 60000, claims: {} }],
   ]);
-  let latestChannel = 3,
-    active = true;
+  let active = true;
   const queue = (id) => {
     const channel = { channel: id };
     handleGroup(0, hello(), channel, tokens);
@@ -119,7 +119,7 @@ test("queued assignment discovers concurrent opens but never replays to a late c
       Buffer.alloc(32),
       channel,
       tokens,
-      () => ({ serverPlayToken: true, assignments, latestChannel }),
+      () => ({ assignments }),
       {
         delayMs: 250,
         isActive: () => active,
@@ -132,14 +132,11 @@ test("queued assignment discovers concurrent opens but never replays to a late c
     );
   };
   queue(3);
-  latestChannel = 4;
   queue(4);
-  latestChannel = 5;
   queue(5);
   assert.equal(results.length, 0);
   pending.splice(0).forEach((callback) => callback());
-  assert.equal(results.filter((result) => result.response).length, 3);
-  latestChannel = 6;
+  assert.deepEqual(results.map(result => Boolean(result.response)), [true, true, false]);
   queue(6);
   pending.splice(0).forEach((callback) => callback());
   assert.equal(
@@ -301,10 +298,10 @@ test("returning to the menu pushes to the latest active game channel and complet
       channels.add(channel);
       return channel;
     };
-    const ask = (channel, latestChannel) => handleGroup(42, request, channel, tokens, { ...options, latestChannel });
-    assert.ok(ask(open(4), 5).response);
-    assert.ok(ask(open(5), 5).response);
-    assert.equal(ask(open(6), 6).response, undefined);
+    const ask = (channel) => handleGroup(42, request, channel, tokens, options);
+    assert.ok(ask(open(4)).response);
+    assert.ok(ask(open(5)).response);
+    assert.equal(ask(open(6)).response, undefined);
     const expired = open(7);
     expired.playTokenRequest = request;
     expired.groupSession = { ...session, expires: 0 };
@@ -316,9 +313,9 @@ test("returning to the menu pushes to the latest active game channel and complet
     assert.equal(matches.has("other-game"), true);
     const expected = serverPlayTokenResponse(request, request.subarray(0, 16), endpoint);
     assert.deepEqual(pushed, [{ id: 6, response: expected }]);
-    assert.deepEqual(ask(open(9), 9).response, expected);
-    assert.deepEqual(ask(open(10), 10).response, expected);
-    assert.equal(ask(open(11), 11).response, undefined);
+    assert.deepEqual(ask(open(9)).response, expected);
+    assert.deepEqual(ask(open(10)).response, expected);
+    assert.equal(ask(open(11)).response, undefined);
   }
 });
 

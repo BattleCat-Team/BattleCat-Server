@@ -557,6 +557,7 @@ impl Member {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
+        if self.ready { return None; }
         let (label, enter_world) = match &mut self.gameplay {
             Some(gameplay) => (if self.world.kind == WorldKind::Match { "match-enter-world" } else { "practice-enter-world" },
                 gameplay.on_player_ready(self.build, &self.ids, server_clock)?),
@@ -665,6 +666,20 @@ mod tests {
     use super::*;
     use crate::build::season3;
     use std::time::Duration;
+
+    #[test]
+    fn a_retried_menu_ready_does_not_reinitialize_the_world() {
+        for build in crate::build::all() {
+            let world = World { kind: WorldKind::Menu, map: Id::NULL };
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, world::LOCAL_PLAYER]);
+            let folder = std::env::temp_dir().join(format!("battlecat-menu-ready-{}-{}", std::process::id(), build.name));
+            let mut member = Member::new(build, world, ids, Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+                EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
+            assert!(member.on_player_ready(0).is_some());
+            assert!(member.ready);
+            assert!(member.on_player_ready(1).is_none());
+        }
+    }
 
     #[test]
     fn a_practice_session_ends_once_its_time_is_up() {

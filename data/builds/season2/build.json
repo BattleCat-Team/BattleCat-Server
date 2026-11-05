@@ -94,6 +94,7 @@
     "2736EF8C5E72F0C50003224BF99271FD",
     "D68B02A45F6B22DD0002F702AE7FDD86"
   ],
+  "factionAnnouncers": {},
   "eventActions": {
     "damage": 1,
     "damageReceived": 3,
@@ -160,6 +161,7 @@
       "pendingWorld": "0x9d0",
       "loadRequested": "0xa14",
       "requestLoad": "0x26a1710",
+      "playerReady": null,
       "context": {
         "cipher": "XorBias",
         "first": "0x74aa050",
