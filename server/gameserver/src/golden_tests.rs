@@ -40,7 +40,7 @@ fn golden_bootstrap_announcements() {
     for build in all() {
         for (kind, name) in [(WorldKind::Menu, "menu"), (WorldKind::Match, "match"), (WorldKind::Practice, "practice")] {
             let mut out = String::new();
-            lines("announce", &world(kind).bootstrap(build, &token(), &crate::backend::PlayerData::default(), None, &crate::game::playlists::defaults(build)).unwrap().1, &mut out);
+            lines("announce", &world(kind).bootstrap(build, &token(), &crate::backend::PlayerData::default(), world(kind).player(build), &crate::game::playlists::defaults(build)).unwrap().1, &mut out);
             check(&format!("{}-bootstrap-{name}", build.name), &out);
         }
     }
@@ -79,7 +79,8 @@ fn golden_practice_flow() {
     let season3_inputs = [hex::decode(
         "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap()];
     for build in all() {
-        let (mut ids, _) = world(WorldKind::Practice).bootstrap(build, &token(), &crate::backend::PlayerData::default(), None, &crate::game::playlists::defaults(build)).unwrap();
+        let practice = world(WorldKind::Practice);
+        let (mut ids, _) = practice.bootstrap(build, &token(), &crate::backend::PlayerData::default(), practice.player(build), &crate::game::playlists::defaults(build)).unwrap();
         let inputs: &[Vec<u8>] = if build.codec == Codec::Season2 { &season2_inputs } else { &season3_inputs };
         let body = |frame: &[u8]| crate::wire::Message::parse(frame).unwrap().body;
         let mut practice = Gameplay::default();

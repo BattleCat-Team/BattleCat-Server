@@ -73,10 +73,9 @@ impl World {
 
     /// The ID table announcement, WorldInfo, the menu's playlists and a matchmaking token.
     /// Returns the session's ID table and the bootstrap frames.
-    pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData, team: Option<super::team::Team>,
+    pub fn bootstrap(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData, player: LocalPlayer<'_>,
         definitions: &[playlists::Definition])
         -> anyhow::Result<(IdTable, Vec<u8>)> {
-        let player = LocalPlayer { team, ..self.player(build) };
         self.bootstrap_player(build, token, profile, player, definitions, None)
     }
 

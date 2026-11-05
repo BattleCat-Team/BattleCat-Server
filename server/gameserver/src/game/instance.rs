@@ -486,7 +486,7 @@ impl Instance {
             seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.equipment_needs_respawn()))).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
-            if !member.ready || member.match_plan().is_none() { continue; }
+            if !member.ready || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
                 .map(|(conn, slot, player, team, stats, equipment_needs_respawn)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
@@ -976,7 +976,7 @@ impl Instance {
         }
         if changed {
             self.sync_teams();
-            // Resent rosters keep their names: the soldiers carry none of their own (S3 1cdf640).
+            // The roster links agent IDs to the profile cache used by the kill feed.
             self.sync_match_roster(true);
         }
     }
@@ -1449,7 +1449,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_match_roster_includes_self_before_character_selection_and_tracks_team_changes_and_departures() {
+    async fn gameplay_rosters_include_self_before_character_selection_and_track_team_changes_and_departures() {
         use crate::{build::{season2, season3}, wire::{FrameReader, Message, Reader}};
         fn packets(queue: &mut Receiver<Outgoing>, opcode: u16) -> Vec<Message> {
             let mut frames = FrameReader::default();
@@ -1469,16 +1469,19 @@ mod tests {
             assert_eq!(r.boolean().unwrap(), departed);
             assert_eq!(r.byte().unwrap(), 2);
             assert!(crate::tickets::profile_id(r.string(36).unwrap()));
-            assert!(r.boolean().unwrap(), "a match player's equipment changes wait for the respawn");
+            assert_eq!(r.boolean().unwrap(), member.match_plan().is_some(), "Practice equips immediately");
             r.finish().unwrap();
         }
-        for build in [season2(), season3()] {
-            let log = log(&format!("match-roster-{}", build.name));
+        for (build, kind) in [season2(), season3()].into_iter()
+            .flat_map(|build| [WorldKind::Match, WorldKind::Practice].map(|kind| (build, kind))) {
+            let log = log(&format!("roster-{}-{kind:?}", build.name));
             let mut queues = Vec::new();
             let mut members = Vec::new();
             for slot in 0..2 {
                 let plan = super::super::match_world::test_plan(build, 1, slot, 0, 2);
-                let mut member = match_member(slot + 1, plan, &log);
+                let mut member = if kind == WorldKind::Match { match_member(slot + 1, plan, &log) }
+                    else { member(kind, slot + 1, &log) };
+                member.team = Some(if slot == 0 { team::Team::Alpha } else { team::Team::Bravo });
                 member.build = build;
                 member.admission.player.name = format!("Player{slot}");
                 member.bootstrap().unwrap(); member.on_player_ready(0).unwrap();
@@ -1486,7 +1489,7 @@ mod tests {
                 let (outgoing, queue) = channel(64); queues.push(queue);
                 members.push(Seat { member, outgoing, slot: slot as u64 });
             }
-            let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2], joining: Vec::new(),
+            let status = Arc::new(Mutex::new(Status { world: kind, build: "test", members: vec![1, 2], joining: Vec::new(),
                 match_id: Some(Id { low: 0, high: 1 }), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
@@ -1902,9 +1905,10 @@ mod tests {
                     .map(|frame| crate::wire::Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
                 let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
                 let team = if expected == "alpha" { team::Team::Alpha } else { team::Team::Bravo };
-                let (_, expected_bootstrap) = world.bootstrap(build,
-                    &Admission::new(&[0; 32], &build.app_build_id, "test-auth").issue_matchmaking_token().unwrap(),
-                    &PlayerData::default(), Some(team), &crate::game::playlists::defaults(build)).unwrap();
+                let admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
+                let player = super::super::world::LocalPlayer { team: Some(team), identity: Some(&admission.player), ..world.player(build) };
+                let (_, expected_bootstrap) = world.bootstrap(build, &admission.issue_matchmaking_token().unwrap(),
+                    &PlayerData::default(), player, &crate::game::playlists::defaults(build)).unwrap();
                 let mut expected_frames = crate::wire::FrameReader::default(); expected_frames.push(&expected_bootstrap);
                 let expected_world = std::iter::from_fn(|| expected_frames.next_frame().unwrap())
                     .map(|frame| crate::wire::Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
@@ -2141,7 +2145,7 @@ mod tests {
         // A member who leaves disappears from the other's view.
         drop(instance.members.remove(0));
         instance.forget(1);
-        assert_eq!(opcodes(&mut second_queue), [events.remove_entity, events.set_team, events.teammates]);
+        assert_eq!(opcodes(&mut second_queue), [events.remove_entity, events.set_team, events.teammates, events.match_player]);
     }
 
     #[tokio::test]

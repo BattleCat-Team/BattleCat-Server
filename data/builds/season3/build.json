@@ -184,7 +184,14 @@
       "requestLoad": "0x137c1b0",
       "playerReady": {
         "request": "0x1384600",
-        "localPlayer": "0x17ca5a0",
+        "localPlayer": {
+          "player": "0x4c8",
+          "controller": "0x30",
+          "handle": "0xfe0",
+          "reference": "0x20",
+          "referencedAgent": "0x30",
+          "agent": "0x8"
+        },
         "worldFirst": "0x5d0",
         "worldSecond": "0x5d8",
         "managerFirst": "0x918",

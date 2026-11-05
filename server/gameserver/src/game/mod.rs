@@ -255,7 +255,12 @@ impl Member {
         let token = self.admission.issue_matchmaking_token()?;
         let (ids, frames) = match self.match_plan() {
             Some(plan) => self.world.bootstrap_match(self.build, &token, &self.player, plan, self.team, &self.admission.player)?,
-            None => self.world.bootstrap(self.build, &token, &self.player, self.team, &self.playlists)?,
+            None => {
+                let player = world::LocalPlayer { team: self.team,
+                    identity: (self.world.kind == WorldKind::Practice).then_some(&self.admission.player),
+                    ..self.world.player(self.build) };
+                self.world.bootstrap(self.build, &token, &self.player, player, &self.playlists)?
+            }
         };
         self.ids = ids;
         Ok(frames)
@@ -829,7 +834,7 @@ mod tests {
             let world = World { kind: WorldKind::Menu, map: crate::content::get().map("bc_frontend").unwrap() };
             let player = PlayerData { loadouts, ..PlayerData::default() };
             let token = crate::tickets::MatchmakingToken::fixed("rename-test");
-            let (ids, _) = world.bootstrap(build, &token, &player, None, &playlists::defaults(build)).unwrap();
+            let (ids, _) = world.bootstrap(build, &token, &player, world.player(build), &playlists::defaults(build)).unwrap();
             let mut member = Member::new(build, world, ids, admission, log, 1, practice::Settings::default(), player, playlists::defaults(build));
             let (_, frames) = member.confirm(choice);
             let mut reader = FrameReader::default(); reader.push(&frames);
@@ -849,15 +854,47 @@ mod tests {
 
             for kind in [WorldKind::Menu, WorldKind::Practice] {
                 let world = World { kind, map: if kind == WorldKind::Menu { world.map } else { crate::content::get().practice_zone.map } };
-                let (ids, frames) = world.bootstrap(build, &token, &member.player, member.team, &member.playlists).unwrap();
+                let player = world::LocalPlayer { team: member.team, ..world.player(build) };
+                let (ids, frames) = world.bootstrap(build, &token, &member.player, player, &member.playlists).unwrap();
                 let mut reader = FrameReader::default(); reader.push(&frames);
                 let info = std::iter::from_fn(|| reader.next_frame().unwrap())
                     .map(|frame| Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
                 let mut slots = vec![CustomLoadout::new(&build.custom_loadouts.default); build.custom_loadouts.count];
                 slots[1] = expected.clone();
-                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &world.player(build),
+                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &player,
                     kind == WorldKind::Menu, &slots, &ids)).unwrap());
             }
+        }
+    }
+
+    #[test]
+    fn practice_bootstrap_identifies_the_local_player_before_profile_subscriptions() {
+        use crate::wire::{FrameReader, Reader};
+        for build in crate::build::all() {
+            let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
+            let mut admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
+            admission.player.name = "PracticePlayer".into();
+            let profile = admission.player.profile.clone();
+            let folder = std::env::temp_dir().join(format!("battlecat-practice-identity-{}-{}", std::process::id(), build.name));
+            let mut member = Member::new(build, world, IdTable::default(), admission, EventLog::open(&folder).unwrap(),
+                1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
+            let mut frames = FrameReader::default(); frames.push(&member.bootstrap().unwrap());
+            let info = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.world_info).unwrap();
+            let mut r = Reader::new(&info.body);
+            for _ in 0..5 + 2 * build.world_info.int_array_len { r.varint().unwrap(); }
+            r.byte().unwrap();
+            for _ in 0..8 { r.varint().unwrap(); }
+            r.bytes(16).unwrap();
+            assert_eq!(r.uint().unwrap(), member.ids.index(match_roster::LITERAL_NAME).unwrap());
+            assert_eq!(r.string(255).unwrap(), "PracticePlayer");
+            r.int().unwrap(); r.uint().unwrap(); r.string(255).unwrap(); r.int().unwrap();
+            assert_eq!(r.string(16).unwrap(), "soldier");
+            for _ in 0..4 { r.varint().unwrap(); }
+            if build.world_info.byte_1440 { r.byte().unwrap(); }
+            assert_eq!(r.bytes(16).unwrap(), remote_player::profile_key(&profile).unwrap());
+            assert_eq!(r.byte().unwrap(), 2, "the profile cache needs a Uplay identity");
+            assert_eq!(r.string(36).unwrap(), profile);
         }
     }
 
