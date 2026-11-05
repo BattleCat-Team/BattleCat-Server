@@ -14,7 +14,7 @@
     "durationMs": 10000,
     "charge": 2000,
     "areaHeal": {
-      "statusRule": "D67852696202C4880002BA8F323109DE",
+      "statusAction": "D67852696202C4880002BA9096D116CB",
       "statusScript": "D67852696202C6EB0002FECDF9B8F3AE",
       "radius": 6,
       "height": 4,
@@ -22,6 +22,7 @@
       "tickMs": 100,
       "durationMs": 200,
       "refreshes": true,
+      "endsAtFullHealth": false,
       "cancelledByDamage": false,
       "healthBonus": {
         "attribute": "BAE5695B514B73410000001317336172",

@@ -87,6 +87,9 @@
     <None Include="..\..\data\content\abilities\ultimate_tankshield.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra002_v3.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\characters.json">
       <Filter>data\content</Filter>
     </None>
@@ -701,6 +704,21 @@
     <None Include="test\fixtures\season3-barrier-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-biovida-cooldown-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-biovida-draw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-biovida-equip-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-biovida-holster-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-biovida-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-equip-player-card.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -903,6 +921,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-supremo-skill-start.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-target-damage-raw.hex">

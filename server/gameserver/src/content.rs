@@ -129,9 +129,8 @@ pub struct ThrownScript {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AreaHeal {
-    /// The status's talent rule and graph, which show it on the healed player; health belongs to
-    /// the server.
-    pub status_rule: Id,
+    /// A dummy talent action and the status graph; health belongs to the server.
+    pub status_action: Id,
     pub status_script: Id,
     pub radius: f32,
     pub height: f32,
@@ -141,8 +140,8 @@ pub struct AreaHeal {
     /// The area keeps renewing the status on players it covers.
     pub refreshes: bool,
     pub cancelled_by_damage: bool,
-    /// Raises maximum health while the status lasts and fills it as it starts. Without one the
-    /// status has nothing left to do at full health.
+    pub ends_at_full_health: bool,
+    /// Raises maximum health while the status lasts and fills it as it starts.
     pub health_bonus: Option<HealthBonus>,
 }
 

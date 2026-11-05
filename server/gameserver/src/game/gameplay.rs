@@ -314,12 +314,7 @@ impl Gameplay {
                 }
             }
 
-            for state in &batch.weapon_states {
-                if player.inventory.owns(state.item, state.item_type) && newer(&mut player.weapon_state, state.echo.sequence) {
-                    confirm_ammo = true;
-                }
-            }
-            // Only drawing is confirmed; what action 3 changes on the client is not reconstructed.
+            // Only drawing is confirmed; put-away actions are relayed to observers.
             for request in &batch.equip_requests {
                 if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
                     player.inventory.select_weapon(request);

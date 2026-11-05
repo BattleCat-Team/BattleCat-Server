@@ -14,7 +14,7 @@
     "durationMs": 2000,
     "cooldownMs": 20000,
     "areaHeal": {
-      "statusRule": "271647AA623AA3BA0006121552FF5A04",
+      "statusAction": "271647AA623AA5FC000612D1E3A844CA",
       "statusScript": "271647AA6269B90F0002F6575D64FF9F",
       "radius": 10,
       "height": 4,
@@ -22,6 +22,7 @@
       "tickMs": 100,
       "durationMs": 6000,
       "refreshes": false,
+      "endsAtFullHealth": true,
       "cancelledByDamage": true
     }
   }

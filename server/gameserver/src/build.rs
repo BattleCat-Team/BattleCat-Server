@@ -139,7 +139,7 @@ pub struct Actions {
     pub throw: u16,
     pub impact: u16,
     pub faction: u16,
-    pub weapon_state: Option<u16>,
+    pub skill_cooldown: Option<u16>,
 }
 
 /// Counts that differ between builds of the same codec family.

@@ -52,7 +52,7 @@ impl Shown {
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Option<Shown> {
         Some(match self {
             Shown::Thrown { request, clock } => Shown::Thrown {
-                request: ThrowRequest { echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
+                request: ThrowRequest { item: translate(request.item)?, echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
             other => other.clone(),
         })
     }
@@ -125,6 +125,11 @@ impl Remote {
             Shown::Thrown { request, clock } => {
                 let mut frames = events::announce(build, ids, &request.echo.ids());
                 frames.extend(request.confirmation(ids, build, *clock));
+                if self.inventory.ability().is_some_and(|(item, item_type)| item == request.item
+                    && content::get().ability(item_type).is_some_and(|ability| matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_))))) {
+                    // Weapon actions ignore idle mode 10; leaving the draw requested replays it.
+                    frames.extend(self.inventory.put_away_ability(build, self.entity, ids));
+                }
                 frames
             }
             Shown::Grenade { grenade, instance, server_clock } => {
@@ -487,6 +492,60 @@ mod tests {
         let mut reader = crate::wire::FrameReader::default();
         reader.push(frames);
         std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[test]
+    fn an_accepted_biovida_throw_clears_the_observers_requested_draw_with_its_own_item() {
+        use crate::{content::items, wire::{FrameReader, Reader}};
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        for build in [crate::build::season2(), season3()] {
+            for ability in [items::BIOVIDA_BOOST, items::MAG_BARRIER] {
+                let entity = Id { low: 0x30001, ..LOCAL_PLAYER };
+                let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+                let mut owner = Inventory::default();
+                owner.grant_skills(build, LOCAL_PLAYER, ability, supremo, &mut ids);
+                let mut inventory = Inventory::for_agent(entity);
+                inventory.grant_skills(build, entity, ability, supremo, &mut ids);
+                let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
+                let mut request = super::super::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+                let captured = request.item;
+                request.echo = request.echo.translated(|id| Some(if id == captured { owner.ability().unwrap().0 } else { id })).unwrap();
+                request.item = owner.ability().unwrap().0;
+                let shown = Shown::Thrown { request, clock: 100 }.translated(|id| counterpart(id, entity, &owner, &inventory, |_| None)).unwrap();
+                let Shown::Thrown { request, .. } = &shown else { unreachable!() };
+                assert_eq!(request.item, inventory.ability().unwrap().0);
+                assert_ne!(request.item, owner.ability().unwrap().0);
+                let appearance = Appearance { faction: 1, ability, character: None, outfit: None,
+                    loadout: content::get().loadouts[0].clone(), health: 100 };
+                let mut remote = Remote::new(entity, inventory, appearance, 0);
+                let reply = remote.render(build, &shown, &mut ids, &mut npc::Handles::default(), 100).unwrap();
+                let mut reader = FrameReader::default(); reader.push(&reply);
+                let frames: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
+                assert_eq!(frames.iter().filter(|frame| frame.opcode == build.events.throw_confirmation).count(), 1);
+                let put_away = frames.iter().find(|frame| frame.opcode == build.events.inventory_equip);
+                if ability != items::BIOVIDA_BOOST {
+                    assert!(put_away.is_none(), "other throwable mechanics retain their normal presentation");
+                    continue;
+                }
+                let put_away = put_away.expect("QuickDeploy must clear the stale draw before the owner finishes its animation");
+                let mut r = Reader::new(&put_away.body);
+                assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                if build.codec == Codec::Season2 { assert_eq!(r.i64().unwrap(), 0); }
+                assert!(r.uint().unwrap() >= 100_000);
+                assert_eq!(r.int().unwrap(), 1); // Inventory equip.
+                assert_eq!(r.int().unwrap(), 3); // Put away.
+                assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                assert_eq!(r.uint().unwrap(), ids.index(remote.inventory.ability().unwrap().0).unwrap());
+                assert_eq!(r.uint().unwrap(), ids.index(ability).unwrap());
+                r.bytes(4).unwrap(); r.uint().unwrap(); r.int().unwrap(); r.int().unwrap();
+                r.byte().unwrap(); r.byte().unwrap(); r.int().unwrap(); r.boolean().unwrap(); r.boolean().unwrap();
+                assert_eq!(r.int().unwrap(), 5, "a stowed skill still belongs to the skill pouch");
+                assert_eq!(r.int().unwrap(), 0);
+                assert_eq!(r.int().unwrap(), 9, "the native slot-to-mode mapping produces idle 10");
+                assert_eq!(r.uint().unwrap(), 1, "retain the granted skill module");
+                assert_eq!(&put_away.body[put_away.body.len() - 3..], &[2, 0, 0xff]);
+            }
+        }
     }
 
     #[test]

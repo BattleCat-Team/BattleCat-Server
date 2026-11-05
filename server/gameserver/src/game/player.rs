@@ -62,7 +62,6 @@ pub struct Player {
     pub(super) action: Option<u32>,
     pub(super) navigation: Option<u32>,
     pub(super) weapon: Option<u32>,
-    pub(super) weapon_state: Option<u32>,
     pub(super) equip: Option<u32>,
     pub(super) loadout: Option<LoadoutId>,
     pub(super) loadout_contents: Option<content::Loadout>,
@@ -116,7 +115,7 @@ impl Player {
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
             health_bonus: 0, trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
-            navigation: None, weapon: None, weapon_state: None, equip: None, loadout: None, loadout_contents: None,
+            navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
             inventory: Inventory::default(), abilities: Abilities::new(refill), talents: Talents::default(), outfits }
     }

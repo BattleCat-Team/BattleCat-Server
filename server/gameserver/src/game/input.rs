@@ -8,7 +8,7 @@ use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
-    WeaponStateAction};
+    SkillCooldownAction};
 
 mod history;
 pub use history::History;
@@ -40,7 +40,7 @@ pub struct Batch {
     pub actions: Vec<BasicAction>,
     pub faction_requests: Vec<FactionRequest>,
     pub weapon_actions: Vec<WeaponAction>,
-    pub weapon_states: Vec<WeaponStateAction>,
+    pub skill_cooldowns: Vec<SkillCooldownAction>,
     pub navigation_actions: Vec<NavigationAction>,
     pub equip_requests: Vec<EquipRequest>,
     pub throws: Vec<ThrowRequest>,
@@ -90,7 +90,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64
         _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, clock, codec)?),
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
-        _ if Some(index) == actions.weapon_state => batch.weapon_states.push(WeaponStateAction::read(r, player)?),
+        _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player)?),
         _ => bail!("unsupported input action registry entry {index}"),
     }
     Ok(())
@@ -392,7 +392,8 @@ impl Played {
 
 /// Movement, locomotion, equipment, weapon and throw actions replay on the sender's soldier; the
 /// projectile itself comes from the throw confirmation. Impacts and faction requests act on the
-/// sender's own world and stay there.
+/// sender's own world and stay there. Skill cooldowns also stay with their owner: their native
+/// handler updates the receiving client's cooldown manager, regardless of the relayed actor.
 fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64) -> anyhow::Result<Option<Echo>> {
     let (actions, codec) = (&build.actions, build.codec);
     Ok(match index {
@@ -401,7 +402,6 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
         _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?).filter(relayable_equip).map(|request| request.echo),
         _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.presentation),
         _ if index == actions.throw => Some(ThrowRequest::read(r, player, clock, codec)?.echo),
-        _ if Some(index) == actions.weapon_state => Some(WeaponStateAction::read(r, player)?.echo),
         _ => {
             read_action(build, r, index, player, clock, &mut Batch::default())?;
             None
@@ -409,12 +409,13 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
     })
 }
 
-/// Whether the soldier can follow this equip: weapons, armor and the abilities whose use the
-/// server runs. Another ability starts its equip animation on the soldier, which then repeats
-/// because the server never starts the ability.
+/// QuickDeploy's weapon action already draws the thrown-script ability. Its additional equip
+/// request queues a second draw; keep the later action 3 so the soldier can put it away.
+/// Unsupported abilities stay out because their equip animation cannot finish without a use.
 fn relayable_equip(request: &EquipRequest) -> bool {
     match content::get().ability(request.item_type) {
-        Some(ability) => ability.mechanic.is_some(),
+        Some(ability) => ability.mechanic.is_some()
+            && !(request.action == 0 && matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_)))),
         None => !super::inventory::skill_slot(request.slot),
     }
 }
@@ -625,6 +626,51 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn biovida_uses_the_weapon_action_to_draw_once_and_still_relays_put_away() {
+        let build = season3();
+        for (bytes, previous, action) in [
+            (fixture!("season3-biovida-draw-input"), 2870, Some(build.actions.weapon)),
+            (fixture!("season3-biovida-equip-input"), 2880, None),
+            (fixture!("season3-biovida-holster-input"), 2946, Some(build.actions.equip)),
+        ] {
+            let frame = Message::parse(&bytes).unwrap();
+            let latest = Some(Checkpoint { sequence: previous, clock: 0 });
+            let batch = decode(build, &frame.body, LOCAL_PLAYER, latest).unwrap();
+            let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 100, &mut None, [0.; 3]).unwrap().unwrap();
+            let actions: Vec<_> = relayed.records.iter().flat_map(|record| record.actions.iter().flatten()).collect();
+            match action {
+                Some(index) if index == build.actions.weapon => {
+                    assert_eq!(batch.weapon_actions.len(), 1);
+                    assert_eq!(actions, [&(index, batch.weapon_actions[0].presentation.clone())]);
+                }
+                Some(index) => {
+                    assert_eq!(batch.equip_requests[0].action, 3);
+                    assert_eq!(actions, [&(index, batch.equip_requests[0].echo.clone())]);
+                }
+                None => {
+                    assert_eq!(batch.equip_requests[0].action, 0);
+                    assert_eq!(batch.equip_requests[0].item_type, content::items::BIOVIDA_BOOST);
+                    assert!(actions.is_empty(), "the owner still equips, but observers get no second draw");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn biovida_cooldown_is_decoded_without_replaying_it_on_observers() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-biovida-cooldown-input")).unwrap();
+        let latest = Some(Checkpoint { sequence: 8819, clock: 0 });
+        let batch = decode(build, &frame.body, LOCAL_PLAYER, latest).unwrap();
+        let action = &batch.skill_cooldowns[0];
+        assert_eq!(action.script, Id::from_guid("271647AA623A95C7000487E68D68C042").unwrap());
+        assert_eq!(action.attribute, Id::from_guid("271647AA62ABB5B100031B2B1734568E").unwrap());
+        assert_eq!(action.operation, 1);
+        let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 40, &mut None, [0.; 3]).unwrap().unwrap();
+        assert!(relayed.records.iter().all(|record| record.actions.as_ref().unwrap().is_empty()));
+    }
 
     #[test]
     fn receipt_matches_the_original_encoder_decoder_and_validator() {

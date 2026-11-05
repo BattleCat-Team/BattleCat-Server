@@ -243,23 +243,24 @@ pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids
 /// What a talent-rule record does to its rule instance on the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalentRuleState {
-    /// Creates the instance, applies the rule's status and runs its skill script for this time.
-    /// The script reads its duration from the time left, so a time of 0 ends its buff at once.
+    /// Creates the rule instance and activates one of its actions for this time.
     Activate { remaining_ms: u64 },
+    /// Renews an active action and its rule instance's expiration.
+    Refresh { remaining_ms: u64 },
     End,
 }
 
 /// RShared_TalentRuleEvent with one record for `agent`. Client health stays server-owned.
-pub fn talent_rule(build: &Build, agent: Id, instance: Id, rule: Id, state: TalentRuleState, ids: &IdTable) -> Vec<u8> {
+pub fn talent_rule(build: &Build, agent: Id, instance: Id, action: Id, state: TalentRuleState, ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.talent_rule else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.uint(1);
-    for id in [agent, instance, rule, Id::NULL, Id::NULL, agent] { w.id(id); }
+    for id in [agent, instance, action, Id::NULL, Id::NULL, agent] { w.id(id); }
     w.boolean(false);
     w.int(0);
     match state {
-        TalentRuleState::Activate { remaining_ms } => {
-            w.int(1);
+        TalentRuleState::Activate { remaining_ms } | TalentRuleState::Refresh { remaining_ms } => {
+            w.int(if matches!(state, TalentRuleState::Refresh { .. }) { 2 } else { 1 });
             w.uint(1);
             w.id(agent);
             w.i64(remaining_ms as i64);
@@ -442,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_talent_rule_record_names_its_agent_instance_and_rule_and_ends_without_targets() {
+    fn a_talent_rule_record_activates_and_refreshes_an_action_and_ends_without_targets() {
         let (instance, rule) = (Id { low: 7, high: 9 }, Id { low: 8, high: 9 });
         let mut ids = table();
         ids.add(&[instance, rule]);
@@ -454,6 +455,10 @@ mod tests {
         assert_eq!(event.opcode, 45);
         assert_eq!(event.body[..9], header);
         assert_eq!(event.body[9..], [2, 1, agent, 0xE0, 0x5D], "the time is a ZigZag long in milliseconds");
+        let refresh = Message::parse(&talent_rule(build, LOCAL_PLAYER, instance, rule,
+            TalentRuleState::Refresh { remaining_ms: 200 }, &ids)).unwrap();
+        assert_eq!(refresh.body[..9], header);
+        assert_eq!(refresh.body[9..], [4, 1, agent, 0x90, 3]);
         let event = Message::parse(&talent_rule(build, LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
         assert_eq!(event.body[9..], [12, 0]);
         assert!(talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids).is_empty());

@@ -25,6 +25,7 @@ const EQUIP_FLAGS: u32 = 2;
 const EQUIP_ITEM: i32 = 0;
 const EQUIP_WEAPON: i32 = 1;
 const EQUIP_STOWED: i32 = 8;
+const PUT_AWAY: i32 = 3;
 /// Skill slots: SkillWeaponSlotLeft holds the chosen ability (skill index 1),
 /// SkillWeaponSlotRight the faction's ultimate (index 0).
 const ABILITY_SLOT: i32 = 3;
@@ -253,6 +254,14 @@ impl Inventory {
         self.skills.map(|[ability, _]| (ability.instance, ability.item_type))
     }
 
+    /// Slot 9 maps to native idle mode 10, clearing a remote soldier's requested skill draw.
+    pub fn put_away_ability(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let item = self.skills.expect("granted ability")[0];
+        let sequence = self.sequence();
+        equip_item(Route { codec: build.codec, delimiter: build.events.inventory_equip, agent }, sequence,
+            &item, self.skill_modules[0].as_slice(), PUT_AWAY, ids)
+    }
+
     pub fn skill_modules(&self) -> [Option<Modifier>; 2] {
         let [ability, ultimate] = self.skill_modules;
         [ultimate, ability]
@@ -286,10 +295,6 @@ impl Inventory {
         items.extend(self.gadget.iter().chain(self.skills.iter().flatten()).chain(&self.outfit).map(|item| (item.instance, item.item_type)));
         items.extend(self.skill_modules.iter().flatten().map(|modifier| (modifier.instance, modifier.item_type)));
         items
-    }
-
-    pub fn owns(&self, item: Id, item_type: Id) -> bool {
-        self.weapons.iter().flatten().any(|weapon| weapon.item.instance == item && weapon.item.item_type == item_type)
     }
 
     /// Only a granted grenade with remaining ammunition may create a thrown item; returns its
@@ -541,7 +546,11 @@ fn equip_item(route: Route, sequence: u32, item: &Item, modifiers: &[Modifier], 
     action(&mut w, agent, sequence, EQUIP, codec);
     w.int(equip_action);
     w.id(agent);
-    write_item(&mut w, item, modifiers, codec);
+    if equip_action == PUT_AWAY {
+        write_item_in_pouch(&mut w, &Item { slot: 9, ..*item }, modifiers, codec, SKILL_POUCH);
+    } else {
+        write_item(&mut w, item, modifiers, codec);
+    }
     if codec == Codec::Season2 { w.uint(EQUIP_FLAGS); } else { w.byte(EQUIP_FLAGS as u8); }
     w.uint(0); // ID list.
     w.byte(0xff); // +208, native default -1.

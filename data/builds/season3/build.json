@@ -80,7 +80,7 @@
     "throw": 13,
     "impact": 14,
     "faction": 16,
-    "weaponState": 17
+    "skillCooldown": 17
   },
   "layout": {
     "npcStateCounters": 35,
