@@ -1,0 +1,33 @@
+{
+  "name": "Medico Supremo",
+  "item": "D67852696238E74E0002BB4D2BB8C7B7",
+  "itemName": "player_weapon_ultimate_ultra002_v3",
+  "module": {
+    "id": "D6785269623900030002FB3BD206C3ED",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "D67852696238F1C20002FAD8B67C85B3",
+    "deployScript": "D6785269623A258D0002FA8CC5329751",
+    "flags": 12,
+    "durationMs": 10000,
+    "charge": 2000,
+    "areaHeal": {
+      "statusAction": "D67852696202C4880002BA9096D116CB",
+      "statusScript": "D67852696202C6EB0002FECDF9B8F3AE",
+      "radius": 6,
+      "height": 4,
+      "healPerTick": 10,
+      "tickMs": 100,
+      "durationMs": 200,
+      "refreshes": true,
+      "endsAtFullHealth": false,
+      "cancelledByDamage": false,
+      "healthBonus": {
+        "attribute": "BAE5695B514B73410000001317336172",
+        "amount": 100
+      }
+    }
+  }
+}

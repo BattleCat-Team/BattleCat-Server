@@ -53,6 +53,8 @@
     "throwConfirmation": 543,
     "skillStart": 37,
     "skillStop": 34,
+    "talentRule": null,
+    "metadataSync": null,
     "skillObjectRequest": 365,
     "dataStorage": 513,
     "spawnResult": 36,
@@ -78,7 +80,7 @@
     "throw": 14,
     "impact": 15,
     "faction": 17,
-    "weaponState": null
+    "skillCooldown": null
   },
   "layout": {
     "npcStateCounters": 21,
@@ -87,6 +89,11 @@
   "factionMaxHealth": {
     "8": 120
   },
+  "abilityMechanics": [
+    "5C421F5C5FCDF4600002D876115C6466",
+    "2736EF8C5E72F0C50003224BF99271FD",
+    "D68B02A45F6B22DD0002F702AE7FDD86"
+  ],
   "eventActions": {
     "damage": 1,
     "damageReceived": 3,

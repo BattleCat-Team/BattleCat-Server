@@ -44,6 +44,9 @@ pub struct Gameplay {
     /// The server clock when the world first saw this player dead; None while alive.
     pub(super) died_at: Option<u64>,
     pub(super) proximity_healing: Option<super::talents::ProximityHealing>,
+    pub(super) area_healing: Vec<super::talents::AreaHealing>,
+    /// Non-renewing areas already applied to this player, by owner connection and graph instance.
+    pub(super) applied_healing_areas: Vec<(usize, Id)>,
     shot_budget: super::plausibility::ShotBudget,
     movement_budget: super::plausibility::MovementBudget,
     /// Shots before this server clock deal no damage, after implausible movement.
@@ -90,7 +93,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default(),
@@ -102,7 +105,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
@@ -311,12 +314,7 @@ impl Gameplay {
                 }
             }
 
-            for state in &batch.weapon_states {
-                if player.inventory.owns(state.item, state.item_type) && newer(&mut player.weapon_state, state.echo.sequence) {
-                    confirm_ammo = true;
-                }
-            }
-            // Only drawing is confirmed; what action 3 changes on the client is not reconstructed.
+            // Only drawing is confirmed; put-away actions are relayed to observers.
             for request in &batch.equip_requests {
                 if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
                     player.inventory.select_weapon(request);

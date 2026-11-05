@@ -531,27 +531,27 @@ impl AmmoOperation {
     }
 }
 
-/// S3 weapon state, separate from shot and ammunition actions.
+/// Native skill cooldown notification; its IDs name a script and attribute, not an inventory item.
 #[derive(Debug, Clone, PartialEq)]
-pub struct WeaponStateAction {
-    pub item: Id,
-    pub item_type: Id,
-    pub kind: i32,
+pub struct SkillCooldownAction {
+    pub script: Id,
+    pub attribute: Id,
+    pub operation: i32,
     pub echo: Echo,
 }
 
-impl WeaponStateAction {
+impl SkillCooldownAction {
     pub fn read(r: &mut Reader, player: Id) -> anyhow::Result<Self> {
         let mut f = Recorder::new(r, Codec::Season3);
         let sequence = f.base(player)?;
-        ensure!(f.id()? == player, "weapon state targets a different player");
-        let item = f.id()?;
-        let item_type = f.id()?;
+        ensure!(f.id()? == player, "skill cooldown targets a different player");
+        let script = f.id()?;
+        let attribute = f.id()?;
         f.float()?;
-        let kind = f.int()?;
-        ensure!((0..=5).contains(&kind), "unsupported S3 weapon state");
+        let operation = f.int()?;
+        ensure!((0..=5).contains(&operation), "unsupported skill cooldown operation");
         f.boolean()?;
-        Ok(Self { item, item_type, kind, echo: Echo { sequence, fields: f.fields } })
+        Ok(Self { script, attribute, operation, echo: Echo { sequence, fields: f.fields } })
     }
 }
 

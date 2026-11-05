@@ -1,12 +1,12 @@
 //! Ability uses, object lifetimes and refills; mechanics come from data/content.
 
 use crate::build::Build;
-use crate::content::{self, Ammo, DeployedNpc, Mechanic};
+use crate::content::{self, Ammo, Mechanic};
 use crate::game::actions::ThrowRequest;
 use crate::game::events;
 use crate::game::inventory::{self, Inventory};
 use crate::game::remote_player::Shown;
-use crate::game::skills::{self, Deployment, EquippedSkill, Grenade, ObjectRequest, StartRequest};
+use crate::game::skills::{self, Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest};
 use crate::game::world::LOCAL_PLAYER;
 use crate::wire::{Id, IdTable};
 
@@ -39,16 +39,25 @@ pub struct UltraRefill {
     pub(super) at: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HealingArea {
+    pub instance: Id,
+    pub heal: content::AreaHeal,
+    pub remaining_ms: u64,
+    /// None for an area that follows its living user.
+    pub position: Option<[f32; 3]>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Abilities {
     refill: Option<Refill>,
-    deployment_spent: bool,
     ultimate_spent: bool,
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<ActiveGrenade>,
     pub(super) deployment: Option<Deployment>,
     pub(super) equipped: Option<EquippedSkill>,
+    pub(super) field: Option<Field>,
     /// An ended ultimate whose skill object goes with the client's next weapon change.
     pub(super) object_removal: Option<(EquippedSkill, u64)>,
     pub(super) ultra_refill: Option<UltraRefill>,
@@ -61,8 +70,33 @@ pub struct Abilities {
 
 impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, deployment_spent: false, ultimate_spent: false, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, object_removal: None,
+        Self { refill, ultimate_spent: false, thrown: None, grenades: Vec::new(), deployment: None, equipped: None, field: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, shown: Vec::new() }
+    }
+
+    #[cfg(test)]
+    pub fn start_impact(&mut self, grenade: Grenade) {
+        let request = crate::game::input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-biovida-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        self.grenades.push(ActiveGrenade { grenade, request, clock: 0, impact: Some(LOCAL_PLAYER), object: None });
+    }
+
+    /// Active healing areas, including simultaneous ability and ultimate uses.
+    pub fn healing_areas(&self, now: u64) -> Vec<HealingArea> {
+        let mut areas = Vec::new();
+        if let Some(field) = self.field && let Some((heal, remaining, at)) = field.area_heal(now) {
+            areas.push(HealingArea { instance: field.instance, heal, remaining_ms: remaining, position: Some(at) });
+        }
+        if let Some(deployment) = self.deployment && let Some((heal, remaining, at)) = deployment.area_heal(now) {
+            areas.push(HealingArea { instance: deployment.instance, heal, remaining_ms: remaining, position: Some(at) });
+        }
+        for active in &self.grenades {
+            if let (Some(instance), Some(heal)) = (active.impact, active.grenade.area_heal)
+                && now < active.grenade.explode_at {
+                areas.push(HealingArea { instance, heal, remaining_ms: active.grenade.explode_at - now, position: None });
+            }
+        }
+        areas
     }
 
     pub fn take_shown(&mut self) -> Vec<Shown> {
@@ -72,9 +106,8 @@ impl Abilities {
     pub fn damage_deployment(&mut self, damage: f32, now: u64) {
         let deployment = self.deployment.as_mut().expect("validated deployment hit");
         deployment.damage(damage, now);
-        if let Some(refill) = self.refill {
-            self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(refill.ability_ms)));
-        }
+        let delay = deployment.refill_delay(self.refill);
+        self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
         self.shown.push(Shown::DeploymentHealth(*deployment));
     }
 
@@ -97,16 +130,35 @@ impl Abilities {
         if let Some(deployment) = self.deployment.filter(|deployment| deployment.created().is_some()) {
             shown.push(Shown::Deployment(deployment));
         }
+        if let Some(field) = self.field { shown.push(Shown::Field(field)); }
         shown
     }
 
     /// Tracks a supported, owned equipment graph. Its prediction already runs in the client.
     pub fn on_skill_start(&mut self, build: &Build, inventory: &mut Inventory, request: &StartRequest, ids: &mut IdTable,
-        now: u64) -> Option<Vec<u8>> {
+        now: u64, position: [f32; 3]) -> Option<Vec<u8>> {
         if request.instance.high == LOCAL_PLAYER.high || ids.index(request.instance).is_some() {
             return None;
         }
-        let (item, timed) = EquippedSkill::matches(request, inventory.skill_items()?)?;
+        let skills = inventory.skill_items()?;
+        if !build.ability_mechanics.contains(&skills[0].1) { return None; }
+        if let Some((item_type, deployed)) = Field::matches(request, skills) {
+            let field = Field::accepted(item_type, deployed, request.instance, position, now);
+            let mut frames = events::announce(build, ids, &field.resources());
+            frames.extend(events::announce(build, ids, &[request.instance]));
+            if self.ultimate_spent || self.field.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
+                return Some(frames);
+            }
+            self.ultra_refill = None;
+            // The original receiver acknowledges this predicted instance without starting it again.
+            frames.extend(field.start(LOCAL_PLAYER, request.instance, ids, build));
+            self.shown.push(Shown::Field(field));
+            self.field = Some(field);
+            self.ultimate_spent = self.refill.is_none();
+            return Some(frames);
+        }
+        let (item, timed) = EquippedSkill::matches(request, skills)?;
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
         if self.ultimate_spent || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
@@ -132,8 +184,9 @@ impl Abilities {
     pub fn on_object(&mut self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         use anyhow::Context;
         if let Some(active) = self.grenades.iter_mut().find(|active| active.impact == Some(request.source)) {
-            anyhow::ensure!(!request.bound && request.node == active.grenade.object_kind.spawn_node
-                && request.type_id == active.grenade.object_kind.type_id, "skill object does not match the active grenade");
+            let kind = active.grenade.object_kind.context("the active impact graph has no skill object")?;
+            anyhow::ensure!(!request.bound && request.node == kind.spawn_node && request.type_id == kind.type_id,
+                "skill object does not match the active grenade");
             if active.object.is_some_and(|object| object.object == request.object) { return Ok(None); }
             anyhow::ensure!(active.object.is_none() && ids.index(request.object).is_none(), "grenade object ID is already in use");
             let object = active.grenade.world_object(request.object, request.source);
@@ -156,6 +209,11 @@ impl Abilities {
         let skill = self.equipped.take();
         let refill = self.ultra_refill.take();
         let mut frames = self.remove_object(build, ids);
+        if let Some(field) = self.field.take() {
+            frames.extend(field.stop(LOCAL_PLAYER, ids, build));
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+            self.shown.push(Shown::FieldStopped { instance: field.instance });
+        }
         if let Some(skill) = skill {
             frames.extend(self.remove_skill_object(skill, build, ids));
             frames.extend(self.stop_skill(skill, build, ids));
@@ -173,7 +231,6 @@ impl Abilities {
             self.shown.push(Shown::DeploymentRemoved(deployment));
         }
         self.deployment_refill = None;
-        self.deployment_spent = false;
         self.ultimate_spent = false;
         frames
     }
@@ -221,6 +278,16 @@ impl Abilities {
         if self.object_removal.is_some_and(|(_, at)| server_clock >= at) {
             frames.extend(self.remove_object(build, ids));
         }
+        if let Some(field) = self.field.filter(|field| field.expired(server_clock)) {
+            self.field = None;
+            frames.extend(field.stop(LOCAL_PLAYER, ids, build));
+            self.shown.push(Shown::FieldStopped { instance: field.instance });
+            if let Some(refill) = self.refill {
+                let item = inventory.skill_items().map_or(Id::NULL, |skills| skills[0].0);
+                self.ultra_refill = Some(UltraRefill { item, charge: field.charge(), at: server_clock + refill.ultimate_ms });
+            }
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+        }
         if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
             frames.extend(self.finish_ultimate(build, ids, server_clock, false));
         } else if let Some(skill) = &mut self.equipped
@@ -264,7 +331,7 @@ impl Abilities {
             }
             if server_clock < grenade.handover_at { return true; }
             let instance = inventory.instance();
-            frames.extend(events::announce(build, ids, &[grenade.script, instance]));
+            frames.extend(events::announce(build, ids, &[grenade.script, grenade.equip, instance]));
             frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
             self.shown.push(Shown::Grenade { grenade: *grenade, instance, server_clock });
             active.impact = Some(instance);
@@ -297,19 +364,28 @@ impl Abilities {
                 || request.object_ids.iter().any(|&id| id != Id::NULL && ids.index(id).is_some()) {
                 continue;
             }
-            if let Some((weapon, npc)) = deployed_ability(inventory, request) {
+            let ability = granted_ability(build, inventory, request);
+            if let Some((weapon, Mechanic::DeployedNpc(npc))) = ability {
                 if !Deployment::matches(request, &npc) { continue; }
                 self.thrown = Some(request.echo.sequence);
-                if self.deployment_spent || self.deployment_refill.is_some() { continue; }
+                if self.deployment_refill.is_some() { continue; }
                 let instance = inventory.instance();
                 let entity = inventory.instance();
                 let mut wanted = Deployment::resources(&npc).to_vec();
                 wanted.extend([instance, entity]);
                 frames.extend(events::announce(build, ids, &wanted));
                 let deployment = Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity);
-                self.deployment_refill = self.refill.map(|refill| (request.item, deployment.refill_at(refill.ability_ms)));
-                self.deployment_spent = self.refill.is_none();
+                self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
                 self.deployment = Some(deployment);
+                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+            } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
+                if !Grenade::matches_ability(request, &thrown) { continue; }
+                self.thrown = Some(request.echo.sequence);
+                if self.deployment_refill.is_some() { continue; }
+                let grenade = Grenade::ability(request, thrown, weapon, clock as i64, server_clock);
+                let delay = self.refill.map_or(thrown.cooldown_ms, |refill| refill.ability_ms);
+                self.deployment_refill = Some((request.item, grenade.explode_at + delay));
+                self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, object: None });
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)
@@ -329,13 +405,11 @@ impl Abilities {
     }
 }
 
-/// The granted ability's item type and deployment data, when this throw uses it.
-fn deployed_ability(inventory: &Inventory, request: &ThrowRequest) -> Option<(Id, DeployedNpc)> {
+/// The granted ability's item type and mechanic, when this throw uses it.
+fn granted_ability(build: &Build, inventory: &Inventory, request: &ThrowRequest) -> Option<(Id, Mechanic)> {
     let (_, item_type) = inventory.ability().filter(|&(instance, _)| instance == request.item)?;
-    match content::get().ability(item_type)?.mechanic? {
-        Mechanic::DeployedNpc(npc) => Some((item_type, npc)),
-        _ => None,
-    }
+    if !build.ability_mechanics.contains(&item_type) { return None; }
+    Some((item_type, content::get().ability(item_type)?.mechanic?))
 }
 
 #[cfg(test)]
@@ -346,6 +420,95 @@ mod tests {
     fn opcodes(bytes: &[u8]) -> Vec<u16> {
         let mut reader = FrameReader::default(); reader.push(bytes);
         std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[test]
+    fn a_deployed_field_stays_spent_in_a_match_after_it_ends() {
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let Some(Mechanic::DeployedField(deployed)) = content::get().ability(supremo).unwrap().mechanic else { panic!("Medico Supremo mechanic") };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut abilities = Abilities::new(None);
+        abilities.field = Some(Field::accepted(supremo, deployed, LOCAL_PLAYER, [0.; 3], 0));
+        abilities.ultimate_spent = true;
+        abilities.tick(season3(), &mut Inventory::default(), &mut ids, deployed.duration_ms - 1, 0);
+        assert!(abilities.ultimate_spent, "it stays spent while it runs");
+        abilities.tick(season3(), &mut Inventory::default(), &mut ids, deployed.duration_ms, 0);
+        assert!(abilities.ultimate_spent && abilities.field.is_none());
+    }
+
+    #[test]
+    fn field_reuse_requires_the_game_modes_refill_and_a_fresh_prediction() {
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        for refill in [None, Some(Refill { ability_ms: 225, ultimate_ms: 1000, gadget_ms: 5000 })] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let mut inventory = Inventory::default();
+            inventory.grant_skills(build, LOCAL_PLAYER, content::items::BIOVIDA_BOOST, supremo, &mut ids);
+            let mut abilities = Abilities::new(refill);
+            let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+            let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+            assert!(opcodes(&abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap())
+                .contains(&build.events.skill_start));
+            let ended = abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
+            assert!(opcodes(&ended).contains(&build.events.skill_stop));
+            request.instance.low += 1;
+            let rejected = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 10_001, [0.; 3]).unwrap();
+            assert!(opcodes(&rejected).contains(&build.events.skill_stop));
+            assert!(abilities.field.is_none());
+            abilities.tick(build, &mut inventory, &mut ids, 11_000, 11_000);
+            request.instance.low += 1;
+            let response = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 11_001, [0.; 3]).unwrap();
+            assert_eq!(opcodes(&response).contains(&build.events.skill_start), refill.is_some());
+            let stopped = abilities.end_skill_uses(build, &ids);
+            if refill.is_some() {
+                assert!(opcodes(&stopped).contains(&build.events.skill_stop));
+                assert!(abilities.take_shown().iter().any(|shown| matches!(shown, Shown::FieldStopped { .. })));
+            }
+            assert!(abilities.field.is_none());
+        }
+    }
+
+    #[test]
+    fn an_unverified_build_does_not_start_the_shared_libertad_mechanics() {
+        let build = season2();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let remedio = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
+        for ability in [content::items::BIOVIDA_BOOST, remedio] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let mut inventory = Inventory::default();
+            inventory.grant_skills(build, LOCAL_PLAYER, ability, supremo, &mut ids);
+            let mut abilities = Abilities::new(None);
+            let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+            let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+            assert!(abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).is_none());
+            let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
+            let mut thrown = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+            thrown.item = inventory.ability().unwrap().0;
+            assert!(abilities.on_throws(build, &mut inventory, &[thrown], &mut ids, 0, 0).is_empty());
+            assert!(abilities.field.is_none() && abilities.deployment.is_none() && abilities.grenades.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_ground_frag_does_not_hide_biovida_or_the_ultimate_healing_area() {
+        use crate::content::items;
+        let mut abilities = Abilities::new(None);
+        let mut frag = crate::game::input::decode(season3(), &Message::parse(&fixture!("season3-frag-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        frag.fuse_ms = 3500;
+        abilities.start_impact(Grenade::accepted(&frag, items::grenade(), items::FRAG, frag.input_clock, 0));
+        let request = crate::game::input::decode(season3(), &Message::parse(&fixture!("season3-biovida-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        abilities.start_impact(Grenade::ability(&request, items::thrown_script(), items::BIOVIDA_BOOST, request.input_clock, 0));
+        assert_eq!(abilities.healing_areas(1).len(), 1);
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let Some(Mechanic::DeployedField(field)) = content::get().ability(supremo).unwrap().mechanic else { panic!("Supremo") };
+        abilities.field = Some(Field::accepted(supremo, field, Id { low: 42, ..LOCAL_PLAYER }, [0.; 3], 0));
+        let areas = abilities.healing_areas(1);
+        assert_eq!(areas.len(), 2);
+        assert!(areas.iter().any(|area| area.heal == items::thrown_script().area_heal));
+        assert!(areas.iter().any(|area| area.heal == field.area_heal));
     }
 
     #[test]

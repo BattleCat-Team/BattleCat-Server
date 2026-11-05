@@ -17,7 +17,7 @@ use super::inventory::Inventory;
 use super::npc;
 use super::object_state::{self, WorldSkillObject};
 use super::player::Appearance;
-use super::skills::{Deployment, EquippedSkill, Grenade, ObjectRequest, StartRequest};
+use super::skills::{Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest};
 use super::world::LOCAL_PLAYER;
 
 /// What other players see of a player beyond the relayed input, in that player's own IDs.
@@ -35,6 +35,9 @@ pub enum Shown {
     Deployment(Deployment),
     DeploymentRemoved(Deployment),
     DeploymentHealth(Deployment),
+    /// A deployed ultimate; late observers stop it at the owner's deadline too.
+    Field(Field),
+    FieldStopped { instance: Id },
     /// An accepted ultimate graph and its child graph.
     SkillStarted { request: StartRequest, skill: EquippedSkill },
     /// The ultimate's object, such as the Aegis dome, joined persistent state.
@@ -50,7 +53,7 @@ impl Shown {
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Option<Shown> {
         Some(match self {
             Shown::Thrown { request, clock } => Shown::Thrown {
-                request: ThrowRequest { echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
+                request: ThrowRequest { item: translate(request.item)?, echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
             other => other.clone(),
         })
     }
@@ -68,6 +71,7 @@ pub struct Remote {
     deployments: HashMap<Id, Deployment>,
     /// Its ultimates by graph instance, under this client's child graph, and whether they stopped.
     skills: HashMap<Id, (EquippedSkill, bool)>,
+    fields: HashMap<Id, Id>,
     grenades: HashMap<Id, GroundGrenade>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
@@ -97,7 +101,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), grenades: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -123,13 +127,20 @@ impl Remote {
             Shown::Thrown { request, clock } => {
                 let mut frames = events::announce(build, ids, &request.echo.ids());
                 frames.extend(request.confirmation(ids, build, *clock));
+                if self.inventory.ability().is_some_and(|(item, item_type)| item == request.item
+                    && content::get().ability(item_type).is_some_and(|ability| matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_))))) {
+                    // Weapon actions ignore idle mode 10; leaving the draw requested replays it.
+                    frames.extend(self.inventory.put_away_ability(build, self.entity, ids));
+                }
                 frames
             }
             Shown::Grenade { grenade, instance, server_clock } => {
                 let local = self.inventory.instance();
-                let mut frames = events::announce(build, ids, &[grenade.script, local]);
+                let mut frames = events::announce(build, ids, &[grenade.script, grenade.equip, local]);
                 frames.extend(grenade.message(self.entity, local, *server_clock, ids, build));
-                self.grenades.insert(*instance, GroundGrenade { instance: local, kind: grenade.object_kind, object: None });
+                if let Some(kind) = grenade.object_kind {
+                    self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None });
+                }
                 frames
             }
             Shown::GrenadeObject(object) => {
@@ -145,6 +156,7 @@ impl Remote {
                 .map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids)),
             Shown::Deployment(deployment) => {
                 let mut frames = Vec::new();
+                let was_linked = self.deployments.get(&deployment.instance).is_some_and(Deployment::linked);
                 let view = match self.deployments.get(&deployment.instance) {
                     Some(view) => deployment.with_ids(view.instance, view.entity),
                     None => {
@@ -164,6 +176,12 @@ impl Remote {
                     }
                 };
                 frames.extend(view.entered(self.entity, clock, build, ids));
+                if view.linked() && !was_linked { frames.extend(view.replicated(build, ids)); }
+                if let Some(script) = view.remote_script().filter(|_| view.linked() && !was_linked) {
+                    let instance = self.inventory.instance();
+                    frames.extend(events::announce(build, ids, &[script, instance]));
+                    frames.extend(super::skills::start(build, view.entity, script, instance, ids));
+                }
                 self.deployments.insert(deployment.instance, view);
                 frames
             }
@@ -183,6 +201,17 @@ impl Remote {
                 }
                 None => Vec::new(),
             },
+            Shown::Field(field) => {
+                if self.fields.contains_key(&field.instance) { return Ok(Vec::new()); }
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &field.resources());
+                frames.extend(events::announce(build, ids, &[instance]));
+                frames.extend(field.start(self.entity, instance, ids, build));
+                self.fields.insert(field.instance, instance);
+                frames
+            }
+            Shown::FieldStopped { instance } => self.fields.remove(instance)
+                .map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids)),
             Shown::SkillStarted { request, skill } => {
                 let view = skill.with_instances(self.inventory.instance(), self.inventory.instance());
                 let request = StartRequest { actor: self.entity, instance: view.instance, ..request.clone() };
@@ -237,6 +266,7 @@ impl Remote {
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, ids)).collect();
         frames.extend(self.skills.values().flat_map(|(view, _)| view.remove_object(ids, build)));
+        frames.extend(self.fields.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
             .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
@@ -469,6 +499,84 @@ mod tests {
         let mut reader = crate::wire::FrameReader::default();
         reader.push(frames);
         std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[test]
+    fn an_accepted_biovida_throw_clears_the_observers_requested_draw_with_its_own_item() {
+        use crate::{content::items, wire::{FrameReader, Reader}};
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        for build in [crate::build::season2(), season3()] {
+            for ability in [items::BIOVIDA_BOOST, items::MAG_BARRIER] {
+                let entity = Id { low: 0x30001, ..LOCAL_PLAYER };
+                let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+                let mut owner = Inventory::default();
+                owner.grant_skills(build, LOCAL_PLAYER, ability, supremo, &mut ids);
+                let mut inventory = Inventory::for_agent(entity);
+                inventory.grant_skills(build, entity, ability, supremo, &mut ids);
+                let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
+                let mut request = super::super::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+                let captured = request.item;
+                request.echo = request.echo.translated(|id| Some(if id == captured { owner.ability().unwrap().0 } else { id })).unwrap();
+                request.item = owner.ability().unwrap().0;
+                let shown = Shown::Thrown { request, clock: 100 }.translated(|id| counterpart(id, entity, &owner, &inventory, |_| None)).unwrap();
+                let Shown::Thrown { request, .. } = &shown else { unreachable!() };
+                assert_eq!(request.item, inventory.ability().unwrap().0);
+                assert_ne!(request.item, owner.ability().unwrap().0);
+                let appearance = Appearance { faction: 1, ability, character: None, outfit: None,
+                    loadout: content::get().loadouts[0].clone(), health: 100 };
+                let mut remote = Remote::new(entity, inventory, appearance, 0);
+                let reply = remote.render(build, &shown, &mut ids, &mut npc::Handles::default(), 100).unwrap();
+                let mut reader = FrameReader::default(); reader.push(&reply);
+                let frames: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
+                assert_eq!(frames.iter().filter(|frame| frame.opcode == build.events.throw_confirmation).count(), 1);
+                let put_away = frames.iter().find(|frame| frame.opcode == build.events.inventory_equip);
+                if ability != items::BIOVIDA_BOOST {
+                    assert!(put_away.is_none(), "other throwable mechanics retain their normal presentation");
+                    continue;
+                }
+                let put_away = put_away.expect("QuickDeploy must clear the stale draw before the owner finishes its animation");
+                let mut r = Reader::new(&put_away.body);
+                assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                if build.codec == Codec::Season2 { assert_eq!(r.i64().unwrap(), 0); }
+                assert!(r.uint().unwrap() >= 100_000);
+                assert_eq!(r.int().unwrap(), 1); // Inventory equip.
+                assert_eq!(r.int().unwrap(), 3); // Put away.
+                assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                assert_eq!(r.uint().unwrap(), ids.index(remote.inventory.ability().unwrap().0).unwrap());
+                assert_eq!(r.uint().unwrap(), ids.index(ability).unwrap());
+                r.bytes(4).unwrap(); r.uint().unwrap(); r.int().unwrap(); r.int().unwrap();
+                r.byte().unwrap(); r.byte().unwrap(); r.int().unwrap(); r.boolean().unwrap(); r.boolean().unwrap();
+                assert_eq!(r.int().unwrap(), 5, "a stowed skill still belongs to the skill pouch");
+                assert_eq!(r.int().unwrap(), 0);
+                assert_eq!(r.int().unwrap(), 9, "the native slot-to-mode mapping produces idle 10");
+                assert_eq!(r.uint().unwrap(), 1, "retain the granted skill module");
+                assert_eq!(&put_away.body[put_away.body.len() - 3..], &[2, 0, 0xff]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_field_observer_stops_its_own_graph_at_the_owners_deadline() {
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let Some(content::Mechanic::DeployedField(deployed)) = content::get().ability(supremo).unwrap().mechanic else { panic!("Supremo") };
+        let instance = Id { low: 7, high: 0x55 };
+        let field = Field::accepted(supremo, deployed, instance, [0.; 3], 0);
+        let entity = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let appearance = Appearance { faction: 1, ability: Id::NULL, character: None, outfit: None,
+            loadout: content::get().loadouts[0].clone(), health: 100 };
+        let mut remote = Remote::new(entity, Inventory::for_agent(entity), appearance, 0);
+        let mut handles = npc::Handles::default();
+        let start = remote.render(build, &Shown::Field(field), &mut ids, &mut handles, 9000).unwrap();
+        assert!(opcodes(&start).contains(&build.events.skill_start));
+        let local = remote.fields[&instance];
+        assert_ne!(local, instance);
+        assert!(remote.render(build, &Shown::Field(field), &mut ids, &mut handles, 9001).unwrap().is_empty());
+        let stopped = remote.render(build, &Shown::FieldStopped { instance }, &mut ids, &mut handles, 10_000).unwrap();
+        assert_eq!(stopped, super::super::skills::stop(build, entity, local, &ids));
+        assert!(remote.fields.is_empty());
+        assert!(remote.render(build, &Shown::FieldStopped { instance }, &mut ids, &mut handles, 10_001).unwrap().is_empty());
     }
 
     #[test]

@@ -4,5 +4,93 @@
   "module": {
     "id": "4EF8D9875E34BC560002F7DFB12BDBBC",
     "socket": 0
+  },
+  "name": "El Remedio",
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "4EF8D9875E34C06C0003380C9F2CE281",
+    "deployScript": "2736EF8C5E3873F50004E3A59125D57C",
+    "npcTemplate": "2736EF8C5EDE9C510005FB47A45CE2A6",
+    "spawnNode": 2473,
+    "lifetimeMs": 20000,
+    "cooldownMs": 30000,
+    "maxFlightMs": 10000,
+    "maxHealth": 200,
+    "baseHealth": 100,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "hitboxes": [
+      {
+        "part": "body",
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "size": [
+          0.6,
+          0.6,
+          0.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "size": [
+          0.6,
+          0.6,
+          0.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "size": [
+          0.6,
+          0.6,
+          0.6
+        ],
+        "rotation": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "spawnHeight": -0.5,
+    "areaHeal": {
+      "statusAction": "2736EF8C5ED4783E000331B06769E844",
+      "statusScript": "2736EF8C5ED47BC300054439DE28C7CC",
+      "radius": 6,
+      "height": 5,
+      "healPerTick": 4,
+      "tickMs": 100,
+      "durationMs": 200,
+      "refreshes": true,
+      "endsAtFullHealth": false,
+      "cancelledByDamage": false
+    },
+    "remoteScript": "2736EF8C5F5B0DCC00033FD42DC2FFFB",
+    "replicated": {
+      "deployed": 25,
+      "numberInRadius": 65
+    }
   }
 }
