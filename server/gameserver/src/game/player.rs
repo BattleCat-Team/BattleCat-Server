@@ -49,6 +49,7 @@ pub struct Player {
     pub(super) origin: [f32; 3],
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
+    pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
     health_bonus: i32,
     /// The server clock of the latest damage, and up to which regeneration has been applied.
@@ -113,7 +114,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            health_bonus: 0, trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -208,6 +209,7 @@ impl Player {
         let before = self.shown_health();
         let applied = amount.min(self.health);
         self.health -= applied;
+        if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
         (applied, before - self.shown_health())
     }
@@ -445,7 +447,10 @@ impl Player {
     pub fn admin_health(&mut self, build: &Build, health: i32, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
         self.playing()?;
         // Lowered health regenerates after the delay, as after damage.
-        if (health as f32) < self.health { (self.damaged_at, self.regenerated_until) = (server_clock, server_clock); }
+        if (health as f32) < self.health {
+            self.damage_sequence += 1;
+            (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
+        }
         self.health = health as f32;
         Ok(self.health_snapshot(build, ids, server_clock))
     }

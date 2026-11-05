@@ -89,6 +89,11 @@
   "factionMaxHealth": {
     "8": 120
   },
+  "abilityMechanics": [
+    "5C421F5C5FCDF4600002D876115C6466",
+    "2736EF8C5E72F0C50003224BF99271FD",
+    "D68B02A45F6B22DD0002F702AE7FDD86"
+  ],
   "eventActions": {
     "damage": 1,
     "damageReceived": 3,

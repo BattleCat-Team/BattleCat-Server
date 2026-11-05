@@ -12,6 +12,7 @@ use super::{Argument, ObjectRequest, StartRequest};
 /// A running ultimate of the mechanic "deployed-field". The client's own start runs its graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field {
+    pub instance: Id,
     item_type: Id,
     position: [f32; 3],
     until: u64,
@@ -29,8 +30,8 @@ impl Field {
             .then_some((item_type, field))
     }
 
-    pub fn accepted(item_type: Id, field: DeployedField, position: [f32; 3], now: u64) -> Self {
-        Self { item_type, position, until: now + field.duration_ms, field }
+    pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
+        Self { instance, item_type, position, until: now + field.duration_ms, field }
     }
 
     /// Resources the deployment's start references, in announcement order.
@@ -55,10 +56,15 @@ impl Field {
 
     pub fn expired(self, now: u64) -> bool { now >= self.until }
 
+    pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
+        super::stop(build, actor, self.instance, ids)
+    }
+
     pub fn charge(self) -> i32 { self.field.charge }
 
     pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
-        (!self.expired(now)).then_some((self.field.area_heal, self.until - now, self.position))
+        if self.expired(now) { return None; }
+        Some((self.field.area_heal, self.until - now, self.position))
     }
 }
 
@@ -206,7 +212,7 @@ mod tests {
         assert!(Field::matches(&request, [(item, AEGIS), (Id::NULL, Id::NULL)]).is_none());
         request.flags = 0;
         assert!(Field::matches(&request, [(item, supremo), (Id::NULL, Id::NULL)]).is_none());
-        let use_ = Field::accepted(item_type, field, [1., 2., 3.], 1000);
+        let use_ = Field::accepted(item_type, field, item, [1., 2., 3.], 1000);
         let (heal, remaining, at) = use_.area_heal(1000).unwrap();
         assert_eq!((heal.radius, remaining, at), (6., field.duration_ms, [1., 2., 3.]));
         assert!(use_.area_heal(1000 + field.duration_ms).is_none());

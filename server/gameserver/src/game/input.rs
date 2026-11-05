@@ -399,7 +399,7 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
     Ok(match index {
         _ if index == actions.navigation => Some(NavigationAction::read(r, player, codec)?.echo),
         _ if index == actions.basic => Some(BasicAction::read(r, player, codec)?.echo()),
-        _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?).filter(relayable_equip).map(|request| request.echo),
+        _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?).filter(|request| relayable_equip(build, request)).map(|request| request.echo),
         _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.presentation),
         _ if index == actions.throw => Some(ThrowRequest::read(r, player, clock, codec)?.echo),
         _ => {
@@ -412,9 +412,9 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
 /// QuickDeploy's weapon action already draws the thrown-script ability. Its additional equip
 /// request queues a second draw; keep the later action 3 so the soldier can put it away.
 /// Unsupported abilities stay out because their equip animation cannot finish without a use.
-fn relayable_equip(request: &EquipRequest) -> bool {
+fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
     match content::get().ability(request.item_type) {
-        Some(ability) => ability.mechanic.is_some()
+        Some(ability) => build.ability_mechanics.contains(&request.item_type) && ability.mechanic.is_some()
             && !(request.action == 0 && matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_)))),
         None => !super::inventory::skill_slot(request.slot),
     }
@@ -813,13 +813,19 @@ mod tests {
     fn soldiers_follow_weapons_and_the_skills_the_server_runs() {
         let raw = Message::parse(&fixture!("season3-barrier-equip-type3-input")).unwrap();
         let barrier = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap().equip_requests.remove(0);
-        assert!(relayable_equip(&barrier));
+        assert!(relayable_equip(season3(), &barrier));
         let with = |item_type, slot| { let mut request = barrier.clone(); (request.item_type, request.slot) = (item_type, slot); request };
         let active_camo = Id::from_guid("2736EF8C5DA4EE3000032CABA2AE0648").unwrap();
-        assert!(!relayable_equip(&with(active_camo, 3)), "no server mechanic");
+        assert!(!relayable_equip(season3(), &with(active_camo, 3)), "no server mechanic");
         let unknown = Id::from_guid("00000000000000010000000000000001").unwrap();
-        assert!(!relayable_equip(&with(unknown, 4)), "an unknown ultimate");
-        assert!(relayable_equip(&with(unknown, 0)), "a weapon");
+        assert!(!relayable_equip(season3(), &with(unknown, 4)), "an unknown ultimate");
+        assert!(relayable_equip(season3(), &with(unknown, 0)), "a weapon");
+        for build in [season2(), season3()] {
+            assert!(relayable_equip(build, &barrier));
+            assert!(relayable_equip(build, &with(content::items::FRAG, 2)), "Frag presentation remains supported");
+        }
+        let biovida = with(content::items::BIOVIDA_BOOST, 3);
+        assert!(!relayable_equip(season2(), &biovida), "the S2 ability scripts remain unverified");
     }
 
     #[test]

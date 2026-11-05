@@ -2,7 +2,7 @@
 //! its protocol version before the client identifies itself, so every build gets its own
 //! listener. Event numbers are registry indices and differ per build.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -219,6 +219,8 @@ pub struct Build {
     /// Maximum health of factions whose talent changes the base health, as the build's
     /// client computes it. The talent script raises only the maximum.
     pub faction_max_health: HashMap<i32, i32>,
+    /// Ability mechanics whose client scripts have been verified for this build.
+    pub ability_mechanics: HashSet<Id>,
     pub event_actions: EventActions,
     pub event_sources: EventSources,
     pub world_info: WorldInfoLayout,

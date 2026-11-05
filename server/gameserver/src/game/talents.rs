@@ -45,8 +45,8 @@ pub struct AreaHealing {
     pub until: u64,
     /// The server clock up to which healing has been applied.
     pub healed_until: u64,
-    /// Health after the last tick; less than this means damage, which cancels the status.
-    pub health: f32,
+    /// Damage cancels the status even if another heal has already restored the lost health.
+    pub damage_sequence: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
