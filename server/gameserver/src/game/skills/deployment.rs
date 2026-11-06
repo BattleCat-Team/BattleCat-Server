@@ -9,8 +9,10 @@ use crate::wire::{Id, IdTable, Writer};
 
 /// How long after linking the animation commands wait.
 const ANIMATION_DELAY_MS: u64 = 1000;
+/// Spawn's authored TotalDuration in pr_anb_0217_b.manimsys.
+const SPAWN_ANIMATION_MS: u64 = 180;
 const SPAWN_ANIMATION: &str = "Spawn";
-const MOVE_ANIMATION: &str = "Move";
+const MOVE_ANIMATION: &str = "Ready";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase { Flying, Spawning, Linked }
@@ -100,6 +102,11 @@ impl Deployment {
         refill.map_or(self.npc.cooldown_ms, |refill| refill.ability_ms)
     }
 
+    /// The v2 Spiderbot's server-only graph path does not start its owner's HUD cooldown.
+    pub fn cooldown_script(&self) -> Option<Id> {
+        self.npc.spiderbot.map(|_| self.npc.equip_script)
+    }
+
     /// Advances to the next phase when it is due and returns what the owner's client receives.
     /// Creation is delivered before the spawn result, in separate input replies.
     /// The native result resolves the object once; it must not precede creation.
@@ -132,9 +139,11 @@ impl Deployment {
     }
 
     /// What the behavior tree tells the client's animation system when the Spiderbot starts: play the spawn
-    /// state, then move with the `Move` state (the manimsys names its states `Spawn` and `Move`).
+    /// state, then use `Ready`, whose idle/run variants are selected by the NPC Speed mode.
     pub fn animations(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let mut frames = crate::game::npc::ai_anim(build, ids, self.entity, SPAWN_ANIMATION, 1);
+        use crate::game::npc::MotionPlan;
+        let mut frames = MotionPlan::animation(self.entity, 0, self.position(), self.heading(), SPAWN_ANIMATION, SPAWN_ANIMATION_MS)
+            .encode(build, ids, MotionPlan::MIN_ELAPSED_MS);
         frames.extend(crate::game::npc::ai_anim(build, ids, self.entity, MOVE_ANIMATION, 3));
         frames
     }
@@ -146,6 +155,10 @@ impl Deployment {
 
     pub fn mark_animated(&mut self) { self.animated = true; }
     pub fn animated(&self) -> bool { self.animated }
+
+    pub fn ready_to_move(&self, now: u64) -> bool {
+        self.animated && now >= self.linked_at + ANIMATION_DELAY_MS + SPAWN_ANIMATION_MS
+    }
 
     /// The animation commands go out again after the device was created again.
     pub fn restart_animation(&mut self, now: u64) { self.animated = false; self.linked_at = now; }
@@ -188,7 +201,7 @@ impl Deployment {
     /// reached. Returns whether it arrived at the end of the path.
     pub fn advance(&mut self, path: &mut Vec<[f32; 3]>, speed: f32, now: u64) -> bool {
         if self.spiderbot().is_none() { return false; }
-        let mut budget = speed * now.saturating_sub(self.stepped_at).min(200) as f32 / 1000.;
+        let mut budget = speed * now.saturating_sub(self.stepped_at) as f32 / 1000.;
         self.stepped_at = now;
         while let Some(&next) = path.first() {
             let d: [f32; 3] = std::array::from_fn(|i| next[i] - self.pos[i]);
@@ -513,7 +526,8 @@ mod tests {
         reader.push(&spider.animations(season3(), &ids));
         let commands: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
         assert_eq!(commands.len(), 2, "the spawn state and the movement animation");
-        assert!(commands.iter().all(|command| command.opcode == season3().events.ai_anim.unwrap()));
+        assert_eq!(commands[0].opcode, season3().events.npc_motion_plan.unwrap());
+        assert_eq!(commands[1].opcode, season3().events.ai_anim.unwrap());
         spider.mark_animated();
         assert!(!spider.animations_due(u64::MAX), "once");
         assert_eq!(result.opcode, season3().events.spawn_result);

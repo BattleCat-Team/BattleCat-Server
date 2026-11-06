@@ -49,7 +49,7 @@ impl Npc {
     }
 }
 
-/// One waypoint in an `RShared_NPCMotionPlanNetworkEvent` (S3 `1ac3ac0`).
+/// One waypoint in an `RShared_NPCMotionPlanNetworkEvent` (S3 `1a73ac0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionPoint {
     pub position: [f32; 3],
@@ -64,7 +64,7 @@ pub struct MotionPoint {
 
 /// An NPC path update (`RShared_NPCMotionPlanNetworkEvent`, S3 event 28, serializer `1a72fc0`).
 /// The client queues it on the NPC's movement controller with its receive time (`1193900`); what the
-/// follower does with the fields is not read, so point times count from the plan's arrival.
+/// follower uses relative point times and the event's elapsed playhead offset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotionPlan {
     pub entity: Id,
@@ -72,11 +72,13 @@ pub struct MotionPlan {
     pub facing: [f32; 3],
     pub duration_ms: u64,
     pub distance: f32,
+    /// Index in the NPC's compiled motion-pattern profile; the native controller starts at 1.
+    pub motion_group: i32,
     pub points: Vec<MotionPoint>,
 }
 
-/// `RShared_AIAnimNetworkEvent`: the client's AI animation command. Kind 1 plays the named animation state; kind 3
-/// sets the name of the animation the NPC moves with (Xbox `1425aa620`).
+/// `RShared_AIAnimNetworkEvent`: kind 1 creates a named animation layer, using the global command registry;
+/// kind 3 sets the movement state's name. Named NPC states use type-1 motion segments instead.
 pub fn ai_anim(build: &Build, ids: &IdTable, entity: Id, name: &str, kind: i32) -> Vec<u8> {
     let Some(opcode) = build.events.ai_anim else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
@@ -89,6 +91,21 @@ pub fn ai_anim(build: &Build, ids: &IdTable, entity: Id, name: &str, kind: i32) 
 impl MotionPlan {
     /// The smallest playhead offset that starts a plan on an idle controller.
     pub const MIN_ELAPSED_MS: u64 = 1;
+
+    /// Replaces an unfinished client path with a stationary segment at the authoritative position.
+    pub fn stop(entity: Id, plan_id: u64, position: [f32; 3], heading: f32) -> Self {
+        let mut plan = Self::segment(entity, plan_id, position, position, 0., heading);
+        plan.duration_ms = 1;
+        plan.points[1].time_ms = 1;
+        plan
+    }
+
+    pub fn animation(entity: Id, plan_id: u64, position: [f32; 3], heading: f32, name: &'static str, duration_ms: u64) -> Self {
+        let mut plan = Self::through(entity, plan_id, position, &[position], 0., heading, Some(name));
+        plan.duration_ms = duration_ms;
+        plan.points[1].time_ms = duration_ms;
+        plan
+    }
 
     /// A single linear segment from `from` to `to` at `speed` m/s.
     pub fn segment(entity: Id, plan_id: u64, from: [f32; 3], to: [f32; 3], speed: f32, heading: f32) -> Self {
@@ -106,7 +123,9 @@ impl MotionPlan {
             let leg = d.iter().map(|v| v * v).sum::<f32>().sqrt();
             let horizontal = d[0].hypot(d[2]);
             if horizontal > 1e-4 { facing = [d[0] / horizontal, 0., d[2] / horizontal]; }
-            if points.len() == 1 { points[0].start_facing = facing; points[0].end_facing = facing; }
+            let start = points.last_mut().expect("path starts with its origin");
+            start.start_facing = facing;
+            start.end_facing = facing;
             total += leg;
             let time_ms = if speed > 0. { ((total / speed) * 1000.).round().max(1.) as u64 } else { 0 };
             points.push(MotionPoint { position: to, start_facing: facing, end_facing: facing, time_ms, speed, distance: total, animation: None });
@@ -118,10 +137,10 @@ impl MotionPlan {
             for point in &mut points[..last] { point.animation = Some(animation); }
         }
         let duration_ms = points.last().map_or(0, |point| point.time_ms);
-        Self { entity, plan_id, facing, duration_ms, distance: total, points }
+        Self { entity, plan_id, facing, duration_ms, distance: total, motion_group: 1, points }
     }
 
-    /// The plan's u64 at event +96 is how far into the plan the follower already is (Xbox `1425b9e50`/`1425b9f60`
+    /// The plan's signed clock at event +96 is how far into the plan the follower already is (Xbox `1425b9e50`/`1425b9f60`
     /// advance its playhead by it before the first frame). A plan with 0 there starts only while the controller is already
     /// following one, so a new plan carries at least 1 ms.
     pub fn encode(&self, build: &Build, ids: &IdTable, elapsed_ms: u64) -> Vec<u8> {
@@ -129,15 +148,17 @@ impl MotionPlan {
         let mut w = Writer::with_ids(ids);
         w.id(self.entity);
         w.byte(0);
-        w.u64(self.plan_id);
+        // Native writer 1d4bd0 encodes signed 64-bit values with ZigZag,
+        // including the nonnegative plan number and relative clocks.
+        w.i64(self.plan_id as i64);
         for coordinate in self.facing { w.float(coordinate); }
-        w.u64(self.duration_ms);
+        w.i64(self.duration_ms as i64);
         w.float(self.distance);
-        w.u64(elapsed_ms);
+        w.i64(elapsed_ms as i64);
         w.int(-1);
         w.int(0);
         w.u16(0);
-        w.int(0);
+        w.int(self.motion_group);
         w.uint(self.points.len() as u32);
         for point in &self.points {
             w.int(i32::from(point.animation.is_some()));
@@ -145,7 +166,7 @@ impl MotionPlan {
             for coordinate in point.position { w.float(coordinate); }
             for coordinate in point.start_facing { w.float(coordinate); }
             for coordinate in point.end_facing { w.float(coordinate); }
-            w.u64(point.time_ms);
+            w.i64(point.time_ms as i64);
             w.float(point.speed);
             w.float(point.distance);
             if let Some(animation) = point.animation {
@@ -263,9 +284,43 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
         let plan = MotionPlan::segment(entity, 1, [1., 2., 3.], [1., 2., 6.5], 7., 0.);
-        let event = Message::parse(&plan.encode(season3(), &ids, 0)).unwrap();
+        let event = Message::parse(&plan.encode(season3(), &ids, 1)).unwrap();
         assert_eq!(event.opcode, 28);
-        assert_eq!(event.body, fixture!("season3-npc-motion-plan"));
+        assert_eq!(event.body, fixture!("season3-npc-motion-signed"));
         assert!(plan.encode(season2(), &ids, 0).is_empty());
+    }
+
+    #[test]
+    fn the_unsigned_motion_fixture_decodes_to_a_negative_plan_number_and_half_duration() {
+        let bytes = fixture!("season3-npc-motion-plan");
+        let mut r = crate::wire::Reader::new(&bytes);
+        assert_eq!(r.uint().unwrap(), 2);
+        assert_eq!(r.byte().unwrap(), 0);
+        assert_eq!(r.i64().unwrap(), -1);
+        for _ in 0..3 { r.f32().unwrap(); }
+        assert_eq!(r.i64().unwrap(), 250, "the native signed reader halves an unsigned 500 ms");
+    }
+
+    #[test]
+    fn stopping_replaces_the_plan_with_a_zero_speed_segment() {
+        let entity = Handles::default().allocate().unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let plan = MotionPlan::stop(entity, 2, [1., 2., 3.], 0.);
+        let event = Message::parse(&plan.encode(season3(), &ids, MotionPlan::MIN_ELAPSED_MS)).unwrap();
+        assert_eq!(event.body, fixture!("season3-npc-motion-stop"));
+        assert_eq!(plan.points[0].position, plan.points[1].position);
+        assert!(plan.points.iter().all(|point| point.speed == 0.));
+    }
+
+    #[test]
+    fn spawn_uses_a_named_state_segment_and_the_loaded_motion_pattern() {
+        let entity = Handles::default().allocate().unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let plan = MotionPlan::animation(entity, 0, [1., 2., 3.], 0., "Spawn", 180);
+        assert_eq!(Message::parse(&plan.encode(season3(), &ids, 1)).unwrap().body,
+            fixture!("season3-spiderbot-spawn-plan"));
+        assert_eq!(plan.motion_group, 1);
     }
 }

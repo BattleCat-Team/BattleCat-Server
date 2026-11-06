@@ -38,7 +38,8 @@ pub fn clear(collision: &Collision, from: Vec3, to: Vec3) -> bool {
 
 /// Waypoints from `from` to `to`, without `from` and ending at `to`. A goal that cannot be reached
 /// ends the path at the explored cell nearest to it.
-pub fn route(collision: Option<&Collision>, from: Vec3, to: Vec3) -> Vec<Vec3> {
+pub fn route(collision: Option<&Collision>, from: Vec3, mut to: Vec3) -> Vec<Vec3> {
+    to[1] = from[1];
     let Some(collision) = collision else { return vec![to] };
     if clear(collision, from, to) { return vec![to]; }
     let cell_of = |p: Vec3| ((p[0] / CELL).round() as i32, (p[2] / CELL).round() as i32);
@@ -94,7 +95,6 @@ pub fn route(collision: Option<&Collision>, from: Vec3, to: Vec3) -> Vec<Vec3> {
         path.push(anchor);
         index = far + 1;
     }
-    if path.is_empty() { path.push(to); }
     path
 }
 
@@ -130,5 +130,29 @@ mod tests {
         }
         assert!(path.iter().all(|p| p[0] != 5. || p[2].abs() > 4.), "no waypoint sits in the wall: {path:?}");
         assert!(path.iter().any(|p| p[2].abs() >= 4.3), "it passes the wall's end with room: {path:?}");
+    }
+
+    #[test]
+    fn an_enclosed_bot_does_not_fall_back_to_walking_through_a_wall() {
+        let blocks = super::super::collision::Blocks { sight: true, shots: true };
+        let mut triangles = Vec::new();
+        for (a, b) in [([-1., 0., -1.], [1., 0., -1.]), ([1., 0., -1.], [1., 0., 1.]),
+            ([1., 0., 1.], [-1., 0., 1.]), ([-1., 0., 1.], [-1., 0., -1.])] {
+            let c = [b[0], 3., b[2]];
+            let d = [a[0], 3., a[2]];
+            triangles.extend([([a, b, c], blocks), ([a, c, d], blocks)]);
+        }
+        let collision = Collision::new(triangles);
+        let mut from = [0.; 3];
+        for to in route(Some(&collision), from, [10., 0., 0.]) {
+            assert!(clear(&collision, from, to), "a partial route must also avoid walls");
+            from = to;
+        }
+        assert!(from[0] < 1., "the bot stays inside the enclosure");
+    }
+
+    #[test]
+    fn following_a_jumping_player_keeps_the_route_on_the_bots_level() {
+        assert_eq!(route(None, [0., 2., 0.], [10., 5., 0.]), [[10., 2., 0.]]);
     }
 }

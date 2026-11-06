@@ -26,7 +26,7 @@
 25	64	s2c	sub_r17fd990	ser=25c6c20	bool@56
 26	40	c2s?	-	ser=25ca740	uint@?inline id@?inline ?call:562160(((char *)a1 + 16), v33) id@?inline uint@32 uint@?inline id@?inline ?call:562160(((char *)a1 + 16), v11) id@?inline
 27	3840	s2c	sub_r17feb10	ser=25c7410	id@3728 {call 25ca340@3776(s,o) uint@3776 } bool@3831 id@3592 id@3608 raw@3829 int@3828 id@3744 f32@3632 f32@3636 f32@3640 f32@3644 f32@3648 f32@3652 f32@3656 f32@3660 f32@3664 f32@3668 f32@3672 f32@3676 f32@3680 f32@3684 f32@3688 f32@3692 id@3712 id@3760 id@3696 raw@?inline raw@?inline raw@?inline f32@3804 f32@3808 f32@3812 f32@3816 f32@3820 f32@3824 uint@?inline raw@?inline ?call:101650((_BYTE *)v47, v54)
-28	120	s2c	sub_r180cbe0	ser=1a72fc0	id@16 {call 25c8a30@40(s,o) raw@?inline } u64@32 vec3@64 u64@80 f32@88 u64@96 int@104 int@112 u16@?&v8 u16@?&v8 int@108 {call 18e7080@48(s,o) count@?&v17 struct@?v5 {call 1a65ab0@48 ?call:1aa4ad0(v14, v14 + v7 - v8) ?call:1aa4ad0(v8, v12 + v8) } ?call:18e0700(&v10[184 * v7], v11 - v7) ?call:2e3b500(v13 + 40, &byte_r44f704f) ?call:2e3b500(v13 + 56, &byte_r44f704f) struct@?v14 }
+28	120	s2c	sub_r180cbe0	ser=1a72fc0	id@16 {call 25c8a30@40(s,o) raw@?inline } i64@32 vec3@64 i64@80 f32@88 i64@96 int@104 int@112 u16@?&v8 u16@?&v8 int@108 {call 18e7080@48(s,o) count@?&v17 struct@?v5 {call 1a65ab0@48 ?call:1aa4ad0(v14, v14 + v7 - v8) ?call:1aa4ad0(v8, v12 + v8) } ?call:18e0700(&v10[184 * v7], v11 - v7) ?call:2e3b500(v13 + 40, &byte_r44f704f) ?call:2e3b500(v13 + 56, &byte_r44f704f) struct@?v14 }
 29	624	s2c	sub_r17ffde0	ser=25ccf50	?decompile:25ccf50@0
 30	40	s2c	sub_r1800830	ser=1a733a0	string@16 uint@32
 31	40	c2s?	-	ser=1a733e0	f32@16 f32@20 f32@24 f32@28 f32@32 bool@36

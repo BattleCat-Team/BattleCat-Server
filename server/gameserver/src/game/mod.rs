@@ -20,6 +20,7 @@ mod match_roster;
 pub mod match_world;
 pub mod lobby;
 mod navmesh;
+pub mod navigation;
 mod npc;
 mod pathing;
 mod object_state;

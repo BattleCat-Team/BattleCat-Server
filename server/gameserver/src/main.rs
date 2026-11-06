@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     build::load(&data)?;
     content::load(&data)?;
     let missing_collision = game::collision::load(&data)?;
+    game::navigation::load(&data)?;
     let config = Config::from_env()?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);

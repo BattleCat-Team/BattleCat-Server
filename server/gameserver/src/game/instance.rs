@@ -1504,6 +1504,12 @@ impl Instance {
             if let Some(owner) = owner.filter(|_| deployment.alive()) {
                 let clock = member.gameplay.as_ref().expect("device owner").player.snapshot_clock(member.build, now);
                 let mut frames = deployment.recreated(owner, clock, member.build, &member.ids);
+                // The device's visuals (El Remedio's mist) come from a script that only runs on devices owned by others.
+                if let Some(script) = deployment.remote_script() {
+                    let instance = member.gameplay.as_mut().expect("device owner").player.inventory.instance();
+                    frames.extend(super::events::announce(member.build, &mut member.ids, &[script, instance]));
+                    frames.extend(super::skills::start(member.build, deployment.entity, script, instance, &member.ids));
+                }
                 frames.extend(team::message(member.build, deployment.entity, deployment.team(member.team), &member.ids));
                 self.log.event("hijacked-device-recreated", json!({"instance": self.id, "owner": member.conn(), "controller": controller}));
                 self.members[index].send(("hijacked-device-view", frames), &self.log);
@@ -1527,8 +1533,9 @@ impl Instance {
             let member = &mut self.members[index].member;
             let (build, now) = (member.build, member.server_clock());
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let navigation = member.match_plan().and_then(|plan| super::navigation::for_map(build, plan.map));
             let practice = member.gameplay.as_mut().expect("device owner");
-            let frames = practice.player.abilities.steer_deployment(build, target, collision, now, &member.ids);
+            let frames = practice.player.abilities.steer_deployment(build, target, collision, navigation, now, &member.ids);
             if !frames.is_empty() {
                 self.log.event("spiderbot-plan", json!({"instance": self.id, "owner": self.members[index].member.conn(), "controller": controller,
                     "position": deployment.position(), "target": target}));
@@ -2381,6 +2388,8 @@ mod tests {
         member.ids.add(&bot.npc_resources()); member.ids.add(&bot.graph_ids());
         bot.update(LOCAL_PLAYER, now + 100_000, 0, crate::build::season3(), &member.ids);
         bot.update(LOCAL_PLAYER, now + 100_001, 0, crate::build::season3(), &member.ids);
+        bot.restart_animation(now - 2000);
+        bot.mark_animated();
         member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(bot);
         // Observers meet the owner again, with the bot standing.
         let owner = instance.members[0].member.conn();

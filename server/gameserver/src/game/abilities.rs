@@ -200,11 +200,12 @@ impl Abilities {
     /// `follow_distance` from them, at the controller's pace or what covers the leg in 1.2 s. It plans again
     /// after 0.8 s when that point moved more than 2.5 m, and at the latest after 3 s.
     pub fn steer_deployment(&mut self, build: &Build, target: [f32; 3], collision: Option<&crate::game::collision::Collision>,
-        now: u64, ids: &IdTable) -> Vec<u8> {
+        navigation: Option<&crate::game::navigation::Navigation>, now: u64, ids: &IdTable) -> Vec<u8> {
         use crate::game::{npc::MotionPlan, pathing};
         let Some(deployment) = self.deployment.as_mut() else { return Vec::new() };
         let Some(bot) = deployment.spiderbot() else { return Vec::new() };
         let route = &mut self.bot_route;
+        if route.plan_id == 0 && !deployment.ready_to_move(now) { return Vec::new(); }
         // The controller's smoothed velocity, to aim ahead of them.
         let dt = now.saturating_sub(route.seen_at);
         if route.seen_at != 0 && (1..=500).contains(&dt) {
@@ -216,25 +217,32 @@ impl Abilities {
         let pos = deployment.position();
         let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
         let distance = flat(pos, target);
-        // Reaching the end of a path or coming within `stop_distance` ends it on the server; the client's
-        // plan runs out by itself.
-        if distance <= bot.stop_distance || arrived { route.path.clear(); }
-        let plan = if route.path.is_empty() && distance <= bot.stop_distance + 1. {
+        let stop = distance <= bot.stop_distance && !route.path.is_empty();
+        if stop || arrived { route.path.clear(); }
+        let plan = if stop {
+            route.plan_id += 1;
+            Some(MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.heading()))
+        } else if route.path.is_empty() && distance <= bot.stop_distance + 1. {
             None
         } else {
             let ahead = [target[0] + route.velocity[0] * 1.2, target[1], target[2] + route.velocity[1] * 1.2];
             let gap = flat(pos, ahead).max(1e-3);
             let goal = [ahead[0] + (pos[0] - ahead[0]) / gap * bot.follow_distance, target[1], ahead[2] + (pos[2] - ahead[2]) / gap * bot.follow_distance];
             let since = now.saturating_sub(route.planned_at);
-            let stale = route.path.is_empty() || since >= 3000 || (since >= 800 && flat(goal, route.goal) > 2.5);
+            let stale = (route.path.is_empty() && (route.plan_id == 0 || since >= 800))
+                || since >= 3000 || (since >= 800 && flat(goal, route.goal) > 2.5);
             if stale && flat(pos, goal) > 0.3 {
-                route.path = pathing::route(collision, pos, goal);
+                route.path = navigation.map_or_else(|| pathing::route(collision, pos, goal), |mesh| mesh.route(pos, goal));
                 route.goal = goal;
                 route.planned_at = now;
                 route.plan_id += 1;
                 let pace = route.velocity[0].hypot(route.velocity[1]) * 1.15;
                 route.speed = pace.max(flat(pos, goal) / 1.2).clamp(bot.speed.min(2.5), bot.speed);
-                Some(MotionPlan::through(deployment.entity, route.plan_id, pos, &route.path, route.speed, deployment.heading(), None))
+                Some(if route.path.is_empty() {
+                    MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.heading())
+                } else {
+                    MotionPlan::through(deployment.entity, route.plan_id, pos, &route.path, route.speed, deployment.heading(), None)
+                })
             } else { None }
         };
         let Some(plan) = plan else { return Vec::new() };
@@ -600,6 +608,12 @@ impl Abilities {
         if let Some(deployment) = &mut self.deployment {
             if deployment.expired(server_clock) {
                 frames.extend(deployment.remove(build, ids));
+                if let Some(script) = deployment.cooldown_script()
+                    && let Some((item, at)) = self.deployment_refill
+                    && at > server_clock && inventory.ability().is_some_and(|(instance, _)| instance == item) {
+                    frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script,
+                        (at - server_clock) as f32 / 1000., ids).unwrap_or_default());
+                }
                 self.shown.push(Shown::DeploymentRemoved(*deployment));
                 self.deployment = None;
             } else {
@@ -700,6 +714,7 @@ impl Abilities {
                 let deployment = Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
                 self.deployment = Some(deployment);
+                self.bot_route = BotRoute::default();
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
                 if !Grenade::matches_ability(request, &thrown) { continue; }
@@ -761,9 +776,83 @@ mod tests {
     use super::*;
     use crate::{build::{season2, season3}, game::gameplay::Gameplay, wire::{FrameReader, Message}};
 
+    #[test]
+    fn a_spiderbot_stop_reaches_every_view_and_a_delayed_tick_keeps_client_time() {
+        let item = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        let Some(Mechanic::DeployedNpc(npc)) = content::get().ability(item).unwrap().mechanic else { panic!("Spiderbot") };
+        let mut request = crate::game::input::decode(season3(), &Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [0.; 3];
+        let mut deployment = Deployment::accepted(&request, npc, item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x8000_0001, ..LOCAL_PLAYER });
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&deployment.npc_resources());
+        ids.add(&deployment.graph_ids());
+        deployment.update(LOCAL_PLAYER, 10_000, 0, season3(), &ids);
+        deployment.update(LOCAL_PLAYER, 10_001, 0, season3(), &ids);
+        deployment.restart_animation(0);
+        deployment.mark_animated();
+        let mut abilities = Abilities::new(None);
+        abilities.deployment = Some(deployment);
+        assert!(!abilities.steer_deployment(season3(), [20., 0., 0.], None, None, 10_002, &ids).is_empty());
+        abilities.shown.clear();
+        abilities.steer_deployment(season3(), [20., 0., 0.], None, None, 10_502, &ids);
+        let pos = abilities.deployment.unwrap().position();
+        assert!((pos[0] - 3.5).abs() < 0.001, "a half-second tick covers 3.5 m, as the client does");
+        assert!(!abilities.steer_deployment(season3(), pos, None, None, 10_503, &ids).is_empty());
+        let Some(Shown::DeploymentMoved(_, stop)) = abilities.shown.last() else { panic!("observers need the stop plan") };
+        assert_eq!(stop.plan_id, 2);
+        assert!(stop.points.iter().all(|point| point.speed == 0.));
+        assert!(abilities.bot_route.path.is_empty());
+        assert!(abilities.steer_deployment(season3(), pos, None, None, 10_504, &ids).is_empty(), "no repeated stop");
+    }
+
     fn opcodes(bytes: &[u8]) -> Vec<u16> {
         let mut reader = FrameReader::default(); reader.push(bytes);
         std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect()
+    }
+
+    #[test]
+    fn spiderbot_expiry_and_destruction_start_the_hud_cooldown_before_refilling() {
+        let build = season3();
+        let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        let Some(Mechanic::DeployedNpc(npc)) = content::get().ability(spiderbot).unwrap().mechanic else { panic!("Spiderbot") };
+        for (destroyed, refill) in [(false, None), (true, None), (false, Some(Refill { ability_ms: 225, ultimate_ms: 1000, gadget_ms: 5000 }))] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let mut inventory = Inventory::default();
+            inventory.grant_skills(build, LOCAL_PLAYER, spiderbot, content::get().faction(6).unwrap().ultimate, &mut ids);
+            let item = inventory.ability().unwrap().0;
+            let mut request = crate::game::input::decode(build, &Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap().body,
+                LOCAL_PLAYER, None).unwrap().throws.remove(0);
+            request.item = item;
+            let mut abilities = Abilities::new(refill);
+            abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64);
+            assert!(abilities.deployment.is_some());
+            abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
+            abilities.tick(build, &mut inventory, &mut ids, 10_001, 10_001);
+            let delay = refill.map_or(npc.cooldown_ms, |refill| refill.ability_ms);
+            let end = if destroyed {
+                abilities.damage_deployment(100., 12_000);
+                12_000
+            } else { abilities.deployment_refill.unwrap().1 - delay };
+            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, end - 1, end - 1)).contains(&build.events.agent_actions));
+            let next_sequence = inventory.sequence() + 1;
+            // A delayed tick must show the remaining cooldown, not restart the full delay.
+            let now = end + 100;
+            let ended = abilities.tick(build, &mut inventory, &mut ids, now, now);
+            let expected = SkillCooldownAction::start(build, LOCAL_PLAYER, next_sequence, npc.equip_script,
+                (delay - 100) as f32 / 1000., &ids).unwrap();
+            assert!(ended.windows(expected.len()).any(|window| window == expected));
+            assert!(abilities.deployment.is_none());
+            assert!(!opcodes(&abilities.tick(build, &mut inventory, &mut ids, now + 1, now + 1)).contains(&build.events.agent_actions), "start once");
+            let ammo = inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 1, reserve: 0 })], &ids);
+            let waiting = abilities.tick(build, &mut inventory, &mut ids, end + delay - 1, end + delay - 1);
+            assert!(!waiting.windows(ammo.len()).any(|window| window == ammo));
+            let ready = abilities.tick(build, &mut inventory, &mut ids, end + delay, end + delay);
+            assert!(ready.windows(ammo.len()).any(|window| window == ammo));
+            assert!(abilities.deployment_refill.is_none());
+        }
     }
 
     #[test]
