@@ -155,6 +155,25 @@ test("the SDK can read the local communication setting for its signed-in profile
   assert.equal((await fetch(url.replace(game.user.id, other), { headers: signedIn })).status, 403);
 });
 
+test("chat recipients can resolve communication consent for the sender's local profile", async () => {
+  const scope = `${baseUrl}/v2/spaces/local-space/parameters?parameterGroups=us-sdkClientUrls`;
+  const { parameters } = await (await fetch(scope)).json();
+  assert.equal(parameters["us-sdkClientUrls"].fields.playerConsentsNextAcceptances,
+    "https://{env}public-ubiservices.ubi.com/{version}/consents/acceptances");
+
+  const sender = auth.connect("ChatSender", "127.0.0.1").user.id;
+  const unknown = "00000000-0000-4000-8000-000000000001";
+  const communication = "8212886d-abfa-49fb-b95f-169122881030";
+  const url = `${baseUrl}/v2/consents/acceptances?consentIds=${communication}&targetProfileIds=${sender},${unknown}`;
+  const response = await fetch(url, { headers: signedIn });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { acceptances: {
+    [communication]: { targetProfiles: { [sender]: { consented: true }, [unknown]: { consented: false } } },
+  } });
+  assert.equal((await fetch(url)).status, 401);
+  assert.equal((await fetch(url.replace(sender, "bad-profile"), { headers: signedIn })).status, 400);
+});
+
 test("localization metadata identifies a downloadable file with matching digest", async () => {
   const response = await fetch(`${baseUrl}/v1/localization/all?tag=Battlecat`, {
     headers: { "ubi-localecode": "de-DE" },

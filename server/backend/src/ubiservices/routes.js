@@ -36,6 +36,7 @@ const EVENT_CONFIG = {
 };
 
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const PROFILE_ID = new RegExp(`^${UUID}$`, "u");
 const COMMUNICATION_CONSENT = "8212886d-abfa-49fb-b95f-169122881030";
 
 /// [method, path pattern, handler(match, request)]; the first match answers.
@@ -61,6 +62,20 @@ const ROUTES = [
     return ok({ userId, profileId: userId, username: name, nameOnPlatform: name, country: "US", preferredLanguage: "en-US" });
   }],
   ["GET", /\/profiles\/[^/]+\/friends$/u, () => ok({ friends: [] })],
+  ["GET", /^\/v2\/consents\/acceptances$/u, (_, request, auth) => {
+    player(request);
+    const { searchParams } = request.url;
+    const profiles = (searchParams.get("targetProfileIds") ?? "").split(",");
+    if (profiles.length > 100 || !profiles.every((id) => PROFILE_ID.test(id)))
+      throw new AuthError(400, "invalid_profiles", "Expected a list of profile IDs.");
+    if (!(searchParams.get("consentIds") ?? "").split(",").includes(COMMUNICATION_CONSENT))
+      return ok({ acceptances: {} });
+    const targetProfiles = Object.fromEntries([...new Set(profiles.map((id) => id.toLowerCase()))].map((id) => {
+      const account = auth.findAccount(id);
+      return [id, { consented: Boolean(account && !account.banned) }];
+    }));
+    return ok({ acceptances: { [COMMUNICATION_CONSENT]: { targetProfiles } } });
+  }],
   ["GET", new RegExp(`^/v2/profiles/(${UUID})/consents$`, "u"), ([, profileId], request) => {
     if (player(request).userId !== profileId.toLowerCase())
       throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
@@ -79,7 +94,7 @@ const ROUTES = [
   ["GET", /\/profiles\/[^/]+\/privileges$/u, (_, { url }) => {
     // Privilege IDs come from the request; the native GUID parser rejects text labels.
     const ids = url.searchParams.getAll("privilegeIds").flatMap((value) => value.split(","))
-      .map((value) => value.trim()).filter((value) => new RegExp(`^${UUID}$`, "u").test(value));
+      .map((value) => value.trim()).filter((value) => PROFILE_ID.test(value));
     const lastModifiedAt = ubi.ubiTime();
     const reasonId = "7a0c7a33-51d7-4630-89cf-9fdc4b80c624";
     const displayValues = { name: "Local access", description: "Enabled by BattleCat" };
@@ -104,11 +119,11 @@ const ROUTES = [
 ];
 
 /// The response for a known endpoint, or null. `request`: { method, url, headers, body, identity }.
-export function ubiservicesResponse(request) {
+export function ubiservicesResponse(request, auth) {
   for (const [method, pattern, handle] of ROUTES) {
     if (method !== request.method) continue;
     const match = pattern.exec(request.url.pathname);
-    if (match) return handle(match, request);
+    if (match) return handle(match, request, auth);
   }
   return null;
 }

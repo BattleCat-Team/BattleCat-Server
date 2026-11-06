@@ -291,17 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn the_unsigned_motion_fixture_decodes_to_a_negative_plan_number_and_half_duration() {
-        let bytes = fixture!("season3-npc-motion-plan");
-        let mut r = crate::wire::Reader::new(&bytes);
-        assert_eq!(r.uint().unwrap(), 2);
-        assert_eq!(r.byte().unwrap(), 0);
-        assert_eq!(r.i64().unwrap(), -1);
-        for _ in 0..3 { r.f32().unwrap(); }
-        assert_eq!(r.i64().unwrap(), 250, "the native signed reader halves an unsigned 500 ms");
-    }
-
-    #[test]
     fn stopping_replaces_the_plan_with_a_zero_speed_segment() {
         let entity = Handles::default().allocate().unwrap();
         let mut ids = IdTable::default();

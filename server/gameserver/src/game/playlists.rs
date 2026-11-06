@@ -310,7 +310,7 @@ pub fn local() -> Vec<Playlist<'static>> {
         is_onboarding: false,
         is_versus_bots: false,
         show_progression: false,
-        rejoin_matchmaking: true,
+        rejoin_matchmaking: false,
         force_session_creation_timeout_sec: 30,
     };
     vec![playlist(2, "Practice Zone", MenuScreen::ShootingGallery)]
@@ -351,7 +351,6 @@ pub fn offered(definitions: &[Definition]) -> Vec<Playlist<'_>> {
             test_map_game_mode: Id::NULL,
             variant_type: 0,
         }).collect();
-        playlist.is_customizable = definition.screen == 3;
         playlist.available_in_private_match = true;
         lists.push(playlist);
     }
@@ -381,6 +380,8 @@ mod tests {
             for list in &lists[1..] {
                 assert_ne!(list.name.guid, Id::NULL);
                 assert!(!list.skip_matchmaking);
+                assert!(!list.is_customizable);
+                assert!(!list.rejoin_matchmaking);
                 assert_eq!(list.auto_balance_teams, !list.is_versus_bots);
                 assert!(!list.items.is_empty());
             }
@@ -432,7 +433,7 @@ mod tests {
             assert_eq!(r.bytes(1).unwrap(), [1]);
             assert_eq!(r.string(64).unwrap(), "");
             if build.codec == Codec::Season3 {
-                assert_eq!(r.bytes(1).unwrap(), [0x11]);
+                assert_eq!(r.bytes(1).unwrap(), [0x01]);
                 assert_eq!(r.varint().unwrap(), 30);
             }
             r.finish().unwrap();
@@ -446,6 +447,7 @@ mod tests {
         let lists = local();
         assert_eq!(lists.len(), 1);
         assert!(lists[0].skip_matchmaking);
+        assert!(!lists[0].rejoin_matchmaking);
         assert_eq!((lists[0].items[0].map, lists[0].items[0].game_mode), (PRACTICE_MAP, PRACTICE_MODE));
     }
 }

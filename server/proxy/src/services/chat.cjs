@@ -2,7 +2,8 @@
 // Native chat RPC. Match placement owns channel membership and sender identity.
 const { Reader, packet, string, varint } = require("../wire.cjs");
 
-const ROOM = /^system_(pvpAll|pvp[A-B]|qc[A-B])_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iu;
+// The native GUID formatter omits the separator after the fourth group.
+const ROOM = /^system_(pvpAll|pvp[A-B]|qc[A-B])_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-?[0-9a-f]{12})$/iu;
 const MAX_TEXT_BYTES = 255;
 const MAX_ATTACHMENTS = 10;
 
@@ -27,11 +28,11 @@ function attachments(reader) {
 
 // Message 3 is the native channel broadcast, decoded by 2fb4b20.
 function message(name, session, text, display, extra, data) {
-  const { userId, nameOnPlatform } = session.claims;
+  const { userId, profileId, nameOnPlatform } = session.claims;
   return packet(3, Buffer.concat([
     string(text), string(display), string(extra),
     string(nameOnPlatform), string(""), string(name),
-    varint(2), string(userId), string(""), varint(0), data,
+    varint(2), string(userId), string(profileId), varint(0), data,
   ]));
 }
 
@@ -59,7 +60,8 @@ class Chat {
     const room = ROOM.exec(name);
     const placement = this.matches.get(session.claims.gameSessionId);
     if (session.expires <= this.clock() || !room || !placement?.match || placement.expires <= this.clock() ||
-        placement.profile !== session.claims.profileId || room[2].toLowerCase() !== placement.match.id.toLowerCase()) return false;
+        placement.profile !== session.claims.profileId ||
+        room[2].replaceAll("-", "").toLowerCase() !== placement.match.id.replaceAll("-", "").toLowerCase()) return false;
     return room[1] === "pvpAll" || room[1].endsWith(placement.match.team === 0 ? "A" : "B");
   }
 

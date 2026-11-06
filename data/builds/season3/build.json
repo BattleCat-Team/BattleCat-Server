@@ -268,6 +268,13 @@
       "0x232b370",
       "0x2607d30"
     ],
+    "matchmaking": {
+      "getManager": "0x1db4340",
+      "setPlaylist": "0x1cf8220",
+      "playlist": "0x128",
+      "state": "0x110",
+      "instanceName": "0x1ea8"
+    },
     "chat": {
       "handler": "0x9e0",
       "connection": "0x1e8",
@@ -278,7 +285,8 @@
       "leave": "0x131a840",
       "select": "0x1394f60",
       "getTeam": "0xf7e560",
-      "team": "0x10"
+      "team": "0x10",
+      "joinedTeam": "0x4dd8"
     }
   },
   "practice": {

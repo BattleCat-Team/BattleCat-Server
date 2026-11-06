@@ -97,7 +97,7 @@ export function createRequestHandler({ config, logger, auth }) {
       partyService(method, url, identity?.userId, body) ??
       entityService(method, url, identity, body) ??
       storeService(method, url, identity) ??
-      ubiservicesResponse(context);
+      ubiservicesResponse(context, auth);
     if (result) return advertisedResponse(result, config.endpoints);
     if (config.discoveryMode) return { status: config.discoveryStatus, body: {} };
     return { status: 404, body: { error: "route_not_found", path: url.pathname } };

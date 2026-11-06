@@ -210,6 +210,17 @@ fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool
     SIGHT_POINTS.iter().any(|&height| !collision.blocked(eye, above(target, height), Query::Sight))
 }
 
+/// How far a Hijack aim, which starts at the camera, may reach past its range from the reported feet;
+/// the hijacker also moves while the request travels.
+const AIM_ALLOWANCE: f32 = 2.;
+
+/// Why a hijacker standing at `hijacker` cannot have aimed at a device standing at `device` (feet positions).
+fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32; 3], range: f32) -> Result<(), &'static str> {
+    if distance(hijacker, device) > range + AIM_ALLOWANCE { return Err("out-of-range"); }
+    if collision.is_some_and(|collision| !in_sight(collision, hijacker, device)) { return Err("out-of-sight"); }
+    Ok(())
+}
+
 /// `PvPGameModeConstantData` (`pvpgamemodeconstantdata.juice`): an attacker's least share of a life's damage for a
 /// Damage Assist and for a Kill Assist, and how long after its last hit it still counts.
 const DAMAGE_ASSIST_SHARE: f32 = 0.10;
@@ -447,8 +458,8 @@ impl Instance {
             self.damage_players(index, &shot);
         }
         let hijacks = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_hijacks()).unwrap_or_default();
-        for targets in hijacks {
-            self.hijack(index, &targets);
+        for (targets, hijack) in hijacks {
+            self.hijack(index, &targets, &hijack);
         }
         self.show(index);
         if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(false); }
@@ -572,21 +583,29 @@ impl Instance {
     }
 
     /// Answers Hijack's candidate list. A hostile standing device the aim names changes to the
-    /// hijacker's team and healer; a hijacker under a disruption takes nothing.
-    fn hijack(&mut self, index: usize, targets: &super::skills::Targets) {
+    /// hijacker's team and healer when it lies within the aim's range and sight; a hijacker under a
+    /// disruption or still on cooldown takes nothing.
+    fn hijack(&mut self, index: usize, targets: &super::skills::Targets, hijack: &crate::content::Hijack) {
         let hijacker = &self.members[index].member;
         let (conn, team, now) = (hijacker.conn(), hijacker.team, hijacker.server_clock());
-        let blocked = hijacker.gameplay.as_ref().is_none_or(|gameplay| gameplay.player.abilities.locked(now) || !gameplay.player.alive());
-        let taken: Vec<(usize, (Id, [f32; 3]))> = if blocked || team.is_none() { Vec::new() } else {
+        let collision = hijacker.match_plan().and_then(|plan| collision::for_map(hijacker.build, plan.map));
+        let player = &hijacker.gameplay.as_ref().expect("a hijacker plays").player;
+        let able = team.is_some() && player.alive() && !player.abilities.locked(now) && player.abilities.hijack_ready(now);
+        let taken: Vec<(usize, (Id, [f32; 3]))> = if !able { Vec::new() } else {
             targets.entities.iter().filter_map(|&(entity, position)| {
-                let owner = self.members.iter().enumerate().find(|&(owner, seat)| {
-                    let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
+                let (owner, device) = self.members.iter().enumerate().find_map(|(owner, seat)| {
+                    let deployment = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
                     let viewed = if owner == index { Some(deployment.entity) } else {
                         hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance))
                     };
-                    viewed == Some(entity) && deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
-                        && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team)
-                })?.0;
+                    let hostile = deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
+                        && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team);
+                    (viewed == Some(entity) && hostile).then_some((owner, deployment.position()))
+                })?;
+                if let Err(reason) = hijack_reach(collision, player.position.position, device, hijack.range) {
+                    self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason}));
+                    return None;
+                }
                 Some((owner, (entity, position)))
             }).collect()
         };
@@ -607,6 +626,7 @@ impl Instance {
         if !taken.is_empty() { self.sync_teams(); }
         let valid: Vec<_> = taken.iter().map(|&(_, target)| target).collect();
         let member = &mut self.members[index].member;
+        member.gameplay.as_mut().expect("a hijacker plays").player.abilities.hijack_answered(hijack, !valid.is_empty(), now);
         let Some(event) = member.build.events.validate_targets else { return };
         let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
         frames.extend(targets.reply(event, &valid, &member.ids));
@@ -1189,7 +1209,8 @@ impl Instance {
         self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
     }
 
-    /// Dead match players respawn on their own once the mode's forced respawn delay has passed.
+    /// Dead match players respawn once the mode's respawn delay has passed if they asked during it,
+    /// otherwise on their own after the forced respawn delay.
     fn force_respawns(&mut self) {
         if self.match_flow.as_ref().is_some_and(|flow| !flow.in_game()) { return; }
         for index in 0..self.members.len() {
@@ -1199,6 +1220,7 @@ impl Instance {
             let gameplay = member.gameplay.as_mut().expect("a match member plays");
             if !gameplay.dead() {
                 gameplay.died_at = None;
+                gameplay.respawn_requested = false;
                 continue;
             }
             let Some(died_at) = gameplay.died_at else {
@@ -1207,13 +1229,15 @@ impl Instance {
                 self.members[index].send(("respawn-timer", frames), &self.log);
                 continue;
             };
-            if now < died_at + plan.rules.forced_respawn_delay_ms { continue; }
+            let requested = gameplay.respawn_requested;
+            let delay = if requested { plan.rules.respawn_delay_ms } else { plan.rules.forced_respawn_delay_ms };
+            if now < died_at + delay { continue; }
             self.choose_respawn(index);
             let seat = &mut self.members[index];
             let member = &mut seat.member;
             let gameplay = member.gameplay.as_mut().expect("a match member plays");
             match gameplay.respawn_chosen(member.build, &mut member.ids, now) {
-                Ok(frames) => { seat.send(("forced-respawn", frames), &self.log); }
+                Ok(frames) => { seat.send((if requested { "requested-respawn" } else { "forced-respawn" }, frames), &self.log); }
                 Err(error) => self.log.event("forced-respawn-failed", json!({"conn": member.conn(), "error": format!("{error:#}")})),
             }
         }
@@ -1708,6 +1732,54 @@ mod tests {
             assert_eq!(states, [GameModeState::InGame as i32]);
             assert!(!instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
         }
+    }
+
+    #[tokio::test]
+    async fn a_respawn_request_during_the_respawn_delay_respawns_when_it_ends() {
+        use super::super::{loadout::LoadoutId, match_world};
+        use crate::wire::{FrameReader, Message};
+        let build = crate::build::season3();
+        let log = log("early-respawn-request");
+        let plan = match_world::test_plan(build, 1, 0, 0, 2);
+        let mut member = match_member(1, plan, &log);
+        member.bootstrap().unwrap();
+        member.started -= Duration::from_secs(60);
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.on_player_ready(build, &member.ids, 0).unwrap();
+        gameplay.on_loadout(build, LoadoutId::Custom(0), &mut member.ids).unwrap();
+        gameplay.respawn(build, plan.spawn, &mut member.ids, 0).unwrap();
+        gameplay.player.health = 0.;
+        let (outgoing, mut queue) = channel(64);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member, outgoing, slot: 0 }],
+            next_slot: 1, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        let mut sent = || {
+            let mut frames = FrameReader::default();
+            while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
+            std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect::<Vec<_>>()
+        };
+        instance.force_respawns();
+        assert!(sent().contains(&build.events.respawn_timer.unwrap()));
+        let rules = plan.rules;
+        let died = |instance: &mut Instance, ago: u64| {
+            let member = &mut instance.members[0].member;
+            member.gameplay.as_mut().unwrap().died_at = Some(member.server_clock() - ago);
+        };
+        // The client's countdown may end before the server's; its only request arrives early.
+        died(&mut instance, rules.respawn_delay_ms - 300);
+        let mut body = fixture!("practice-spawn-raw");
+        body[23] = 0;
+        let frame = crate::wire::message(build.events.exit_afterlife, &body);
+        instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame } });
+        assert!(!sent().contains(&build.events.exit_afterlife), "an early request does not skip the respawn delay");
+        assert!(instance.members[0].member.gameplay.as_ref().unwrap().dead());
+        died(&mut instance, rules.respawn_delay_ms);
+        instance.force_respawns();
+        assert!(sent().contains(&build.events.exit_afterlife), "the request is honoured when the delay ends, not after the forced delay");
+        assert!(!instance.members[0].member.gameplay.as_ref().unwrap().dead());
+        instance.force_respawns();
+        assert!(!instance.members[0].member.gameplay.as_ref().unwrap().respawn_requested);
     }
 
     /// A wall from x = 5 to 6 between z = -10 and 10, `height` metres high above the floor at y = 0.
@@ -2455,6 +2527,12 @@ mod tests {
             entities: vec![(entity, [1., 2., 3.])], camera: [4., 5., 6.] }
     }
 
+    fn hijack_data() -> crate::content::Hijack {
+        let item = Id::from_guid("5C421F5C60B5E59B0005501B5E3FE613").unwrap();
+        let Some(crate::content::Mechanic::Hijack(hijack)) = crate::content::get().ability(item).unwrap().mechanic else { panic!("Hijack") };
+        hijack
+    }
+
     /// The result bit of a reply to Hijack's validation and the entities it names.
     fn hijack_reply(queue: &mut Receiver<Outgoing>) -> (bool, u32) {
         let events = &crate::build::season3().events;
@@ -2477,7 +2555,7 @@ mod tests {
 
         // A hostile device the aim names changes hands.
         let targets = hijack_targets(&instance, 0, 1);
-        instance.hijack(0, &targets);
+        instance.hijack(0, &targets, &hijack_data());
         assert_eq!(device(&instance, 1).taken_by(), Some((1, Some(Alpha))));
         assert_eq!(hijack_reply(&mut queues[0]), (true, 1));
         // Its owner and the bystander are told the new team of the device in their own entity IDs.
@@ -2499,20 +2577,55 @@ mod tests {
         assert!(opcodes(&mut queues[1]).is_empty(), "created once");
         // A teammate's device, a second time and a dead device are not valid; the reply says so.
         let again = hijack_targets(&instance, 2, 1);
-        instance.hijack(2, &again);
+        instance.hijack(2, &again, &hijack_data());
         assert_eq!(hijack_reply(&mut queues[2]), (false, 0), "the device already serves their team");
         // The owner can take it back: it is hostile to them now.
         let back = hijack_targets(&instance, 1, 1);
-        instance.hijack(1, &back);
+        instance.hijack(1, &back, &hijack_data());
         assert_eq!(hijack_reply(&mut queues[1]), (true, 1));
         assert_eq!(device(&instance, 1).taken_by(), Some((2, Some(Bravo))));
-        // A hijacker under a disruption takes nothing.
+        // A hijacker under a disruption takes nothing, also after their cooldown.
+        instance.members[0].member.started -= Duration::from_secs(1);
         let now = instance.members[0].member.server_clock();
         instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.lock_until(now + 10_000);
         let blocked = hijack_targets(&instance, 0, 1);
-        instance.hijack(0, &blocked);
+        instance.hijack(0, &blocked, &hijack_data());
         assert_eq!(hijack_reply(&mut queues[0]), (false, 0));
         assert_eq!(device(&instance, 1).taken_by(), Some((2, Some(Bravo))));
+    }
+
+    #[tokio::test]
+    async fn hijack_refuses_devices_beyond_its_range_and_waits_for_its_cooldown() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 200.)], 0);
+        instance.share();
+        let far = hijack_targets(&instance, 0, 1);
+        instance.hijack(0, &far, &hijack_data());
+        assert_eq!(hijack_reply(&mut queues[0]), (false, 0), "205 m is beyond the aim");
+
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 0);
+        instance.share();
+        let targets = hijack_targets(&instance, 0, 1);
+        instance.hijack(0, &targets, &hijack_data());
+        assert_eq!(hijack_reply(&mut queues[0]), (true, 1));
+        let back = hijack_targets(&instance, 1, 1);
+        instance.hijack(1, &back, &hijack_data());
+        assert_eq!(hijack_reply(&mut queues[1]), (true, 1));
+        instance.hijack(0, &targets, &hijack_data());
+        assert_eq!(hijack_reply(&mut queues[0]), (false, 0), "the hijacker is still on cooldown");
+        instance.members[0].member.started -= Duration::from_secs(1);
+        instance.hijack(0, &targets, &hijack_data());
+        assert_eq!(hijack_reply(&mut queues[0]), (true, 1), "Practice's refill ends the cooldown");
+    }
+
+    #[test]
+    fn a_hijack_aim_needs_range_and_sight_of_the_device() {
+        let range = hijack_data().range;
+        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE, 0., 0.], range), Ok(()));
+        assert_eq!(hijack_reach(None, [0.; 3], [range + AIM_ALLOWANCE + 0.5, 0., 0.], range), Err("out-of-range"));
+        let wall = wall(3.);
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [10., 0., 0.], range), Err("out-of-sight"));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [4., 0., 0.], range), Ok(()));
     }
 
     #[tokio::test]

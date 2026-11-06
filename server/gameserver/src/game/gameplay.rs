@@ -43,6 +43,8 @@ pub struct Gameplay {
     pub(super) respawn_at: Option<content::Spawn>,
     /// The server clock when the world first saw this player dead; None while alive.
     pub(super) died_at: Option<u64>,
+    /// The dead match player asked to respawn before the respawn delay ended.
+    pub(super) respawn_requested: bool,
     pub(super) proximity_healing: Option<super::talents::ProximityHealing>,
     pub(super) area_healing: Vec<super::talents::AreaHealing>,
     /// Non-renewing areas already applied to this player, by owner connection and graph instance.
@@ -64,8 +66,8 @@ pub struct Gameplay {
     initial_spawn: InitialSpawn,
     pub player: Player,
     shots: Vec<AcceptedShot>,
-    /// Hijack validation requests the world has yet to answer.
-    hijacks: Vec<super::skills::Targets>,
+    /// Hijack validation requests the world has yet to answer, with the granted Hijack.
+    hijacks: Vec<(super::skills::Targets, content::Hijack)>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
@@ -98,7 +100,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
@@ -110,7 +112,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
@@ -125,11 +127,11 @@ impl Gameplay {
             else { anyhow::bail!("no Hijack is granted") };
         anyhow::ensure!(targets.node == hijack.validate_node, "validation comes from a different node");
         anyhow::ensure!(self.hijacks.len() < 4, "too many unanswered validation requests");
-        self.hijacks.push(targets);
+        self.hijacks.push((targets, hijack));
         Ok(())
     }
 
-    pub(super) fn take_hijacks(&mut self) -> Vec<super::skills::Targets> { std::mem::take(&mut self.hijacks) }
+    pub(super) fn take_hijacks(&mut self) -> Vec<(super::skills::Targets, content::Hijack)> { std::mem::take(&mut self.hijacks) }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.
     /// Vitals precede everything else, even when the first input batch is unsupported.
@@ -228,7 +230,6 @@ impl Gameplay {
         }
     }
 
-    /// Respawns the player at `spawn`; the range follows the new position.
     /// Whether the player died after their first spawn completed; before it, health is still zero.
     pub fn dead(&self) -> bool {
         self.initial_spawn == InitialSpawn::Completed && !self.player.alive()
@@ -240,6 +241,7 @@ impl Gameplay {
         self.respawn(build, spawn, ids, server_clock)
     }
 
+    /// Respawns the player at `spawn`; the range follows the new position.
     pub fn respawn(&mut self, build: &Build, spawn: content::Spawn, ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Vec<u8>> {
         let mut frames = self.player.respawn(build, spawn, ids, server_clock)?;

@@ -19,10 +19,10 @@ function setup() {
   function player(id, team, matchId = match) {
     const token = "login-" + id;
     const claims = { userId: `00000000-0000-4000-8000-${id.padStart(12, "0")}`,
-      profileId: id, gameSessionId: id, nameOnPlatform: "Player " + id };
+      profileId: `00000000-0000-4000-9000-${id.padStart(12, "0")}`, gameSessionId: id, nameOnPlatform: "Player " + id };
     const session = { claims, expires: 100000 };
     issuedTokens.set(token, session);
-    matches.set(id, { expires: 100000, profile: id, match: { id: matchId, team } });
+    matches.set(id, { expires: 100000, profile: claims.profileId, match: { id: matchId, team } });
     return { token, session, messages: [], push(message) { this.messages.push(message); } };
   }
   return { chat, player, issuedTokens, matches, advance(ms) { now += ms; } };
@@ -52,6 +52,17 @@ test("match chat permits opposing players while team channels reject foreign mat
   assert.equal(chat.handle(2, publish(room("qcA"), "unjoined"), a).event, "chat-publication-denied");
   assert.deepEqual([...a.chatRooms], [room("pvpAll")]);
   assert.equal(foreign.chatRooms, undefined);
+});
+
+test("native quick-chat channel names preserve team and match boundaries", () => {
+  const { chat, player } = setup();
+  const id = "abcdef01-2345-4abc-8def-0123456789ab";
+  const a = player("1", 0, id), b = player("2", 0, id), enemy = player("3", 1, id), foreign = player("4", 0);
+  const name = "system_qcA_ABCDEF01-2345-4ABC-8DEF0123456789AB";
+  for (const peer of [a, b]) assert.equal(chat.handle(0, join(name, peer.token), peer).event, "chat-joined");
+  for (const peer of [enemy, foreign]) assert.equal(chat.handle(0, join(name, peer.token), peer).event, "chat-subscription-denied");
+  assert.equal(chat.handle(2, publish(name, "Nice Work!"), a).fields.recipients, 2);
+  assert.deepEqual(b.messages, a.messages);
 });
 
 test("channel close, match departure, team changes and revoked sessions end publication rights", () => {

@@ -102,12 +102,14 @@ pub enum Mechanic {
 }
 
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Hijack {
     pub equip_script: Id,
     /// The graph's `ValidateTargetEntitiesNode`.
     pub validate_node: i32,
+    /// The graph's `GetCrosshairTargets` range, m.
+    pub range: f32,
     pub cooldown_ms: u64,
     pub failed_cooldown_ms: u64,
 }

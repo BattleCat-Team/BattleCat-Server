@@ -478,8 +478,8 @@ impl Member {
             self.on_exit_afterlife(event, server_clock)
         } else if opcode == events.health_snapshot && self.gameplay.is_some() {
             self.on_agent_report(event)
-        } else if Some(opcode) == events.validate_targets && self.gameplay.is_some() {
-            match self.gameplay.as_mut().expect("gameplay").on_hijack_targets(self.build, &event.message.body) {
+        } else if Some(opcode) == events.validate_targets && let Some(gameplay) = self.gameplay.as_mut() {
+            match gameplay.on_hijack_targets(self.build, &event.message.body) {
                 Ok(()) => None,
                 Err(error) => self.rejected(event, error),
             }
@@ -643,8 +643,16 @@ impl Member {
                 let reply = match &mut self.gameplay {
                     // Practice offers a respawn at any time; a match only after the mode's respawn delay.
                     Some(practice) if practice.plan.as_ref().is_some_and(|plan| practice.died_at
-                        .is_none_or(|died_at| server_clock < died_at + plan.rules.respawn_delay_ms)) =>
-                        return self.rejected(event, anyhow::anyhow!("a match player respawns only after the respawn delay")),
+                        .is_none_or(|died_at| server_clock < died_at + plan.rules.respawn_delay_ms)) => {
+                        if !practice.dead() {
+                            return self.rejected(event, anyhow::anyhow!("only a dead match player respawns"));
+                        }
+                        // The client's countdown can end a tick before the server's and asks only once;
+                        // the world respawns the player when the delay ends.
+                        practice.respawn_requested = true;
+                        self.log.event("respawn-request-deferred", json!({"conn": self.conn}));
+                        return None;
+                    }
                     Some(practice) => {
                         match practice.respawn_chosen(self.build, &mut self.ids, server_clock) {
                             Ok(reply) => reply,

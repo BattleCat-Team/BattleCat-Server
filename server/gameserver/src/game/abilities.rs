@@ -18,6 +18,29 @@ const FIRST_PULSE_DELAY_MS: u64 = 500;
 /// A pulsing graph starts its own cooldown when its duration ends; a stop any earlier prevents that.
 const PULSE_GRAPH_GRACE_MS: u64 = 1000;
 
+// How the Spiderbot follows its controller (server policy).
+/// A controller position older than this restarts the velocity estimate.
+const VELOCITY_WINDOW_MS: u64 = 500;
+/// The newest controller velocity's weight in the smoothed estimate.
+const VELOCITY_SMOOTHING: f32 = 0.2;
+/// The bot aims this far ahead of its controller's walk, s.
+const LEAD_S: f32 = 1.2;
+/// The bot runs at least fast enough to cover a new leg in this time, s.
+const LEG_S: f32 = 1.2;
+/// It starts running once its controller is this much farther than `stop_distance`, m.
+const START_MARGIN: f32 = 1.;
+/// It plans again after `REPLAN_MS` when its goal moved more than `REPLAN_SHIFT`, and after `REPLAN_LIMIT_MS` at the latest.
+const REPLAN_MS: u64 = 800;
+const REPLAN_SHIFT: f32 = 2.5;
+const REPLAN_LIMIT_MS: u64 = 3000;
+/// A goal closer than this is not worth a plan, m.
+const MIN_LEG: f32 = 0.3;
+/// The bot runs this much faster than its controller to keep up, and never slower than `MIN_RUN_SPEED` m/s.
+const PACE_MARGIN: f32 = 1.15;
+const MIN_RUN_SPEED: f32 = 2.5;
+/// The former owner's client creates a hijacked device again this long after removing it.
+const VIEW_CHANGE_DELAY_MS: u64 = 250;
+
 #[derive(Debug, Clone, Copy)]
 pub enum ChargeEvent { Kill, DamageAssist, KillAssist, SkillDestroyed }
 
@@ -99,6 +122,8 @@ pub struct Abilities {
     pub(super) gadget_refill_at: Option<u64>,
     /// New abilities and ultimates are refused before this server clock.
     locked_until: u64,
+    /// Hijack answers no request before this server clock.
+    hijack_ready_at: u64,
     /// What other players have yet to see of these uses.
     shown: Vec<Shown>,
 }
@@ -107,7 +132,7 @@ impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None, bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, field: None, shield: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, shown: Vec::new() }
+            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -195,10 +220,9 @@ impl Abilities {
     /// Steps a standing Spiderbot along its path toward `target` (its controller's feet). The owner's
     /// client gets any new plan now and the other views through `shown`.
     ///
-    /// It starts running when the controller is more than `stop_distance + 1` m away and keeps following
-    /// until it is within `stop_distance`: toward where the controller is heading, to a point
-    /// `follow_distance` from them, at the controller's pace or what covers the leg in 1.2 s. It plans again
-    /// after 0.8 s when that point moved more than 2.5 m, and at the latest after 3 s.
+    /// It starts running when the controller is more than `stop_distance + START_MARGIN` away and keeps
+    /// following until it is within `stop_distance`: toward where the controller is heading, to a point
+    /// `follow_distance` from them, at the controller's pace or what covers the leg in `LEG_S`.
     pub fn steer_deployment(&mut self, build: &Build, target: [f32; 3], collision: Option<&crate::game::collision::Collision>,
         navigation: Option<&crate::game::navigation::Navigation>, now: u64, ids: &IdTable) -> Vec<u8> {
         use crate::game::{npc::MotionPlan, pathing};
@@ -208,10 +232,10 @@ impl Abilities {
         if route.plan_id == 0 && !deployment.ready_to_move(now) { return Vec::new(); }
         // The controller's smoothed velocity, to aim ahead of them.
         let dt = now.saturating_sub(route.seen_at);
-        if route.seen_at != 0 && (1..=500).contains(&dt) {
+        if route.seen_at != 0 && (1..=VELOCITY_WINDOW_MS).contains(&dt) {
             let instant = [(target[0] - route.seen[0]) / (dt as f32 / 1000.), (target[2] - route.seen[2]) / (dt as f32 / 1000.)];
-            for i in 0..2 { route.velocity[i] += (instant[i] - route.velocity[i]) * 0.2; }
-        } else if dt > 500 || route.seen_at == 0 { route.velocity = [0.; 2]; }
+            for (velocity, instant) in route.velocity.iter_mut().zip(instant) { *velocity += (instant - *velocity) * VELOCITY_SMOOTHING; }
+        } else if dt > VELOCITY_WINDOW_MS || route.seen_at == 0 { route.velocity = [0.; 2]; }
         (route.seen, route.seen_at) = (target, now);
         let arrived = deployment.advance(&mut route.path, route.speed, now);
         let pos = deployment.position();
@@ -221,27 +245,27 @@ impl Abilities {
         if stop || arrived { route.path.clear(); }
         let plan = if stop {
             route.plan_id += 1;
-            Some(MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.heading()))
-        } else if route.path.is_empty() && distance <= bot.stop_distance + 1. {
+            Some(MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.yaw()))
+        } else if route.path.is_empty() && distance <= bot.stop_distance + START_MARGIN {
             None
         } else {
-            let ahead = [target[0] + route.velocity[0] * 1.2, target[1], target[2] + route.velocity[1] * 1.2];
+            let ahead = [target[0] + route.velocity[0] * LEAD_S, target[1], target[2] + route.velocity[1] * LEAD_S];
             let gap = flat(pos, ahead).max(1e-3);
             let goal = [ahead[0] + (pos[0] - ahead[0]) / gap * bot.follow_distance, target[1], ahead[2] + (pos[2] - ahead[2]) / gap * bot.follow_distance];
             let since = now.saturating_sub(route.planned_at);
-            let stale = (route.path.is_empty() && (route.plan_id == 0 || since >= 800))
-                || since >= 3000 || (since >= 800 && flat(goal, route.goal) > 2.5);
-            if stale && flat(pos, goal) > 0.3 {
+            let stale = (route.path.is_empty() && (route.plan_id == 0 || since >= REPLAN_MS))
+                || since >= REPLAN_LIMIT_MS || (since >= REPLAN_MS && flat(goal, route.goal) > REPLAN_SHIFT);
+            if stale && flat(pos, goal) > MIN_LEG {
                 route.path = navigation.map_or_else(|| pathing::route(collision, pos, goal), |mesh| mesh.route(pos, goal));
                 route.goal = goal;
                 route.planned_at = now;
                 route.plan_id += 1;
-                let pace = route.velocity[0].hypot(route.velocity[1]) * 1.15;
-                route.speed = pace.max(flat(pos, goal) / 1.2).clamp(bot.speed.min(2.5), bot.speed);
+                let pace = route.velocity[0].hypot(route.velocity[1]) * PACE_MARGIN;
+                route.speed = pace.max(flat(pos, goal) / LEG_S).clamp(bot.speed.min(MIN_RUN_SPEED), bot.speed);
                 Some(if route.path.is_empty() {
-                    MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.heading())
+                    MotionPlan::stop(deployment.entity, route.plan_id, pos, deployment.yaw())
                 } else {
-                    MotionPlan::through(deployment.entity, route.plan_id, pos, &route.path, route.speed, deployment.heading(), None)
+                    MotionPlan::through(deployment.entity, route.plan_id, pos, &route.path, route.speed, deployment.yaw(), None)
                 })
             } else { None }
         };
@@ -257,7 +281,7 @@ impl Abilities {
         let instance = self.deployment.map(|deployment| deployment.instance);
         let seen = self.view_owner.filter(|&(device, _)| Some(device) == instance).map_or(owner, |(_, seen)| seen);
         if seen == controller && self.pending_view.is_none() { return false; }
-        self.pending_view = Some((controller, now + 250));
+        self.pending_view = Some((controller, now + VIEW_CHANGE_DELAY_MS));
         true
     }
 
@@ -492,6 +516,21 @@ impl Abilities {
 
     pub(super) fn locked(&self, now: u64) -> bool {
         now < self.locked_until
+    }
+
+    /// Hijack's cooldown as the client runs it after each answer: the full one after a takeover, the
+    /// failed one otherwise. Practice's refill graph removes it after its short delay.
+    pub(super) fn hijack_answered(&mut self, hijack: &content::Hijack, taken: bool, now: u64) {
+        let cooldown = match self.refill {
+            Some(refill) => refill.ability_ms,
+            None if taken => hijack.cooldown_ms,
+            None => hijack.failed_cooldown_ms,
+        };
+        self.hijack_ready_at = now + cooldown;
+    }
+
+    pub(super) fn hijack_ready(&self, now: u64) -> bool {
+        now >= self.hijack_ready_at
     }
 
     fn stop_shield(&mut self, field: Field, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -775,6 +814,21 @@ fn granted_ability(build: &Build, inventory: &Inventory, request: &ThrowRequest)
 mod tests {
     use super::*;
     use crate::{build::{season2, season3}, game::gameplay::Gameplay, wire::{FrameReader, Message}};
+
+    #[test]
+    fn hijack_cooldowns_follow_the_answer_and_practice_refill() {
+        let item = Id::from_guid("5C421F5C60B5E59B0005501B5E3FE613").unwrap();
+        let Some(Mechanic::Hijack(hijack)) = content::get().ability(item).unwrap().mechanic else { panic!("Hijack") };
+        let mut abilities = Abilities::new(None);
+        assert!(abilities.hijack_ready(0));
+        abilities.hijack_answered(&hijack, true, 1_000);
+        assert!(!abilities.hijack_ready(20_999) && abilities.hijack_ready(21_000), "20 s after a takeover");
+        abilities.hijack_answered(&hijack, false, 30_000);
+        assert!(!abilities.hijack_ready(34_999) && abilities.hijack_ready(35_000), "5 s after an empty answer");
+        let mut practice = Abilities::new(Some(Refill { ability_ms: 225, ultimate_ms: 1000, gadget_ms: 5000 }));
+        practice.hijack_answered(&hijack, true, 1_000);
+        assert!(practice.hijack_ready(1_225), "Practice's refill graph removes the cooldown");
+    }
 
     #[test]
     fn a_spiderbot_stop_reaches_every_view_and_a_delayed_tick_keeps_client_time() {

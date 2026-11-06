@@ -3,7 +3,7 @@
 const { randomUUID } = require("node:crypto");
 const { nativeUuid } = require("./wire.cjs");
 const { issueTicket, ticketPlayer } = require("./tickets.cjs");
-const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn } = require("./services/group.cjs");
+const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, loadedMatchResponse } = require("./services/group.cjs");
 
 const LOAD_TIMEOUT = 120000;
 const LEASE_TIMEOUT = 60000;
@@ -55,7 +55,7 @@ class MatchAllocations {
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
         rosterSize: members.length, team: index % 2, slot: Math.floor(index / 2) };
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
-        expires: now + LOAD_TIMEOUT, match: placement }, response: matchAssignment(ticket, gameInfo) };
+        expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement }, response: matchAssignment(ticket, gameInfo) };
     });
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
       capacity: lobby.capacity, playlist: lobby.playlist.name, players: pending.map(({ member, value }) => ({
@@ -86,6 +86,14 @@ class MatchAllocations {
     player.state = phase;
     player.expires = phase === "loading" ? Math.min(player.deadline, this.clock() + LEASE_TIMEOUT) : this.clock() + LEASE_TIMEOUT;
     current.expires = player.expires;
+    if (phase === "ready" || phase === "playing") {
+      current.loaded = true;
+      const channel = [...this.groupChannels].findLast(c => c.pendingMatch === current && c.groupSession.expires > this.clock());
+      if (channel) {
+        const response = loadedMatchResponse(channel, current);
+        if (response) channel.push(response);
+      }
+    }
     if (phase === "left") this.matches.delete(gameSession);
     return { accepted: true };
   }

@@ -8,6 +8,7 @@ const { Playlists } = require("../src/playlists.cjs");
 const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
 const { verifyTicket } = require("../src/tickets.cjs");
 const { Reader, nativeUuid } = require("../src/wire.cjs");
+const { handleGroup, serverPlayTokenResponse } = require("../src/services/group.cjs");
 const key = Buffer.alloc(32, 0x23);
 
 function setup(build = "main_1963") {
@@ -134,6 +135,37 @@ test("loaded players keep their lease during selection and while waiting for ano
   for (const player of [a, b]) f.allocator.report(player.claims.gameSessionId, match.id, "playing");
   assert.equal(f.allocator.snapshot()[0].state, "playing");
   assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "ready"), /cannot return/);
+});
+
+for (const lateWatcher of [false, true]) test(`loaded match restores its native session once, watcher ${lateWatcher ? "after" : "before"} ready`, () => {
+  const f = setup(), a = f.join(); f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  const placement = f.matches.get(a.claims.gameSessionId), assignments = new Map();
+  const request = Buffer.concat([Buffer.alloc(16), nativeUuid(a.claims.profileId)]);
+  function ask(id) {
+    const channel = { channel: id, groupSession: a.session, groupToken: a.token,
+      responses: [], push(data) { this.responses.push(data); } };
+    f.groupChannels.add(channel);
+    const result = handleGroup(42, request, channel, f.issuedTokens, { matches: f.matches, assignments });
+    if (result.response) channel.push(result.response);
+    return channel;
+  }
+  for (const id of [1, 2]) assert.equal(ask(id).responses.length, 1);
+  let watcher;
+  if (!lateWatcher) {
+    watcher = ask(3);
+    f.allocator.report(a.claims.gameSessionId, match.id, "loading");
+    assert.equal(watcher.responses.length, 0, "a loading client cannot receive a third join token");
+  }
+  f.allocator.report(a.claims.gameSessionId, match.id, "ready");
+  watcher ??= ask(3);
+  assert.deepEqual(watcher.responses, [serverPlayTokenResponse(request, request.subarray(0, 16), placement.endpoint, placement)]);
+  for (const phase of ["ready", "ready", "playing", "playing"])
+    f.allocator.report(a.claims.gameSessionId, match.id, phase);
+  assert.equal(watcher.responses.length, 1);
+  assert.equal(ask(4).responses.length, 0, "later watchers cannot replay the restoration");
+  assert.equal(placement.instance, `match_${match.id}`);
 });
 
 test("loading heartbeats cannot extend the total loading deadline", () => {

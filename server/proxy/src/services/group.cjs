@@ -122,6 +122,15 @@ function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DE
   ]));
 }
 
+function loadedMatchResponse(channel, match) {
+  if (!match.loaded || match.sessionRestored) return;
+  const request = channel.playTokenRequest;
+  const response = serverPlayTokenResponse(request, request.subarray(0, 16), match.endpoint, match);
+  match.sessionRestored = true;
+  delete channel.pendingMatch;
+  return response;
+}
+
 /// Opcode 0 authenticates the channel; opcode 42 (party GUID, profile GUID) requests the
 /// server play token. Matchmaking assignments (`matches`, keyed by the game session) take
 /// precedence over the default instance.
@@ -154,13 +163,19 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     gameServer: `${gameServer.address}:${gameServer.port}/type${gameServer.connectionType}`,
     instance: match?.instance ?? LOCAL_INSTANCE_NAME,
   };
-  // The third channel watches for a world change; replying starts another join job.
+  // The third channel waits until the current match has loaded before restoring its session ID.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
   let assignment = assignments.get(key);
   if (!assignment || assignment.ticket !== match?.ticket)
     assignments.set(key, (assignment = { delivered: new Set(), ticket: match?.ticket }));
-  if (assignment.delivered.has(channel.channel) || assignment.delivered.size >= JOIN_TOKEN_CHANNELS)
+  if (assignment.delivered.has(channel.channel) || assignment.delivered.size >= JOIN_TOKEN_CHANNELS) {
+    if (!assignment.delivered.has(channel.channel) && match?.match && !match.sessionRestored) {
+      channel.pendingMatch = match;
+      const response = loadedMatchResponse(channel, match);
+      if (response) return { event: "group-loaded-match-restored", fields, response };
+    }
     return { event: "group-server-play-token-already-assigned", fields: { ...fields, assignedThroughChannel: Math.max(...assignment.delivered) } };
+  }
   assignment.delivered.add(channel.channel);
   const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match);
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
@@ -207,6 +222,7 @@ module.exports = {
   prepareMenuReturn,
   scheduleGroupRequest,
   serverPlayTokenResponse,
+  loadedMatchResponse,
   gameServerEndpoint,
   parseGameServerEndpoints,
   gameServerForSession,

@@ -142,7 +142,7 @@ impl Deployment {
     /// state, then use `Ready`, whose idle/run variants are selected by the NPC Speed mode.
     pub fn animations(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         use crate::game::npc::MotionPlan;
-        let mut frames = MotionPlan::animation(self.entity, 0, self.position(), self.heading(), SPAWN_ANIMATION, SPAWN_ANIMATION_MS)
+        let mut frames = MotionPlan::animation(self.entity, 0, self.position(), self.yaw(), SPAWN_ANIMATION, SPAWN_ANIMATION_MS)
             .encode(build, ids, MotionPlan::MIN_ELAPSED_MS);
         frames.extend(crate::game::npc::ai_anim(build, ids, self.entity, MOVE_ANIMATION, 3));
         frames
@@ -206,7 +206,7 @@ impl Deployment {
         while let Some(&next) = path.first() {
             let d: [f32; 3] = std::array::from_fn(|i| next[i] - self.pos[i]);
             let left = d.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if left > 1e-4 { 
+            if left > 1e-4 {
                 let horizontal = d[0].hypot(d[2]);
                 if horizontal > 1e-3 { self.yaw = d[0].atan2(d[2]); }
             }
@@ -216,15 +216,15 @@ impl Deployment {
                 path.remove(0);
                 if path.is_empty() { return true; }
             } else {
-                for i in 0..3 { self.pos[i] += d[i] * budget / left; }
+                for (position, step) in self.pos.iter_mut().zip(d) { *position += step * budget / left; }
                 break;
             }
         }
         false
     }
 
-    /// Where the device is facing, as an angle around the vertical axis.
-    pub fn heading(&self) -> f32 { self.yaw }
+    /// Where the device is facing now, as an angle around the vertical axis.
+    pub fn yaw(&self) -> f32 { self.yaw }
 
     pub fn remote_script(&self) -> Option<Id> { self.npc.remote_script }
 
@@ -483,7 +483,7 @@ mod tests {
         for step in 1..=5 { assert!(!spider.advance(&mut path, 7., start + 100 + 100 * step)); }
         assert_eq!(path.len(), 1);
         assert!((spider.position()[2] - 0.7).abs() < 0.8 && (spider.position()[0] - 3.5).abs() < 1e-3, "{:?}", spider.position());
-        assert!((spider.heading() - 0.).abs() < 1e-3, "now heading along +z");
+        assert!((spider.yaw() - 0.).abs() < 1e-3, "now heading along +z");
         let mut arrived = false;
         for step in 6..=20 { arrived |= spider.advance(&mut path, 7., start + 100 + 100 * step); }
         assert!(arrived && path.is_empty());
