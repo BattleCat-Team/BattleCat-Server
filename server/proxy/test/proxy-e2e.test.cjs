@@ -271,7 +271,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   const main = await connect(ports.main);
   const box = inbox(main.socket, true);
   const send = (payload) => main.socket.write(lz4Block(frame(payload)));
-  golden.mainAnnouncements = hexOf(await box.next(8));
+  golden.mainAnnouncements = hexOf(await box.next(9));
   let requestId = 40;
   const open = async (name, service) => {
     send(Buffer.concat([Buffer.from([0]), varint(++requestId), string(name), string(service)]));
@@ -336,6 +336,11 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   assert.equal(profiles.opcode, 2, "profile list result");
   assert.equal(new Reader(profiles.body).number(), 7, "request ID");
 
+  // A late match-chat subscription can arrive while the game is joining the menu.
+  const chat = await open("chat", "revival-local-chat");
+  assert.equal(chat.accepted, 1);
+  data(chat.channel, 0, Buffer.concat([string("system_pvpAll_00000000-0000-4000-8000-000000000001"), lease, varint(0)]));
+
   send(Buffer.from([9]));
   golden.keepAlive = hexOf(await box.next());
 
@@ -348,7 +353,7 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   // Compressed blocks with reserved flag bits are rejected.
   const flagged = await connect(ports.main);
   const flaggedBox = inbox(flagged.socket, true);
-  await flaggedBox.next(7);
+  await flaggedBox.next(9);
   flagged.socket.write(Buffer.from([0x01, 0x20, 0x00]));
   await flaggedBox.closedSoon();
 

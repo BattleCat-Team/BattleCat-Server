@@ -87,11 +87,11 @@ function locationInstance(name = LOCAL_INSTANCE_NAME) {
 }
 
 /// GameInfo begins with the location blob; field order follows the native parser.
-function localGameInfo(profileGuid, gameServer = DEFAULT_GAME_SERVER, instance = LOCAL_INSTANCE_NAME) {
+function localGameInfo(sessionGuid, gameServer = DEFAULT_GAME_SERVER, instance = LOCAL_INSTANCE_NAME) {
   return Buffer.concat([
     locationInstance(instance),
     gameServerEndpoint(gameServer),
-    profileGuid,
+    sessionGuid, // Native GameInfo +280: shared PvP session, also used for chat channel names.
     ZERO_GUID,
     varint(0),
     varint(0),

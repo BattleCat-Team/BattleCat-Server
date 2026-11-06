@@ -38,6 +38,7 @@ function session(appBuildId) {
       locales: [],
     },
     tokens,
+    ticketKey("11".repeat(32)),
   );
   const token = tokens.keys().next().value;
   const profileChannel = {};

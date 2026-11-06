@@ -31,6 +31,7 @@ export const SDK_CLIENT_URLS = {
   profilesFriends: `${HTTP_BASE}/profiles/{profileId}/friends`,
   // Season 2 validates this URL registry key before issuing the privilege request.
   playerPrivilegesProfile: `${HTTP_BASE}/profiles/{profileId}/privileges`,
+  playerConsentsNextProfile: `${HTTP_BASE}/profiles/{profileId}/consents`,
   profilesGroups: `${HTTP_BASE}/profiles/{profileId}/groups`,
   profilesRichPresences: `${HTTP_BASE}/profiles/{profileId}/richPresences`,
   spacesRichPresences: `${HTTP_BASE}/spaces/{spaceId}/richPresences`,

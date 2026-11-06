@@ -127,12 +127,32 @@ test("local privileges grant exactly the requested UUIDs with the native nested 
       assert.equal(typeof privilege.displayValues.name, "string");
       assert.equal(typeof privilege.displayValues.description, "string");
       assert.match(privilege.lastModifiedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/u);
-      assert.deepEqual(privilege.reasons, [{
-        reasonId: privilege.computedValue.reasonId, displayValues: privilege.displayValues,
-        isDefault: true, isGranted: true, lastModifiedAt: privilege.lastModifiedAt,
-      }]);
+      assert.deepEqual(privilege.reasons, []);
     }
   }
+});
+
+test("the SDK can read the local communication setting for its signed-in profile", async () => {
+  const scope = `${baseUrl}/v2/spaces/local-space/parameters?parameterGroups=us-sdkClientUrls`;
+  const { parameters } = await (await fetch(scope)).json();
+  assert.equal(parameters["us-sdkClientUrls"].fields.playerConsentsNextProfile,
+    "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/consents");
+
+  const communication = "8212886d-abfa-49fb-b95f-169122881030";
+  const other = "244fefdf-9ea5-4399-b632-5ba9edacd810";
+  const url = `${baseUrl}/v2/profiles/${game.user.id}/consents?consentIds=${other},${communication}`;
+  const response = await fetch(url, { headers: signedIn });
+  assert.equal(response.status, 200);
+  const { consents } = await response.json();
+  assert.deepEqual(Object.keys(consents), [communication]);
+  assert.equal(consents[communication].consentValue, "public");
+  const display = consents[communication].displayValues;
+  for (const entry of [display, display.consentValue]) {
+    assert.equal(typeof entry.name, "string");
+    assert.equal(typeof entry.description, "string");
+  }
+  assert.equal((await fetch(url)).status, 401);
+  assert.equal((await fetch(url.replace(game.user.id, other), { headers: signedIn })).status, 403);
 });
 
 test("localization metadata identifies a downloadable file with matching digest", async () => {

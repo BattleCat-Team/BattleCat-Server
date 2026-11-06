@@ -261,7 +261,19 @@
       "0x2e83d00",
       "0x232b370",
       "0x2607d30"
-    ]
+    ],
+    "chat": {
+      "handler": "0x9e0",
+      "connection": "0x1e8",
+      "connected": "0x18",
+      "location": "0x20",
+      "instanceName": "0xa0",
+      "join": "0x126c500",
+      "leave": "0x131a840",
+      "select": "0x1394f60",
+      "getTeam": "0xf7e560",
+      "team": "0x10"
+    }
   },
   "practice": {
     "mutexLayerIndices": [

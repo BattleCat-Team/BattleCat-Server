@@ -539,6 +539,9 @@
     <None Include="test\fixtures\season2-outfit-inventory.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-player-death-alpha-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-player-death-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -885,6 +888,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-partial-record-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-player-death-alpha-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-player-death-raw.hex">

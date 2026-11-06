@@ -36,6 +36,7 @@ const EVENT_CONFIG = {
 };
 
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const COMMUNICATION_CONSENT = "8212886d-abfa-49fb-b95f-169122881030";
 
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
@@ -60,6 +61,21 @@ const ROUTES = [
     return ok({ userId, profileId: userId, username: name, nameOnPlatform: name, country: "US", preferredLanguage: "en-US" });
   }],
   ["GET", /\/profiles\/[^/]+\/friends$/u, () => ok({ friends: [] })],
+  ["GET", new RegExp(`^/v2/profiles/(${UUID})/consents$`, "u"), ([, profileId], request) => {
+    if (player(request).userId !== profileId.toLowerCase())
+      throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+    const ids = request.url.searchParams.get("consentIds");
+    return ok({ consents: ids === null || ids.split(",").includes(COMMUNICATION_CONSENT) ? {
+      [COMMUNICATION_CONSENT]: {
+        displayValues: {
+          name: "Communication",
+          description: "Communication on this BattleCat server.",
+          consentValue: { name: "Public", description: "Communication with players in the match." },
+        },
+        consentValue: "public",
+      },
+    } : {} });
+  }],
   ["GET", /\/profiles\/[^/]+\/privileges$/u, (_, { url }) => {
     // Privilege IDs come from the request; the native GUID parser rejects text labels.
     const ids = url.searchParams.getAll("privilegeIds").flatMap((value) => value.split(","))
@@ -69,7 +85,8 @@ const ROUTES = [
     const displayValues = { name: "Local access", description: "Enabled by BattleCat" };
     return ok({ privileges: Object.fromEntries([...new Set(ids)].map((id) => [id, {
       computedValue: { isGranted: true, reasonId }, displayValues, lastModifiedAt,
-      reasons: [{ reasonId, displayValues, isDefault: true, isGranted: true, lastModifiedAt }],
+      // Season 3 accepts the computed grant with an empty policy history.
+      reasons: [],
     }])) });
   }],
   // Fabricated populations trigger a notification join that never completes; return none.

@@ -11,12 +11,14 @@ const { createConsole } = require("./console.cjs");
 const { Matchmaking } = require("./matchmaking.cjs");
 const { MatchAllocations } = require("./match-allocation.cjs");
 const { Playlists } = require("./playlists.cjs");
+const { Chat } = require("./services/chat.cjs");
 
 const settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set() };
+state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
 state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs, votingMs: settings.votingMs, playlists: state.playlists });
 state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches,

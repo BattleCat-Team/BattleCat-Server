@@ -177,6 +177,7 @@
               "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
               "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
               "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "playerConsentsNextProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/consents",
               "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
@@ -335,6 +336,7 @@
               "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
               "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
               "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "playerConsentsNextProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/consents",
               "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
@@ -532,18 +534,7 @@
               "description": "Enabled by BattleCat"
             },
             "lastModifiedAt": "<time>",
-            "reasons": [
-              {
-                "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
-                "displayValues": {
-                  "name": "Local access",
-                  "description": "Enabled by BattleCat"
-                },
-                "isDefault": true,
-                "isGranted": true,
-                "lastModifiedAt": "<time>"
-              }
-            ]
+            "reasons": []
           }
         }
       }
@@ -1099,6 +1090,7 @@
               "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
               "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
               "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "playerConsentsNextProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/consents",
               "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
@@ -1257,6 +1249,7 @@
               "profilesExternal": "https://{env}public-ubiservices.ubi.com/{version}/profiles/external",
               "profilesFriends": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/friends",
               "playerPrivilegesProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/privileges",
+              "playerConsentsNextProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/consents",
               "profilesGroups": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/groups",
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
@@ -1450,18 +1443,7 @@
               "description": "Enabled by BattleCat"
             },
             "lastModifiedAt": "<time>",
-            "reasons": [
-              {
-                "reasonId": "7a0c7a33-51d7-4630-89cf-9fdc4b80c624",
-                "displayValues": {
-                  "name": "Local access",
-                  "description": "Enabled by BattleCat"
-                },
-                "isDefault": true,
-                "isGranted": true,
-                "lastModifiedAt": "<time>"
-              }
-            ]
+            "reasons": []
           }
         }
       }

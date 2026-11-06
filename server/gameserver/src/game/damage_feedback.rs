@@ -3,6 +3,8 @@
 
 use crate::{build::{Build, Codec}, content::TargetPart, wire::{Id, IdTable, Reader, Writer}};
 
+use super::team::{self, Team};
+
 const COMBAT_SOURCE_MELEE: i32 = 4;
 
 pub struct Hit {
@@ -65,6 +67,8 @@ pub struct Death<'a> {
     pub victim: Id,
     pub attacker_profile: &'a str,
     pub victim_profile: &'a str,
+    pub attacker_team: Option<Team>,
+    pub victim_team: Option<Team>,
     pub weapon: Id,
     pub position: [f32; 3],
     pub melee: bool,
@@ -114,9 +118,9 @@ impl Death<'_> {
             w.string(profile);
         }
         for value in self.position { w.float(value); }
-        // Constructor defaults of the two ranks and the special-cause fields follow.
-        w.int(1);
-        w.int(0);
+        // Killfeed colors use the teams at death, independently of the agents' current teams.
+        w.int(team::native(self.attacker_team));
+        w.int(team::native(self.victim_team));
         w.id(self.attacker);
         w.id(self.victim);
         w.id(Id::NULL); // Skill.
@@ -220,11 +224,20 @@ mod tests {
         ids.add(&[Id::NULL, super::super::world::LOCAL_PLAYER, record, attacker, weapon]);
         let death = Death { record, attacker, victim: super::super::world::LOCAL_PLAYER,
             attacker_profile: "12345678-1234-5678-9012-345678901234", victim_profile: "87654321-4321-8765-2109-876543210987",
+            attacker_team: Some(Team::Bravo), victim_team: Some(Team::Alpha),
             weapon, position: [-779.84, 26.55, 278.03], melee: false };
-        for (codec, expected) in [(Codec::Season2, fixture!("season2-player-death-raw")), (Codec::Season3, fixture!("season3-player-death-raw"))] {
-            let mut w = Writer::with_ids(&ids);
-            death.write(codec, &mut w);
-            assert_eq!(w.into_bytes(), expected);
+        for (codec, original, alpha_kill) in [
+            (Codec::Season2, fixture!("season2-player-death-raw"), fixture!("season2-player-death-alpha-raw")),
+            (Codec::Season3, fixture!("season3-player-death-raw"), fixture!("season3-player-death-alpha-raw")),
+        ] {
+            for (attacker_team, victim_team, expected) in [
+                (Team::Bravo, Team::Alpha, original),
+                (Team::Alpha, Team::Bravo, alpha_kill),
+            ] {
+                let mut w = Writer::with_ids(&ids);
+                Death { attacker_team: Some(attacker_team), victim_team: Some(victim_team), ..death }.write(codec, &mut w);
+                assert_eq!(w.into_bytes(), expected);
+            }
         }
     }
 

@@ -25,7 +25,7 @@ const MAX_CHANNEL_DATA = 65536;
 const MAX_MESSAGE = MAX_CHANNEL_DATA + 16;
 const BLOCK_LENGTH_MASK = 0x1fff;
 
-const SERVICES = Object.freeze(["auth", "profile_client", "profile_cache_front", "messaging", "pvp_match", "group", "server_list"]);
+const SERVICES = Object.freeze(["auth", "profile_client", "profile_cache_front", "messaging", "pvp_match", "group", "server_list", "chat"]);
 const serviceName = (name) => (name === "profile_client" ? "revival-local-profile" : `revival-local-${name}`);
 
 function announcement(name) {
@@ -37,10 +37,11 @@ function announcement(name) {
 
 /// Service handlers: (opcode, body, channel, context) -> { event, fields, response? }.
 const HANDLERS = Object.freeze({
+  chat: (opcode, body, channel, { state }) => state.chat.handle(opcode, body, channel),
   auth(opcode, body, channel, { settings, authority, state }) {
     if (opcode !== 0) return undefined;
     const login = parseLogin(body, authority.verify);
-    const response = authResponse(login, state.issuedTokens, settings.maxConnections * 4, authority.verify);
+    const response = authResponse(login, state.issuedTokens, settings.matchKey, settings.maxConnections * 4, authority.verify);
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
   },
   profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
@@ -61,6 +62,7 @@ function serveMain(socket, context) {
     for (const opened of channels.values()) {
       state.groupChannels.delete(opened);
       state.matchmaking?.leave(opened);
+      state.chat?.close(opened);
     }
   });
   const assignments = new Map();
@@ -118,7 +120,7 @@ function serveMain(socket, context) {
     if (accepted) {
       const opened = { requestId, name, service, channel, pending: Buffer.alloc(0) };
       channels.set(channel, opened);
-      if (name === "pvp_match") opened.push = response => {
+      if (name === "pvp_match" || name === "chat") opened.push = response => {
         write(packet(MESSAGE.data, Buffer.concat([varint(channel), varint(response.length), response])));
       };
       if (name === "group") {
@@ -157,7 +159,10 @@ function serveMain(socket, context) {
     const channel = r.number();
     r.done();
     const opened = channels.get(channel);
-    if (opened) state.matchmaking?.leave(opened);
+    if (opened) {
+      state.matchmaking?.leave(opened);
+      state.chat?.close(opened);
+    }
     state.groupChannels.delete(channels.get(channel));
     channels.delete(channel);
     log("channel-closed", { port, id, channel, name: opened?.name });

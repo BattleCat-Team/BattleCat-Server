@@ -7,7 +7,7 @@ const { MatchAllocations } = require("../src/match-allocation.cjs");
 const { Playlists } = require("../src/playlists.cjs");
 const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
 const { verifyTicket } = require("../src/tickets.cjs");
-const { Reader } = require("../src/wire.cjs");
+const { Reader, nativeUuid } = require("../src/wire.cjs");
 const key = Buffer.alloc(32, 0x23);
 
 function setup(build = "main_1963") {
@@ -46,6 +46,10 @@ for (const build of ["s02_65", "main_1963"]) test(`${build}: a frozen roster rec
     const handoff = f.matches.get(p.claims.gameSessionId);
     assert.equal(handoff.instance, `match_${match.id}`);
     assert.equal(handoff.match.id, match.id);
+    const info = new Reader(handoff.gameInfo);
+    info.bytes(info.number());
+    info.string(63); info.number(); info.number();
+    assert.deepEqual(info.bytes(16), nativeUuid(match.id), "players share the native chat session UUID");
     assert.equal(handoff.match.rosterSize, 4, "the loaded roster is independent of the twelve available slots");
     assert(verifyTicket(key, handoff.ticket, `match-${match.id}`, build, p.token));
     assert(!verifyTicket(key, handoff.ticket, `match-${randomUUID()}`, build, p.token));

@@ -911,6 +911,7 @@ impl Instance {
         self.members[victim].member.death_record = Some(record);
         let (attacker, victim) = (&self.members[shooter].member, &self.members[victim].member);
         let (attacker_conn, victim_conn) = (attacker.conn(), victim.conn());
+        let (attacker_team, victim_team) = (attacker.team, victim.team);
         let (attacker_profile, victim_profile) = (attacker.admission.player.profile.clone(), victim.admission.player.profile.clone());
         let log = &self.log;
         for seat in &mut self.members {
@@ -921,7 +922,7 @@ impl Instance {
             };
             let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
-                victim_profile: &victim_profile, weapon, position, melee }.message(member.build, &mut member.ids);
+                victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee }.message(member.build, &mut member.ids);
             seat.send(("player-death", frames), log);
         }
     }
@@ -1781,12 +1782,21 @@ mod tests {
         let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
         let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
         instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false });
-        for (index, amount) in [(0, 100), (1, 50), (2, 50)] {
+        for (index, amount) in [(0, 100), (1, 50), (2, 50), (3, 0)] {
             let expected = Message::parse(&super::super::events::ultimate_snapshot(build, LOCAL_PLAYER, amount, &instance.members[index].member.ids)).unwrap();
             let mut frames = crate::wire::FrameReader::default();
             while let Ok((_, bytes)) = queues[index].try_recv() { frames.push(&bytes); }
             let sent = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect::<Vec<_>>();
-            assert!(sent.contains(&expected), "combat reward for player {}", index + 1);
+            if amount > 0 { assert!(sent.contains(&expected), "combat reward for player {}", index + 1); }
+            let death = sent.iter().find(|event| event.opcode == build.events.death_info).unwrap();
+            let mut r = crate::wire::Reader::new(&death.body);
+            r.uint().unwrap(); // Record ID.
+            for _ in 0..2 {
+                assert_eq!(r.byte().unwrap(), 2);
+                r.string(63).unwrap();
+            }
+            r.finite_vec3().unwrap();
+            assert_eq!((r.int().unwrap(), r.int().unwrap()), (0, 1), "all recipients get the actual killer and victim teams");
         }
         assert_eq!(instance.members[0].member.stats.kills, 1);
         assert_eq!(instance.members[1].member.stats.assists, 1);

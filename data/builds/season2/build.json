@@ -195,7 +195,8 @@
       "0x17eb00",
       "0x7e9580",
       "0x38fe70"
-    ]
+    ],
+    "chat": null
   },
   "practice": {
     "mutexLayerIndices": [

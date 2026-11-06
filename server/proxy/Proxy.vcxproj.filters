@@ -58,6 +58,9 @@
     <None Include="src\services\auth.cjs">
       <Filter>src\services</Filter>
     </None>
+    <None Include="src\services\chat.cjs">
+      <Filter>src\services</Filter>
+    </None>
     <None Include="src\services\group.cjs">
       <Filter>src\services</Filter>
     </None>
@@ -88,10 +91,16 @@
     <None Include="test\ballot.test.cjs">
       <Filter>test</Filter>
     </None>
+    <None Include="test\chat.test.cjs">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\console.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\fixtures\season2-practice-request.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-chat-broadcast.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-practice-request.hex">

@@ -1,6 +1,6 @@
 "use strict";
 // Auth exchanges the game ticket for tokens used by the other service channels.
-const { randomBytes } = require("node:crypto");
+const { createHmac } = require("node:crypto");
 const { Reader, varint, string, lease, packet } = require("../wire.cjs");
 
 function parseLogin(body, verify) {
@@ -26,29 +26,38 @@ function parseLogin(body, verify) {
     claims,
   };
 }
-function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
+function authResponse(login, issuedTokens, key, tokenLimit = 32, verify) {
   if (!Number.isSafeInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > 40000) throw Error("Invalid session token limit");
   const { claims } = login;
   if (!Number.isSafeInteger(claims.exp)) throw Error("Invalid game session expiry");
-  // The client logs in again shortly before this lease ends, and its server_list client does not
-  // survive that new login, so the lease runs until the backend session ends.
-  const remaining = claims.exp - Math.floor(Date.now() / 1000);
-  if (remaining <= 0) throw Error("Expired game session");
-  const token = () => {
-    const value = randomBytes(32).toString("base64url");
-    if (issuedTokens) {
-      const now = Date.now();
-      // A newer game start of the same player replaces the tokens of its previous one.
-      for (const [key, session] of issuedTokens)
-        if (!session || session.expires <= now ||
-            (session.claims.userId === claims.userId && session.claims.gameSessionId !== claims.gameSessionId))
-          issuedTokens.delete(key);
-      if (issuedTokens.size >= tokenLimit) throw Error("Session token limit");
-      const expires = claims.exp * 1000;
-      issuedTokens.set(value, { claims, get expires() { return !verify || verify(login.ticket) ? expires : 0; } });
-    }
-    return lease(value, remaining);
+  const now = Date.now();
+  const expires = claims.exp * 1000;
+  if (expires <= now) throw Error("Expired game session");
+
+  // A game world keeps the login binding of its original join when the proxy reconnects.
+  const identity = JSON.stringify([claims.userId, claims.sessionId, claims.gameSessionId, claims.appBuildId]);
+  const token = role => createHmac("sha256", key).update("proxy-login:" + role + ":" + identity).digest("base64url");
+  const authentication = token("authentication"), service = token("service");
+  const previous = issuedTokens.get(authentication);
+  for (const [value, session] of issuedTokens) {
+    if (session.expires <= now ||
+        (session.claims.userId === claims.userId && session.claims.gameSessionId !== claims.gameSessionId))
+      issuedTokens.delete(value);
+  }
+  const needed = Number(!issuedTokens.has(authentication)) + Number(!issuedTokens.has(service));
+  if (issuedTokens.size + needed > tokenLimit) throw Error("Session token limit");
+  const session = previous ?? {
+    claims, ticket: login.ticket,
+    get expires() { return !verify || verify(this.ticket) ? this.claims.exp * 1000 : 0; },
   };
+  if (session.expires <= expires) {
+    session.claims = claims;
+    session.ticket = login.ticket;
+  }
+  issuedTokens.set(authentication, session);
+  issuedTokens.set(service, session);
+  // Avoid a forced proxy re-login before the backend session needs renewal.
+  const remaining = session.claims.exp - Math.floor(now / 1000);
   const uid = (value) =>
     Buffer.concat([
       varint(2),
@@ -62,7 +71,7 @@ function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
       // Account and platform identity; a Uplay player's are both the user ID. The client uses the
       // second as its own player identity, as party owner and matchmaking participant.
       varint(0),
-      token(),
+      lease(authentication, remaining),
       uid(claims.userId),
       uid(claims.userId),
       ...[
@@ -77,7 +86,7 @@ function authResponse(login, issuedTokens, tokenLimit = 32, verify) {
       login.permissions,
       varint(login.locales.length),
       ...login.locales.map(string),
-      token(),
+      lease(service, remaining),
     ]),
   );
 }

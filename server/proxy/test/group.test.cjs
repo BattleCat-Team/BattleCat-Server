@@ -180,6 +180,7 @@ test("an auth-issued token remains valid when group opens on a later proxy conne
       locales: [],
     },
     tokens,
+    Buffer.alloc(32),
   );
   const token = tokens.keys().next().value;
   const laterConnection = {};

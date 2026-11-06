@@ -53,6 +53,7 @@ function account(tokenLimit) {
       locales: [],
     },
     tokens,
+    Buffer.alloc(32),
     tokenLimit,
   );
   const token = tokens.keys().next().value;
@@ -70,10 +71,12 @@ test("hosted proxies can retain more sessions than the local diagnostic limit", 
   const login = { claims: { exp: Math.floor(Date.now() / 1000) + 3600, userId: "00000000-0000-4000-8000-000000000029",
     profileId: "12345678-1234-5678-9012-345678901234", sessionId: "00000000-0000-4000-8000-000000000001",
     nameOnPlatform: "Friend" }, permissions: Buffer.alloc(9, 1), locales: [] };
-  for (let i = 0; i < 32; i++) authResponse(login, tokens, 64);
+  const key = Buffer.alloc(32);
+  const player = i => ({ ...login, claims: { ...login.claims, userId: String(i), gameSessionId: String(i) } });
+  for (let i = 0; i < 32; i++) authResponse(player(i), tokens, key, 64);
   assert.equal(tokens.size, 64);
-  assert.throws(() => authResponse(login, tokens, 64), /Session token limit/);
-  assert.throws(() => authResponse(login, tokens, NaN), /Invalid session token limit/);
+  assert.throws(() => authResponse(player(32), tokens, key, 64), /Session token limit/);
+  assert.throws(() => authResponse(login, tokens, key, NaN), /Invalid session token limit/);
 });
 test("a new game start of the same player replaces its earlier login tokens", () => {
   const tokens = new Map();
@@ -81,10 +84,13 @@ test("a new game start of the same player replaces its earlier login tokens", ()
     profileId: "12345678-1234-5678-9012-345678901234", sessionId: "00000000-0000-4000-8000-000000000001",
     nameOnPlatform: "Friend", gameSessionId: "first" };
   const login = (gameSessionId) => ({ claims: { ...claims, gameSessionId }, permissions: Buffer.alloc(9, 1), locales: [] });
-  authResponse(login("first"), tokens, 64);
-  authResponse(login("first"), tokens, 64);
-  assert.equal(tokens.size, 4, "a renewed login of the same game keeps its earlier tokens");
-  authResponse(login("second"), tokens, 64);
+  const key = Buffer.alloc(32);
+  authResponse(login("first"), tokens, key);
+  const firstTokens = [...tokens.keys()];
+  authResponse(login("first"), tokens, key);
+  assert.deepEqual([...tokens.keys()], firstTokens);
+  authResponse(login("second"), tokens, key);
+  assert.ok(firstTokens.every(token => !tokens.has(token)));
   assert.deepEqual([...tokens.values()].map((session) => session.claims.gameSessionId), ["second", "second"]);
 });
 function replyReader(result, opcode) {

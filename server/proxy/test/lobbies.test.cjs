@@ -8,7 +8,8 @@ const hostPlaylists = new Playlists(require("node:path").resolve(__dirname, "../
 const { Matchmaking } = require("../src/matchmaking.cjs");
 const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
 const { handleMatch, parseMatchRequest, PRACTICE_PLAYLIST } = require("../src/services/match.cjs");
-const { string } = require("../src/wire.cjs");
+const { Reader, string } = require("../src/wire.cjs");
+const { authResponse } = require("../src/services/auth.cjs");
 const { ticketKey, issueTicket } = require("../src/tickets.cjs");
 
 function setup(limit = 32) {
@@ -148,6 +149,50 @@ for (const catalog of CATALOGS) test(`${catalog.name} joins authenticate the par
   forged[forged.indexOf(original.participants[0].identity)] = 0x78;
   assert.equal(handleMatch(0, forged, channel, tokens, options).event, "match-request-rejected");
   assert.equal(matchmaking.members.size, 0);
+});
+
+test("a renewed proxy login can queue with the ticket from its still-open menu world", () => {
+  const key = ticketKey("11".repeat(32)), build = "main_1963";
+  const captured = Buffer.from(fs.readFileSync(path.join(__dirname, "fixtures/season3-practice-request.hex"), "utf8").trim(), "hex");
+  const request = parseMatchRequest(captured, build);
+  const identity = request.participants[0].identity.toString("ascii");
+  const claims = { appBuildId: build, profileId: identity, userId: identity, sessionId: "backend-session",
+    gameSessionId: "game-session", nameOnPlatform: "Verified name", exp: Math.floor(Date.now() / 1000) + 300 };
+  const issuedTokens = new Map();
+  let validProof = "initial";
+  const verify = proof => proof === validProof;
+  const login = (ticket, currentClaims) => {
+    const response = new Reader(authResponse({ ticket, claims: currentClaims, permissions: Buffer.alloc(9), locales: [] },
+      issuedTokens, key, 32, verify));
+    response.number(); // Frame length.
+    assert.equal(response.number(), 1);
+    assert.equal(response.number(), 0);
+    return response.string(1023);
+  };
+  const original = login(validProof, claims);
+  const originalSession = issuedTokens.get(original);
+  const ticket = issueTicket(key, "mm", build, original);
+  validProof = "renewed";
+  const renewed = login(validProof, { ...claims, exp: claims.exp + 3600 });
+  assert.equal(issuedTokens.get(renewed), originalSession, "open channels keep their renewed session");
+  assert.equal(originalSession.expires, (claims.exp + 3600) * 1000);
+  assert.equal(issuedTokens.size, 2);
+
+  const marker = captured.indexOf(Buffer.from("C".repeat(64))) - 1;
+  const body = Buffer.concat([captured.subarray(0, marker), string(ticket), captured.subarray(marker + 65)]);
+  nativeGuid(CATALOGS[0].modes[0].playlist).copy(body, body.indexOf(PRACTICE_PLAYLIST));
+  const withLogin = token => Buffer.concat([string(token), body.subarray(1 + request.authentication.token.length)]);
+  const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000 });
+  const options = { key, matchmaking };
+  const channel = { push() {} };
+  assert.equal(handleMatch(0, withLogin(renewed), channel, issuedTokens, options).event, "match-queued");
+  matchmaking.leave(channel);
+
+  const anotherGame = login(validProof, { ...claims, gameSessionId: "another-game" });
+  assert.equal(handleMatch(0, withLogin(anotherGame), channel, issuedTokens, options).fields.reason, "invalid-matchmaking-token");
+  assert.equal(handleMatch(0, withLogin(renewed), channel, issuedTokens, options).fields.reason, "invalid-session");
+  validProof = null;
+  assert.equal(issuedTokens.get(anotherGame).expires, 0, "revoking the backend proof still invalidates the login");
 });
 
 test("closing a native service channel or its socket removes its queue membership", () => {

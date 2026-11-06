@@ -12,6 +12,7 @@ import proxyAuthService from "../../proxy/src/services/auth.cjs";
 import proxyProfile from "../../proxy/src/services/profile.cjs";
 
 const proxyAuth = { ...proxyWire, ...proxyAuthService };
+const proxyKey = Buffer.alloc(32, 1);
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "revival game identity & "));
@@ -154,7 +155,7 @@ test("logout invalidates existing native grants and already authenticated profil
   const game = f.auth.gameSession(f.auth.issueBootstrapTicket(session.accessToken).ticket, "s02_65").ticket;
   const login = proxyAuth.parseLogin(loginPacket(game), f.authority.verify);
   const grants = new Map();
-  proxyAuth.authResponse(login, grants, 32, f.authority.verify);
+  proxyAuth.authResponse(login, grants, proxyKey, 32, f.authority.verify);
   const [token, grant] = grants.entries().next().value;
   const hello = Buffer.concat([proxyAuth.string(token), proxyAuth.varint(3600), Buffer.alloc(3)]);
   const channel = {};
@@ -202,7 +203,8 @@ test("exact build restrictions apply to SDK sessions and existing native grants 
   const season3 = f.auth.gameSession(bootstrap, "main_1963").ticket;
   const season2 = f.auth.gameSession(bootstrap, "s02_65").ticket;
   const grants = new Map();
-  proxyAuth.authResponse(proxyAuth.parseLogin(loginPacket(season3), f.authority.verify), grants, 32, f.authority.verify);
+  const login = proxyAuth.parseLogin(loginPacket(season3), f.authority.verify);
+  proxyAuth.authResponse(login, grants, proxyKey, 32, f.authority.verify);
   const grant = grants.values().next().value;
   assert.ok(grant.expires > Date.now());
   await f.restart("open", "s02_65");

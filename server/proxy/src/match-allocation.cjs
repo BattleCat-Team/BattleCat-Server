@@ -51,7 +51,7 @@ class MatchAllocations {
       if (this.matches.has(member.gameSession)) throw Error("A player already has a gameplay assignment");
       const endpoint = resolveGameServer(this.gameServer, session);
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
-      const gameInfo = localGameInfo(nativeUuid(member.profile), endpoint, instance);
+      const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
         rosterSize: members.length, team: index % 2, slot: Math.floor(index / 2) };
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
