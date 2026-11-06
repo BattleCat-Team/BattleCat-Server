@@ -64,6 +64,8 @@ pub struct Gameplay {
     initial_spawn: InitialSpawn,
     pub player: Player,
     shots: Vec<AcceptedShot>,
+    /// Hijack validation requests the world has yet to answer.
+    hijacks: Vec<super::skills::Targets>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
@@ -99,7 +101,7 @@ impl Gameplay {
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
     }
 
@@ -110,11 +112,24 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
+
+    /// Queues Hijack's candidates for the world, which knows the other players' devices.
+    pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8]) -> anyhow::Result<()> {
+        let targets = super::skills::Targets::parse(body, LOCAL_PLAYER)?;
+        let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)
+            else { anyhow::bail!("no Hijack is granted") };
+        anyhow::ensure!(targets.node == hijack.validate_node, "validation comes from a different node");
+        anyhow::ensure!(self.hijacks.len() < 4, "too many unanswered validation requests");
+        self.hijacks.push(targets);
+        Ok(())
+    }
+
+    pub(super) fn take_hijacks(&mut self) -> Vec<super::skills::Targets> { std::mem::take(&mut self.hijacks) }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.
     /// Vitals precede everything else, even when the first input batch is unsupported.

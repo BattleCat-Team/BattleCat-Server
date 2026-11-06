@@ -446,6 +446,10 @@ impl Instance {
             self.damage_deployments(index, &shot);
             self.damage_players(index, &shot);
         }
+        let hijacks = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_hijacks()).unwrap_or_default();
+        for targets in hijacks {
+            self.hijack(index, &targets);
+        }
         self.show(index);
         if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(false); }
     }
@@ -471,7 +475,7 @@ impl Instance {
             let mut frames = team::message(member.build, LOCAL_PLAYER, member.team, &member.ids);
             if let Some(deployment) = member.gameplay.as_ref().and_then(|practice| practice.player.abilities.deployment)
                 .and_then(|deployment| deployment.created()) {
-                frames.extend(team::message(member.build, deployment.entity, member.team, &member.ids));
+                frames.extend(team::message(member.build, deployment.entity, deployment.team(member.team), &member.ids));
             }
             let mut teammates = Vec::new();
             for other in &self.members {
@@ -567,6 +571,41 @@ impl Instance {
         }
     }
 
+    /// Answers Hijack's candidate list. A hostile standing device the aim names changes to the
+    /// hijacker's team and healer; a hijacker under a disruption takes nothing.
+    fn hijack(&mut self, index: usize, targets: &super::skills::Targets) {
+        let hijacker = &self.members[index].member;
+        let (conn, team, now) = (hijacker.conn(), hijacker.team, hijacker.server_clock());
+        let blocked = hijacker.gameplay.as_ref().is_none_or(|gameplay| gameplay.player.abilities.locked(now) || !gameplay.player.alive());
+        let taken: Vec<(usize, (Id, [f32; 3]))> = if blocked || team.is_none() { Vec::new() } else {
+            targets.entities.iter().filter_map(|&(entity, position)| {
+                let owner = self.members.iter().enumerate().find(|&(owner, seat)| {
+                    let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
+                    let viewed = if owner == index { Some(deployment.entity) } else {
+                        hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance))
+                    };
+                    viewed == Some(entity) && deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
+                        && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team)
+                })?.0;
+                Some((owner, (entity, position)))
+            }).collect()
+        };
+        for &(owner, _) in &taken {
+            let member = &mut self.members[owner].member;
+            let deployment = member.gameplay.as_mut().expect("device owner").player.abilities.take_over_deployment(conn, team);
+            let frames = team::message(member.build, deployment.entity, team, &member.ids);
+            self.members[owner].send(("hijacked-device", frames), &self.log);
+            self.show(owner);
+        }
+        let valid: Vec<_> = taken.iter().map(|&(_, target)| target).collect();
+        let member = &mut self.members[index].member;
+        let Some(event) = member.build.events.validate_targets else { return };
+        let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
+        frames.extend(targets.reply(event, &valid, &member.ids));
+        self.log.event("hijack-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len()}));
+        self.members[index].send(("hijack-targets", frames), &self.log);
+    }
+
     fn damage_deployments(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
         let sender = &self.members[shooter].member;
         let Some(team) = sender.team else { return; };
@@ -576,9 +615,9 @@ impl Instance {
         let mut damage = HashMap::<usize, f32>::new();
         for ray in shot.action.rays.iter().filter(|ray| ray.shot.is_some()) {
             let hit = self.members.iter().enumerate().filter_map(|(index, seat)| {
-                // The authored shield body part is HostileOnly / AllyOnly penetration.
-                if seat.member.team.is_none_or(|owner_team| owner_team == team) { return None; }
                 let deployment = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+                // The authored shield body part is HostileOnly / AllyOnly penetration.
+                if deployment.team(seat.member.team).is_none_or(|device_team| device_team == team) { return None; }
                 let entity = if index == shooter { deployment.entity } else {
                     sender.remotes.get(&seat.member.conn())?.as_ref()?.deployment_entity(deployment.instance)?
                 };
@@ -1220,6 +1259,8 @@ impl Instance {
         use crate::content::AreaHeal;
         struct HealingSource {
             key: (usize, Id),
+            /// The player who heals: the owner, or whoever took the device over.
+            healer: usize,
             team: Option<team::Team>,
             position: [f32; 3],
             area: super::abilities::HealingArea,
@@ -1230,7 +1271,8 @@ impl Instance {
                 let player = &gameplay.player;
                 for area in player.abilities.healing_areas(seat.member.server_clock()) {
                     if area.position.is_none() && !player.alive() { continue; }
-                    sources.push(HealingSource { key: (seat.member.conn(), area.instance), team: seat.member.team,
+                    let (healer, team) = area.taken_by.unwrap_or((seat.member.conn(), seat.member.team));
+                    sources.push(HealingSource { key: (seat.member.conn(), area.instance), healer, team,
                         position: area.position.unwrap_or(player.position.position), area });
                 }
             }
@@ -1249,7 +1291,7 @@ impl Instance {
             let position = player.position.position;
             let covers = |source: &&HealingSource| {
                 let at = source.position;
-                (source.key.0 == conn || team.is_some() && source.team == team)
+                (source.healer == conn || team.is_some() && source.team == team)
                     && distance([at[0], 0., at[2]], [position[0], 0., position[2]]) <= source.area.heal.radius
                     && (at[1] - position[1]).abs() <= source.area.heal.height / 2.
             };
@@ -1347,7 +1389,7 @@ impl Instance {
         let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.key.0 != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
         let destroyed: Vec<usize> = self.members.iter().enumerate().filter(|(_, seat)| {
             let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
-            deployment.linked() && deployment.alive() && sweeps.iter().any(|sweep| hostile(sweep, seat.member.conn(), seat.member.team)
+            deployment.linked() && deployment.alive() && sweeps.iter().any(|sweep| hostile(sweep, deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by), deployment.team(seat.member.team))
                 && distance(sweep.position, deployment.position()) <= sweep.radius)
         }).map(|(index, _)| index).collect();
         for index in destroyed {
@@ -2254,6 +2296,84 @@ mod tests {
         instance.lockout();
         assert!(disruption(&instance, 2).unwrap().graph.is_some());
         assert_eq!(disruption(&instance, 2).unwrap().instance, status.instance);
+    }
+
+    fn messages(queue: &mut Receiver<Outgoing>) -> Vec<crate::wire::Message> {
+        let mut reader = crate::wire::FrameReader::default();
+        while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
+        std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap()).collect()
+    }
+
+    fn hijack_targets(instance: &Instance, hijacker: usize, owner: usize) -> super::super::skills::Targets {
+        let deployment = instance.members[owner].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
+        let entity = if hijacker == owner { deployment.entity } else {
+            instance.members[hijacker].member.remotes[&instance.members[owner].member.conn()].as_ref().unwrap().deployment_entity(deployment.instance).unwrap()
+        };
+        super::super::skills::Targets { actor: LOCAL_PLAYER, instance: Id { low: 0x500 + hijacker as u64, ..LOCAL_PLAYER }, node: 43563,
+            entities: vec![(entity, [1., 2., 3.])], camera: [4., 5., 6.] }
+    }
+
+    /// The result bit of a reply to Hijack's validation and the entities it names.
+    fn hijack_reply(queue: &mut Receiver<Outgoing>) -> (bool, u32) {
+        let events = &crate::build::season3().events;
+        let reply = messages(queue).into_iter().find(|message| Some(message.opcode) == events.validate_targets).expect("a validation reply");
+        let mut r = crate::wire::Reader::new(&reply.body);
+        r.int().unwrap(); r.uint().unwrap(); r.uint().unwrap(); r.int().unwrap();
+        r.boolean().unwrap();
+        (r.boolean().unwrap(), r.uint().unwrap())
+    }
+
+    #[tokio::test]
+    async fn hijack_hands_a_hostile_standing_device_to_the_hijackers_team_in_every_view() {
+        use super::super::team::{self, Team::{Alpha, Bravo}};
+        let events = &crate::build::season3().events;
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.), (3, Alpha, 20.)], 0);
+        instance.share();
+        let device = |instance: &Instance, owner: usize| instance.members[owner].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
+        assert_eq!(device(&instance, 1).taken_by(), None);
+        for queue in &mut queues { messages(queue); }
+
+        // A hostile device the aim names changes hands.
+        let targets = hijack_targets(&instance, 0, 1);
+        instance.hijack(0, &targets);
+        assert_eq!(device(&instance, 1).taken_by(), Some((1, Some(Alpha))));
+        assert_eq!(hijack_reply(&mut queues[0]), (true, 1));
+        // Its owner and the bystander are told the new team of the device in their own entity IDs.
+        for (viewer, queue) in queues.iter_mut().enumerate().skip(1) {
+            let sets: Vec<_> = messages(queue).into_iter().filter(|message| message.opcode == events.set_team).collect();
+            assert_eq!(sets.len(), 1, "viewer {viewer}");
+            assert!(sets[0].body.ends_with(&[team::native(Some(Alpha)) as u8 * 2]));
+        }
+        // A teammate's device, a second time and a dead device are not valid; the reply says so.
+        let again = hijack_targets(&instance, 2, 1);
+        instance.hijack(2, &again);
+        assert_eq!(hijack_reply(&mut queues[2]), (false, 0), "the device already serves their team");
+        // The owner can take it back: it is hostile to them now.
+        let back = hijack_targets(&instance, 1, 1);
+        instance.hijack(1, &back);
+        assert_eq!(hijack_reply(&mut queues[1]), (true, 1));
+        assert_eq!(device(&instance, 1).taken_by(), Some((2, Some(Bravo))));
+        // A hijacker under a disruption takes nothing.
+        let now = instance.members[0].member.server_clock();
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.lock_until(now + 10_000);
+        let blocked = hijack_targets(&instance, 0, 1);
+        instance.hijack(0, &blocked);
+        assert_eq!(hijack_reply(&mut queues[0]), (false, 0));
+        assert_eq!(device(&instance, 1).taken_by(), Some((2, Some(Bravo))));
+    }
+
+    #[tokio::test]
+    async fn lockout_destroys_devices_by_their_current_team() {
+        use super::super::team::Team::{Alpha, Bravo};
+        // A Bravo owner's device taken over by the caster's team survives the caster's sweep ...
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.), (3, Alpha, 12.)], 1200);
+        instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(1, Some(Alpha));
+        instance.lockout();
+        assert!(device_stands(&instance, 1) && device_stands(&instance, 2));
+        // ... and an Alpha owner's device taken over by Bravo falls to it.
+        instance.members[2].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(2, Some(Bravo));
+        instance.lockout();
+        assert!(device_stands(&instance, 1) && !device_stands(&instance, 2));
     }
 
     #[tokio::test]

@@ -476,6 +476,11 @@ impl Member {
             self.on_exit_afterlife(event, server_clock)
         } else if opcode == events.health_snapshot && self.gameplay.is_some() {
             self.on_agent_report(event)
+        } else if Some(opcode) == events.validate_targets && self.gameplay.is_some() {
+            match self.gameplay.as_mut().expect("gameplay").on_hijack_targets(self.build, &event.message.body) {
+                Ok(()) => None,
+                Err(error) => self.rejected(event, error),
+            }
         } else if opcode == events.skill_start && self.gameplay.is_some() {
             self.on_skill_start(event, server_clock)
         } else if Some(opcode) == events.skill_node_finished && self.gameplay.is_some() {

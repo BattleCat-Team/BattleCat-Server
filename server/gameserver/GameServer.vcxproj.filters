@@ -84,6 +84,9 @@
     <None Include="..\..\data\content\abilities\skill_skill015.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill_skill020.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_techhack.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -252,6 +255,9 @@
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\grenade.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\hijack.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\status.rs">
@@ -788,6 +794,15 @@
     <None Include="test\fixtures\season3-grenade-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-hijack-targets-barrier-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-hijack-targets-none-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-hijack-targets-reply.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-identified-player-alpha.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -951,6 +966,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-spiderbot-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-supremo-skill-start.hex">

@@ -55,6 +55,8 @@ pub struct HealingArea {
     pub remaining_ms: u64,
     /// None for an area that follows its living user.
     pub position: Option<[f32; 3]>,
+    /// Who heals instead of the owner when a rival took the device over.
+    pub taken_by: Option<(usize, Option<crate::game::team::Team>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,15 +141,15 @@ impl Abilities {
     pub fn healing_areas(&self, now: u64) -> Vec<HealingArea> {
         let mut areas = Vec::new();
         if let Some(field) = self.field && let Some((heal, remaining, at)) = field.area_heal(now) {
-            areas.push(HealingArea { instance: field.instance, heal, remaining_ms: remaining, position: Some(at) });
+            areas.push(HealingArea { instance: field.instance, heal, remaining_ms: remaining, position: Some(at), taken_by: None });
         }
         if let Some(deployment) = self.deployment && let Some((heal, remaining, at)) = deployment.area_heal(now) {
-            areas.push(HealingArea { instance: deployment.instance, heal, remaining_ms: remaining, position: Some(at) });
+            areas.push(HealingArea { instance: deployment.instance, heal, remaining_ms: remaining, position: Some(at), taken_by: deployment.taken_by() });
         }
         for active in &self.grenades {
             if let (Some(instance), Some(heal)) = (active.impact, active.grenade.area_heal)
                 && now < active.grenade.explode_at {
-                areas.push(HealingArea { instance, heal, remaining_ms: active.grenade.explode_at - now, position: None });
+                areas.push(HealingArea { instance, heal, remaining_ms: active.grenade.explode_at - now, position: None, taken_by: None });
             }
         }
         areas
@@ -169,6 +171,14 @@ impl Abilities {
         self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
         self.shown.push(Shown::DeploymentHealth(*deployment));
         destroyed
+    }
+
+    /// A rival's Hijack took the standing device over. Returns it for the team announcement.
+    pub fn take_over_deployment(&mut self, by: usize, team: Option<crate::game::team::Team>) -> Deployment {
+        let deployment = self.deployment.as_mut().expect("hijacked deployment");
+        deployment.take_over(by, team);
+        self.shown.push(Shown::DeploymentTeam(*deployment));
+        *deployment
     }
 
     /// What a player who starts seeing this one needs of the uses still running.
@@ -382,7 +392,7 @@ impl Abilities {
         self.locked_until = until;
     }
 
-    fn locked(&self, now: u64) -> bool {
+    pub(super) fn locked(&self, now: u64) -> bool {
         now < self.locked_until
     }
 
@@ -590,7 +600,7 @@ impl Abilities {
                 let instance = inventory.instance();
                 let entity = inventory.instance();
                 let mut wanted = Deployment::resources(&npc).to_vec();
-                wanted.extend([instance, entity]);
+                wanted.extend(Deployment::ids_of(&npc, instance, entity));
                 frames.extend(events::announce(build, ids, &wanted));
                 let deployment = Deployment::accepted(request, npc, weapon, clock as i64, server_clock, instance, entity);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
@@ -639,7 +649,7 @@ fn maximum_charge(item: Id) -> Option<i32> {
 }
 
 /// The granted ability's item type and mechanic, when its build has verified them.
-fn granted_item(build: &Build, inventory: &Inventory) -> Option<(Id, Mechanic)> {
+pub(super) fn granted_item(build: &Build, inventory: &Inventory) -> Option<(Id, Mechanic)> {
     let (_, item_type) = inventory.ability()?;
     if !build.ability_mechanics.contains(&item_type) { return None; }
     Some((item_type, content::get().ability(item_type)?.mechanic?))

@@ -98,6 +98,18 @@ pub enum Mechanic {
     DeployedNpc(DeployedNpc),
     EquippedTimed(EquippedTimed),
     DeployedField(DeployedField),
+    Hijack(Hijack),
+}
+
+/// An ability whose equipment graph asks the server which hostile devices it may take over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hijack {
+    pub equip_script: Id,
+    /// The graph's `ValidateTargetEntitiesNode`.
+    pub validate_node: i32,
+    pub cooldown_ms: u64,
+    pub failed_cooldown_ms: u64,
 }
 
 /// A grenade whose native impact graph keeps it on the ground and explodes it.
@@ -216,6 +228,13 @@ pub struct DeployedNpc {
     pub npc_template: Id,
     /// The deployment graph's SpawnNPC node, which receives the spawned UID.
     pub spawn_node: i32,
+    /// The thrown device's flight is a graph the client starts itself: its instance is the throw's
+    /// first object ID, which a plain throw leaves null.
+    #[serde(default)]
+    pub trajectory_graph: bool,
+    /// The SpawnNPC node runs in the deployment graph's first native child, not in the graph itself.
+    #[serde(default)]
+    pub spawn_in_child: bool,
     pub lifetime_ms: u64,
     /// The native cooldown, which starts when the deployment ends.
     pub cooldown_ms: u64,
@@ -840,6 +859,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 16);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 17);
     }
 }

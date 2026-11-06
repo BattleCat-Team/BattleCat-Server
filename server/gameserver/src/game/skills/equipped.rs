@@ -247,11 +247,9 @@ impl EquippedSkill {
     pub fn detection(self) -> Option<content::Detection> { self.timed.detection }
     pub fn duration_ms(self) -> u64 { self.timed.duration_ms }
 
-    /// Native contexts seed their child counter with 100 times the instance's third dword.
     /// Sonar's vision graph is the equipment graph's first child.
     fn detection_instance(self) -> Id {
-        let counter = (self.instance.high as u32).wrapping_mul(100).wrapping_add(1);
-        Id { low: self.instance.low, high: (self.instance.high & 0xffff_ffff_0000_0000) | u64::from(counter) }
+        super::first_child(self.instance)
     }
 
     pub fn pulse_created(self, actor: Id, pulse: i32, ids: &mut IdTable, build: &Build) -> Vec<u8> {

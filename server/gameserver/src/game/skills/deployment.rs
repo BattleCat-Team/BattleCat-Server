@@ -23,13 +23,16 @@ pub struct Deployment {
     npc: DeployedNpc,
     weapon: Id,
     health: f32,
+    /// The player (connection) and team that took the device over with Hijack. It stays in its
+    /// original owner's slot, which keeps the lifetime, cooldown and cleanup.
+    taken_by: Option<(usize, Option<crate::game::team::Team>)>,
 }
 
 impl Deployment {
     /// Syntax alone does not authorize a use: Practice also checks the granted item,
     /// cooldown, sequence and fresh projectile IDs.
     pub fn matches(request: &ThrowRequest, npc: &DeployedNpc) -> bool {
-        request.object_ids[0] == Id::NULL && request.fuse_ms == -1
+        (request.object_ids[0] != Id::NULL) == npc.trajectory_graph && request.fuse_ms == -1
             && request.variant == 0 && (0..=npc.max_flight_ms).contains(&request.end.elapsed_ms)
     }
 
@@ -38,7 +41,7 @@ impl Deployment {
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + npc.lifetime_ms,
             phase: Phase::Flying, end: request.end,
-            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon }
+            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None }
     }
 
     /// Resources the deployment's events reference, in announcement order.
@@ -52,6 +55,22 @@ impl Deployment {
     }
 
     pub fn expired(&self, now: u64) -> bool { now >= self.expires_at }
+
+    /// The graph instance whose SpawnNPC node creates the device and receives its UID.
+    fn spawn_instance(&self) -> Id {
+        if self.npc.spawn_in_child { super::first_child(self.instance) } else { self.instance }
+    }
+
+    /// The IDs a client's table needs for this deployment, besides its resources.
+    pub fn graph_ids(&self) -> Vec<Id> {
+        Self::ids_of(&self.npc, self.instance, self.entity)
+    }
+
+    pub fn ids_of(npc: &DeployedNpc, instance: Id, entity: Id) -> Vec<Id> {
+        let mut ids = vec![instance, entity];
+        if npc.spawn_in_child { ids.push(super::first_child(instance)); }
+        ids
+    }
 
     /// The area the device applies while it stands, how long it still does and where.
     pub fn area_heal(&self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
@@ -108,6 +127,19 @@ impl Deployment {
     }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Linked }
+
+    /// Hijack: the device serves `team` and its player from now on.
+    pub fn take_over(&mut self, by: usize, team: Option<crate::game::team::Team>) {
+        self.taken_by = Some((by, team));
+    }
+
+    /// The player and team that took the device over, if anyone did.
+    pub fn taken_by(&self) -> Option<(usize, Option<crate::game::team::Team>)> { self.taken_by }
+
+    /// The device's team: the hijacker's once taken, otherwise its owner's.
+    pub fn team(&self, owner_team: Option<crate::game::team::Team>) -> Option<crate::game::team::Team> {
+        self.taken_by.map_or(owner_team, |(_, team)| team)
+    }
 
     pub fn alive(&self) -> bool { self.health > 0. }
 
@@ -182,12 +214,12 @@ impl Deployment {
         let [x, y, z] = self.end.position;
         crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
             spawn: crate::content::Spawn { position: [x, y + self.npc.spawn_height, z], angle: self.heading },
-            owner: actor, instance: self.instance }.create(build, ids)
+            owner: actor, instance: self.spawn_instance() }.create(build, ids)
     }
 
     fn spawn_result(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        w.int(1); w.id(actor); w.id(self.instance); w.int(self.npc.spawn_node); w.boolean(false);
+        w.int(1); w.id(actor); w.id(self.spawn_instance()); w.int(self.npc.spawn_node); w.boolean(false);
         w.id(self.entity);
         w.into_message(build.events.spawn_result)
     }
@@ -278,7 +310,7 @@ mod tests {
         let mut ids = IdTable::default();
         let mut barrier = Deployment { instance: Id { low: 0x201, high: 0x100000000 },
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms,
-            phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER,
+            phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 } };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
@@ -311,6 +343,42 @@ mod tests {
         let (heal, remaining, at) = remedio.area_heal(remedio.deploy_at + 1).unwrap();
         assert_eq!((heal.radius, remaining, at), (6., npc.lifetime_ms - 1, [1., 2., 3.]));
         assert!(remedio.area_heal(remedio.expires_at).is_none());
+    }
+
+    #[test]
+    fn spiderbot_throws_carry_the_trajectory_graph_and_spawn_in_its_child_graph() {
+        let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(spiderbot).unwrap().mechanic else { panic!("Spiderbot mechanic") };
+        let frame = Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        assert_eq!((request.fuse_ms, request.variant, request.end.elapsed_ms), (-1, 0, 286));
+        assert!(request.object_ids.iter().all(|&id| id != Id::NULL));
+        assert!(Deployment::matches(&request, &npc));
+        assert!(!Deployment::matches(&request, &items::deployed_npc()), "a plain throw has no trajectory graph");
+        let barrier = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let barrier = input::decode(season3(), &barrier.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        assert!(!Deployment::matches(&barrier, &npc));
+
+        let instance = Id { low: 0x201, high: 0x0000_0001_0000_0005 };
+        let entity = Id { low: 0x8000_0001, ..LOCAL_PLAYER };
+        let mut spider = Deployment::accepted(&request, npc, items::MAG_BARRIER, request.input_clock, 0, instance, entity);
+        let child = super::super::first_child(instance);
+        assert_eq!(child, Id { low: 0x201, high: 0x0000_0001_0000_01f5 });
+        assert_eq!(spider.graph_ids(), [instance, entity, child]);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&spider.npc_resources());
+        ids.add(&spider.graph_ids());
+        assert!(!spider.update(LOCAL_PLAYER, spider.deploy_at, 0, season3(), &ids).is_empty());
+        let linked = spider.update(LOCAL_PLAYER, spider.deploy_at + 1, 0, season3(), &ids);
+        let result = &linked[linked.len() - spider.spawn_result(season3(), LOCAL_PLAYER, &ids).len()..];
+        let result = Message::parse(result).unwrap();
+        assert_eq!(result.opcode, season3().events.spawn_result);
+        let mut reader = crate::wire::Reader::new(&result.body);
+        assert_eq!(reader.int().unwrap(), 1);
+        assert_eq!(reader.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
+        assert_eq!(reader.uint().unwrap(), ids.index(child).unwrap(), "the result goes to the graph that runs SpawnNPC");
+        assert_eq!(reader.int().unwrap(), 22);
     }
 
     #[test]

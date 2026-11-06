@@ -35,6 +35,8 @@ pub enum Shown {
     Deployment(Deployment),
     DeploymentRemoved(Deployment),
     DeploymentHealth(Deployment),
+    /// A rival took the device over: its team changed.
+    DeploymentTeam(Deployment),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
@@ -126,7 +128,7 @@ impl Remote {
     pub fn sync_team(&self, build: &Build, team: Option<super::team::Team>, ids: &IdTable) -> Vec<u8> {
         let mut frames = super::team::message(build, self.entity, team, ids);
         for deployment in self.deployments.values().filter_map(|deployment| deployment.created()) {
-            frames.extend(super::team::message(build, deployment.entity, team, ids));
+            frames.extend(super::team::message(build, deployment.entity, deployment.team(team), ids));
         }
         frames
     }
@@ -186,7 +188,7 @@ impl Remote {
                         let entity = handles.allocate()?;
                         let view = deployment.with_ids(self.inventory.instance(), entity);
                         let mut wanted = deployment.npc_resources().to_vec();
-                        wanted.extend([view.instance, view.entity]);
+                        wanted.extend(view.graph_ids());
                         frames.extend(events::announce(build, ids, &wanted));
                         // A client that missed the creation gets it first; the later phase follows next tick.
                         if let Some(created) = view.created().filter(|created| created != &view) {
@@ -221,6 +223,18 @@ impl Remote {
                     }
                     *view = deployment.with_ids(view.instance, view.entity);
                     view.health(build, clock, ids)
+                }
+                None => Vec::new(),
+            },
+            Shown::DeploymentTeam(deployment) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    for shown in &mut self.pending {
+                        if matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance) {
+                            *shown = Shown::Deployment(*deployment);
+                        }
+                    }
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    super::team::message(build, view.entity, deployment.taken_by().and_then(|(_, team)| team), ids)
                 }
                 None => Vec::new(),
             },

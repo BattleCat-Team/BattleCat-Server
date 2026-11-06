@@ -30,6 +30,7 @@ pub struct Events {
     pub talent_rule: Option<u16>,
     pub shield_state: Option<u16>,
     pub pulse_creation: Option<u16>,
+    pub validate_targets: Option<u16>,
     pub skill_variables: Option<u16>,
     pub melee_push: Option<u16>,
     pub pulse_state: Option<u16>,

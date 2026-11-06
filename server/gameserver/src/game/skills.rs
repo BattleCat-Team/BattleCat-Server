@@ -9,11 +9,20 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 mod deployment;
 mod equipped;
 mod grenade;
+mod hijack;
 mod status;
 pub use deployment::Deployment;
 pub use equipped::{EquippedSkill, Field};
 pub use grenade::Grenade;
+pub use hijack::Targets;
 pub use status::UserStatus;
+
+/// The instance of a graph's first native child. Native contexts seed their child counter with
+/// 100 times the third dword of the instance; the child keeps the other dwords.
+pub fn first_child(instance: Id) -> Id {
+    let counter = (instance.high as u32).wrapping_mul(100).wrapping_add(1);
+    Id { low: instance.low, high: (instance.high & 0xffff_ffff_0000_0000) | u64::from(counter) }
+}
 
 /// Starts a client graph the server owns, such as a passive talent or the Practice refill graph.
 pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) -> Vec<u8> {

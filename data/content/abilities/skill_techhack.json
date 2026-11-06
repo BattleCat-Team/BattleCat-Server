@@ -1,8 +1,16 @@
 {
+  "name": "Hijack",
   "item": "5C421F5C60B5E59B0005501B5E3FE613",
   "itemName": "player_weapon_skill_techhack",
   "module": {
     "id": "5C421F5C60B5E2C100051A711FD376A6",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "hijack",
+    "equipScript": "5C421F5C60B5E8A40004E1B95B6CA763",
+    "validateNode": 43563,
+    "cooldownMs": 20000,
+    "failedCooldownMs": 5000
   }
 }
