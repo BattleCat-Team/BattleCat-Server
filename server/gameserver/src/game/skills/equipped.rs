@@ -5,7 +5,7 @@
 use anyhow::Context;
 
 use crate::build::Build;
-use crate::content::{self, AreaHeal, DeployedField, EquippedTimed, FieldEffect, Mechanic};
+use crate::content::{self, AreaHeal, DeployedField, EquippedTimed, FieldEffect, Lockout, Mechanic};
 use crate::game::object_state;
 use crate::wire::{Id, IdTable, Writer};
 
@@ -38,7 +38,7 @@ impl Field {
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
         let (deploy_at, deployed) = match field.effect {
             FieldEffect::Healing { activation, .. } => (now + activation.timeout_ms, false),
-            FieldEffect::Shield { .. } => (now, true),
+            FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } => (now, true),
         };
         Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field }
     }
@@ -93,7 +93,7 @@ impl Field {
     }
 
     pub fn charge(self) -> Option<i32> {
-        let FieldEffect::Healing { charge, .. } = self.field.effect else { return None; };
+        let (FieldEffect::Healing { charge, .. } | FieldEffect::Lockout { charge, .. }) = self.field.effect else { return None; };
         Some(charge)
     }
 
@@ -139,6 +139,14 @@ impl Field {
         if !self.deployed || self.expired(now) { return None; }
         let FieldEffect::Healing { area_heal, .. } = self.field.effect else { return None; };
         Some((area_heal, self.until - now, self.position))
+    }
+
+    /// The disrupting sweep and how far it has grown. It follows its user and, like the graph, ends with the use.
+    pub fn lockout(self, now: u64) -> Option<(Lockout, f32)> {
+        let FieldEffect::Lockout { lockout, .. } = self.field.effect else { return None; };
+        if self.expired(now) { return None; }
+        let elapsed = now.checked_sub(self.until - self.field.duration_ms + lockout.delay_ms)?;
+        Some((lockout, lockout.radius * (elapsed as f32 / lockout.sweep_ms as f32).min(1.)))
     }
 }
 
@@ -330,6 +338,27 @@ mod tests {
         ids.add(&[instance]);
         let frames = frames(&use_.start(LOCAL_PLAYER, instance, &ids, season3()));
         assert_eq!(opcodes(&frames), [season3().events.skill_start]);
+    }
+
+    #[test]
+    fn a_captured_lockout_deployment_is_a_granted_field_whose_sweep_grows_after_its_animation() {
+        let lockout = Id::from_guid("93D3086562A757CD0005BD94011DEAC6").unwrap();
+        let frame = Message::parse(&fixture!("season3-lockout-skill-start")).unwrap();
+        let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        let item = Id { low: 0x10c, high: LOCAL_PLAYER.high };
+        let (_, item_type, field) = Field::matches(&request, [(item, lockout), (Id::NULL, Id::NULL)]).unwrap();
+        assert_eq!(item_type, lockout);
+        assert!(Field::matches(&request, [(item, items::AEGIS), (Id::NULL, Id::NULL)]).is_none());
+        request.flags = 0;
+        assert!(Field::matches(&request, [(item, lockout), (Id::NULL, Id::NULL)]).is_none());
+        let FieldEffect::Lockout { charge, lockout: sweep } = field.effect else { panic!("Lockout is a sweep") };
+        assert_eq!((sweep.radius, sweep.status_ms, charge), (450., 20_000, 2000));
+        let use_ = Field::accepted(item_type, field, item, [0.; 3], 10_000);
+        assert!(use_.lockout(10_999).is_none(), "the animation plays first");
+        assert_eq!(use_.lockout(11_000).unwrap().1, 0.);
+        assert_eq!(use_.lockout(12_000).unwrap().1, 112.5);
+        assert_eq!(use_.lockout(13_999).unwrap().1.round(), 337.);
+        assert!(use_.lockout(14_000).is_none(), "the sweep ends with the graph");
     }
 
     #[test]

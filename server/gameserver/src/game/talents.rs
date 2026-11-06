@@ -1,7 +1,7 @@
 //! Starts and stops native passive-talent scripts when the faction changes.
 
 use crate::build::Build;
-use crate::content::{AreaHeal, Faction};
+use crate::content::{AreaHeal, Faction, Lockout};
 use crate::wire::{Id, IdTable};
 
 use super::events;
@@ -47,6 +47,18 @@ pub struct AreaHealing {
     pub healed_until: u64,
     /// Damage cancels the status even if another heal has already restored the lost health.
     pub damage_sequence: u64,
+}
+
+/// The HUD-disruption status a hostile Lockout leaves on a player. Its talent rule runs after the
+/// player's death, so only the clock ends it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Disruption {
+    pub lockout: Lockout,
+    /// The talent-rule instance that shows the status on this player.
+    pub instance: Id,
+    /// The status graph, started after the client has processed the rule.
+    pub graph: Option<Id>,
+    pub until: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -47,6 +47,9 @@ pub struct Gameplay {
     pub(super) area_healing: Vec<super::talents::AreaHealing>,
     /// Non-renewing areas already applied to this player, by owner connection and graph instance.
     pub(super) applied_healing_areas: Vec<(usize, Id)>,
+    pub(super) disruption: Option<super::talents::Disruption>,
+    /// Sweeps that already reached this player, by owner connection and graph instance.
+    pub(super) swept_by: Vec<(usize, Id)>,
     shot_budget: super::plausibility::ShotBudget,
     movement_budget: super::plausibility::MovementBudget,
     /// Shots before this server clock deal no damage, after implausible movement.
@@ -93,7 +96,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), popup: score_feedback::Popup::default(),
@@ -105,7 +108,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }

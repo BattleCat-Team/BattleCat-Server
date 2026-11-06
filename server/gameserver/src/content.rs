@@ -284,6 +284,7 @@ pub struct DeployedField {
 pub enum FieldEffect {
     Healing { activation: FieldActivation, charge: i32, area_heal: AreaHeal },
     Shield { cooldown_ms: u64, shield: HeldShield },
+    Lockout { charge: i32, lockout: Lockout },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -293,6 +294,25 @@ pub struct FieldActivation {
     pub timeout_ms: u64,
     /// The activation graph caps health at maximum + the field bonus - this margin.
     pub minimum_health_margin: i32,
+}
+
+/// The expanding sweep of an ultimate that disrupts hostile players: each one it reaches gets the
+/// HUD-disruption status and loses what they have running, and hostile devices it reaches are destroyed.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lockout {
+    /// The status's dummy talent action and graph.
+    pub status_action: Id,
+    pub status_script: Id,
+    /// The healing status the disrupted graph cures every tick; it cannot be gained while locked out.
+    pub cures_healing: Id,
+    /// The sweep begins this long after the use, once the animation has played, and grows linearly.
+    pub delay_ms: u64,
+    pub sweep_ms: u64,
+    /// `Ultra007_Radius` at the end of the sweep.
+    pub radius: f32,
+    /// `Ultra007_AffectedDuration`.
+    pub status_ms: u64,
 }
 
 /// A skill object that a child graph of the equipment graph waits for, such as the Aegis dome.
@@ -820,6 +840,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 15);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 16);
     }
 }

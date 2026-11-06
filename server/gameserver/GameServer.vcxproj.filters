@@ -96,6 +96,9 @@
     <None Include="..\..\data\content\abilities\ultimate_ultra002_v3.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra007.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\characters.json">
       <Filter>data\content</Filter>
     </None>
@@ -834,6 +837,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-lobby-info-selected.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-lockout-skill-start.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-locomotion-input.hex">

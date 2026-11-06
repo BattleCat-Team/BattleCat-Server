@@ -109,6 +109,10 @@ impl Deployment {
 
     pub fn linked(&self) -> bool { self.phase == Phase::Linked }
 
+    pub fn alive(&self) -> bool { self.health > 0. }
+
+    pub fn position(&self) -> [f32; 3] { self.end.position }
+
     pub fn remote_script(&self) -> Option<Id> { self.npc.remote_script }
 
     /// The metadata the deployment graph sets on its NPC in the owner's client.

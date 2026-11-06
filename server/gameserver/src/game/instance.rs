@@ -1260,10 +1260,13 @@ impl Instance {
                 frames
             };
             let mut frames = Vec::new();
+            // The disruption cures this healing status every tick, so it cannot be gained while it lasts.
+            let cured = gameplay.disruption.map(|disruption| disruption.lockout.cures_healing);
             gameplay.applied_healing_areas.retain(|key| sources.iter().any(|source| source.key == *key));
             let mut active = Vec::new();
             for mut healing in std::mem::take(&mut gameplay.area_healing) {
-                if !player.alive() || healing.heal.cancelled_by_damage && player.damage_sequence != healing.damage_sequence {
+                if !player.alive() || cured == Some(healing.heal.status_action)
+                    || healing.heal.cancelled_by_damage && player.damage_sequence != healing.damage_sequence {
                     frames.extend(end(&healing, player, &member.ids));
                     continue;
                 }
@@ -1295,6 +1298,7 @@ impl Instance {
             }
             for source in sources.iter().filter(covers) {
                 if !player.alive() { break; }
+                if cured == Some(source.area.heal.status_action) { continue; }
                 let (key, area) = (source.key, source.area);
                 let heal = area.heal;
                 if !heal.refreshes {
@@ -1319,6 +1323,89 @@ impl Instance {
             }
             gameplay.area_healing = active;
             if !frames.is_empty() { seat.send(("area-heal", frames), log); }
+        }
+    }
+
+    /// Lockout: a sweep growing around its living or dead user disrupts each hostile player it reaches
+    /// once and destroys hostile devices inside it. The status outlives the player's death.
+    fn lockout(&mut self) {
+        use super::{events::{self, TalentRuleState}, talents::Disruption};
+        struct Sweep {
+            key: (usize, Id),
+            team: Option<team::Team>,
+            position: [f32; 3],
+            lockout: crate::content::Lockout,
+            radius: f32,
+        }
+        let sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| {
+            let member = &seat.member;
+            let player = &member.gameplay.as_ref()?.player;
+            let field = player.abilities.field?;
+            let (lockout, radius) = field.lockout(member.server_clock())?;
+            Some(Sweep { key: (member.conn(), field.instance), team: member.team, position: player.position.position, lockout, radius })
+        }).collect();
+        let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.key.0 != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
+        let destroyed: Vec<usize> = self.members.iter().enumerate().filter(|(_, seat)| {
+            let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
+            deployment.linked() && deployment.alive() && sweeps.iter().any(|sweep| hostile(sweep, seat.member.conn(), seat.member.team)
+                && distance(sweep.position, deployment.position()) <= sweep.radius)
+        }).map(|(index, _)| index).collect();
+        for index in destroyed {
+            let member = &mut self.members[index].member;
+            let now = member.server_clock();
+            let practice = member.gameplay.as_mut().expect("device owner");
+            practice.player.abilities.damage_deployment(f32::MAX, now);
+            let deployment = practice.player.abilities.deployment.expect("destroyed device");
+            let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+            self.members[index].send(("lockout-device", frames), &self.log);
+            self.show(index);
+        }
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let player = &mut gameplay.player;
+            let mut frames = Vec::new();
+            if let Some(mut disruption) = gameplay.disruption {
+                if now >= disruption.until {
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, disruption.instance, disruption.lockout.status_action, TalentRuleState::End, &member.ids));
+                    if let Some(graph) = disruption.graph { frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids)); }
+                    gameplay.disruption = None;
+                } else if disruption.graph.is_none() && build.events.talent_rule.is_some() {
+                    // Rule records are queued by the client, so the graph starts on the next tick.
+                    let graph = player.inventory.instance();
+                    frames.extend(events::announce(build, &mut member.ids, &[disruption.lockout.status_script, graph]));
+                    frames.extend(super::skills::start_for_rule(build, LOCAL_PLAYER, disruption.lockout.status_script, graph, disruption.instance, &member.ids));
+                    disruption.graph = Some(graph);
+                    gameplay.disruption = Some(disruption);
+                }
+            }
+            gameplay.swept_by.retain(|key| sweeps.iter().any(|sweep| sweep.key == *key));
+            for sweep in sweeps.iter().filter(|sweep| hostile(sweep, conn, team)) {
+                if !player.alive() || gameplay.swept_by.contains(&sweep.key)
+                    || distance(sweep.position, player.position.position) > sweep.radius { continue; }
+                gameplay.swept_by.push(sweep.key);
+                let lockout = sweep.lockout;
+                frames.extend(player.abilities.disrupt(build, &player.inventory, &member.ids, now));
+                match gameplay.disruption.as_mut() {
+                    Some(disruption) => {
+                        disruption.until = now + lockout.status_ms;
+                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, disruption.instance, lockout.status_action,
+                            TalentRuleState::Refresh { remaining_ms: lockout.status_ms }, &member.ids));
+                    }
+                    None => {
+                        let instance = player.inventory.instance();
+                        frames.extend(events::announce(build, &mut member.ids, &[lockout.status_action, instance]));
+                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, lockout.status_action,
+                            TalentRuleState::Activate { remaining_ms: lockout.status_ms }, &member.ids));
+                        gameplay.disruption = Some(Disruption { lockout, instance, graph: None, until: now + lockout.status_ms });
+                    }
+                }
+                player.abilities.lock_until(now + lockout.status_ms);
+                log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
+            }
+            if !frames.is_empty() { seat.send(("lockout", frames), log); }
         }
     }
 
@@ -1366,6 +1453,7 @@ impl Instance {
             }
         }
         self.force_respawns();
+        self.lockout();
         self.area_heal();
         self.proximity_heal();
         for index in 0..self.members.len() {
@@ -2091,6 +2179,139 @@ mod tests {
         assert!(opcodes(&mut queue).contains(&season3().events.skill_stop));
     }
 
+    fn lockout_world(positions: &[(usize, super::super::team::Team, f32)], elapsed_ms: u64) -> (Instance, Vec<Receiver<Outgoing>>) {
+        use crate::content::{items, Mechanic};
+        let log = log("lockout");
+        let lockout_id = Id::from_guid("93D3086562A757CD0005BD94011DEAC6").unwrap();
+        let Some(Mechanic::DeployedField(lockout)) = crate::content::get().ability(lockout_id).unwrap().mechanic else { panic!("Lockout") };
+        let (mut members, mut queues) = (Vec::new(), Vec::new());
+        for &(conn, team, x) in positions {
+            let mut member = playing(conn, &log);
+            member.team = Some(team);
+            member.started -= Duration::from_secs(60);
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.position.position = [x, 0., 0.];
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let now = members[0].member.server_clock();
+        let caster = &mut members[0].member.gameplay.as_mut().unwrap().player.abilities;
+        caster.field = Some(super::super::skills::Field::accepted(lockout_id, lockout, Id { low: 0x300, ..LOCAL_PLAYER }, [0.; 3], now - elapsed_ms));
+        // Every other player stands beside a linked Mag Barrier of their own, 5 m further out.
+        let request = input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-barrier-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        for seat in members.iter_mut().skip(1) {
+            let member = &mut seat.member;
+            let at = member.gameplay.as_ref().unwrap().player.position.position;
+            let mut request = request.clone();
+            request.end.position = [at[0] + 5., 0., 0.];
+            let now = member.server_clock();
+            let mut deployment = super::super::skills::Deployment::accepted(&request, items::deployed_npc(), items::MAG_BARRIER,
+                request.input_clock, now, Id { low: 0x310, ..LOCAL_PLAYER }, Id { low: 0x311, ..LOCAL_PLAYER });
+            member.ids.add(&deployment.npc_resources()); member.ids.add(&[deployment.instance, deployment.entity]);
+            deployment.update(LOCAL_PLAYER, now + 100_000, 0, crate::build::season3(), &member.ids);
+            deployment.update(LOCAL_PLAYER, now + 100_001, 0, crate::build::season3(), &member.ids);
+            member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(deployment);
+        }
+        let ids: Vec<usize> = positions.iter().map(|position| position.0).collect();
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: ids, joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let instance = Instance { id: 1, match_flow: None, members, next_slot: 8, tick: Duration::from_millis(33), status,
+            log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        (instance, queues)
+    }
+
+    fn disruption(instance: &Instance, index: usize) -> Option<super::super::talents::Disruption> {
+        instance.members[index].member.gameplay.as_ref().unwrap().disruption
+    }
+
+    fn device_stands(instance: &Instance, index: usize) -> bool {
+        instance.members[index].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap().alive()
+    }
+
+    #[tokio::test]
+    async fn a_lockout_sweep_reaches_hostile_players_and_devices_only_as_it_grows() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let positions = [(1, Alpha, 0.), (2, Alpha, 8.), (3, Bravo, 10.), (4, Bravo, 40.), (5, Bravo, 400.)];
+        // The animation delay has not passed: nothing is reached.
+        let (mut instance, _queues) = lockout_world(&positions, 900);
+        instance.lockout();
+        assert!((1..5).all(|index| disruption(&instance, index).is_none() && device_stands(&instance, index)));
+        // 200 ms into the sweep it is 22.5 m wide: the near enemy and its device (15 m out) only.
+        let (mut instance, mut queues) = lockout_world(&positions, 1200);
+        instance.lockout();
+        assert!(disruption(&instance, 2).is_some(), "a hostile player inside the sweep is disrupted");
+        assert!(!device_stands(&instance, 2), "so is the hostile device inside it");
+        assert!(disruption(&instance, 3).is_none() && device_stands(&instance, 3), "40 m is not reached yet");
+        assert!(disruption(&instance, 1).is_none() && device_stands(&instance, 1), "friendly players and devices are left alone");
+        let status = disruption(&instance, 2).unwrap();
+        assert_eq!(status.until - instance.members[2].member.server_clock(), 20_000);
+        assert!(opcodes(&mut queues[2]).contains(&crate::build::season3().events.talent_rule.unwrap()));
+        assert!(opcodes(&mut queues[1]).is_empty(), "friendly players receive nothing");
+        // One application per sweep; the status graph starts a tick after its rule.
+        assert!(status.graph.is_none());
+        instance.lockout();
+        assert!(disruption(&instance, 2).unwrap().graph.is_some());
+        assert_eq!(disruption(&instance, 2).unwrap().instance, status.instance);
+    }
+
+    #[tokio::test]
+    async fn the_lockout_sweep_ends_with_its_use_before_it_covers_the_whole_radius() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let positions = [(1, Alpha, 0.), (2, Bravo, 330.), (3, Bravo, 345.)];
+        // 3.9 s into the use the sweep is 326 m wide; the graph ends at 4 s with 337.5 m.
+        let (mut instance, _queues) = lockout_world(&positions, 3900);
+        instance.lockout();
+        assert!(disruption(&instance, 1).is_none(), "330 m is beyond the sweep so far");
+        let (mut instance, _queues) = lockout_world(&positions, 3990);
+        instance.lockout();
+        assert!(disruption(&instance, 1).is_some() && disruption(&instance, 2).is_none());
+        let (mut instance, _queues) = lockout_world(&positions, 4000);
+        instance.lockout();
+        assert!(disruption(&instance, 1).is_none(), "an ended use sweeps no further");
+    }
+
+    #[tokio::test]
+    async fn a_disruption_cancels_running_uses_blocks_new_ones_and_outlasts_death_and_the_caster() {
+        use super::super::team::Team::{Alpha, Bravo};
+        use crate::content::Mechanic;
+        let supremo_id = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let Some(Mechanic::DeployedField(supremo)) = crate::content::get().ability(supremo_id).unwrap().mechanic else { panic!("Supremo") };
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 1200);
+        let now = instance.members[1].member.server_clock();
+        let build = instance.members[1].member.build;
+        let field = super::super::skills::Field::accepted(supremo_id, supremo, Id { low: 0x320, ..LOCAL_PLAYER }, [10., 0., 0.], now);
+        instance.members[1].member.ids.add(&field.resources());
+        instance.members[1].member.ids.add(&[field.instance]);
+        instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.field = Some(field);
+        instance.lockout();
+        let enemy = &instance.members[1].member.gameplay.as_ref().unwrap().player;
+        assert!(enemy.abilities.field.is_none(), "the running ultimate is cancelled");
+        assert!(opcodes(&mut queues[1]).contains(&build.events.skill_stop));
+        // A new ultimate is refused with a stop until the status ends.
+        let frame = crate::wire::Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+        let request = crate::game::skills::StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        let member = &mut instance.members[1].member;
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.inventory.grant_skills(build, LOCAL_PLAYER, crate::content::items::BIOVIDA_BOOST, supremo_id, &mut member.ids);
+        let reply = player.abilities.on_skill_start(build, &mut player.inventory, &request, &mut member.ids, now + 1, [0.; 3]).unwrap();
+        assert!(opcodes_of(&reply).contains(&build.events.skill_stop) && !opcodes_of(&reply).contains(&build.events.skill_start));
+        assert!(player.abilities.field.is_none());
+        // Death does not end the status, and neither does the caster leaving.
+        player.take_damage(build, 1000., now);
+        instance.members.remove(0);
+        instance.lockout();
+        let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
+        assert!(!gameplay.player.alive() && gameplay.disruption.is_some());
+        // Only the clock ends it, and the client is told.
+        gameplay.disruption.as_mut().unwrap().until = 0;
+        queues[1].try_recv().ok();
+        instance.lockout();
+        assert!(instance.members[0].member.gameplay.as_ref().unwrap().disruption.is_none());
+        assert!(opcodes(&mut queues[1]).contains(&build.events.talent_rule.unwrap()));
+    }
+
     #[tokio::test]
     async fn practice_players_share_a_world_up_to_its_capacity() {
         let log = log("shared");
@@ -2358,6 +2579,12 @@ mod tests {
             assert!(frames.ends_with(&snapshot), "late observer receives the current aim");
             assert!(crate::wire::Message::parse(&snapshot).unwrap().body.ends_with(&[2, 1, 2, 2]), "no historical reload impulse or ammunition fields");
         }
+    }
+
+    fn opcodes_of(frames: &[u8]) -> Vec<u16> {
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(frames);
+        std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap().opcode).collect()
     }
 
     fn opcodes(queue: &mut Receiver<Outgoing>) -> Vec<u16> {

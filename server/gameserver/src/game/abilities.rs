@@ -76,6 +76,8 @@ pub struct Abilities {
     /// The deployed ability's item instance and the time it is refilled.
     pub(super) deployment_refill: Option<(Id, u64)>,
     pub(super) gadget_refill_at: Option<u64>,
+    /// New abilities and ultimates are refused before this server clock.
+    locked_until: u64,
     /// What other players have yet to see of these uses.
     shown: Vec<Shown>,
 }
@@ -84,7 +86,7 @@ impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None,
             equipped: None, field: None, shield: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, shown: Vec::new() }
+            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, shown: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -207,7 +209,7 @@ impl Abilities {
             let field = Field::accepted(item_type, deployed, request.instance, position, now);
             let mut frames = events::announce(build, ids, &field.resources());
             frames.extend(events::announce(build, ids, &[request.instance]));
-            let busy = if let Some(charge) = field.charge() {
+            let busy = self.locked(now) || if let Some(charge) = field.charge() {
                 self.field.is_some() || self.refill.is_none() && self.ultimate_charge < charge
                     || self.ultra_refill.is_some_and(|refill| now < refill.at)
             } else {
@@ -227,11 +229,16 @@ impl Abilities {
             } else {
                 self.field = Some(field);
                 self.ultra_refill = None;
+                if field.deployed() {
+                    // An ultimate with no activation animation spends its charge at once.
+                    self.ultimate_charge = 0;
+                    frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+                }
             }
             return Some(frames);
         }
         // A use during cooldown would leave its prediction waiting for an impact graph.
-        if self.deployment_refill.is_some() && let Some((_, Mechanic::ThrownScript(thrown))) = granted_item(build, inventory)
+        if (self.deployment_refill.is_some() || self.locked(now)) && let Some((_, Mechanic::ThrownScript(thrown))) = granted_item(build, inventory)
             && request.scripts[0] == thrown.equip_script {
             let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
@@ -240,7 +247,7 @@ impl Abilities {
         if !build.ability_mechanics.contains(&skills[0].1) { return None; }
         let (item, timed) = EquippedSkill::matches(request, skills)?;
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-        if self.refill.is_none() && self.ultimate_charge < timed.charge
+        if self.refill.is_none() && self.ultimate_charge < timed.charge || self.locked(now)
             || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
@@ -343,6 +350,42 @@ impl Abilities {
         self.stop_shield(field, build, ids)
     }
 
+    /// Ends the running ultimate field: the charge is already spent, and a refill starts its recharge.
+    fn end_field(&mut self, field: Field, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        self.field = None;
+        let mut frames = field.stop(LOCAL_PLAYER, ids, build);
+        self.shown.push(Shown::FieldStopped { instance: field.instance });
+        if let (Some(refill), Some(charge), Some([(item, item_type), _])) =
+            (self.refill, field.charge(), inventory.skill_items()) && item_type == field.item_type() {
+            self.ultra_refill = Some(UltraRefill { item, charge, at: now + refill.ultimate_ms });
+        }
+        frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids));
+        frames
+    }
+
+    /// A disruption stops what this player has running, as the native status does, but every use
+    /// still goes on cooldown or spends its charge. Devices are separate entities and stay.
+    pub fn disrupt(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
+        if self.shield.is_some() { frames.extend(self.end_shield(build, inventory, ids, now)); }
+        if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true)); }
+        frames.extend(self.end_status(build, ids, now));
+        for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
+            active.grenade.explode_at = active.grenade.explode_at.min(now);
+        }
+        frames
+    }
+
+    /// New abilities and ultimates are refused until `until`, while a disruption lasts.
+    pub fn lock_until(&mut self, until: u64) {
+        self.locked_until = until;
+    }
+
+    fn locked(&self, now: u64) -> bool {
+        now < self.locked_until
+    }
+
     fn stop_shield(&mut self, field: Field, build: &Build, ids: &IdTable) -> Vec<u8> {
         self.shown.push(Shown::FieldStopped { instance: field.instance });
         let mut frames = field.stop(LOCAL_PLAYER, ids, build);
@@ -425,14 +468,7 @@ impl Abilities {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
         }
         if let Some(field) = self.field.filter(|field| field.expired(server_clock)) {
-            self.field = None;
-            frames.extend(field.stop(LOCAL_PLAYER, ids, build));
-            self.shown.push(Shown::FieldStopped { instance: field.instance });
-            if let (Some(refill), Some(charge), Some([(item, item_type), _])) =
-                (self.refill, field.charge(), inventory.skill_items()) && item_type == field.item_type() {
-                self.ultra_refill = Some(UltraRefill { item, charge, at: server_clock + refill.ultimate_ms });
-            }
-            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids));
+            frames.extend(self.end_field(field, build, inventory, ids, server_clock));
         }
         if self.shield.is_some_and(|field| field.expired(server_clock)) {
             frames.extend(self.end_shield(build, inventory, ids, server_clock));
@@ -550,7 +586,7 @@ impl Abilities {
             if let Some((weapon, Mechanic::DeployedNpc(npc))) = ability {
                 if !Deployment::matches(request, &npc) { continue; }
                 self.thrown = Some(request.echo.sequence);
-                if self.deployment_refill.is_some() { continue; }
+                if self.deployment_refill.is_some() || self.locked(server_clock) { continue; }
                 let instance = inventory.instance();
                 let entity = inventory.instance();
                 let mut wanted = Deployment::resources(&npc).to_vec();
@@ -563,7 +599,7 @@ impl Abilities {
             } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
                 if !Grenade::matches_ability(request, &thrown) { continue; }
                 self.thrown = Some(request.echo.sequence);
-                if self.deployment_refill.is_some() {
+                if self.deployment_refill.is_some() || self.locked(server_clock) {
                     frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
                     continue;
                 }
@@ -595,7 +631,7 @@ fn maximum_charge(item: Id) -> Option<i32> {
     match content::get().ability(item)?.mechanic? {
         Mechanic::EquippedTimed(skill) => Some(skill.charge),
         Mechanic::DeployedField(skill) => match skill.effect {
-            content::FieldEffect::Healing { charge, .. } => Some(charge),
+            content::FieldEffect::Healing { charge, .. } | content::FieldEffect::Lockout { charge, .. } => Some(charge),
             content::FieldEffect::Shield { .. } => None,
         },
         _ => None,

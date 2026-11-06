@@ -1,0 +1,26 @@
+{
+  "name": "Lockout",
+  "item": "93D3086562A757CD0005BD94011DEAC6",
+  "itemName": "player_weapon_ultimate_ultra007",
+  "module": {
+    "id": "93D3086562A758090005BD9D3938D793",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "93D3086562A758730005FB0FA9502530",
+    "deployScript": "93D3086562A7592F0005FBD83458E4EB",
+    "flags": 12,
+    "durationMs": 4000,
+    "charge": 2000,
+    "lockout": {
+      "statusAction": "5C421F5C60ED5CC7000C6396C564AC84",
+      "statusScript": "5C421F5C60ED5D06000C63F693D521E5",
+      "curesHealing": "271647AA623AA5FC000612D1E3A844CA",
+      "delayMs": 1000,
+      "sweepMs": 4000,
+      "radius": 450,
+      "statusMs": 20000
+    }
+  }
+}
