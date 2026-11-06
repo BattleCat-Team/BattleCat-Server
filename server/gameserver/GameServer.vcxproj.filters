@@ -221,6 +221,9 @@
     <None Include="src\game\object_state.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\pathing.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\plausibility.rs">
       <Filter>src\game</Filter>
     </None>
@@ -900,6 +903,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-npc-motion-plan.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">

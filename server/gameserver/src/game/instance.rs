@@ -593,10 +593,18 @@ impl Instance {
         for &(owner, _) in &taken {
             let member = &mut self.members[owner].member;
             let deployment = member.gameplay.as_mut().expect("device owner").player.abilities.take_over_deployment(conn, team);
-            let frames = team::message(member.build, deployment.entity, team, &member.ids);
+            let mut frames = Vec::new();
+            let now = member.server_clock();
+            let owner_conn = member.conn();
+            // The owner's client takes a device's side from its owner: it is created again under the controller.
+            if member.gameplay.as_mut().expect("device owner").player.abilities.view_change(owner_conn, conn, now) {
+                frames.extend(super::events::remove_entity(member.build, deployment.entity, &member.ids));
+            }
+            frames.extend(team::message(member.build, deployment.entity, team, &member.ids));
             self.members[owner].send(("hijacked-device", frames), &self.log);
             self.show(owner);
         }
+        if !taken.is_empty() { self.sync_teams(); }
         let valid: Vec<_> = taken.iter().map(|&(_, target)| target).collect();
         let member = &mut self.members[index].member;
         let Some(event) = member.build.events.validate_targets else { return };
@@ -1374,19 +1382,35 @@ impl Instance {
         use super::{events::{self, TalentRuleState}, talents::Disruption};
         struct Sweep {
             key: (usize, Id),
+            /// The player whose side it works for.
+            controller: usize,
             team: Option<team::Team>,
             position: [f32; 3],
             lockout: crate::content::Lockout,
             radius: f32,
+            /// A standing area reapplies its status while a player stays inside; a sweep reaches each once.
+            standing: bool,
         }
-        let sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| {
+        let mut sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| {
             let member = &seat.member;
             let player = &member.gameplay.as_ref()?.player;
             let field = player.abilities.field?;
             let (lockout, radius) = field.lockout(member.server_clock())?;
-            Some(Sweep { key: (member.conn(), field.instance), team: member.team, position: player.position.position, lockout, radius })
+            Some(Sweep { key: (member.conn(), field.instance), controller: member.conn(), team: member.team, position: player.position.position,
+                lockout, radius, standing: false })
         }).collect();
-        let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.key.0 != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
+        // A Spiderbot's EMP area disrupts hostile players and devices around it while it stands.
+        sweeps.extend(self.members.iter().filter_map(|seat| {
+            let member = &seat.member;
+            let deployment = member.gameplay.as_ref()?.player.abilities.deployment?;
+            let bot = deployment.spiderbot()?;
+            let (controller, team) = deployment.taken_by().map_or((member.conn(), member.team), |(by, team)| (by, team));
+            let lockout = crate::content::Lockout { status_action: bot.disrupt_action, status_script: bot.disrupt_script, cures_healing: Id::NULL,
+                delay_ms: 0, sweep_ms: 1, radius: bot.pulse_radius, status_ms: bot.disrupt_ms };
+            Some(Sweep { key: (member.conn(), deployment.instance), controller, team, position: deployment.position(),
+                lockout, radius: bot.pulse_radius, standing: true })
+        }));
+        let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.controller != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
         let destroyed: Vec<usize> = self.members.iter().enumerate().filter(|(_, seat)| {
             let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
             deployment.linked() && deployment.alive() && sweeps.iter().any(|sweep| hostile(sweep, deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by), deployment.team(seat.member.team))
@@ -1425,11 +1449,24 @@ impl Instance {
             }
             gameplay.swept_by.retain(|key| sweeps.iter().any(|sweep| sweep.key == *key));
             for sweep in sweeps.iter().filter(|sweep| hostile(sweep, conn, team)) {
-                if !player.alive() || gameplay.swept_by.contains(&sweep.key)
+                if !player.alive() || (!sweep.standing && gameplay.swept_by.contains(&sweep.key))
                     || distance(sweep.position, player.position.position) > sweep.radius { continue; }
-                gameplay.swept_by.push(sweep.key);
                 let lockout = sweep.lockout;
+                if sweep.standing {
+                    // Refresh once half the status is gone; a longer status of another kind covers it.
+                    let covered = gameplay.disruption.is_some_and(|d| if d.lockout.status_action == lockout.status_action {
+                        d.until > now + lockout.status_ms / 2 } else { d.until >= now + lockout.status_ms });
+                    if covered { continue; }
+                } else {
+                    gameplay.swept_by.push(sweep.key);
+                }
                 frames.extend(player.abilities.disrupt(build, &player.inventory, &member.ids, now));
+                if let Some(old) = gameplay.disruption.filter(|d| d.lockout.status_action != lockout.status_action) {
+                    // A different status takes the slot: the old one ends first.
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, old.instance, old.lockout.status_action, TalentRuleState::End, &member.ids));
+                    if let Some(graph) = old.graph { frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids)); }
+                    gameplay.disruption = None;
+                }
                 match gameplay.disruption.as_mut() {
                     Some(disruption) => {
                         disruption.until = now + lockout.status_ms;
@@ -1448,6 +1485,56 @@ impl Instance {
                 log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
             if !frames.is_empty() { seat.send(("lockout", frames), log); }
+        }
+    }
+
+    /// Shows a hijacked device to its former owner as another player's: created again under the hijacker's soldier.
+    fn device_views(&mut self) {
+        let mut changed = false;
+        for index in 0..self.members.len() {
+            let member = &self.members[index].member;
+            let Some(gameplay) = member.gameplay.as_ref() else { continue };
+            let now = member.server_clock();
+            let Some(controller) = gameplay.player.abilities.due_view(now) else { continue };
+            let Some(deployment) = gameplay.player.abilities.deployment else { continue };
+            let owner = if controller == member.conn() { Some(LOCAL_PLAYER) } else {
+                member.remotes.get(&controller).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
+            };
+            let member = &mut self.members[index].member;
+            if let Some(owner) = owner.filter(|_| deployment.alive()) {
+                let clock = member.gameplay.as_ref().expect("device owner").player.snapshot_clock(member.build, now);
+                let mut frames = deployment.recreated(owner, clock, member.build, &member.ids);
+                frames.extend(team::message(member.build, deployment.entity, deployment.team(member.team), &member.ids));
+                self.log.event("hijacked-device-recreated", json!({"instance": self.id, "owner": member.conn(), "controller": controller}));
+                self.members[index].send(("hijacked-device-view", frames), &self.log);
+                changed = true;
+            }
+            self.members[index].member.gameplay.as_mut().expect("device owner").player.abilities.view_done(controller, now);
+        }
+        // A client adds the agents it owns to its friendly list when it creates them: send the lists again.
+        if changed { self.sync_teams(); }
+    }
+
+    /// Moves every standing Spiderbot toward the player it serves.
+    fn spiderbots(&mut self) {
+        for index in 0..self.members.len() {
+            let member = &self.members[index].member;
+            let Some(deployment) = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { continue };
+            if deployment.spiderbot().is_none() { continue; }
+            let controller = deployment.taken_by().map_or(member.conn(), |(by, _)| by);
+            let Some(target) = self.members.iter().filter(|seat| seat.member.conn() == controller)
+                .find_map(|seat| seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive()).map(|gameplay| gameplay.player.position.position)) else { continue };
+            let member = &mut self.members[index].member;
+            let (build, now) = (member.build, member.server_clock());
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let practice = member.gameplay.as_mut().expect("device owner");
+            let frames = practice.player.abilities.steer_deployment(build, target, collision, now, &member.ids);
+            if !frames.is_empty() {
+                self.log.event("spiderbot-plan", json!({"instance": self.id, "owner": self.members[index].member.conn(), "controller": controller,
+                    "position": deployment.position(), "target": target}));
+                self.members[index].send(("spiderbot-motion", frames), &self.log);
+            }
+            self.show(index);
         }
     }
 
@@ -1496,6 +1583,8 @@ impl Instance {
         }
         self.force_respawns();
         self.lockout();
+        self.device_views();
+        self.spiderbots();
         self.area_heal();
         self.proximity_heal();
         for index in 0..self.members.len() {
@@ -2273,6 +2362,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_spiderbot_follows_its_controller_and_its_area_disrupts_hostile_players_and_devices() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let events = &crate::build::season3().events;
+        // The bot lands at x = 11: the second enemy is 5 m from it with a device on it; the others are out of the 10 m area.
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 40.), (3, Bravo, 6.), (4, Bravo, 30.)], 0);
+        instance.share();
+        let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(spiderbot).unwrap().mechanic else { panic!("Spiderbot") };
+        let mut request = input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        // It lands on enemy 3's device (their own spot plus 5 m).
+        request.end.position = [11., 0., 0.];
+        let member = &mut instance.members[0].member;
+        let now = member.server_clock();
+        let mut bot = super::super::skills::Deployment::accepted(&request, npc, spiderbot, request.input_clock, now,
+            Id { low: 0x320, ..LOCAL_PLAYER }, Id { low: 0x321, ..LOCAL_PLAYER });
+        member.ids.add(&bot.npc_resources()); member.ids.add(&bot.graph_ids());
+        bot.update(LOCAL_PLAYER, now + 100_000, 0, crate::build::season3(), &member.ids);
+        bot.update(LOCAL_PLAYER, now + 100_001, 0, crate::build::season3(), &member.ids);
+        member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(bot);
+        // Observers meet the owner again, with the bot standing.
+        let owner = instance.members[0].member.conn();
+        for seat in instance.members.iter_mut().skip(1) { seat.member.remotes.remove(&owner); }
+        instance.share();
+        instance.share();
+        for queue in &mut queues { while queue.try_recv().is_ok() {} }
+                let at = bot.position();
+        instance.lockout();
+        assert!(disruption(&instance, 2).is_some_and(|d| d.until - instance.members[2].member.server_clock() == 10_000), "an enemy in the area is disrupted for 10 s");
+        assert!(disruption(&instance, 1).is_none() && disruption(&instance, 3).is_none(), "far enemies are not");
+        assert!(device_stands(&instance, 1) && device_stands(&instance, 3), "far enemy devices stand");
+        assert!(!device_stands(&instance, 2), "an enemy device in the area is destroyed");
+        let first = disruption(&instance, 2).unwrap().instance;
+        instance.lockout();
+        assert_eq!(disruption(&instance, 2).unwrap().instance, first, "a player staying inside keeps one status");
+        // The controller walks away: the bot runs after them, and every view is told.
+        for queue in &mut queues { while queue.try_recv().is_ok() {} }
+        instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = [at[0] + 50., at[1], at[2]];
+        instance.spiderbots();
+        assert!(opcodes(&mut queues[0]).contains(&events.npc_motion_plan.unwrap()), "the owner's client");
+        assert!(opcodes(&mut queues[1]).contains(&events.npc_motion_plan.unwrap()), "an observer's client");
+    }
+
+    #[tokio::test]
     async fn a_lockout_sweep_reaches_hostile_players_and_devices_only_as_it_grows() {
         use super::super::team::Team::{Alpha, Bravo};
         let positions = [(1, Alpha, 0.), (2, Alpha, 8.), (3, Bravo, 10.), (4, Bravo, 40.), (5, Bravo, 400.)];
@@ -2341,9 +2474,20 @@ mod tests {
         // Its owner and the bystander are told the new team of the device in their own entity IDs.
         for (viewer, queue) in queues.iter_mut().enumerate().skip(1) {
             let sets: Vec<_> = messages(queue).into_iter().filter(|message| message.opcode == events.set_team).collect();
-            assert_eq!(sets.len(), 1, "viewer {viewer}");
-            assert!(sets[0].body.ends_with(&[team::native(Some(Alpha)) as u8 * 2]));
+            // The hijack's own message and the team sync that follows it (the client's friendly list is rebuilt).
+            assert!(!sets.is_empty(), "viewer {viewer}");
+            assert!(sets.iter().any(|set| set.body.ends_with(&[team::native(Some(Alpha)) as u8 * 2])), "viewer {viewer}");
+            assert!(sets.len() >= 2, "viewer {viewer}");
         }
+        // The former owner's client takes a device's side from its owner, so it is removed and, a moment
+        // later, created again under the hijacker's soldier.
+        instance.members[1].member.started -= Duration::from_secs(1);
+        assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.due_view(instance.members[1].member.server_clock()).is_some());
+        instance.device_views();
+        let owner_events = opcodes(&mut queues[1]);
+        assert!(owner_events.contains(&events.create_npc) && owner_events.contains(&events.set_team), "{owner_events:?}");
+        instance.device_views();
+        assert!(opcodes(&mut queues[1]).is_empty(), "created once");
         // A teammate's device, a second time and a dead device are not valid; the reply says so.
         let again = hijack_targets(&instance, 2, 1);
         instance.hijack(2, &again);

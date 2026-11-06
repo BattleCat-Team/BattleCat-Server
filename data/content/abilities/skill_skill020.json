@@ -18,6 +18,16 @@
     "cooldownMs": 40000,
     "maxFlightMs": 10000,
     "spawnHeight": 0,
+    "spiderbot": {
+      "speed": 7,
+      "stopDistance": 2,
+      "followDistance": 1.75,
+      "pulseRadius": 10,
+      "pulseIntervalMs": 100,
+      "disruptAction": "886631C55AB4FCCA0005AF64FC8C3ACB",
+      "disruptScript": "777869BC5457CE6900001FDECB5B8DA0",
+      "disruptMs": 10000
+    },
     "maxHealth": 30,
     "baseHealth": 30,
     "healthAttribute": "BAE5695B514B73410000001317336172",

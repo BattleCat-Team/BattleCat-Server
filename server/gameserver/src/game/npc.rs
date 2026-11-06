@@ -49,6 +49,122 @@ impl Npc {
     }
 }
 
+/// One waypoint in an `RShared_NPCMotionPlanNetworkEvent` (S3 `1ac3ac0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionPoint {
+    pub position: [f32; 3],
+    pub start_facing: [f32; 3],
+    pub end_facing: [f32; 3],
+    pub time_ms: u64,
+    pub speed: f32,
+    pub distance: f32,
+    /// An animated segment (type 1) names the animation the NPC plays along the segment that starts here.
+    pub animation: Option<&'static str>,
+}
+
+/// An NPC path update (`RShared_NPCMotionPlanNetworkEvent`, S3 event 28, serializer `1a72fc0`).
+/// The client queues it on the NPC's movement controller with its receive time (`1193900`); what the
+/// follower does with the fields is not read, so point times count from the plan's arrival.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotionPlan {
+    pub entity: Id,
+    pub plan_id: u64,
+    pub facing: [f32; 3],
+    pub duration_ms: u64,
+    pub distance: f32,
+    pub points: Vec<MotionPoint>,
+}
+
+/// `RShared_AIAnimNetworkEvent`: the client's AI animation command. Kind 1 plays the named animation state; kind 3
+/// sets the name of the animation the NPC moves with (Xbox `1425aa620`).
+pub fn ai_anim(build: &Build, ids: &IdTable, entity: Id, name: &str, kind: i32) -> Vec<u8> {
+    let Some(opcode) = build.events.ai_anim else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.string(name);
+    w.int(kind);
+    w.into_message(opcode)
+}
+
+impl MotionPlan {
+    /// The smallest playhead offset that starts a plan on an idle controller.
+    pub const MIN_ELAPSED_MS: u64 = 1;
+
+    /// A single linear segment from `from` to `to` at `speed` m/s.
+    pub fn segment(entity: Id, plan_id: u64, from: [f32; 3], to: [f32; 3], speed: f32, heading: f32) -> Self {
+        Self::through(entity, plan_id, from, &[to], speed, heading, None)
+    }
+
+    /// A path from `from` through `waypoints` at `speed` m/s; a point's time and distance count from `from`.
+    pub fn through(entity: Id, plan_id: u64, from: [f32; 3], waypoints: &[[f32; 3]], speed: f32, heading: f32, run_animation: Option<&'static str>) -> Self {
+        let mut points = vec![MotionPoint { position: from, start_facing: [0.; 3], end_facing: [0.; 3], time_ms: 0, speed, distance: 0., animation: None }];
+        let (mut previous, mut total) = (from, 0.);
+        let mut facing = [heading.sin(), 0., heading.cos()];
+        let first = facing;
+        for &to in waypoints {
+            let d: [f32; 3] = std::array::from_fn(|i| to[i] - previous[i]);
+            let leg = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let horizontal = d[0].hypot(d[2]);
+            if horizontal > 1e-4 { facing = [d[0] / horizontal, 0., d[2] / horizontal]; }
+            if points.len() == 1 { points[0].start_facing = facing; points[0].end_facing = facing; }
+            total += leg;
+            let time_ms = if speed > 0. { ((total / speed) * 1000.).round().max(1.) as u64 } else { 0 };
+            points.push(MotionPoint { position: to, start_facing: facing, end_facing: facing, time_ms, speed, distance: total, animation: None });
+            previous = to;
+        }
+        if points.len() == 1 { points[0].start_facing = first; points[0].end_facing = first; }
+        if let Some(animation) = run_animation {
+            let last = points.len() - 1;
+            for point in &mut points[..last] { point.animation = Some(animation); }
+        }
+        let duration_ms = points.last().map_or(0, |point| point.time_ms);
+        Self { entity, plan_id, facing, duration_ms, distance: total, points }
+    }
+
+    /// The plan's u64 at event +96 is how far into the plan the follower already is (Xbox `1425b9e50`/`1425b9f60`
+    /// advance its playhead by it before the first frame). A plan with 0 there starts only while the controller is already
+    /// following one, so a new plan carries at least 1 ms.
+    pub fn encode(&self, build: &Build, ids: &IdTable, elapsed_ms: u64) -> Vec<u8> {
+        let Some(opcode) = build.events.npc_motion_plan else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.id(self.entity);
+        w.byte(0);
+        w.u64(self.plan_id);
+        for coordinate in self.facing { w.float(coordinate); }
+        w.u64(self.duration_ms);
+        w.float(self.distance);
+        w.u64(elapsed_ms);
+        w.int(-1);
+        w.int(0);
+        w.u16(0);
+        w.int(0);
+        w.uint(self.points.len() as u32);
+        for point in &self.points {
+            w.int(i32::from(point.animation.is_some()));
+            w.int(0);
+            for coordinate in point.position { w.float(coordinate); }
+            for coordinate in point.start_facing { w.float(coordinate); }
+            for coordinate in point.end_facing { w.float(coordinate); }
+            w.u64(point.time_ms);
+            w.float(point.speed);
+            w.float(point.distance);
+            if let Some(animation) = point.animation {
+                // Type 1 adds: a float (+76), an int (+72), three floats (+104..112), two table indices
+                // (+116, +120; -1 is none) and two strings (+128 the animation, +144).
+                w.float(0.);
+                w.int(0);
+                for _ in 0..3 { w.float(0.); }
+                w.int(-1);
+                w.int(-1);
+                w.string(animation);
+                w.string("");
+            }
+            w.u16(1);
+        }
+        w.into_message(opcode)
+    }
+}
+
 /// The creation base that NPC and player creation share (S3 232b370).
 /// `input_sequence` (+888) seeds a remote soldier's input playback (S3 fdfde0): it plays relayed
 /// records that build on it, or a stream starting at sequence 0. -1 waits for that start.
@@ -138,5 +254,18 @@ mod tests {
             assert_eq!(event.opcode, build.events.create_npc);
             assert_eq!(event.body, raw);
         }
+    }
+
+    #[test]
+    fn npc_motion_plan_matches_the_season3_native_serializer_and_validator() {
+        let mut handles = Handles::default();
+        let entity = handles.allocate().unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let plan = MotionPlan::segment(entity, 1, [1., 2., 3.], [1., 2., 6.5], 7., 0.);
+        let event = Message::parse(&plan.encode(season3(), &ids, 0)).unwrap();
+        assert_eq!(event.opcode, 28);
+        assert_eq!(event.body, fixture!("season3-npc-motion-plan"));
+        assert!(plan.encode(season2(), &ids, 0).is_empty());
     }
 }

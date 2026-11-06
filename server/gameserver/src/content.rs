@@ -250,6 +250,26 @@ pub struct DeployedNpc {
     /// client, so other clients get this script from the server.
     pub remote_script: Option<Id>,
     pub replicated: Option<ReplicatedMetadata>,
+    pub spiderbot: Option<Spiderbot>,
+}
+
+/// DedSec's Spiderbot in its `v2` form (`spiderbotv2` switch): a drone that follows its owner and
+/// disrupts hostile players and devices around it with an EMP area while it lives.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spiderbot {
+    /// `FastPotato - Sprint` ideal speed, m/s.
+    pub speed: f32,
+    /// The behavior stops when the owner is this close and otherwise runs to a point `follow_distance` from them.
+    pub stop_distance: f32,
+    pub follow_distance: f32,
+    /// `Skill020_Radius_Final` of the EMP area, which ticks every `pulse_interval_ms`.
+    pub pulse_radius: f32,
+    pub pulse_interval_ms: u64,
+    /// The `Disrupt` status the area applies: its talent action, status graph and `Disrupt_Duration_Final`.
+    pub disrupt_action: Id,
+    pub disrupt_script: Id,
+    pub disrupt_ms: u64,
 }
 
 /// Network IDs of the replicated metadata a deployment graph sets on its NPC. The owner's client

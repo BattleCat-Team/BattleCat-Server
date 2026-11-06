@@ -110,6 +110,10 @@ pub struct Events {
     pub data_storage: u16,
     pub spawn_result: u16,
     pub create_npc: u16,
+    /// An NPC's path waypoints and speed (`RShared_NPCMotionPlanNetworkEvent`, S3 28).
+    pub npc_motion_plan: Option<u16>,
+    /// An NPC's animation command (`RShared_AIAnimNetworkEvent`, S3 48): the agent, an animation name and a kind.
+    pub ai_anim: Option<u16>,
     /// Another player's agent.
     pub create_player: Option<u16>,
     /// Another player's input records, relayed to drive their agent.

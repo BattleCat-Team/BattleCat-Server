@@ -7,6 +7,11 @@ use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::game::events;
 use crate::wire::{Id, IdTable, Writer};
 
+/// How long after linking the animation commands wait.
+const ANIMATION_DELAY_MS: u64 = 1000;
+const SPAWN_ANIMATION: &str = "Spawn";
+const MOVE_ANIMATION: &str = "Move";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase { Flying, Spawning, Linked }
 
@@ -26,6 +31,14 @@ pub struct Deployment {
     /// The player (connection) and team that took the device over with Hijack. It stays in its
     /// original owner's slot, which keeps the lifetime, cooldown and cleanup.
     taken_by: Option<(usize, Option<crate::game::team::Team>)>,
+    /// Where a moving device is now, as the server steps it, and when it last did.
+    pos: [f32; 3],
+    stepped_at: u64,
+    /// When the device was linked, and whether its animation commands went out (they wait for the client's animation system).
+    linked_at: u64,
+    animated: bool,
+    /// The way it faces now; `heading` stays the throw's, which the deployment graph's transform uses.
+    yaw: f32,
 }
 
 impl Deployment {
@@ -41,7 +54,8 @@ impl Deployment {
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + npc.lifetime_ms,
             phase: Phase::Flying, end: request.end,
-            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None }
+            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
+            pos: request.end.position, stepped_at: now + flight, linked_at: 0, animated: false, yaw: request.direction[0].atan2(request.direction[2]) }
     }
 
     /// Resources the deployment's events reference, in announcement order.
@@ -95,6 +109,7 @@ impl Deployment {
             Phase::Spawning => Phase::Linked,
             _ => return Vec::new(),
         };
+        if self.phase == Phase::Linked { self.linked_at = now; }
         self.entered(actor, clock, build, ids)
     }
 
@@ -115,6 +130,25 @@ impl Deployment {
             }
         }
     }
+
+    /// What the behavior tree tells the client's animation system when the Spiderbot starts: play the spawn
+    /// state, then move with the `Move` state (the manimsys names its states `Spawn` and `Move`).
+    pub fn animations(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames = crate::game::npc::ai_anim(build, ids, self.entity, SPAWN_ANIMATION, 1);
+        frames.extend(crate::game::npc::ai_anim(build, ids, self.entity, MOVE_ANIMATION, 3));
+        frames
+    }
+
+    /// Whether a Spiderbot's animation commands are due: its client needs a moment after creating the NPC.
+    pub fn animations_due(&self, now: u64) -> bool {
+        self.npc.spiderbot.is_some() && self.phase == Phase::Linked && !self.animated && now >= self.linked_at + ANIMATION_DELAY_MS
+    }
+
+    pub fn mark_animated(&mut self) { self.animated = true; }
+    pub fn animated(&self) -> bool { self.animated }
+
+    /// The animation commands go out again after the device was created again.
+    pub fn restart_animation(&mut self, now: u64) { self.animated = false; self.linked_at = now; }
 
     /// The deployment as it was created, once it left its flight.
     pub fn created(&self) -> Option<Self> {
@@ -143,7 +177,41 @@ impl Deployment {
 
     pub fn alive(&self) -> bool { self.health > 0. }
 
-    pub fn position(&self) -> [f32; 3] { self.end.position }
+    pub fn position(&self) -> [f32; 3] { self.pos }
+
+    /// The EMP drone that follows its controller, while it stands.
+    pub fn spiderbot(&self) -> Option<crate::content::Spiderbot> {
+        self.npc.spiderbot.filter(|_| self.phase == Phase::Linked && self.alive())
+    }
+
+    /// Moves a Spiderbot along `path` for the time since its last step, dropping the waypoints it
+    /// reached. Returns whether it arrived at the end of the path.
+    pub fn advance(&mut self, path: &mut Vec<[f32; 3]>, speed: f32, now: u64) -> bool {
+        if self.spiderbot().is_none() { return false; }
+        let mut budget = speed * now.saturating_sub(self.stepped_at).min(200) as f32 / 1000.;
+        self.stepped_at = now;
+        while let Some(&next) = path.first() {
+            let d: [f32; 3] = std::array::from_fn(|i| next[i] - self.pos[i]);
+            let left = d.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if left > 1e-4 { 
+                let horizontal = d[0].hypot(d[2]);
+                if horizontal > 1e-3 { self.yaw = d[0].atan2(d[2]); }
+            }
+            if left <= budget {
+                self.pos = next;
+                budget -= left;
+                path.remove(0);
+                if path.is_empty() { return true; }
+            } else {
+                for i in 0..3 { self.pos[i] += d[i] * budget / left; }
+                break;
+            }
+        }
+        false
+    }
+
+    /// Where the device is facing, as an angle around the vertical axis.
+    pub fn heading(&self) -> f32 { self.yaw }
 
     pub fn remote_script(&self) -> Option<Id> { self.npc.remote_script }
 
@@ -169,7 +237,7 @@ impl Deployment {
         // The client stops at its blocking mesh, before the authored server panels.
         // Use its shot direction with the authoritative weapon range for the damage trace.
         let end = std::array::from_fn(|i| origin[i] + direction[i] * (max_distance / length));
-        let spawn = crate::content::Spawn { position: self.end.position, angle: self.heading };
+        let spawn = crate::content::Spawn { position: self.pos, angle: self.yaw };
         crate::game::practice_targets::intersect_segment(origin, end, spawn, &self.npc.hitboxes).map(|(fraction, distance, _)| (fraction, distance))
     }
 
@@ -209,11 +277,20 @@ impl Deployment {
             flags: 0, reused_instance: false }.message(ids, build)
     }
 
+    /// The device as its former owner's client must see it after a Hijack: the same entity, created
+    /// again under another owner, because that client derives a device's side from its owner.
+    pub fn recreated(&self, owner: Id, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames = self.spawn(build, owner, ids);
+        frames.extend(events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids));
+        frames.extend(self.replicated(build, ids));
+        frames
+    }
+
     /// Original common-agent factory defaults followed by NPC ownership.
     fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
-        let [x, y, z] = self.end.position;
+        let [x, y, z] = self.pos;
         crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
-            spawn: crate::content::Spawn { position: [x, y + self.npc.spawn_height, z], angle: self.heading },
+            spawn: crate::content::Spawn { position: [x, y + self.npc.spawn_height, z], angle: self.yaw },
             owner: actor, instance: self.spawn_instance() }.create(build, ids)
     }
 
@@ -311,7 +388,8 @@ mod tests {
         let mut barrier = Deployment { instance: Id { low: 0x201, high: 0x100000000 },
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms,
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
-            end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 } };
+            end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
+            pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25 };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), &ids), fixture!("season3-barrier-npc-remove"));
@@ -346,6 +424,60 @@ mod tests {
     }
 
     #[test]
+    fn a_device_created_again_for_its_former_owner_keeps_its_health_and_lifetime() {
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let entity = Id { low: 0x8000_0001, ..LOCAL_PLAYER };
+        let mut barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0, Id { low: 0x201, ..LOCAL_PLAYER }, entity);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity, barrier.instance]);
+        ids.add(&barrier.npc_resources());
+        barrier.update(LOCAL_PLAYER, barrier.deploy_at, 0, season3(), &ids);
+        barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 0, season3(), &ids);
+        barrier.damage(123., barrier.deploy_at + 2);
+        let (expires, health) = (barrier.expires_at, barrier.health);
+        let hijacker = Id { low: 0x30001, ..LOCAL_PLAYER };
+        ids.add(&[hijacker]);
+        let frames = barrier.recreated(hijacker, 777, season3(), &ids);
+        let snapshot = events::npc_health_snapshot(season3(), entity, 777, health.ceil() as i32, &barrier.npc, &ids);
+        assert!(frames.windows(snapshot.len()).any(|window| window == snapshot), "the damaged health, not a full one");
+        assert!(health < f32::from(barrier.npc.max_health));
+        assert_eq!((barrier.expires_at, barrier.health), (expires, health), "the lifetime and health stay the server's");
+    }
+
+    #[test]
+    fn a_standing_spiderbot_steps_along_its_path_at_its_speed() {
+        let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(spiderbot).unwrap().mechanic else { panic!("Spiderbot mechanic") };
+        let frame = Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [0., 0., 0.];
+        let entity = Id { low: 0x8000_0001, ..LOCAL_PLAYER };
+        let mut spider = Deployment::accepted(&request, npc, items::MAG_BARRIER, request.input_clock, 0, Id { low: 0x201, ..LOCAL_PLAYER }, entity);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&spider.npc_resources());
+        ids.add(&spider.graph_ids());
+        let mut path = vec![[3.5, 0., 0.], [3.5, 0., 7.]];
+        assert!(!spider.advance(&mut path, 7., spider.deploy_at), "a flying device does not run");
+        assert_eq!(spider.position(), [0.; 3]);
+        spider.update(LOCAL_PLAYER, spider.deploy_at, 0, season3(), &ids);
+        spider.update(LOCAL_PLAYER, spider.deploy_at + 1, 0, season3(), &ids);
+        let start = spider.deploy_at;
+        assert!(!spider.advance(&mut path, 7., start + 100));
+        assert!((spider.position()[0] - 0.7).abs() < 1e-3, "7 m/s for 0.1 s: {:?}", spider.position());
+        // 0.5 s covers the rest of the first leg and turns into the second.
+        for step in 1..=5 { assert!(!spider.advance(&mut path, 7., start + 100 + 100 * step)); }
+        assert_eq!(path.len(), 1);
+        assert!((spider.position()[2] - 0.7).abs() < 0.8 && (spider.position()[0] - 3.5).abs() < 1e-3, "{:?}", spider.position());
+        assert!((spider.heading() - 0.).abs() < 1e-3, "now heading along +z");
+        let mut arrived = false;
+        for step in 6..=20 { arrived |= spider.advance(&mut path, 7., start + 100 + 100 * step); }
+        assert!(arrived && path.is_empty());
+        assert_eq!(spider.position(), [3.5, 0., 7.]);
+    }
+
+    #[test]
     fn spiderbot_throws_carry_the_trajectory_graph_and_spawn_in_its_child_graph() {
         let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
         let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(spiderbot).unwrap().mechanic else { panic!("Spiderbot mechanic") };
@@ -371,8 +503,19 @@ mod tests {
         ids.add(&spider.graph_ids());
         assert!(!spider.update(LOCAL_PLAYER, spider.deploy_at, 0, season3(), &ids).is_empty());
         let linked = spider.update(LOCAL_PLAYER, spider.deploy_at + 1, 0, season3(), &ids);
-        let result = &linked[linked.len() - spider.spawn_result(season3(), LOCAL_PLAYER, &ids).len()..];
-        let result = Message::parse(result).unwrap();
+        let expected = spider.spawn_result(season3(), LOCAL_PLAYER, &ids);
+        let at = linked.windows(expected.len()).position(|window| window == expected).expect("the result is sent");
+        let result = Message::parse(&linked[at..at + expected.len()]).unwrap();
+        assert!(linked[at + expected.len()..].is_empty(), "the animation commands wait for the client");
+        assert!(!spider.animations_due(spider.linked_at + ANIMATION_DELAY_MS - 1));
+        assert!(spider.animations_due(spider.linked_at + ANIMATION_DELAY_MS));
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&spider.animations(season3(), &ids));
+        let commands: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
+        assert_eq!(commands.len(), 2, "the spawn state and the movement animation");
+        assert!(commands.iter().all(|command| command.opcode == season3().events.ai_anim.unwrap()));
+        spider.mark_animated();
+        assert!(!spider.animations_due(u64::MAX), "once");
         assert_eq!(result.opcode, season3().events.spawn_result);
         let mut reader = crate::wire::Reader::new(&result.body);
         assert_eq!(reader.int().unwrap(), 1);

@@ -37,6 +37,10 @@ pub enum Shown {
     DeploymentHealth(Deployment),
     /// A rival took the device over: its team changed.
     DeploymentTeam(Deployment),
+    /// The device's animation commands are due.
+    DeploymentAnimated(Deployment),
+    /// A moving device follows a new plan; the plan names the owner's entity.
+    DeploymentMoved(Deployment, super::npc::MotionPlan),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
@@ -207,6 +211,8 @@ impl Remote {
                     frames.extend(events::announce(build, ids, &[script, instance]));
                     frames.extend(super::skills::start(build, view.entity, script, instance, ids));
                 }
+                // A device that already ran its animation start gets the commands again in a new client, a tick later.
+                if view.linked() && !was_linked && deployment.animated() { self.pending.push(Shown::DeploymentAnimated(*deployment)); }
                 self.deployments.insert(deployment.instance, view);
                 frames
             }
@@ -235,6 +241,15 @@ impl Remote {
                     }
                     *view = deployment.with_ids(view.instance, view.entity);
                     super::team::message(build, view.entity, deployment.taken_by().and_then(|(_, team)| team), ids)
+                }
+                None => Vec::new(),
+            },
+            Shown::DeploymentAnimated(deployment) => self.deployments.get(&deployment.instance)
+                .map_or_else(Vec::new, |view| view.animations(build, ids)),
+            Shown::DeploymentMoved(deployment, plan) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    super::npc::MotionPlan { entity: view.entity, ..plan.clone() }.encode(build, ids, super::npc::MotionPlan::MIN_ELAPSED_MS)
                 }
                 None => Vec::new(),
             },

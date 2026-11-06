@@ -21,6 +21,7 @@ pub mod match_world;
 pub mod lobby;
 mod navmesh;
 mod npc;
+mod pathing;
 mod object_state;
 mod player;
 pub mod plausibility;

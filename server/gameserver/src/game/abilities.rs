@@ -59,6 +59,20 @@ pub struct HealingArea {
     pub taken_by: Option<(usize, Option<crate::game::team::Team>)>,
 }
 
+/// The waypoints a Spiderbot still has to reach, the goal they were planned for and when.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct BotRoute {
+    path: Vec<[f32; 3]>,
+    goal: [f32; 3],
+    planned_at: u64,
+    plan_id: u64,
+    /// The speed of the current plan, and the controller's last position, time and velocity (x, z).
+    speed: f32,
+    seen: [f32; 3],
+    seen_at: u64,
+    velocity: [f32; 2],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Abilities {
     refill: Option<Refill>,
@@ -68,6 +82,11 @@ pub struct Abilities {
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<ActiveGrenade>,
     pub(super) deployment: Option<Deployment>,
+    /// Where a standing Spiderbot is running.
+    bot_route: BotRoute,
+    /// Whose device this player's client believes it is (a connection), and the change it still awaits.
+    view_owner: Option<(Id, usize)>,
+    pending_view: Option<(usize, u64)>,
     pub(super) equipped: Option<EquippedSkill>,
     pub(super) field: Option<Field>,
     shield: Option<Field>,
@@ -86,7 +105,7 @@ pub struct Abilities {
 
 impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None,
+        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None, bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, field: None, shield: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, shown: Vec::new() }
     }
@@ -173,7 +192,78 @@ impl Abilities {
         destroyed
     }
 
-    /// A rival's Hijack took the standing device over. Returns it for the team announcement.
+    /// Steps a standing Spiderbot along its path toward `target` (its controller's feet). The owner's
+    /// client gets any new plan now and the other views through `shown`.
+    ///
+    /// It starts running when the controller is more than `stop_distance + 1` m away and keeps following
+    /// until it is within `stop_distance`: toward where the controller is heading, to a point
+    /// `follow_distance` from them, at the controller's pace or what covers the leg in 1.2 s. It plans again
+    /// after 0.8 s when that point moved more than 2.5 m, and at the latest after 3 s.
+    pub fn steer_deployment(&mut self, build: &Build, target: [f32; 3], collision: Option<&crate::game::collision::Collision>,
+        now: u64, ids: &IdTable) -> Vec<u8> {
+        use crate::game::{npc::MotionPlan, pathing};
+        let Some(deployment) = self.deployment.as_mut() else { return Vec::new() };
+        let Some(bot) = deployment.spiderbot() else { return Vec::new() };
+        let route = &mut self.bot_route;
+        // The controller's smoothed velocity, to aim ahead of them.
+        let dt = now.saturating_sub(route.seen_at);
+        if route.seen_at != 0 && (1..=500).contains(&dt) {
+            let instant = [(target[0] - route.seen[0]) / (dt as f32 / 1000.), (target[2] - route.seen[2]) / (dt as f32 / 1000.)];
+            for i in 0..2 { route.velocity[i] += (instant[i] - route.velocity[i]) * 0.2; }
+        } else if dt > 500 || route.seen_at == 0 { route.velocity = [0.; 2]; }
+        (route.seen, route.seen_at) = (target, now);
+        let arrived = deployment.advance(&mut route.path, route.speed, now);
+        let pos = deployment.position();
+        let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let distance = flat(pos, target);
+        // Reaching the end of a path or coming within `stop_distance` ends it on the server; the client's
+        // plan runs out by itself.
+        if distance <= bot.stop_distance || arrived { route.path.clear(); }
+        let plan = if route.path.is_empty() && distance <= bot.stop_distance + 1. {
+            None
+        } else {
+            let ahead = [target[0] + route.velocity[0] * 1.2, target[1], target[2] + route.velocity[1] * 1.2];
+            let gap = flat(pos, ahead).max(1e-3);
+            let goal = [ahead[0] + (pos[0] - ahead[0]) / gap * bot.follow_distance, target[1], ahead[2] + (pos[2] - ahead[2]) / gap * bot.follow_distance];
+            let since = now.saturating_sub(route.planned_at);
+            let stale = route.path.is_empty() || since >= 3000 || (since >= 800 && flat(goal, route.goal) > 2.5);
+            if stale && flat(pos, goal) > 0.3 {
+                route.path = pathing::route(collision, pos, goal);
+                route.goal = goal;
+                route.planned_at = now;
+                route.plan_id += 1;
+                let pace = route.velocity[0].hypot(route.velocity[1]) * 1.15;
+                route.speed = pace.max(flat(pos, goal) / 1.2).clamp(bot.speed.min(2.5), bot.speed);
+                Some(MotionPlan::through(deployment.entity, route.plan_id, pos, &route.path, route.speed, deployment.heading(), None))
+            } else { None }
+        };
+        let Some(plan) = plan else { return Vec::new() };
+        self.shown.push(Shown::DeploymentMoved(*deployment, plan.clone()));
+        if self.pending_view.is_some() { Vec::new() } else { plan.encode(build, ids, MotionPlan::MIN_ELAPSED_MS) }
+    }
+
+    /// The owner's own client must see the device under its new controller: the connection it believes
+    /// owns it now (`None`: the owner) and whether it has to be removed for that (and created again later).
+    pub fn view_change(&mut self, owner: usize, controller: usize, now: u64) -> bool {
+        // The belief belongs to one device: a new device starts as its owner's.
+        let instance = self.deployment.map(|deployment| deployment.instance);
+        let seen = self.view_owner.filter(|&(device, _)| Some(device) == instance).map_or(owner, |(_, seen)| seen);
+        if seen == controller && self.pending_view.is_none() { return false; }
+        self.pending_view = Some((controller, now + 250));
+        true
+    }
+
+    /// The controller the owner's client has to be shown the device under, once it is time.
+    pub fn due_view(&self, now: u64) -> Option<usize> {
+        self.pending_view.filter(|&(_, at)| now >= at).map(|(controller, _)| controller)
+    }
+
+    pub fn view_done(&mut self, controller: usize, now: u64) {
+        self.view_owner = self.deployment.map(|deployment| (deployment.instance, controller));
+        self.pending_view = None;
+        if let Some(deployment) = self.deployment.as_mut() { deployment.restart_animation(now); }
+    }
+
     pub fn take_over_deployment(&mut self, by: usize, team: Option<crate::game::team::Team>) -> Deployment {
         let deployment = self.deployment.as_mut().expect("hijacked deployment");
         deployment.take_over(by, team);
@@ -513,6 +603,11 @@ impl Abilities {
                 self.shown.push(Shown::DeploymentRemoved(*deployment));
                 self.deployment = None;
             } else {
+                if deployment.animations_due(server_clock) {
+                    deployment.mark_animated();
+                    frames.extend(deployment.animations(build, ids));
+                    self.shown.push(Shown::DeploymentAnimated(*deployment));
+                }
                 let entered = deployment.update(LOCAL_PLAYER, server_clock, clock as i64, build, ids);
                 if !entered.is_empty() {
                     self.shown.push(Shown::Deployment(*deployment));
