@@ -198,7 +198,7 @@ impl Member {
         let gameplay = (world.kind == WorldKind::Practice).then(|| {
             let mut practice = Gameplay::practice(settings, player.outfits.clone());
             practice.player.set_custom_loadouts(player.loadouts.clone());
-            if player.zombie_easter_egg { practice.enable_horde(); }
+            if let Some(horde) = build.practice.horde.filter(|_| player.zombie_easter_egg) { practice.enable_horde(horde); }
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,

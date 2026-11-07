@@ -1,14 +1,13 @@
-//! WIP: the unreleased Practice Zone horde (`scr_trainingfield_rabbidzombieattack`): waves of zombie
-//! NPCs that hunt the player. The original server script spawned NPC fireteams at map portal
-//! groups; those portals are not extracted, so zombies appear on a ring around the player.
-//! Numbers below are the script's own defaults unless noted.
+//! WIP: the unreleased Practice Zone horde. `scr_trainingfield_hordemodemanager` drives it with shot props:
+//! a Start/Stop button, +1/+5/+10 and RESET buttons for the starting wave, and an in-world panel that shows
+//! the wave. `scr_trainingfield_rabbidzombieattack` spawns the waves of zombie NPCs that hunt the player.
+//! The original spawned NPC fireteams at map portal groups; those portals are not extracted, so zombies
+//! appear on a ring around the player. Numbers below are the scripts' own values unless noted.
 
-use crate::{build::{Build, CombatBonus}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
-use super::{actions::WeaponAction, damage_feedback, events, npc::{MotionPlan, Npc}, practice_targets, score_feedback, world::LOCAL_PLAYER};
+use crate::{build::{Build, CombatBonus, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
+use super::{actions::WeaponAction, damage_feedback, events, npc::{MotionPlan, Npc}, object_state::{self, Input},
+    practice_targets, score_feedback, world::LOCAL_PLAYER};
 
-/// `NPC_Hostile_Default_Zombie` and its faction.
-const ZOMBIE_NPC: &str = "3E68BC3A66E873FC000979E4FFF7BBE5";
-const ZOMBIE_FACTION: &str = "3E68BC3A66EDD7D700036C9D5C851D84";
 /// `npc_zombie_progression` base health.
 const ZOMBIE_HEALTH: f32 = 160.;
 /// The original despawns a dead zombie after `myDespawnTimeOverride`.
@@ -23,8 +22,18 @@ const MAX_ALIVE: f32 = 30.;
 /// More zombies spawn while the living ones are at most this share of the wave's fireteam size.
 const REINFORCE_THRESHOLD: f32 = 0.8;
 const WAVE_PAUSE_MS: u64 = 8000;
-/// Not in the script: the wait after joining before wave 1, and the zombies' own pace and bite.
-const START_DELAY_MS: u64 = 10_000;
+/// The manager's `PropHitFilter` delays: the Start/Stop button takes its default, the wave buttons 0.3 s.
+const START_BUTTON_DELAY_MS: u64 = 500;
+const WAVE_BUTTON_DELAY_MS: u64 = 300;
+/// The wave buttons' additions to the starting wave.
+const WAVE_STEPS: [u32; 3] = [1, 5, 10];
+/// Each new wave restores this share of the player's maximum health (`AgentHealthModifier`, 30 %); passive
+/// regeneration is blocked while the horde runs.
+pub const NEW_WAVE_HEAL: f32 = 0.3;
+/// `ui_inWorld_panel` / `ld_blockout_box` graph inputs: the text and whether the prop shows.
+const TEXT_PIN: i32 = 107;
+const VISIBLE_PIN: i32 = 109;
+/// Not in the scripts: the zombies' own pace and bite.
 const WALK_SPEED: f32 = 3.;
 const SPRINT_SPEED: f32 = 5.;
 const SPRINT_DISTANCE: f32 = 15.;
@@ -56,6 +65,21 @@ fn wave_size(wave: u32) -> u32 { curve(&WAVE_SIZE, wave as f32).round() as u32 }
 
 fn fireteam_size(wave: u32) -> u32 { curve(&FIRETEAM_SIZE, wave as f32).min(MAX_ALIVE).round() as u32 }
 
+/// Shows `text` on a button or panel prop, or hides the prop.
+fn panel(build: &Build, ids: &IdTable, prop: Id, text: Option<&str>) -> Vec<u8> {
+    object_state::prop_inputs(build, &[prop], &[(TEXT_PIN, Input::Text(text.unwrap_or(""))), (VISIBLE_PIN, Input::Bool(text.is_some()))], ids)
+}
+
+fn wave_text(wave: u32) -> String { format!("   WAVE {wave}   ") }
+
+/// Hides the horde's props for players without the easter egg, as the manager does while its feature is off.
+pub fn hide(props: PracticeHorde, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+    let all = [props.start_button, props.skip_buttons[0], props.skip_buttons[1], props.skip_buttons[2], props.reset_button, props.wave_counter];
+    let mut frames = events::announce(build, ids, &all);
+    for prop in all { frames.extend(panel(build, ids, prop, None)); }
+    frames
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Zombie {
     entity: Id,
@@ -72,49 +96,86 @@ struct Zombie {
     died_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
-    /// Before the first wave.
-    #[default]
-    Waiting,
+    /// Stopped: the wave buttons set the starting wave.
+    Idle,
     Fighting,
-    /// Between waves.
+    /// Between waves, and right after the start.
     Pause,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Horde {
+    props: PracticeHorde,
     phase: Phase,
-    due: Option<u64>,
+    due: u64,
     wave: u32,
+    /// The manager's "Starting Wave Number": where the next start opens.
+    start_wave: u32,
     spawned: u32,
     killed: u32,
     serial: u32,
     zombies: Vec<Zombie>,
+    /// When the Start/Stop, +1, +5, +10 and RESET buttons take their next hit.
+    ready_at: [u64; 5],
+    /// The newest prop a shot reported, for checking button UIDs live.
+    last_prop: Option<Id>,
 }
 
 #[derive(Default)]
 pub struct Tick {
     pub frames: Vec<u8>,
     pub melee_damage: f32,
+    pub new_wave: bool,
 }
 
 impl Horde {
+    pub fn new(props: PracticeHorde) -> Self {
+        Self { props, phase: Phase::Idle, due: 0, wave: 0, start_wave: 1, spawned: 0, killed: 0, serial: 0, zombies: Vec::new(),
+            ready_at: [0; 5], last_prop: None }
+    }
+
     pub fn state(&self) -> serde_json::Value {
         serde_json::json!({
-            "phase": format!("{:?}", self.phase), "wave": self.wave, "waveSize": wave_size(self.wave),
-            "spawned": self.spawned, "killed": self.killed, "alive": self.alive(),
+            "phase": format!("{:?}", self.phase), "wave": self.wave, "startWave": self.start_wave, "waveSize": wave_size(self.wave),
+            "spawned": self.spawned, "killed": self.killed, "alive": self.alive(), "lastProp": self.last_prop.map(Id::to_guid),
         })
     }
 
+    pub fn running(&self) -> bool { self.phase != Phase::Idle }
+
     fn alive(&self) -> u32 { self.zombies.iter().filter(|zombie| zombie.died_at.is_none()).count() as u32 }
+
+    /// A fresh horde with its buttons and panel in their stopped state.
+    pub fn reset(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        *self = Self::new(self.props);
+        let props = self.props;
+        let mut frames = events::announce(build, ids, &[props.start_button, props.skip_buttons[0], props.skip_buttons[1],
+            props.skip_buttons[2], props.reset_button, props.wave_counter]);
+        frames.extend(self.buttons(build, ids));
+        frames.extend(panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave))));
+        frames
+    }
+
+    /// The Start/Stop button's text, and the wave buttons, which show only while the horde is stopped.
+    fn buttons(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let props = self.props;
+        let mut frames = panel(build, ids, props.start_button, Some(if self.running() { "Stop Horde Mode" } else { "Start Horde Mode" }));
+        let idle = !self.running();
+        for (prop, text) in props.skip_buttons.into_iter().zip([" +1 ", " +5 ", "+10"]).chain([(props.reset_button, "RESET")]) {
+            frames.extend(panel(build, ids, prop, idle.then_some(text)));
+        }
+        frames
+    }
 
     pub fn tick(&mut self, build: &Build, ids: &mut IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool) -> Tick {
         let mut tick = Tick::default();
-        let due = *self.due.get_or_insert(now + START_DELAY_MS);
-        if self.phase != Phase::Fighting && now >= due {
+        if self.phase == Phase::Pause && now >= self.due {
             self.wave += 1;
             (self.spawned, self.killed, self.phase) = (0, 0, Phase::Fighting);
+            tick.new_wave = true;
+            tick.frames.extend(panel(build, ids, self.props.wave_counter, Some(&wave_text(self.wave))));
         }
         if self.phase == Phase::Fighting {
             let size = wave_size(self.wave);
@@ -125,7 +186,7 @@ impl Horde {
                 }
             }
             if self.spawned == size && self.alive() == 0 {
-                (self.phase, self.due) = (Phase::Pause, Some(now + WAVE_PAUSE_MS));
+                (self.phase, self.due) = (Phase::Pause, now + WAVE_PAUSE_MS);
             }
         }
         for zombie in &mut self.zombies {
@@ -141,6 +202,44 @@ impl Horde {
         tick
     }
 
+    fn start(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
+        (self.phase, self.due, self.wave) = (Phase::Pause, now, self.start_wave - 1);
+        self.buttons(build, ids)
+    }
+
+    /// Ends the horde: by its button, or when the zombies would kill the player. The next start opens at the
+    /// wave reached.
+    pub fn stop(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames: Vec<u8> = self.zombies.drain(..).flat_map(|zombie| events::remove_entity(build, zombie.entity, ids)).collect();
+        (self.phase, self.start_wave) = (Phase::Idle, self.wave.max(1));
+        frames.extend(self.buttons(build, ids));
+        frames.extend(panel(build, ids, self.props.wave_counter, Some(&wave_text(self.start_wave))));
+        frames
+    }
+
+    /// A shot at a button: each takes one hit per delay.
+    fn press(&mut self, build: &Build, ids: &IdTable, prop: Id, now: u64) -> Vec<u8> {
+        let props = self.props;
+        let buttons = [props.start_button, props.skip_buttons[0], props.skip_buttons[1], props.skip_buttons[2], props.reset_button];
+        let Some(button) = buttons.iter().position(|&known| known == prop) else { return Vec::new() };
+        if now < self.ready_at[button] { return Vec::new(); }
+        self.ready_at[button] = now + if button == 0 { START_BUTTON_DELAY_MS } else { WAVE_BUTTON_DELAY_MS };
+        match button {
+            0 if self.running() => self.stop(build, ids),
+            0 => self.start(build, ids, now),
+            // The wave buttons are hidden while the horde runs.
+            _ if self.running() => Vec::new(),
+            4 => {
+                self.start_wave = 1;
+                panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave)))
+            }
+            _ => {
+                self.start_wave += WAVE_STEPS[button - 1];
+                panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave)))
+            }
+        }
+    }
+
     fn spawn(&mut self, build: &Build, ids: &mut IdTable, now: u64, player: [f32; 3]) -> Vec<u8> {
         let angle = self.serial as f32 * 2.399_963;
         let radius = SPAWN_RADIUS + (self.serial % 5) as f32 * 2.;
@@ -148,7 +247,7 @@ impl Horde {
         let entity = Id { low: FIRST_HANDLE + u64::from(self.serial), ..LOCAL_PLAYER };
         self.serial += 1;
         self.spawned += 1;
-        let (template, faction) = (Id::from_guid(ZOMBIE_NPC).expect("zombie template"), Id::from_guid(ZOMBIE_FACTION).expect("zombie faction"));
+        let (template, faction) = (self.props.zombie, self.props.zombie_faction);
         let mut frames = events::announce(build, ids, &[entity, template, faction]);
         let heading = (player[0] - position[0]).atan2(player[2] - position[2]);
         frames.extend(Npc { entity, template, spawn: Spawn { position, angle: heading }, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
@@ -158,12 +257,21 @@ impl Horde {
         frames
     }
 
-    /// Applies a shot's rays to the living zombies the client named as candidates.
+    /// Presses the buttons a shot reports hitting and applies its rays to the living zombies the client named as
+    /// candidates.
     pub fn on_shot(&mut self, build: &Build, action: &WeaponAction, rounds: i32, bonus: CombatBonus,
         popup: &mut score_feedback::Popup, ids: &mut IdTable, now: u64, clock: i64) -> Vec<u8> {
         let Some(weapon) = build.combat.weapons.get(&action.item_type) else { return Vec::new() };
         if action.rays.len() > rounds as usize * weapon.bullets_per_round as usize { return Vec::new(); }
         let mut frames = Vec::new();
+        let mut props: Vec<Id> = Vec::new();
+        for hit in &action.hits {
+            if !props.contains(&hit.entity) { props.push(hit.entity); }
+        }
+        for prop in props {
+            self.last_prop = Some(prop);
+            frames.extend(self.press(build, ids, prop, now));
+        }
         for ray in &action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue };
             let Some((index, fraction, distance, part)) = self.zombies.iter().enumerate()
@@ -236,6 +344,14 @@ impl Zombie {
 mod tests {
     use super::*;
 
+    fn horde() -> (Horde, IdTable) {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut horde = Horde::new(crate::build::season3().practice.horde.unwrap());
+        assert!(!horde.reset(crate::build::season3(), &mut ids).is_empty());
+        (horde, ids)
+    }
+
     #[test]
     fn wave_curves_follow_the_script_keys() {
         assert_eq!((wave_size(1), wave_size(2), wave_size(15), wave_size(50)), (6, 8, 150, 1200));
@@ -244,39 +360,64 @@ mod tests {
     }
 
     #[test]
+    fn buttons_set_the_starting_wave_and_start_and_stop_the_horde() {
+        let build = crate::build::season3();
+        let (mut horde, mut ids) = horde();
+        let props = horde.props;
+        assert!(horde.tick(build, &mut ids, 0, 0, [0.; 3], true).frames.is_empty(), "nothing before the start button");
+        assert!(!horde.press(build, &ids, props.skip_buttons[1], 0).is_empty());
+        assert!(horde.press(build, &ids, props.skip_buttons[1], WAVE_BUTTON_DELAY_MS - 1).is_empty(), "one press per delay");
+        horde.press(build, &ids, props.skip_buttons[2], 0);
+        assert_eq!(horde.start_wave, 16);
+        horde.press(build, &ids, props.reset_button, 0);
+        horde.press(build, &ids, props.skip_buttons[0], 1000);
+        assert_eq!(horde.start_wave, 2);
+        horde.press(build, &ids, props.start_button, 1000);
+        let tick = horde.tick(build, &mut ids, 1000, 0, [0.; 3], true);
+        assert!(tick.new_wave);
+        assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 opens at once");
+        horde.press(build, &ids, props.skip_buttons[2], 2000);
+        assert_eq!(horde.start_wave, 2, "the wave buttons are hidden while the horde runs");
+        assert!(!horde.press(build, &ids, props.start_button, 2000).is_empty());
+        assert!(!horde.running() && horde.zombies.is_empty());
+        assert_eq!(horde.start_wave, 2, "the next start opens at the wave reached");
+    }
+
+    #[test]
     fn a_wave_spawns_in_fireteams_and_waits_for_every_kill() {
         let build = crate::build::season3();
-        let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let mut horde = Horde::default();
-        let player = [0., 0., 0.];
-        assert!(horde.tick(build, &mut ids, 0, 0, player, true).frames.is_empty(), "nothing before the start delay");
-        let tick = horde.tick(build, &mut ids, START_DELAY_MS, 0, player, true);
-        assert!(!tick.frames.is_empty());
+        let (mut horde, mut ids) = horde();
+        horde.press(build, &ids, horde.props.start_button, 0);
+        assert!(!horde.tick(build, &mut ids, 0, 0, [0.; 3], true).frames.is_empty());
         assert_eq!((horde.wave, horde.spawned, horde.alive()), (1, 6, 6));
         // Killing zombies below the reinforcement threshold spawns nothing: the wave is fully out.
-        for zombie in &mut horde.zombies { zombie.died_at = Some(START_DELAY_MS); }
-        horde.tick(build, &mut ids, START_DELAY_MS + 100, 0, player, true);
+        for zombie in &mut horde.zombies { zombie.died_at = Some(0); }
+        horde.tick(build, &mut ids, 100, 0, [0.; 3], true);
         assert_eq!(horde.phase, Phase::Pause);
-        horde.tick(build, &mut ids, START_DELAY_MS + 100 + WAVE_PAUSE_MS, 0, player, true);
-        assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 has 8 zombies and opens at once");
+        horde.tick(build, &mut ids, 100 + WAVE_PAUSE_MS, 0, [0.; 3], true);
+        assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 has 8 zombies");
     }
 
     #[test]
     fn zombies_close_in_and_bite_with_a_cooldown() {
         let build = crate::build::season3();
-        let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let mut horde = Horde::default();
-        let start = START_DELAY_MS;
-        horde.tick(build, &mut ids, 0, 0, [0.; 3], true);
-        horde.tick(build, &mut ids, start, 0, [0.; 3], true);
-        let (mut now, mut bitten) = (start, 0.);
-        while now < start + 20_000 {
+        let (mut horde, mut ids) = horde();
+        horde.press(build, &ids, horde.props.start_button, 0);
+        let (mut now, mut bitten) = (0, 0.);
+        while now < 20_000 {
             now += 33;
             bitten += horde.tick(build, &mut ids, now, 0, [0.; 3], true).melee_damage;
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
         assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
+    }
+
+    #[test]
+    fn button_text_is_a_json_string_input() {
+        let build = crate::build::season3();
+        let (horde, ids) = horde();
+        let message = crate::wire::Message::parse(&panel(build, &ids, horde.props.wave_counter, Some("   WAVE 3   "))).unwrap();
+        let text = b"\"   WAVE 3   \"";
+        assert!(message.body.windows(text.len()).any(|window| window == text));
     }
 }

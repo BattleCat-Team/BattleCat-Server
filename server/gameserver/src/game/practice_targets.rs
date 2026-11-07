@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::{build::{Build, CombatBonus, WeaponCombat}, content::{self, RangeHitbox, RangeTarget, Spawn, TargetPart}, wire::{Id, IdTable}};
-use super::{actions::{ProjectileRay, WeaponAction}, damage_feedback, data_storage::{self, Item, Value}, events, npc::Npc, object_state, score_feedback};
+use super::{actions::{ProjectileRay, WeaponAction}, damage_feedback, data_storage::{self, Item, Value}, events, npc::Npc, object_state::{self, Input}, score_feedback};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Targets {
@@ -74,9 +74,9 @@ impl Targets {
             frames.extend(events::faction_snapshot(build, target.entity, target.definition.faction, ids));
         }
         frames.extend(object_state::prop_inputs(build, &build.practice.range_targets,
-            &[(102, true), (103, true), (104, true)], ids));
+            &[(102, Input::Bool(true)), (103, Input::Bool(true)), (104, Input::Bool(true))], ids));
         let silhouettes: Vec<Id> = self.targets.iter().filter(|target| !target.classic).map(|target| target.prop).collect();
-        frames.extend(object_state::prop_inputs(build, &silhouettes, &[(107, true)], ids));
+        frames.extend(object_state::prop_inputs(build, &silhouettes, &[(107, Input::Bool(true))], ids));
         frames
     }
 
@@ -93,7 +93,7 @@ impl Targets {
                 target.first_hit = None;
                 target.bullets = 0;
                 frames.extend(events::health_snapshot(build, target.entity, clock, target.definition.max_health, ids));
-                frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, true)], ids));
+                frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, Input::Bool(true))], ids));
             }
         }
         frames
@@ -149,7 +149,7 @@ impl Targets {
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
                 frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: target.entity, source, clock }, now, ids));
                 target.reset_at = Some(now + target.definition.reset_ms);
-                frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, false)], ids));
+                frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, Input::Bool(false))], ids));
                 if record_stats {
                     self.stats.ttk = now.saturating_sub(first_hit) as f32 / 1000.;
                     self.stats.bullets_to_kill = target.bullets;

@@ -212,8 +212,8 @@ impl Gameplay {
     }
 
     /// Turns on the unreleased zombie horde in this Practice session.
-    pub fn enable_horde(&mut self) {
-        if let Some(stations) = &mut self.stations { stations.horde = Some(Default::default()); }
+    pub fn enable_horde(&mut self, props: crate::build::PracticeHorde) {
+        if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props)); }
     }
 
     pub fn on_teleport_finished(&mut self) {
@@ -277,17 +277,27 @@ impl Gameplay {
         }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
-        if let Some(horde) = self.stations.as_mut().and_then(|stations| stations.horde.as_mut()) {
+        let horde = self.stations.as_mut().and_then(|stations| stations.horde.as_mut());
+        let horde_running = horde.as_ref().is_some_and(|horde| horde.running());
+        if let Some(horde) = horde {
             let tick = horde.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock), player.position.position, player.alive());
             frames.extend(tick.frames);
-            // The horde wounds but never kills: Practice has no death flow to return from.
-            let amount = tick.melee_damage.min((player.health - 1.).max(0.));
-            if amount > 0. && player.take_damage(build, amount, server_clock).0 > 0. {
+            let maximum = player.maximum_health(build);
+            if tick.melee_damage >= player.health {
+                // The original's death listener ends the horde ("GAME OVER"). Practice has no death flow to return
+                // from, so the player recovers instead of dying.
+                frames.extend(horde.stop(build, ids));
+                player.heal(build, maximum);
                 frames.extend(player.health_snapshot(build, ids, server_clock));
+            } else {
+                let healed = tick.new_wave && player.heal(build, maximum * super::practice_horde::NEW_WAVE_HEAL);
+                let wounded = tick.melee_damage > 0. && player.take_damage(build, tick.melee_damage, server_clock).0 > 0.;
+                if healed || wounded { frames.extend(player.health_snapshot(build, ids, server_clock)); }
             }
         }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
-        if !self.burning.is_some_and(|burn| burn.incendiary) && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+        let regenerates = !horde_running && !self.burning.is_some_and(|burn| burn.incendiary);
+        if regenerates && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
         frames
     }
 

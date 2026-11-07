@@ -183,7 +183,7 @@ impl Player {
         self.health >= self.maximum_health(build)
     }
 
-    fn maximum_health(&self, build: &Build) -> f32 {
+    pub(super) fn maximum_health(&self, build: &Build) -> f32 {
         (max_health(build, self.applied.map(|applied| applied.faction)) + self.health_bonus) as f32
     }
 

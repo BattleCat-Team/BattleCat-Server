@@ -225,6 +225,23 @@ pub struct Practice {
     /// Original firing-range prop instances; empty until verified for this build.
     #[serde(rename = "rangeTargetProps")]
     pub range_targets: Vec<Id>,
+    /// The unreleased zombie horde; absent in builds without it.
+    pub horde: Option<PracticeHorde>,
+}
+
+/// `scr_trainingfield_hordemodemanager`'s NPC and props: shot buttons start or stop the horde and set its
+/// starting wave, an in-world panel shows the wave.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PracticeHorde {
+    /// `NPC_Hostile_Default_Zombie` and its faction.
+    pub zombie: Id,
+    pub zombie_faction: Id,
+    pub start_button: Id,
+    /// +1, +5 and +10 to the starting wave.
+    pub skip_buttons: [Id; 3],
+    pub reset_button: Id,
+    pub wave_counter: Id,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
