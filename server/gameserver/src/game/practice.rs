@@ -11,16 +11,28 @@ pub enum LoadoutChange {
     Respawn,
 }
 
+/// The unreleased zombie horde (server.ini [Practice] ZombieHorde): off, unlocked by the Rabbid hunt as the original
+/// scripts intended, or with its buttons working at once (the scripts' `zombieEasterEggSkipButtons`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ZombieHorde {
+    Off,
+    #[default]
+    RabbidHunt,
+    Ready,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub session: Duration,
     pub loadout_change: LoadoutChange,
     /// Players who share one Practice world (server.ini [Practice] PlayersPerWorld).
     pub players_per_world: usize,
+    pub zombie_horde: ZombieHorde,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate, players_per_world: 1 }
+        Self { session: Duration::from_secs(60 * 60), loadout_change: LoadoutChange::Immediate, players_per_world: 1,
+            zombie_horde: ZombieHorde::default() }
     }
 }

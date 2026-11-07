@@ -135,6 +135,8 @@ pub struct Form {
     pub session_minutes: u32,
     pub change_on_respawn: bool,
     pub practice_players: u32,
+    /// [Practice] ZombieHorde: Off, RabbidHunt or Ready.
+    pub zombie_horde: String,
     /// Impossible player hits count and are only logged ([AntiCheat] HitChecks=Log).
     pub log_hit_checks: bool,
     pub lobby_minutes: u32,
@@ -219,6 +221,10 @@ impl Form {
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
             practice_players: number(settings, "PlayersPerWorld", 1)?,
+            zombie_horde: match text("ZombieHorde", "RabbidHunt").to_ascii_lowercase().as_str() {
+                "off" => "Off", "ready" => "Ready", "rabbidhunt" => "RabbidHunt",
+                _ => return Err("[Practice] ZombieHorde must be Off, RabbidHunt or Ready".to_owned()),
+            }.to_owned(),
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
@@ -266,6 +272,7 @@ impl Form {
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
         settings.set("Practice", "LoadoutChange", if self.change_on_respawn { "Respawn" } else { "Immediate" }.to_owned());
         settings.set("Practice", "PlayersPerWorld", self.practice_players.to_string());
+        settings.set("Practice", "ZombieHorde", self.zombie_horde.clone());
         settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());

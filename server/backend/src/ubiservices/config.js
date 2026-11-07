@@ -120,15 +120,11 @@ const APPLICATION_GROUPS = {
   "battlecat-microServiceKillSwitches": { Social: false, Money: false, Gifting: false, Clans: false },
 };
 
-// WIP: the unreleased Practice Zone horde. The original server scripts' switch names: zombieEasterEgg turns
-// the Rabbid hunt and horde on, zombieEasterEggSkipButtons shows the horde's buttons without the hunt.
-export const EASTER_EGG_FLAGS = { zombieEasterEgg: true, zombieEasterEggSkipButtons: false };
-
 const SPACE_GROUPS = {
   "us-sdkClientFeaturesSwitches": FEATURE_SWITCHES,
   "us-GlobalSpaceConfig": { friendsSpaceId: ubi.SPACE_ID, spaceId: ubi.SPACE_ID },
   // A missing playCasual switch disables casual playlists; debug and lock switches stay absent.
-  "battlecat-baseFeatureSwitches": { ...Object.fromEntries([
+  "battlecat-baseFeatureSwitches": Object.fromEntries([
     "playCasual", "playShootingGallery", "playCustomMatch", "playHighlightedMode",
     "profile", "loadoutsTab", "factionTab", "challengesProfileTab", "progressionProfileTab",
     "partyManagement", "quickParty", "followSystem", "textChat", "quickChat", "pingSystem",
@@ -143,7 +139,7 @@ const SPACE_GROUPS = {
     // Without these the client lets players use every store item; with them the inventory
     // (ubiservices/store.js, server.ini [Unlocks]) decides. S2 has no _Cosmetics switch.
     "validateStoreItemOwnership", "validateStoreItemOwnership_Cosmetics", "validateStoreItemOwnership_WeaponsAndAttachments",
-  ].map((name) => [name, true])), ...EASTER_EGG_FLAGS },
+  ].map((name) => [name, true])),
   "us-sdkClientUrls": SDK_CLIENT_URLS,
   "battlecat-keelSettings": {
     // Verification requires a CA entity we do not serve; false selects the native bypass.

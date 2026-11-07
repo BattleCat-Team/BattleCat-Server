@@ -68,6 +68,10 @@ implementieren keine zusätzlichen Match-Funktionen: Arena/TDM hat einen noch
 live zu prüfenden Match-Ladepfad; vollständige Matchregeln fehlen. Practice
 bleibt die bereits verfügbare gemeinsame Testwelt.
 
+`[Practice] ZombieHorde` steuert die unveröffentlichte Zombie-Horde in der
+Season-3-Practice: `Off`, `RabbidHunt` (die Buttons funktionieren erst, wenn ein
+Spieler die neun Rabbids abgeschossen hat) oder `Ready` (sofort bereit).
+
 **3. Routerfreigaben**
 
 Jeden Eintrag auf die feste lokale IPv4 des Server-PCs weiterleiten. Externe und

@@ -39,7 +39,7 @@ const JOG_SPEED: f32 = 2.8;
 const SPRINT_SPEED: f32 = 5.2;
 const SPRINT_DISTANCE: f32 = 15.;
 const MELEE_RANGE: f32 = 1.5;
-const MELEE_DAMAGE: f32 = 10.;
+pub const MELEE_DAMAGE: f32 = 10.;
 const MELEE_INTERVAL_MS: u64 = 1200;
 const REPLAN_MS: u64 = 1000;
 /// Not in the data: how long a zombie keeps its portal after appearing (its crawl-out sequence), so zero-delay
@@ -71,9 +71,12 @@ fn wave_size(wave: u32) -> u32 { curve(&WAVE_SIZE, wave as f32).round() as u32 }
 
 fn fireteam_size(wave: u32) -> u32 { curve(&FIRETEAM_SIZE, wave as f32).min(MAX_ALIVE).round() as u32 }
 
-/// Shows `text` on a button or panel prop, or hides the prop.
+/// Shows `text` on a button or panel prop, or hides the prop. Visibility and text go in separate records: the client
+/// has not been seen to take a string input, and a record it rejects would take the visibility along.
 fn panel(build: &Build, ids: &IdTable, prop: Id, text: Option<&str>) -> Vec<u8> {
-    object_state::prop_inputs(build, &[prop], &[(TEXT_PIN, Input::Text(text.unwrap_or(""))), (VISIBLE_PIN, Input::Bool(text.is_some()))], ids)
+    let mut frames = object_state::prop_inputs(build, &[prop], &[(VISIBLE_PIN, Input::Bool(text.is_some()))], ids);
+    frames.extend(object_state::prop_inputs(build, &[prop], &[(TEXT_PIN, Input::Text(text.unwrap_or("")))], ids));
+    frames
 }
 
 fn wave_text(wave: u32) -> String { format!("   WAVE {wave}   ") }
@@ -138,10 +141,16 @@ pub struct Horde {
     last_prop: Option<Id>,
 }
 
+/// A zombie's bite on the player: the zombie and where it stands.
+pub struct Bite {
+    pub zombie: Id,
+    pub from: [f32; 3],
+}
+
 #[derive(Default)]
 pub struct Tick {
     pub frames: Vec<u8>,
-    pub melee_damage: f32,
+    pub bites: Vec<Bite>,
     pub new_wave: bool,
 }
 
@@ -214,8 +223,9 @@ impl Horde {
         let props = self.props;
         for zombie in &mut self.zombies {
             if !zombie.created && now >= zombie.appears_at { tick.frames.extend(zombie.create(build, ids, props, player, now)); }
-            if zombie.created && zombie.died_at.is_none() && now >= zombie.created_at + SETTLE_MS {
-                tick.melee_damage += zombie.steer(build, ids, now, clock, player, player_alive, &mut tick.frames);
+            if zombie.created && zombie.died_at.is_none() && now >= zombie.created_at + SETTLE_MS
+                && zombie.steer(build, ids, now, clock, player, player_alive, &mut tick.frames) {
+                tick.bites.push(Bite { zombie: zombie.entity, from: zombie.position });
             }
         }
         self.zombies.retain(|zombie| {
@@ -355,9 +365,9 @@ impl Zombie {
         frames
     }
 
-    /// Walks toward the player, replans the client's path every second and bites in melee range.
-    /// Returns the damage dealt to the player.
-    fn steer(&mut self, build: &Build, ids: &IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool, frames: &mut Vec<u8>) -> f32 {
+    /// Walks toward the player, replans the client's path every second and bites in melee range. Returns whether
+    /// it bites now.
+    fn steer(&mut self, build: &Build, ids: &IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool, frames: &mut Vec<u8>) -> bool {
         if self.health_pending {
             frames.extend(events::health_snapshot(build, self.entity, clock, ZOMBIE_HEALTH as i32, ids));
             self.health_pending = false;
@@ -387,9 +397,9 @@ impl Zombie {
         }
         if near && player_alive && now >= self.attacked_at + MELEE_INTERVAL_MS {
             self.attacked_at = now;
-            return MELEE_DAMAGE;
+            return true;
         }
-        0.
+        false
     }
 }
 
@@ -466,7 +476,7 @@ mod tests {
         let (mut now, mut bitten) = (0, 0.);
         while now < 20_000 {
             now += 33;
-            bitten += horde.tick(build, &mut ids, now, 0, player, true).melee_damage;
+            bitten += horde.tick(build, &mut ids, now, 0, player, true).bites.len() as f32 * MELEE_DAMAGE;
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
         assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
@@ -510,8 +520,12 @@ mod tests {
     fn button_text_is_a_json_string_input() {
         let build = crate::build::season3();
         let (horde, ids) = horde();
-        let message = crate::wire::Message::parse(&panel(build, &ids, horde.props.wave_counter, Some("   WAVE 3   "))).unwrap();
+        let frames = panel(build, &ids, horde.props.wave_counter, Some("   WAVE 3   "));
         let text = b"\"   WAVE 3   \"";
-        assert!(message.body.windows(text.len()).any(|window| window == text));
+        assert!(frames.windows(text.len()).any(|window| window == text));
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let visible = crate::wire::Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+        assert!(!visible.body.windows(6).any(|window| window == b"string"), "the visibility record carries no text");
     }
 }

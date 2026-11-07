@@ -41,13 +41,14 @@ test("operator URLs allow independent backends and malformed settings fail at st
 });
 
 test("Practice settings have working defaults, accept the documented values and reject the rest", t => {
-  assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice, { sessionMinutes: 60, loadoutChange: "immediate", playersPerWorld: 1 });
-  const root = directory(t, "[Practice]\nSessionMinutes=15\nLoadoutChange=Respawn\nPlayersPerWorld=16\n");
-  assert.deepEqual(loadServerConfig(root, {}).practice, { sessionMinutes: 15, loadoutChange: "respawn", playersPerWorld: 16 });
+  assert.deepEqual(loadServerConfig(directory(t, ""), {}).practice,
+    { sessionMinutes: 60, loadoutChange: "immediate", playersPerWorld: 1, zombieHorde: "rabbidhunt" });
+  const root = directory(t, "[Practice]\nSessionMinutes=15\nLoadoutChange=Respawn\nPlayersPerWorld=16\nZombieHorde=Ready\n");
+  assert.deepEqual(loadServerConfig(root, {}).practice, { sessionMinutes: 15, loadoutChange: "respawn", playersPerWorld: 16, zombieHorde: "ready" });
   assert.equal(loadServerConfig(root, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "90" }).practice.sessionMinutes, 90);
   for (const overrides of [{ XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "0" }, { XD_GAMESERVER_PRACTICE_SESSION_MINUTES: "1441" },
     { XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: "later" }, { XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: "0" },
-    { XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: "65" }])
+    { XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: "65" }, { XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE: "on" }])
     assert.throws(() => loadServerConfig(root, overrides));
 });
 

@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 
 use crate::content;
 use crate::game::plausibility::HitChecks;
-use crate::game::practice::{LoadoutChange, Settings};
+use crate::game::practice::{LoadoutChange, Settings, ZombieHorde};
 use crate::wire::Id;
 
 pub struct Config {
@@ -102,7 +102,13 @@ fn practice_settings(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Se
         Some(players) => players as usize,
         None => defaults.players_per_world,
     };
-    Ok(Settings { session, loadout_change, players_per_world })
+    let zombie_horde = match text("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE").map(|value| value.to_ascii_lowercase()).as_deref() {
+        None | Some("rabbidhunt") => ZombieHorde::RabbidHunt,
+        Some("off") => ZombieHorde::Off,
+        Some("ready") => ZombieHorde::Ready,
+        Some(_) => anyhow::bail!("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE must be Off, RabbidHunt or Ready"),
+    };
+    Ok(Settings { session, loadout_change, players_per_world, zombie_horde })
 }
 
 fn matchmaking_key(text: Option<&str>) -> anyhow::Result<[u8; 32]> {
@@ -117,7 +123,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    use crate::game::practice::{LoadoutChange, Settings};
+    use crate::game::practice::{LoadoutChange, Settings, ZombieHorde};
 
     #[test]
     fn proxy_console_requires_a_loopback_address() {
@@ -137,11 +143,13 @@ mod tests {
     fn practice_settings_default_to_an_hour() {
         assert_eq!(practice(&[]).unwrap(), Settings::default());
         let settings = practice(&[("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "15"),
-            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "16")]).unwrap();
-        assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn, players_per_world: 16 });
+            ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Respawn"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "16"),
+            ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "Ready")]).unwrap();
+        assert_eq!(settings, Settings { session: Duration::from_secs(900), loadout_change: LoadoutChange::Respawn, players_per_world: 16,
+            zombie_horde: ZombieHorde::Ready });
         for (name, value) in [("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "0"), ("XD_GAMESERVER_PRACTICE_SESSION_MINUTES", "1441"),
             ("XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "later"), ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "0"),
-            ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "65")] {
+            ("XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", "65"), ("XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "on")] {
             assert!(practice(&[(name, value)]).is_err(), "{name}={value}");
         }
     }

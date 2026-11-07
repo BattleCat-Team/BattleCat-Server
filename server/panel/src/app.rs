@@ -1482,6 +1482,15 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
                 .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
                     which serves as a multiplayer test world.");
             ui.end_row();
+            ui.label("Zombie horde");
+            let horde = [("Off", "Off"), ("RabbidHunt", "After the Rabbid hunt"), ("Ready", "Ready at once")];
+            egui::ComboBox::from_id_salt("zombie horde").width(200.0)
+                .selected_text(horde.iter().find(|(key, _)| *key == form.zombie_horde).map_or("", |(_, label)| label))
+                .show_ui(ui, |ui| {
+                    for (key, label) in horde { ui.selectable_value(&mut form.zombie_horde, key.to_owned(), label); }
+                }).response.on_hover_text("The unreleased Season 3 easter egg in the Practice Zone. Its buttons start the zombie \
+                    waves; with the Rabbid hunt they work only after a player shot the nine Rabbids.");
+            ui.end_row();
         });
     });
     card(ui, |ui| {

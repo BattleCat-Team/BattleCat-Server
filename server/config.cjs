@@ -69,6 +69,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
   const loadoutChange = String(value("LoadoutChange", "XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE", "Immediate")).toLowerCase();
   if (!["immediate", "respawn"].includes(loadoutChange)) throw new Error("LoadoutChange must be 'Immediate' or 'Respawn'");
+  const zombieHorde = String(value("ZombieHorde", "XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE", "RabbidHunt")).toLowerCase();
+  if (!["off", "rabbidhunt", "ready"].includes(zombieHorde)) throw new Error("ZombieHorde must be 'Off', 'RabbidHunt' or 'Ready'");
   const hitChecks = String(value("HitChecks", "XD_GAMESERVER_HIT_CHECKS", "Block")).toLowerCase();
   if (!["block", "log"].includes(hitChecks)) throw new Error("HitChecks must be 'Block' or 'Log'");
   const antiCheat = Object.freeze({ hitChecks });
@@ -79,6 +81,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     sessionMinutes: whole("SessionMinutes", "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440),
     loadoutChange,
     playersPerWorld: whole("PlayersPerWorld", "XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD", 1, 1, 64),
+    zombieHorde,
   });
   const worlds = Object.freeze({
     maxWorlds: whole("MaxWorlds", "XD_GAMESERVER_MAX_WORLDS", 256, 1, 100_000),
@@ -217,6 +220,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),
+    XD_GAMESERVER_PRACTICE_ZOMBIE_HORDE: settings.practice.zombieHorde,
     XD_GAMESERVER_MAX_WORLDS: String(settings.worlds.maxWorlds),
     XD_GAMESERVER_TICK_RATE: String(settings.worlds.tickRate),
     XD_GAMESERVER_HIT_CHECKS: settings.antiCheat.hitChecks,

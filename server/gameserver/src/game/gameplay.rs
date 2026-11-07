@@ -283,7 +283,7 @@ impl Gameplay {
             let tick = horde.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock), player.position.position, player.alive());
             frames.extend(tick.frames);
             let maximum = player.maximum_health(build);
-            if tick.melee_damage >= player.health {
+            if tick.bites.len() as f32 * super::practice_horde::MELEE_DAMAGE >= player.health {
                 // The original's death listener ends the horde ("GAME OVER"). Practice has no death flow to return
                 // from, so the player recovers instead of dying.
                 frames.extend(horde.stop(build, ids));
@@ -291,8 +291,16 @@ impl Gameplay {
                 frames.extend(player.health_snapshot(build, ids, server_clock));
             } else {
                 let healed = tick.new_wave && player.heal(build, maximum * super::practice_horde::NEW_WAVE_HEAL);
-                let wounded = tick.melee_damage > 0. && player.take_damage(build, tick.melee_damage, server_clock).0 > 0.;
-                if healed || wounded { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+                let mut hits = Vec::new();
+                for bite in &tick.bites {
+                    let (damage, health_lost) = player.take_damage(build, super::practice_horde::MELEE_DAMAGE, server_clock);
+                    // The client's damage feedback shows the hit and its direction, as for a player's melee.
+                    hits.extend(super::damage_feedback::Hit { source: bite.zombie, target: LOCAL_PLAYER, weapon: Id::NULL,
+                        origin: bite.from, position: player.position.position, part: content::TargetPart::Body, damage, health_lost,
+                        killed: false }.message(build, ids));
+                }
+                if healed || !hits.is_empty() { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+                frames.extend(hits);
             }
         }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
