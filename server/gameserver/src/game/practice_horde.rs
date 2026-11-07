@@ -60,21 +60,22 @@ const SETTLE_MS: u64 = 100;
 const FIRST_HANDLE: u64 = 0xC000_0000;
 /// `scr_pvp_agent_debugTextUI`: the original scripts show their player messages with this skill script on the player
 /// (UI `bc_pvp_gamemode_agent_temptextui`). Its start arguments are taken to fill the graph's inputs in order, as a
-/// status graph's single uid argument fills its one input (unverified live).
+/// status graph's single uid argument fills its one input (unverified live). A client reads at most eight arguments,
+/// and a string's Snowdrop text is quoted; an unquoted one made the client drop the connection.
 const TEXT_SCRIPT: Id = Id { low: 0x21C6_59AE_5F85_1CF8, high: 0x0003_3917_EF45_8F30 };
 const FIRST_TEXT_HANDLE: u64 = 0xC800_0000;
 
 /// A text message's graph inputs after the text, as Snowdrop text: lifetime, destroy time, screen offset, text and icon
-/// colours, a flag, timer, scale and icon index.
-struct Layout([&'static str; 9]);
+/// colours, a flag and timer. Scale and icon index, the ninth and tenth inputs, keep the graph's defaults (1, none).
+struct Layout([&'static str; 7]);
 /// The scripts' own layouts: wave incoming, wave complete, the remaining-zombie count and GAME OVER.
-const INCOMING: Layout = Layout(["3", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0", "1", "-1"]);
-const COMPLETE: Layout = Layout(["3", "0", "0 250 0", "0 1 0 1", "1 1 1 1", "false", "0", "1", "-1"]);
-const REMAINING: Layout = Layout(["2", "0", "-500 100 0", "0 0 1 1", "0 0 0 1", "false", "0", "0.5", "2"]);
-const GAME_OVER: Layout = Layout(["5", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0", "1.75", "-1"]);
+const INCOMING: Layout = Layout(["3", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0"]);
+const COMPLETE: Layout = Layout(["3", "0", "0 250 0", "0 1 0 1", "1 1 1 1", "false", "0"]);
+const REMAINING: Layout = Layout(["2", "0", "-500 100 0", "0 0 1 1", "0 0 0 1", "false", "0"]);
+const GAME_OVER: Layout = Layout(["5", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0"]);
 /// Not in the scripts: the Rabbid count, the unlock, the chosen start wave and a stop, in white.
-const NOTICE: Layout = Layout(["3", "0", "0 250 0", "1 1 1 1", "1 1 1 1", "false", "0", "1", "-1"]);
-const LAYOUT_TYPES: [&str; 9] = ["float", "float", "float3", "float4", "float4", "bool", "float", "float", "integer"];
+const NOTICE: Layout = Layout(["3", "0", "0 250 0", "1 1 1 1", "1 1 1 1", "false", "0"]);
+const LAYOUT_TYPES: [&str; 7] = ["float", "float", "float3", "float4", "float4", "bool", "float"];
 
 /// The scripts' audio events, played on the player: a Rabbid hit, a finished Practice challenge (the hunt), the horde's
 /// start and a wave cleared.
@@ -313,8 +314,10 @@ impl Horde {
         let instance = Id { low: FIRST_TEXT_HANDLE + u64::from(self.messages), ..LOCAL_PLAYER };
         self.messages += 1;
         let mut frames = events::announce(build, ids, &[TEXT_SCRIPT, instance]);
-        let arguments = std::iter::once(("string", text)).chain(LAYOUT_TYPES.into_iter().zip(layout.0))
+        let quoted = format!("\"{}\"", text.replace('"', "'"));
+        let arguments: Vec<Argument> = std::iter::once(("string", quoted.as_str())).chain(LAYOUT_TYPES.into_iter().zip(layout.0))
             .map(|(type_name, text)| Argument { type_name: type_name.to_owned(), text: text.to_owned() }).collect();
+        debug_assert!(arguments.len() <= 8, "the client reads at most eight skill arguments");
         frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [TEXT_SCRIPT, Id::NULL, Id::NULL], instance, arguments, flags: 0,
             reused_instance: false }.message(ids, build));
         frames
@@ -712,8 +715,8 @@ mod tests {
         }
         let start = start.expect("a skill start");
         let instance = Id { low: FIRST_TEXT_HANDLE, ..LOCAL_PLAYER };
-        let text = b"WAVE 2";
-        assert!(start.body.windows(text.len()).any(|window| window == text));
+        let text = b"\"WAVE 2\"";
+        assert!(start.body.windows(text.len()).any(|window| window == text), "the string argument is quoted");
         assert_eq!(horde.messages, 1);
         assert!(ids.index(instance).is_some() && ids.index(TEXT_SCRIPT).is_some());
     }
