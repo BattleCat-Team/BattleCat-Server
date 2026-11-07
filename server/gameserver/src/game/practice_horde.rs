@@ -58,15 +58,30 @@ const PORTAL_EXIT_MS: u64 = 2000;
 /// A zombie is not steered until its creation reached the client.
 const SETTLE_MS: u64 = 100;
 const FIRST_HANDLE: u64 = 0xC000_0000;
-/// `scr_pvp_agent_debugTextUI`: the original manager shows its GAME OVER line with this skill script on the player
+/// `scr_pvp_agent_debugTextUI`: the original scripts show their player messages with this skill script on the player
 /// (UI `bc_pvp_gamemode_agent_temptextui`). Its start arguments are taken to fill the graph's inputs in order, as a
-/// status graph's single uid argument fills its one input: text, lifetime, destroy time, offset, text colour, icon
-/// colour, a flag, timer, scale and icon index, with the manager's values (unverified live).
+/// status graph's single uid argument fills its one input (unverified live).
 const TEXT_SCRIPT: Id = Id { low: 0x21C6_59AE_5F85_1CF8, high: 0x0003_3917_EF45_8F30 };
 const FIRST_TEXT_HANDLE: u64 = 0xC800_0000;
-const WHITE: &str = "1 1 1 1";
-const RED: &str = "1 0 0 1";
-const YELLOW: &str = "1 1 0 1";
+
+/// A text message's graph inputs after the text, as Snowdrop text: lifetime, destroy time, screen offset, text and icon
+/// colours, a flag, timer, scale and icon index.
+struct Layout([&'static str; 9]);
+/// The scripts' own layouts: wave incoming, wave complete, the remaining-zombie count and GAME OVER.
+const INCOMING: Layout = Layout(["3", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0", "1", "-1"]);
+const COMPLETE: Layout = Layout(["3", "0", "0 250 0", "0 1 0 1", "1 1 1 1", "false", "0", "1", "-1"]);
+const REMAINING: Layout = Layout(["2", "0", "-500 100 0", "0 0 1 1", "0 0 0 1", "false", "0", "0.5", "2"]);
+const GAME_OVER: Layout = Layout(["5", "0", "0 250 0", "1 0 0 1", "1 1 1 1", "false", "0", "1.75", "-1"]);
+/// Not in the scripts: the Rabbid count, the unlock, the chosen start wave and a stop, in white.
+const NOTICE: Layout = Layout(["3", "0", "0 250 0", "1 1 1 1", "1 1 1 1", "false", "0", "1", "-1"]);
+const LAYOUT_TYPES: [&str; 9] = ["float", "float", "float3", "float4", "float4", "bool", "float", "float", "integer"];
+
+/// The scripts' audio events, played on the player: a Rabbid hit, a finished Practice challenge (the hunt), the horde's
+/// start and a wave cleared.
+const RABBID_SOUND: Id = Id { low: 0x4DD3_A189_8BC7_72D8, high: 0x0895_1BF3_35A9_67A5 };
+const UNLOCK_SOUND: Id = Id { low: 0x4C6A_A6B1_45CA_6DF1, high: 0x11CA_25E1_241D_90AE };
+const START_SOUND: Id = Id { low: 0x4C75_E544_EBC0_1B41, high: 0xB8A7_4063_A5D6_29B8 };
+const CLEARED_SOUND: Id = Id { low: 0x4C4A_420C_DFD9_40FA, high: 0xB948_1344_8A44_E5A3 };
 
 /// A stand-in for the hunched zombie, feet at the origin: its skeleton's collision is not reconstructed. Logged
 /// head shots stop 1.4 to 1.5 m above its feet.
@@ -237,8 +252,8 @@ impl Horde {
             (self.spawned, self.killed, self.phase) = (0, 0, Phase::Fighting);
             tick.new_wave = true;
             tick.frames.extend(panel(build, ids, self.props.wave_counter, Some(&wave_text(self.wave))));
-            let text = format!("WAVE {}", self.wave);
-            tick.frames.extend(self.message(build, ids, &text, WHITE));
+            let text = format!("Rabbid Zombie Wave {} Incoming", self.wave);
+            tick.frames.extend(self.message(build, ids, &text, INCOMING));
         }
         if self.phase == Phase::Fighting {
             let size = wave_size(self.wave);
@@ -248,6 +263,9 @@ impl Horde {
             }
             if self.spawned == size && self.alive() == 0 {
                 (self.phase, self.due) = (Phase::Pause, now + WAVE_PAUSE_MS);
+                let text = format!("Rabbid Zombie Wave {} Complete", self.wave);
+                tick.frames.extend(self.message(build, ids, &text, COMPLETE));
+                tick.frames.extend(self.sound(build, ids, CLEARED_SOUND));
             }
         }
         let props = self.props;
@@ -286,20 +304,25 @@ impl Horde {
     pub fn game_over(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let text = format!("     GAME OVER<br>Waves Cleared: {}", self.wave);
         let mut frames = self.stop(build, ids);
-        frames.extend(self.message(build, ids, &text, RED));
+        frames.extend(self.message(build, ids, &text, GAME_OVER));
         frames
     }
 
-    /// Shows `text` on the player's screen for a few seconds.
-    fn message(&mut self, build: &Build, ids: &mut IdTable, text: &str, colour: &str) -> Vec<u8> {
+    /// Shows `text` on the player's screen.
+    fn message(&mut self, build: &Build, ids: &mut IdTable, text: &str, layout: Layout) -> Vec<u8> {
         let instance = Id { low: FIRST_TEXT_HANDLE + u64::from(self.messages), ..LOCAL_PLAYER };
         self.messages += 1;
         let mut frames = events::announce(build, ids, &[TEXT_SCRIPT, instance]);
-        let arguments = [("string", text), ("float", "4"), ("float", "0"), ("float3", "0 250 0"), ("float4", colour), ("float4", WHITE),
-            ("bool", "false"), ("float", "0"), ("float", "1.75"), ("integer", "-1")]
-            .map(|(type_name, text)| Argument { type_name: type_name.to_owned(), text: text.to_owned() }).to_vec();
+        let arguments = std::iter::once(("string", text)).chain(LAYOUT_TYPES.into_iter().zip(layout.0))
+            .map(|(type_name, text)| Argument { type_name: type_name.to_owned(), text: text.to_owned() }).collect();
         frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [TEXT_SCRIPT, Id::NULL, Id::NULL], instance, arguments, flags: 0,
             reused_instance: false }.message(ids, build));
+        frames
+    }
+
+    fn sound(&self, build: &Build, ids: &mut IdTable, sound: Id) -> Vec<u8> {
+        let mut frames = events::announce(build, ids, &[sound]);
+        frames.extend(events::agent_audio(build, LOCAL_PLAYER, sound, ids));
         frames
     }
 
@@ -308,13 +331,16 @@ impl Horde {
         let Some(rabbid) = self.props.rabbids.iter().position(|&known| known == prop) else { return Vec::new() };
         if self.rabbids_hit[rabbid] || self.unlocked() { return Vec::new(); }
         self.rabbids_hit[rabbid] = true;
+        let mut frames = self.sound(build, ids, RABBID_SOUND);
         if self.unlocked() {
-            let mut frames = self.show(build, ids);
-            frames.extend(self.message(build, ids, "HORDE MODE UNLOCKED", YELLOW));
+            frames.extend(self.show(build, ids));
+            frames.extend(self.sound(build, ids, UNLOCK_SOUND));
+            frames.extend(self.message(build, ids, "Horde Mode unlocked", NOTICE));
             return frames;
         }
-        let text = format!("RABBIDS {}/{}", self.rabbids_hit.iter().filter(|&&hit| hit).count(), self.rabbids_hit.len());
-        self.message(build, ids, &text, WHITE)
+        let text = format!("Rabbids {}/{}", self.rabbids_hit.iter().filter(|&&hit| hit).count(), self.rabbids_hit.len());
+        frames.extend(self.message(build, ids, &text, NOTICE));
+        frames
     }
 
     /// A shot at a button: each takes one hit per delay.
@@ -328,10 +354,14 @@ impl Horde {
         let mut frames = match button {
             0 if self.running() => {
                 let mut frames = self.stop(build, ids);
-                frames.extend(self.message(build, ids, "HORDE STOPPED", WHITE));
+                frames.extend(self.message(build, ids, "Horde Mode stopped", NOTICE));
                 return frames;
             }
-            0 => return self.start(build, ids, now),
+            0 => {
+                let mut frames = self.start(build, ids, now);
+                frames.extend(self.sound(build, ids, START_SOUND));
+                return frames;
+            }
             // The wave buttons are hidden while the horde runs.
             _ if self.running() => return Vec::new(),
             4 => {
@@ -343,8 +373,8 @@ impl Horde {
                 panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave)))
             }
         };
-        let text = format!("START WAVE {}", self.start_wave);
-        frames.extend(self.message(build, ids, &text, WHITE));
+        let text = format!("Starting wave {}", self.start_wave);
+        frames.extend(self.message(build, ids, &text, NOTICE));
         frames
     }
 
@@ -412,6 +442,9 @@ impl Horde {
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
                 frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: zombie.entity, source, clock }, now, ids));
                 self.killed += 1;
+                let size = wave_size(self.wave);
+                let text = format!("({}/{size})", size.saturating_sub(self.killed));
+                frames.extend(self.message(build, ids, &text, REMAINING));
             }
         }
         frames
@@ -669,7 +702,7 @@ mod tests {
     fn messages_start_the_text_graph_with_the_managers_layout() {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
-        let frames = horde.message(build, &mut ids, "WAVE 2", WHITE);
+        let frames = horde.message(build, &mut ids, "WAVE 2", NOTICE);
         let mut reader = crate::wire::FrameReader::default();
         reader.push(&frames);
         let mut start = None;

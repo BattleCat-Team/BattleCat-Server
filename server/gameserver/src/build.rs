@@ -125,6 +125,8 @@ pub struct Events {
     pub npc_motion_plan: Option<u16>,
     /// An NPC's animation command (`RShared_AIAnimNetworkEvent`, S3 48): the agent, an animation name and a kind.
     pub ai_anim: Option<u16>,
+    /// Plays an audio event on an agent (S3 80, serializer `232bb20`: the agent, then the audio event).
+    pub agent_audio: Option<u16>,
     /// Another player's agent.
     pub create_player: Option<u16>,
     /// Another player's input records, relayed to drive their agent.

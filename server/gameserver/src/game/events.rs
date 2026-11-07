@@ -25,6 +25,15 @@ pub fn announce(build: &Build, table: &mut IdTable, ids: &[Id]) -> Vec<u8> {
     if added.is_empty() { Vec::new() } else { id_table(build, first_index, &added) }
 }
 
+/// Plays `sound`, an audio event, on `agent`; nothing in builds without the event.
+pub fn agent_audio(build: &Build, agent: Id, sound: Id, ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.agent_audio else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.id(sound);
+    w.into_message(opcode)
+}
+
 pub fn remove_entity(build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.uint(1); // UID list.
