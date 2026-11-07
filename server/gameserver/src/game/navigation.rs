@@ -1,4 +1,5 @@
-//! Walkable triangles of each match map, baked from its active Pilot navigation tiles (`tools/bake_navigation.py`).
+//! Walkable triangles of each match map and the Practice Zone, baked from their active Pilot navigation tiles
+//! (`tools/bake_navigation.py`).
 
 use crate::build::{Build, MatchMap};
 use anyhow::{Context, ensure};
@@ -11,19 +12,23 @@ use std::{
 
 type Point = [f32; 3];
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), Navigation>> = OnceLock::new();
+/// The Practice Zone's file name: its world's "Shooting Range" subnavmesh layer at the Practice profile's state.
+const PRACTICE: &str = "practice";
 
-/// Reads `<data>/navigation/<build>/<map>.bcnav` of every match map that has one; the season's data pack installs them.
+/// Reads `<data>/navigation/<build>/<map>.bcnav` of every match map and the Practice Zone that has one; the season's data
+/// pack installs them.
 pub fn load(data: &Path) -> anyhow::Result<()> {
     let mut maps = HashMap::new();
     for build in crate::build::all() {
-        for map in build.matchmaking.maps.iter().filter(|map| map.loading.is_some()) {
-            let path = data.join("navigation").join(&build.name).join(format!("{}.bcnav", map.key));
+        let keys = build.matchmaking.maps.iter().filter(|map| map.loading.is_some()).map(|map| map.key.as_str()).chain([PRACTICE]);
+        for key in keys {
+            let path = data.join("navigation").join(&build.name).join(format!("{key}.bcnav"));
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
             };
-            maps.insert((build.name.as_str(), map.key.as_str()), Navigation::read(&bytes).with_context(|| format!("invalid {}", path.display()))?);
+            maps.insert((build.name.as_str(), key), Navigation::read(&bytes).with_context(|| format!("invalid {}", path.display()))?);
         }
     }
     MAPS.set(maps).map_err(|_| anyhow::anyhow!("navigation is already loaded"))
@@ -31,6 +36,10 @@ pub fn load(data: &Path) -> anyhow::Result<()> {
 
 pub fn for_map(build: &'static Build, map: &'static MatchMap) -> Option<&'static Navigation> {
     MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))
+}
+
+pub fn for_practice(build: &Build) -> Option<&'static Navigation> {
+    MAPS.get()?.iter().find(|((name, key), _)| *name == build.name && *key == PRACTICE).map(|(_, navigation)| navigation)
 }
 
 fn sub(a: Point, b: Point) -> Point {
@@ -58,7 +67,7 @@ pub struct Navigation {
 }
 
 impl Navigation {
-    fn new(vertices: Vec<Point>, indices: Vec<[usize; 3]>) -> anyhow::Result<Self> {
+    pub(crate) fn new(vertices: Vec<Point>, indices: Vec<[usize; 3]>) -> anyhow::Result<Self> {
         let mut triangles: Vec<_> = indices
             .iter()
             .map(|t| {
@@ -180,6 +189,11 @@ impl Navigation {
             triangle = self.triangles[triangle].neighbors[corner]?;
         }
         None
+    }
+
+    /// The walkable point nearest to `p`, if one lies within 2 m.
+    pub fn snap(&self, p: Point) -> Option<Point> {
+        self.locate(p).map(|(_, at)| at).filter(|&at| distance(at, p) <= 2.)
     }
 
     pub fn route(&self, from: Point, to: Point) -> Vec<Point> {

@@ -5,8 +5,8 @@
 //! groups. Numbers below are the scripts' own values unless noted.
 
 use crate::{build::{Build, CombatBonus, HordePortal, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
-use super::{actions::WeaponAction, damage_feedback, events, npc::{MotionPlan, Npc}, object_state::{self, Input},
-    practice_targets, score_feedback, world::LOCAL_PLAYER};
+use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{MotionPlan, Npc},
+    object_state::{self, Input}, practice_targets, score_feedback, world::LOCAL_PLAYER};
 
 /// `npc_zombie_progression` base health.
 const ZOMBIE_HEALTH: f32 = 160.;
@@ -33,15 +33,25 @@ pub const NEW_WAVE_HEAL: f32 = 0.3;
 /// `ui_inWorld_panel` / `ld_blockout_box` graph inputs: the text and whether the prop shows.
 const TEXT_PIN: i32 = 107;
 const VISIBLE_PIN: i32 = 109;
-/// "Zombie Default" motion patterns: Jog and Sprint ideal speeds. Not in the data: the distance where they sprint,
-/// and the bite.
-const JOG_SPEED: f32 = 2.8;
-const SPRINT_SPEED: f32 = 5.2;
+/// "Zombie Default" motion patterns: Jog and Sprint ideal speeds, selected in a motion plan by their
+/// `MotionPatternGroupEnums` value. Not in the data: the distance where they sprint.
+const JOG: (f32, i32) = (2.8, 0);
+const SPRINT: (f32, i32) = (5.2, 1);
 const SPRINT_DISTANCE: f32 = 15.;
+/// `npc_melee`'s animation state for ordinary NPCs. Not in the data: the reach, the bite's damage, its wind-up before
+/// the hit lands, the animation's length and the pause between bites.
+const MELEE_ANIMATION: &str = "Short Melee";
 const MELEE_RANGE: f32 = 1.5;
+/// The player can step this much further away during the wind-up and still be hit.
+const MELEE_SLACK: f32 = 0.5;
 pub const MELEE_DAMAGE: f32 = 10.;
+const MELEE_WINDUP_MS: u64 = 400;
+const MELEE_ANIMATION_MS: u64 = 1000;
 const MELEE_INTERVAL_MS: u64 = 1200;
 const REPLAN_MS: u64 = 1000;
+/// A path is replanned once the player has moved this far from its goal, and at the latest after the limit.
+const REPLAN_SHIFT: f32 = 2.;
+const REPLAN_LIMIT_MS: u64 = 3000;
 /// Not in the data: how long a zombie keeps its portal after appearing (its crawl-out sequence), so zero-delay
 /// priority portals do not take every spawn.
 const PORTAL_EXIT_MS: u64 = 2000;
@@ -101,9 +111,15 @@ struct Zombie {
     moved_at: u64,
     planned_at: u64,
     plan_id: u64,
-    /// The client is walking a plan that has not been replaced by a stop.
-    moving: bool,
-    attacked_at: u64,
+    /// The waypoints still ahead on the client's current plan, and their goal and speed.
+    path: Vec<[f32; 3]>,
+    goal: [f32; 3],
+    speed: f32,
+    /// When the attack animation ends and when the zombie can bite again.
+    attacking_until: u64,
+    next_bite_at: u64,
+    /// When the bite that is winding up lands.
+    bite_at: Option<u64>,
     health_pending: bool,
     died_at: Option<u64>,
 }
@@ -202,7 +218,8 @@ impl Horde {
         frames
     }
 
-    pub fn tick(&mut self, build: &Build, ids: &mut IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool) -> Tick {
+    pub fn tick(&mut self, build: &Build, ids: &mut IdTable, navigation: Option<&Navigation>, now: u64, clock: i64, player: [f32; 3],
+        player_alive: bool) -> Tick {
         let mut tick = Tick::default();
         if self.phase == Phase::Pause && now >= self.due {
             self.wave += 1;
@@ -222,9 +239,9 @@ impl Horde {
         }
         let props = self.props;
         for zombie in &mut self.zombies {
-            if !zombie.created && now >= zombie.appears_at { tick.frames.extend(zombie.create(build, ids, props, player, now)); }
+            if !zombie.created && now >= zombie.appears_at { tick.frames.extend(zombie.create(build, ids, props, navigation, player, now)); }
             if zombie.created && zombie.died_at.is_none() && now >= zombie.created_at + SETTLE_MS
-                && zombie.steer(build, ids, now, clock, player, player_alive, &mut tick.frames) {
+                && zombie.steer(build, ids, navigation, now, clock, player, player_alive, &mut tick.frames) {
                 tick.bites.push(Bite { zombie: zombie.entity, from: zombie.position });
             }
         }
@@ -302,7 +319,8 @@ impl Horde {
         self.serial += 1;
         self.spawned += 1;
         self.zombies.push(Zombie { entity, position: portal.position, health: ZOMBIE_HEALTH, appears_at, created: false, created_at: 0,
-            moved_at: 0, planned_at: 0, plan_id: 0, moving: false, attacked_at: 0, health_pending: true, died_at: None });
+            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: portal.position, speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
+            health_pending: true, died_at: None });
     }
 
     /// Presses the buttons a shot reports hitting and applies its rays to the living zombies the client named as
@@ -354,9 +372,12 @@ impl Horde {
 }
 
 impl Zombie {
-    /// Creates the zombie at its portal, facing the player.
-    fn create(&mut self, build: &Build, ids: &mut IdTable, props: &PracticeHorde, player: [f32; 3], now: u64) -> Vec<u8> {
+    /// Creates the zombie at its portal, facing the player. Wall portals sit off the walkable ground; like the original
+    /// (`isSpawnOnNavMesh`), the zombie appears on the nearest navigation.
+    fn create(&mut self, build: &Build, ids: &mut IdTable, props: &PracticeHorde, navigation: Option<&Navigation>, player: [f32; 3],
+        now: u64) -> Vec<u8> {
         (self.created, self.created_at, self.moved_at) = (true, now, now);
+        if let Some(at) = navigation.and_then(|mesh| mesh.snap(self.position)) { self.position = at; }
         let mut frames = events::announce(build, ids, &[self.entity, props.zombie, props.zombie_faction]);
         let heading = (player[0] - self.position[0]).atan2(player[2] - self.position[2]);
         frames.extend(Npc { entity: self.entity, template: props.zombie, spawn: Spawn { position: self.position, angle: heading },
@@ -365,42 +386,78 @@ impl Zombie {
         frames
     }
 
-    /// Walks toward the player, replans the client's path every second and bites in melee range. Returns whether
-    /// it bites now.
-    fn steer(&mut self, build: &Build, ids: &IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool, frames: &mut Vec<u8>) -> bool {
+    /// Runs to the player over the navigation and bites in melee range: the attack animation plays and the bite lands
+    /// after its wind-up if the player is still in reach. Returns whether a bite lands now.
+    #[allow(clippy::too_many_arguments)]
+    fn steer(&mut self, build: &Build, ids: &IdTable, navigation: Option<&Navigation>, now: u64, clock: i64, player: [f32; 3],
+        player_alive: bool, frames: &mut Vec<u8>) -> bool {
         if self.health_pending {
             frames.extend(events::health_snapshot(build, self.entity, clock, ZOMBIE_HEALTH as i32, ids));
             self.health_pending = false;
         }
-        let flat = [player[0] - self.position[0], player[2] - self.position[2]];
-        let distance = flat[0].hypot(flat[1]);
-        let heading = flat[0].atan2(flat[1]);
-        let speed = if distance > SPRINT_DISTANCE { SPRINT_SPEED } else { JOG_SPEED };
         let dt = now.saturating_sub(self.moved_at) as f32 / 1000.;
         self.moved_at = now;
-        let step = (speed * dt).min((distance - MELEE_RANGE * 0.8).max(0.));
-        if distance > 1e-3 {
-            self.position = [self.position[0] + flat[0] / distance * step, player[1], self.position[2] + flat[1] / distance * step];
+        let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let heading = (player[0] - self.position[0]).atan2(player[2] - self.position[2]);
+        if let Some(at) = self.bite_at {
+            if now < at { return false; }
+            self.bite_at = None;
+            return player_alive && flat(self.position, player) <= MELEE_RANGE + MELEE_SLACK;
         }
-        let near = distance <= MELEE_RANGE;
-        if near && self.moving {
-            self.plan_id += 1;
-            self.moving = false;
-            frames.extend(MotionPlan::stop(self.entity, self.plan_id, self.position, heading).encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
-        } else if !near && (self.plan_id == 0 || now >= self.planned_at + REPLAN_MS) {
-            self.plan_id += 1;
-            (self.planned_at, self.moving) = (now, true);
-            let stop = (distance - MELEE_RANGE * 0.8).max(0.) / distance;
-            let goal = [self.position[0] + flat[0] * stop, player[1], self.position[2] + flat[1] * stop];
-            frames.extend(MotionPlan::segment(self.entity, self.plan_id, self.position, goal, speed, heading)
-                .encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
+        if now < self.attacking_until { return false; }
+        advance(&mut self.position, &mut self.path, self.speed * dt);
+        if flat(self.position, player) <= MELEE_RANGE {
+            // The attack's stationary plan, or a stop, also ends what remains of the client's path.
+            if player_alive && now >= self.next_bite_at {
+                (self.attacking_until, self.next_bite_at) = (now + MELEE_ANIMATION_MS, now + MELEE_INTERVAL_MS);
+                (self.bite_at, self.plan_id) = (Some(now + MELEE_WINDUP_MS), self.plan_id + 1);
+                frames.extend(MotionPlan::animation(self.entity, self.plan_id, self.position, heading, MELEE_ANIMATION, MELEE_ANIMATION_MS)
+                    .encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
+            } else if !self.path.is_empty() {
+                self.plan_id += 1;
+                frames.extend(MotionPlan::stop(self.entity, self.plan_id, self.position, heading).encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
+            }
+            self.path.clear();
+            return false;
         }
-        if near && player_alive && now >= self.attacked_at + MELEE_INTERVAL_MS {
-            self.attacked_at = now;
-            return true;
-        }
+        let stale = self.path.is_empty() || now >= self.planned_at + REPLAN_MS && flat(self.goal, player) > REPLAN_SHIFT;
+        if !stale && now < self.planned_at + REPLAN_LIMIT_MS { return false; }
+        let (speed, group) = if flat(self.position, player) > SPRINT_DISTANCE { SPRINT } else { JOG };
+        // Off the navigation or with the player out of its reach, the zombie heads straight for them.
+        let mut path = navigation.map(|mesh| mesh.route(self.position, player)).filter(|path| !path.is_empty()).unwrap_or_else(|| vec![player]);
+        stop_short(self.position, &mut path, MELEE_RANGE * 0.8);
+        (self.path, self.goal, self.speed, self.planned_at, self.plan_id) = (path, player, speed, now, self.plan_id + 1);
+        let mut plan = MotionPlan::through(self.entity, self.plan_id, self.position, &self.path, speed, heading, None);
+        plan.motion_group = group;
+        frames.extend(plan.encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
         false
     }
+}
+
+/// Moves `position` `step` metres along `path`, dropping the waypoints it reaches.
+fn advance(position: &mut [f32; 3], path: &mut Vec<[f32; 3]>, mut step: f32) {
+    while let Some(&next) = path.first() {
+        let leg = (0..3).map(|axis| (next[axis] - position[axis]).powi(2)).sum::<f32>().sqrt();
+        if leg > step {
+            *position = std::array::from_fn(|axis| position[axis] + (next[axis] - position[axis]) / leg * step);
+            return;
+        }
+        (*position, step) = (next, step - leg);
+        path.remove(0);
+    }
+}
+
+/// Ends the path `gap` metres before its goal, on its last leg.
+fn stop_short(from: [f32; 3], path: &mut Vec<[f32; 3]>, gap: f32) {
+    let goal = *path.last().expect("a path has a goal");
+    let start = if path.len() > 1 { path[path.len() - 2] } else { from };
+    let leg = (goal[0] - start[0]).hypot(goal[2] - start[2]);
+    if leg <= gap {
+        if path.len() > 1 { path.pop(); }
+        return;
+    }
+    let keep = (leg - gap) / leg;
+    *path.last_mut().expect("a path has a goal") = std::array::from_fn(|axis| start[axis] + (goal[axis] - start[axis]) * keep);
 }
 
 #[cfg(test)]
@@ -427,7 +484,7 @@ mod tests {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
         let props = horde.props;
-        assert!(horde.tick(build, &mut ids, 0, 0, [0.; 3], true).frames.is_empty(), "nothing before the start button");
+        assert!(horde.tick(build, &mut ids, None, 0, 0, [0.; 3], true).frames.is_empty(), "nothing before the start button");
         assert!(!horde.press(build, &ids, props.skip_buttons[1], 0).is_empty());
         assert!(horde.press(build, &ids, props.skip_buttons[1], WAVE_BUTTON_DELAY_MS - 1).is_empty(), "one press per delay");
         horde.press(build, &ids, props.skip_buttons[2], 0);
@@ -436,7 +493,7 @@ mod tests {
         horde.press(build, &ids, props.skip_buttons[0], 1000);
         assert_eq!(horde.start_wave, 2);
         horde.press(build, &ids, props.start_button, 1000);
-        let tick = horde.tick(build, &mut ids, 1000, 0, [0.; 3], true);
+        let tick = horde.tick(build, &mut ids, None, 1000, 0, [0.; 3], true);
         assert!(tick.new_wave);
         assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 opens at once");
         horde.press(build, &ids, props.skip_buttons[2], 2000);
@@ -451,7 +508,7 @@ mod tests {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
         horde.press(build, &ids, horde.props.start_button, 0);
-        assert!(!horde.tick(build, &mut ids, 0, 0, [0.; 3], true).frames.is_empty());
+        assert!(!horde.tick(build, &mut ids, None, 0, 0, [0.; 3], true).frames.is_empty());
         assert_eq!((horde.wave, horde.spawned, horde.alive()), (1, 6, 6));
         let created = horde.zombies.iter().filter(|zombie| zombie.created).count();
         assert_eq!(created, 2, "wave 1 opens group 1, whose two priority portals spawn at once");
@@ -461,9 +518,9 @@ mod tests {
         assert_eq!(distinct.len(), 6, "each portal holds one zombie at a time");
         // Killing zombies below the reinforcement threshold spawns nothing: the wave is fully out.
         for zombie in &mut horde.zombies { zombie.died_at = Some(0); }
-        horde.tick(build, &mut ids, 100, 0, [0.; 3], true);
+        horde.tick(build, &mut ids, None, 100, 0, [0.; 3], true);
         assert_eq!(horde.phase, Phase::Pause);
-        horde.tick(build, &mut ids, 100 + WAVE_PAUSE_MS, 0, [0.; 3], true);
+        horde.tick(build, &mut ids, None, 100 + WAVE_PAUSE_MS, 0, [0.; 3], true);
         assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 has 8 zombies");
     }
 
@@ -476,7 +533,7 @@ mod tests {
         let (mut now, mut bitten) = (0, 0.);
         while now < 20_000 {
             now += 33;
-            bitten += horde.tick(build, &mut ids, now, 0, player, true).bites.len() as f32 * MELEE_DAMAGE;
+            bitten += horde.tick(build, &mut ids, None, now, 0, player, true).bites.len() as f32 * MELEE_DAMAGE;
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
         assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
@@ -514,6 +571,51 @@ mod tests {
             "the reported segment stops short of the body");
         let (_, _, part) = practice_targets::intersect_segment(origin, finish, Spawn { position: feet, angle: 0. }, &HITBOXES).unwrap();
         assert_eq!(part, TargetPart::Head);
+    }
+
+    #[test]
+    fn zombies_run_around_obstacles_and_bite_after_a_wind_up() {
+        // A 30 m square of walkable ground with a 10 m hole between the zombie and the player.
+        let vertices: Vec<[f32; 3]> = (0..4).flat_map(|z| (0..4).map(move |x| [x as f32 * 10., 0., z as f32 * 10.])).collect();
+        let mut triangles = Vec::new();
+        for z in 0..3 {
+            for x in 0..3 {
+                if (x, z) == (1, 1) { continue; }
+                let a = z * 4 + x;
+                triangles.extend([[a, a + 1, a + 5], [a, a + 5, a + 4]]);
+            }
+        }
+        let mesh = Navigation::new(vertices, triangles).unwrap();
+        let build = crate::build::season3();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let entity = Id { low: FIRST_HANDLE, ..LOCAL_PLAYER };
+        ids.add(&[entity]);
+        let mut zombie = Zombie { entity, position: [5., 0., 15.], health: ZOMBIE_HEALTH, appears_at: 0, created: true, created_at: 0,
+            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: [5., 0., 15.], speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
+            health_pending: false, died_at: None };
+        let player = [25., 0., 15.];
+        let mut frames = Vec::new();
+        zombie.steer(build, &ids, Some(&mesh), 0, 0, player, true, &mut frames);
+        assert!(!frames.is_empty() && zombie.speed == SPRINT.0, "a plan goes out at sprint pace");
+        let mut at = zombie.position;
+        for &next in &zombie.path {
+            for step in 0..=20 {
+                let p: [f32; 3] = std::array::from_fn(|axis| at[axis] + (next[axis] - at[axis]) * step as f32 / 20.);
+                assert!(!(p[0] > 10.01 && p[0] < 19.99 && p[2] > 10.01 && p[2] < 19.99), "through the hole at {p:?}");
+            }
+            at = next;
+        }
+        let (mut now, mut bites, mut wound_up) = (0, 0, None);
+        while now < 15_000 && bites == 0 {
+            now += 33;
+            if zombie.steer(build, &ids, Some(&mesh), now, 0, player, true, &mut frames) { bites += 1; }
+            if wound_up.is_none() && zombie.bite_at.is_some() { wound_up = Some(now); }
+        }
+        let wound_up = wound_up.expect("the zombie reaches the player");
+        assert_eq!(bites, 1);
+        assert!(now >= wound_up + MELEE_WINDUP_MS, "the bite lands after its wind-up");
+        assert!((zombie.position[0] - player[0]).hypot(zombie.position[2] - player[2]) <= MELEE_RANGE);
     }
 
     #[test]

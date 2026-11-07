@@ -280,7 +280,8 @@ impl Gameplay {
         let horde = self.stations.as_mut().and_then(|stations| stations.horde.as_mut());
         let horde_running = horde.as_ref().is_some_and(|horde| horde.running());
         if let Some(horde) = horde {
-            let tick = horde.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock), player.position.position, player.alive());
+            let tick = horde.tick(build, ids, super::navigation::for_practice(build), server_clock, player.snapshot_clock(build, server_clock),
+                player.position.position, player.alive());
             frames.extend(tick.frames);
             let maximum = player.maximum_health(build);
             if tick.bites.len() as f32 * super::practice_horde::MELEE_DAMAGE >= player.health {
