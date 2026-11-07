@@ -21,6 +21,14 @@ pub enum Codec {
     Season3,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incendiary {
+    pub damage: u32,
+    pub tick_ms: u64,
+    pub burn_ms: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Events {
@@ -31,7 +39,10 @@ pub struct Events {
     pub shield_state: Option<u16>,
     pub pulse_creation: Option<u16>,
     pub validate_targets: Option<u16>,
+    pub continuous_fire: Option<u16>,
     pub skill_variables: Option<u16>,
+    /// A node's output values, sent by the graph's owner (S3 42).
+    pub graph_outputs: Option<u16>,
     pub melee_push: Option<u16>,
     pub pulse_state: Option<u16>,
     pub metadata_sync: Option<u16>,
@@ -230,8 +241,17 @@ pub struct Build {
     /// Maximum health of factions whose talent changes the base health, as the build's
     /// client computes it. The talent script raises only the maximum.
     pub faction_max_health: HashMap<i32, i32>,
+    #[serde(default)]
+    pub faction_burn_mitigation: HashMap<i32, f32>,
+    /// Factions whose weapon hits set the victim on fire (Cleaners' Incendiary Rounds).
+    #[serde(default)]
+    pub incendiary_rounds: HashMap<i32, Incendiary>,
+    pub burn_status: Option<crate::content::SelfStatus>,
     /// Ability mechanics whose client scripts have been verified for this build.
     pub ability_mechanics: HashSet<Id>,
+    /// Equipment reconstructed for this build only; shared item grants otherwise stay unchanged.
+    #[serde(default)]
+    pub ability_equipment: HashMap<Id, AbilityEquipment>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.
@@ -249,6 +269,12 @@ pub struct Build {
     pub combat: Combat,
     #[serde(skip)]
     pub matchmaking: MatchCatalog,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct AbilityEquipment {
+    pub module: crate::content::Module,
+    pub ammo: crate::content::Ammo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

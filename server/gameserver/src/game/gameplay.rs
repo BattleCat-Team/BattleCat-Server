@@ -50,6 +50,8 @@ pub struct Gameplay {
     /// Non-renewing areas already applied to this player, by owner connection and graph instance.
     pub(super) applied_healing_areas: Vec<(usize, Id)>,
     pub(super) disruption: Option<super::talents::Disruption>,
+    pub(super) burning: Option<super::skills::fire::Burning>,
+    pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.
     pub(super) swept_by: Vec<(usize, Id)>,
     shot_budget: super::plausibility::ShotBudget,
@@ -100,7 +102,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
@@ -112,7 +114,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
@@ -259,10 +261,13 @@ impl Gameplay {
         let clock = player.clock.now(server_clock);
         let mut frames = self.popup.tick(build, server_clock, ids);
         frames.extend(self.assist_popup.tick(build, server_clock, ids));
+        if !player.alive() && player.abilities.equipped.is_some_and(|skill| skill.flame().is_some()) {
+            frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true));
+        }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
-        if player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+        if !self.burning.is_some_and(|burn| burn.incendiary) && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
         frames
     }
 
@@ -328,6 +333,10 @@ impl Gameplay {
                             *rejected_shots += 1;
                             continue;
                         }
+                        player.abilities.fired(action.item, server_clock);
+                        if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin {
+                            player.abilities.aim_flame(origin, ray.end);
+                        }
                         shots.push(AcceptedShot { action: action.clone(), rounds, bonus });
                         echoes.extend(player.abilities.end_status(build, ids, server_clock));
                         if let Some(stations) = stations.as_mut() {
@@ -347,7 +356,7 @@ impl Gameplay {
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
-            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock));
+            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
             echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);

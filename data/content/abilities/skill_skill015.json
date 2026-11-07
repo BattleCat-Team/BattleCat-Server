@@ -4,5 +4,20 @@
   "module": {
     "id": "2736EF8C61FC791E0002BA87B62F5F3D",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "2736EF8C61FC6BC8000303437ABA0941",
+    "impactScript": "2736EF8C61FC6AF4000301662851BB2C",
+    "maxFlightMs": 0,
+    "durationMs": 5000,
+    "cooldownMs": 30000,
+    "firebomb": {
+      "blast": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
+      "patchRadius": 2,
+      "patchDamage": 10,
+      "tickMs": 500,
+      "burnMs": 1000
+    }
   }
 }

@@ -4,5 +4,40 @@
   "module": {
     "id": "2736EF8C5DA75CB700032CA778F27D19",
     "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "2736EF8C5DA768DE00035688CB5639BF",
+    "deployScript": "4EF8D9875DDEFA1200075913E0E61712",
+    "npcTemplate": "4EF8D9875DDF05F2000E1ACC6446B4D3",
+    "spawnNode": 27958,
+    "lifetimeMs": 6000,
+    "cooldownMs": 30000,
+    "maxFlightMs": 0,
+    "spawnHeight": 1.2,
+    "maxHealth": 100,
+    "baseHealth": 100,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "hitboxes": [
+      { "part": "body", "center": [0, 0, 0], "size": [0.5, 0.3, 0.5], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0, 0], "size": [0.5, 0.3, 0.5], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0, 0], "size": [0.5, 0.3, 0.5], "rotation": [0, 0, 0] }
+    ],
+    "incinerator": {
+      "range": 20,
+      "speed": 20,
+      "acceleration": 25,
+      "blast": { "minDamage": 60, "maxDamage": 100, "minRadius": 1, "maxRadius": 6 },
+      "proxyTemplate": "4EF8D9875EE3B9CD0003558C631978D8",
+      "proxyNode": 29299,
+      "impactNode": 33413,
+      "proxyScript": "4EF8D9875EE40CE3000340B5590D4984",
+      "patchIntervalMs": 300,
+      "patchDurationMs": 7000,
+      "patchRadius": 3,
+      "patchDamage": 10,
+      "patchTickMs": 500,
+      "burnMs": 1000
+    }
   }
 }

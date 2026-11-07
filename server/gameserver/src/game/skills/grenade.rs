@@ -25,6 +25,7 @@ pub struct Grenade {
     pub self_status: Option<crate::content::SelfStatus>,
     pub cooldown_ms: u64,
     pub pulse: Option<crate::content::Pulse>,
+    pub firebomb: Option<crate::content::Firebomb>,
 }
 
 impl Grenade {
@@ -39,7 +40,7 @@ impl Grenade {
         let remaining = request.fuse_ms.saturating_sub(elapsed).max(0) as u64;
         let flight_left = end.elapsed_ms.min(request.fuse_ms).saturating_sub(elapsed).max(0) as u64;
         Self { handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
-            end, counter: request.counter, overcooked, script: grenade.impact_script, equip: Id::NULL, weapon, object_kind: Some(grenade.ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None }
+            end, counter: request.counter, overcooked, script: grenade.impact_script, equip: Id::NULL, weapon, object_kind: Some(grenade.ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None, firebomb: None }
     }
 
     /// Syntax alone does not authorize a use: the caller also checks the granted item, cooldown,
@@ -53,8 +54,11 @@ impl Grenade {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let handover_at = server_clock + request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         Self { handover_at, explode_at: handover_at + thrown.duration_ms, end: request.end, counter: request.counter,
-            overcooked: false, script: thrown.impact_script, equip: thrown.equip_script, weapon, object_kind: None, area_heal: thrown.area_heal, self_status: thrown.self_status, cooldown_ms: thrown.cooldown_ms, pulse: thrown.pulse }
+            overcooked: false, script: thrown.impact_script, equip: thrown.equip_script, weapon, object_kind: None, area_heal: thrown.area_heal, self_status: thrown.self_status, cooldown_ms: thrown.cooldown_ms, pulse: thrown.pulse, firebomb: thrown.firebomb }
     }
+
+    pub fn position(self) -> [f32; 3] { self.end.position }
+    pub fn weapon(self) -> Id { self.weapon }
 
     pub fn world_object(self, object: Id, source: Id) -> crate::game::object_state::WorldSkillObject {
         crate::game::object_state::WorldSkillObject { object, source, owner: super::super::world::LOCAL_PLAYER,
@@ -206,7 +210,7 @@ mod tests {
     #[test]
     fn impact_effect_matches_the_original_encoder() {
         let frag = Grenade { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
-            script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None,
+            script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), area_heal: None, self_status: None, cooldown_ms: 0, pulse: None, firebomb: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 500 } };
         let instance = Id { low: 0x200, high: 0x100000000 };
         let mut ids = IdTable::default();

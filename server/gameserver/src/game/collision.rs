@@ -193,6 +193,18 @@ impl Collision {
         }
         false
     }
+
+    /// Locate the first blocking surface on a segment using the same material rules as sight and shots.
+    pub fn impact(&self, from: Vec3, to: Vec3, query: Query) -> Option<Vec3> {
+        if !self.blocked(from, to, query) { return None; }
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..20 {
+            let middle = (low + high) * 0.5;
+            let point = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * middle);
+            if self.blocked(from, point, query) { high = middle; } else { low = middle; }
+        }
+        Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * high))
+    }
 }
 
 /// Möller–Trumbore, both faces; the segment's own end points are excluded.

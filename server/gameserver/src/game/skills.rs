@@ -8,6 +8,7 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 
 mod deployment;
 mod equipped;
+pub mod fire;
 mod grenade;
 mod hijack;
 mod status;
@@ -132,6 +133,38 @@ impl NodeFinished {
         r.uint()?;
         r.finish()?;
         Ok(result)
+    }
+}
+
+/// The values the owner's graph produced at one node (`bool`, `RShared:Entity`, `float3`, ... as text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeOutputs {
+    pub instance: Id,
+    pub node: i32,
+    pub values: Vec<(String, String)>,
+}
+
+impl NodeOutputs {
+    pub fn parse(body: &[u8], actor: Id) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        ensure!(r.int()? == 1, "unsupported node-output actor count");
+        ensure!(r.raw_id()? == actor, "node outputs target another player");
+        let (instance, node) = (r.raw_id()?, r.int()?);
+        r.boolean()?;
+        let count = r.uint()?;
+        ensure!(count <= 16, "too many node outputs");
+        let values = (0..count).map(|_| Ok((r.string(64)?.to_owned(), r.string(256)?.to_owned()))).collect::<anyhow::Result<_>>()?;
+        r.finish()?;
+        Ok(Self { instance, node, values })
+    }
+
+    /// Where a ray cast hit, if this reports one: `bool true`, the entity, `float3`.
+    pub fn hit(&self) -> Option<[f32; 3]> {
+        let [(kind, hit), _, (position_kind, position)] = self.values.as_slice() else { return None; };
+        if kind != "bool" || hit != "true" || position_kind != "float3" { return None; }
+        let mut axes = position.split(' ').map(str::parse::<f32>);
+        let point = [axes.next()?.ok()?, axes.next()?.ok()?, axes.next()?.ok()?];
+        (axes.next().is_none() && point.iter().all(|v| v.is_finite())).then_some(point)
     }
 }
 

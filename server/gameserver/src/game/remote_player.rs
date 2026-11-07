@@ -190,6 +190,7 @@ impl Remote {
                     Some(view) => deployment.with_ids(view.instance, view.entity),
                     None => {
                         let entity = handles.allocate()?;
+                        if deployment.incinerator().is_some() { handles.allocate()?; }
                         let view = deployment.with_ids(self.inventory.instance(), entity);
                         let mut wanted = deployment.npc_resources().to_vec();
                         wanted.extend(view.graph_ids());
@@ -218,7 +219,7 @@ impl Remote {
             }
             Shown::DeploymentRemoved(deployment) => {
                 self.pending.retain(|shown| !matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance));
-                self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove(build, ids))
+                self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove(build, self.entity, ids))
             }
             Shown::DeploymentHealth(deployment) => match self.deployments.get_mut(&deployment.instance) {
                 Some(view) => {
@@ -334,7 +335,7 @@ impl Remote {
 
     /// Removes the soldier and its objects from this client.
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, ids)).collect();
+        let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, self.entity, ids)).collect();
         frames.extend(self.skills.values().flat_map(|(view, _)| view.remove_object(ids, build)));
         frames.extend(self.fields.values().flat_map(|&(instance, _)| super::skills::stop(build, self.entity, instance, ids)));
         frames.extend(self.pulses.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));

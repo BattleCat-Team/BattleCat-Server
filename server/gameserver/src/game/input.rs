@@ -816,7 +816,8 @@ mod tests {
         assert!(relayable_equip(season3(), &barrier));
         let with = |item_type, slot| { let mut request = barrier.clone(); (request.item_type, request.slot) = (item_type, slot); request };
         let drone_strike = Id::from_guid("2736EF8C5DA75D6200032CAD1A5EE460").unwrap();
-        assert!(!relayable_equip(season3(), &with(drone_strike, 3)), "no server mechanic");
+        assert!(relayable_equip(season3(), &with(drone_strike, 3)));
+        assert!(!relayable_equip(season2(), &with(drone_strike, 3)), "unverified build");
         let unknown = Id::from_guid("00000000000000010000000000000001").unwrap();
         assert!(!relayable_equip(season3(), &with(unknown, 4)), "an unknown ultimate");
         assert!(relayable_equip(season3(), &with(unknown, 0)), "a weapon");
