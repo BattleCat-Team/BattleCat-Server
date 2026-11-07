@@ -1,6 +1,6 @@
-//! WIP: the unreleased Practice Zone horde. `scr_trainingfield_hordemodemanager` drives it with shot props:
-//! a Start/Stop button, +1/+5/+10 and RESET buttons for the starting wave, and an in-world panel that shows
-//! the wave. `scr_trainingfield_rabbidzombieattack` spawns the waves of zombie NPCs that hunt the player.
+//! WIP: the unreleased Practice Zone easter egg. Shooting all nine Rabbid props (`scr_trainingfield_findrabbitsminigame`)
+//! unlocks the horde, which `scr_trainingfield_hordemodemanager` drives with shot props: a Start/Stop button,
+//! +1/+5/+10 and RESET buttons for the starting wave, and an in-world panel that shows the wave. `scr_trainingfield_rabbidzombieattack` spawns the waves of zombie NPCs that hunt the player.
 //! The original spawned NPC fireteams at map portal groups; those portals are not extracted, so zombies
 //! appear on a ring around the player. Numbers below are the scripts' own values unless noted.
 
@@ -108,6 +108,10 @@ enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Horde {
     props: PracticeHorde,
+    /// `zombieEasterEggSkipButtons`: the buttons show without the Rabbid hunt.
+    skip_buttons: bool,
+    /// The Rabbids shot so far, by their index in `props.rabbids`.
+    rabbids_hit: [bool; 9],
     phase: Phase,
     due: u64,
     wave: u32,
@@ -131,13 +135,14 @@ pub struct Tick {
 }
 
 impl Horde {
-    pub fn new(props: PracticeHorde) -> Self {
-        Self { props, phase: Phase::Idle, due: 0, wave: 0, start_wave: 1, spawned: 0, killed: 0, serial: 0, zombies: Vec::new(),
+    pub fn new(props: PracticeHorde, skip_buttons: bool) -> Self {
+        Self { props, skip_buttons, rabbids_hit: [false; 9], phase: Phase::Idle, due: 0, wave: 0, start_wave: 1, spawned: 0, killed: 0, serial: 0, zombies: Vec::new(),
             ready_at: [0; 5], last_prop: None }
     }
 
     pub fn state(&self) -> serde_json::Value {
         serde_json::json!({
+            "rabbidsHit": self.rabbids_hit.iter().filter(|&&hit| hit).count(), "unlocked": self.unlocked(),
             "phase": format!("{:?}", self.phase), "wave": self.wave, "startWave": self.start_wave, "waveSize": wave_size(self.wave),
             "spawned": self.spawned, "killed": self.killed, "alive": self.alive(), "lastProp": self.last_prop.map(Id::to_guid),
         })
@@ -145,11 +150,19 @@ impl Horde {
 
     pub fn running(&self) -> bool { self.phase != Phase::Idle }
 
+    /// The manager shows the buttons once the Rabbid hunt is done, or at once with the skip switch.
+    fn unlocked(&self) -> bool { self.skip_buttons || self.rabbids_hit.iter().all(|&hit| hit) }
+
     fn alive(&self) -> u32 { self.zombies.iter().filter(|zombie| zombie.died_at.is_none()).count() as u32 }
 
-    /// A fresh horde with its buttons and panel in their stopped state.
+    /// A fresh hunt and horde: the buttons and panel hide until the hunt unlocks them.
     pub fn reset(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        *self = Self::new(self.props);
+        *self = Self::new(self.props, self.skip_buttons);
+        if self.unlocked() { self.show(build, ids) } else { hide(self.props, build, ids) }
+    }
+
+    /// The buttons and the panel in their stopped state.
+    fn show(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let props = self.props;
         let mut frames = events::announce(build, ids, &[props.start_button, props.skip_buttons[0], props.skip_buttons[1],
             props.skip_buttons[2], props.reset_button, props.wave_counter]);
@@ -217,8 +230,17 @@ impl Horde {
         frames
     }
 
+    /// A shot at a Rabbid: the last one unlocks the buttons.
+    fn hunt(&mut self, build: &Build, ids: &mut IdTable, prop: Id) -> Vec<u8> {
+        let Some(rabbid) = self.props.rabbids.iter().position(|&known| known == prop) else { return Vec::new() };
+        if self.rabbids_hit[rabbid] || self.unlocked() { return Vec::new(); }
+        self.rabbids_hit[rabbid] = true;
+        if self.unlocked() { self.show(build, ids) } else { Vec::new() }
+    }
+
     /// A shot at a button: each takes one hit per delay.
     fn press(&mut self, build: &Build, ids: &IdTable, prop: Id, now: u64) -> Vec<u8> {
+        if !self.unlocked() { return Vec::new(); }
         let props = self.props;
         let buttons = [props.start_button, props.skip_buttons[0], props.skip_buttons[1], props.skip_buttons[2], props.reset_button];
         let Some(button) = buttons.iter().position(|&known| known == prop) else { return Vec::new() };
@@ -270,6 +292,7 @@ impl Horde {
         }
         for prop in props {
             self.last_prop = Some(prop);
+            frames.extend(self.hunt(build, ids, prop));
             frames.extend(self.press(build, ids, prop, now));
         }
         for ray in &action.rays {
@@ -347,7 +370,7 @@ mod tests {
     fn horde() -> (Horde, IdTable) {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let mut horde = Horde::new(crate::build::season3().practice.horde.unwrap());
+        let mut horde = Horde::new(crate::build::season3().practice.horde.unwrap(), true);
         assert!(!horde.reset(crate::build::season3(), &mut ids).is_empty());
         (horde, ids)
     }
@@ -410,6 +433,26 @@ mod tests {
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
         assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
+    }
+
+    #[test]
+    fn all_nine_rabbids_unlock_the_buttons() {
+        let build = crate::build::season3();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let props = build.practice.horde.unwrap();
+        let mut horde = Horde::new(props, false);
+        assert!(!horde.reset(build, &mut ids).is_empty(), "the buttons hide");
+        assert!(horde.press(build, &ids, props.start_button, 0).is_empty(), "locked buttons do nothing");
+        for &rabbid in &props.rabbids[..8] {
+            assert!(horde.hunt(build, &mut ids, rabbid).is_empty());
+            assert!(horde.hunt(build, &mut ids, rabbid).is_empty(), "a second hit counts once");
+        }
+        assert!(!horde.unlocked());
+        assert!(!horde.hunt(build, &mut ids, props.rabbids[8]).is_empty(), "the ninth shows the buttons");
+        assert!(horde.unlocked());
+        assert!(!horde.press(build, &ids, props.start_button, 0).is_empty());
+        assert!(horde.running());
     }
 
     #[test]

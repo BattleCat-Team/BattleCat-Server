@@ -47,14 +47,17 @@ pub struct PlayerData {
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,
     pub loadouts: HashMap<usize, CustomLoadout>,
-    /// The backend's `zombieEasterEgg` flag: the Practice Zone's horde mode.
+    /// The backend's `zombieEasterEgg` flag: the Practice Zone's Rabbid hunt and horde.
     pub zombie_easter_egg: bool,
+    /// `zombieEasterEggSkipButtons`: the horde's buttons show without the Rabbid hunt.
+    pub zombie_easter_egg_skip_buttons: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Features {
     zombie_easter_egg: bool,
+    zombie_easter_egg_skip_buttons: bool,
 }
 
 #[derive(Deserialize)]
@@ -86,7 +89,8 @@ impl Backend {
         let answer: PlayerAnswer = serde_json::from_str(&self.ask(&format!("player {profile} {app_build_id}")).await?)
             .context("invalid player answer from the backend")?;
         let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts,
-            zombie_easter_egg: answer.features.zombie_easter_egg, ..PlayerData::default() };
+            zombie_easter_egg: answer.features.zombie_easter_egg, zombie_easter_egg_skip_buttons: answer.features.zombie_easter_egg_skip_buttons,
+            ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
                 Some(character) => {
@@ -161,7 +165,7 @@ mod tests {
         let (address, command) = console(concat!("ok {\"owned\":[\"EC7D1F47612FE3410002CDD8A76C1205\"],",
             "\"cosmetics\":{\"playerCard\":\"1C860E0F62D8894E000302642074F906\",\"pose\":\"DD301E95618034980002E216CE7FAD6F\",",
             "\"outfit.75CD3A246160DE670002FE2E1349B63B\":\"841B42A264B04FFC00031AAD7F671BAF\"},\"loadouts\":{},",
-            "\"features\":{\"zombieEasterEgg\":true}}\n")).await;
+            "\"features\":{\"zombieEasterEgg\":true,\"zombieEasterEggSkipButtons\":true}}\n")).await;
         let player = Backend::new(address).player("c7891883-31db-48c4-8fbf-c4e55ae723d1", "main_1963").await.unwrap();
         assert_eq!(command.await.unwrap(), "player c7891883-31db-48c4-8fbf-c4e55ae723d1 main_1963\n");
         assert_eq!(player.owned, [Id::from_guid("EC7D1F47612FE3410002CDD8A76C1205").unwrap()]);
@@ -169,7 +173,7 @@ mod tests {
             (Slot::PlayerCard, Id::from_guid("1C860E0F62D8894E000302642074F906").unwrap())]);
         let de_rosa = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
         assert_eq!(player.outfits, HashMap::from([(de_rosa, Id::from_guid("841B42A264B04FFC00031AAD7F671BAF").unwrap())]));
-        assert!(player.zombie_easter_egg);
+        assert!(player.zombie_easter_egg && player.zombie_easter_egg_skip_buttons);
     }
 
     #[tokio::test]
@@ -182,7 +186,7 @@ mod tests {
         assert_eq!(saved, loadout);
         let command = command.await.unwrap();
         let json = command.strip_prefix("loadout p main_1963 3 edit ").unwrap().trim_end();
-        let answer = format!("ok {{\"owned\":[],\"cosmetics\":{{}},\"loadouts\":{{\"3\":{json}}},\"features\":{{\"zombieEasterEgg\":false}}}}\n");
+        let answer = format!("ok {{\"owned\":[],\"cosmetics\":{{}},\"loadouts\":{{\"3\":{json}}},\"features\":{{\"zombieEasterEgg\":false,\"zombieEasterEggSkipButtons\":false}}}}\n");
         let (address, _) = console(Box::leak(answer.into_boxed_str())).await;
         let player = Backend::new(address).player("p", "main_1963").await.unwrap();
         assert_eq!(player.loadouts, HashMap::from([(3, loadout)]));

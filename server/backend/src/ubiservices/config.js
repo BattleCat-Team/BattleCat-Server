@@ -120,9 +120,9 @@ const APPLICATION_GROUPS = {
   "battlecat-microServiceKillSwitches": { Social: false, Money: false, Gifting: false, Clans: false },
 };
 
-// WIP: unreleased Practice Zone horde mode (`scr_trainingfield_rabbidzombieattack`). The client's own
-// switch name; false removes it from the base switches again.
-export const EASTER_EGG_FLAGS = { zombieEasterEgg: true };
+// WIP: the unreleased Practice Zone horde. The original server scripts' switch names: zombieEasterEgg turns
+// the Rabbid hunt and horde on, zombieEasterEggSkipButtons shows the horde's buttons without the hunt.
+export const EASTER_EGG_FLAGS = { zombieEasterEgg: true, zombieEasterEggSkipButtons: false };
 
 const SPACE_GROUPS = {
   "us-sdkClientFeaturesSwitches": FEATURE_SWITCHES,

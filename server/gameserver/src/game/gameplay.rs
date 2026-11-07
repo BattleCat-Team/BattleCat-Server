@@ -211,9 +211,9 @@ impl Gameplay {
         Ok(Some(reply))
     }
 
-    /// Turns on the unreleased zombie horde in this Practice session.
-    pub fn enable_horde(&mut self, props: crate::build::PracticeHorde) {
-        if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props)); }
+    /// Turns on the unreleased Rabbid hunt and zombie horde in this Practice session.
+    pub fn enable_horde(&mut self, props: crate::build::PracticeHorde, skip_buttons: bool) {
+        if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
     }
 
     pub fn on_teleport_finished(&mut self) {

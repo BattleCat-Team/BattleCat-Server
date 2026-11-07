@@ -242,6 +242,8 @@ pub struct PracticeHorde {
     pub skip_buttons: [Id; 3],
     pub reset_button: Id,
     pub wave_counter: Id,
+    /// `scr_trainingfield_findrabbitsminigame`'s Rabbid props: shooting all of them unlocks the buttons.
+    pub rabbids: [Id; 9],
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
