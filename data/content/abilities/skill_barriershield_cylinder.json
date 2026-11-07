@@ -19,6 +19,7 @@
     "maxHealth": 400,
     "baseHealth": 100,
     "healthAttribute": "BAE5695B514B73410000001317336172",
+    "blocking": true,
     "hitboxes": [
       { "part": "body", "center": [-1.97, 1.15, -0.6], "size": [2.1, 2.75, 0.1], "rotation": [-0.2, -0.35, 0.0] },
       { "part": "body", "center": [1.97, 1.15, -0.6], "size": [2.1, 2.75, 0.1], "rotation": [-0.2, 0.35, 0.0] },

@@ -71,6 +71,8 @@ pub struct Gameplay {
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
+    pub(super) heal_popup: score_feedback::Popup,
+    pub(super) blocking_popup: score_feedback::Popup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +106,8 @@ impl Gameplay {
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
-            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
+            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
+            heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking) }
     }
 
     pub fn for_match(plan: Plan, outfits: HashMap<Id, Id>) -> Self {
@@ -115,7 +118,8 @@ impl Gameplay {
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
-            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist) }
+            assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
+            heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking) }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
@@ -259,6 +263,8 @@ impl Gameplay {
         let clock = player.clock.now(server_clock);
         let mut frames = self.popup.tick(build, server_clock, ids);
         frames.extend(self.assist_popup.tick(build, server_clock, ids));
+        frames.extend(self.heal_popup.tick(build, server_clock, ids));
+        frames.extend(self.blocking_popup.tick(build, server_clock, ids));
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));

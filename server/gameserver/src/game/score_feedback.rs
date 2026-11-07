@@ -1,4 +1,4 @@
-//! Native score records (kills, damage assists) for the existing score-event HUD.
+//! Native score records (kills, assists, healing, blocking) for the existing score-event HUD.
 
 use crate::{build::{Build, Codec}, wire::{Id, IdTable, Writer}};
 
@@ -13,13 +13,20 @@ pub const KILL_STREAK: i32 = 9;
 const STREAK_SCORE: i32 = 50;
 /// `ScoreBonusData` "Kill Assist" ("Assist Counts as Kill", bonus 5): no score of its own.
 const KILL_ASSIST: i32 = 5;
+/// The Savior bonuses (`score_bonus.juice`): "Savior" (1) for killing, "Savior Healing" (17) for healing and
+/// "Savior Blocking" (20) for blocking while a teammate is under an enemy's fire.
+const SAVIOR: i32 = 1;
+const SAVIOR_HEALING: i32 = 17;
+const SAVIOR_BLOCKING: i32 = 20;
 
-/// The score event type a popup lists, with its `ScoreData.myScore` (`score_data.juice`).
+/// The score event type a popup lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
     Kill,
     DamageAssist,
+    Heal,
+    Blocking,
 }
 
 impl Kind {
@@ -28,13 +35,36 @@ impl Kind {
         match self {
             Kind::Kill => 1,
             Kind::DamageAssist => 2,
+            Kind::Heal => 26,
+            Kind::Blocking => 28,
         }
     }
 
-    pub fn score(self) -> i32 {
+    /// `ScoreData.myScore` (`score_data.juice`).
+    pub fn score(self, build: &Build) -> i32 {
         match self {
             Kind::Kill => 100,
             Kind::DamageAssist => 50,
+            Kind::Heal => build.heal_score,
+            Kind::Blocking => 10,
+        }
+    }
+
+    /// `ScoreData.myInterval`: the health healed or damage blocked that one event takes.
+    fn interval(self) -> f32 {
+        match self {
+            Kind::Kill | Kind::DamageAssist => 1.,
+            Kind::Heal => 10.,
+            Kind::Blocking => 50.,
+        }
+    }
+
+    /// This type's Savior bonus and its score.
+    pub fn savior(self) -> (i32, i32) {
+        match self {
+            Kind::Kill | Kind::DamageAssist => (SAVIOR, 50),
+            Kind::Heal => (SAVIOR_HEALING, 15),
+            Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
     }
 }
@@ -54,13 +84,21 @@ pub struct Record {
     pub clock: i64,
     pub streak: i32,
     pub kill_assist: bool,
+    pub savior: bool,
 }
 
 impl Record {
     /// `BCShared_ScoreEventTypeBonus` and score pairs.
-    fn bonuses(&self) -> Vec<(i32, i32)> {
+    fn bonuses(&self, kind: Kind) -> Vec<(i32, i32)> {
         let streak = streak_bonus(self.streak);
-        (streak > 0).then_some((KILL_STREAK, streak)).into_iter().chain(self.kill_assist.then_some((KILL_ASSIST, 0))).collect()
+        (streak > 0).then_some((KILL_STREAK, streak)).into_iter()
+            .chain(self.savior.then_some(kind.savior()))
+            .chain(self.kill_assist.then_some((KILL_ASSIST, 0))).collect()
+    }
+
+    /// The record's score, its bonuses included.
+    fn score(&self, build: &Build, kind: Kind) -> i32 {
+        kind.score(build) + self.bonuses(kind).iter().map(|&(_, score)| score).sum::<i32>()
     }
 }
 
@@ -72,6 +110,8 @@ pub struct Popup {
     total: i32,
     bonus_totals: Vec<(i32, i32)>,
     expires_at: Option<u64>,
+    /// Healing or blocking toward the next event, per player (connection) it was for.
+    progress: Vec<(usize, f32)>,
 }
 
 impl Popup {
@@ -82,7 +122,7 @@ impl Popup {
     /// Shows `record` with the records still on screen; each record restarts the lifetime.
     pub fn add(&mut self, build: &Build, record: Record, now: u64, ids: &IdTable) -> Vec<u8> {
         self.total = self.total.saturating_add(1);
-        for (bonus, score) in record.bonuses() {
+        for (bonus, score) in record.bonuses(self.kind) {
             match self.bonus_totals.iter_mut().find(|(known, _)| *known == bonus) {
                 Some((_, total)) => *total = total.saturating_add(score),
                 None => self.bonus_totals.push((bonus, score)),
@@ -92,6 +132,22 @@ impl Popup {
         self.records.push(record);
         self.expires_at = Some(now + LIFETIME_MS);
         records(build, self.kind, &self.records, self.total, &self.bonus_totals, ids)
+    }
+
+    /// Adds `amount` healed or blocked for `player`: each completed interval shows `record`. Returns the score earned
+    /// and the popup message, empty when no interval completed.
+    pub fn accumulate(&mut self, build: &Build, player: usize, amount: f32, record: Record, now: u64, ids: &IdTable) -> (i32, Vec<u8>) {
+        let index = match self.progress.iter().position(|&(known, _)| known == player) {
+            Some(index) => index,
+            None => { self.progress.push((player, 0.)); self.progress.len() - 1 }
+        };
+        let progress = &mut self.progress[index].1;
+        *progress += amount;
+        let events = (*progress / self.kind.interval()).floor();
+        *progress -= events * self.kind.interval();
+        let mut frames = Vec::new();
+        for _ in 0..events as i32 { frames = self.add(build, record, now, ids); }
+        (events as i32 * record.score(build, self.kind), frames)
     }
 
     /// Ends the popup once its lifetime has passed.
@@ -113,7 +169,7 @@ impl Popup {
 /// bonuses by type.
 pub fn records(build: &Build, kind: Kind, records: &[Record], total: i32, bonus_totals: &[(i32, i32)], ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
-    write(build.codec, &mut w, kind, records, total, bonus_totals);
+    write(build, &mut w, kind, records, total, bonus_totals);
     w.into_message(build.events.score_feedback)
 }
 
@@ -126,25 +182,25 @@ fn write_bonuses(w: &mut Writer<'_>, bonuses: &[(i32, i32)]) {
     }
 }
 
-fn write(codec: Codec, w: &mut Writer<'_>, kind: Kind, records: &[Record], total: i32, bonus_totals: &[(i32, i32)]) {
+fn write(build: &Build, w: &mut Writer<'_>, kind: Kind, records: &[Record], total: i32, bonus_totals: &[(i32, i32)]) {
     w.uint(records.len() as u32);
     for record in records {
         w.int(kind.native());
-        write_bonuses(w, &record.bonuses());
+        write_bonuses(w, &record.bonuses(kind));
         w.string("");
         w.id(record.target);
         // The popup shows a record's score, its bonuses included; the bonus list names them.
-        w.int(kind.score() + streak_bonus(record.streak));
+        w.int(record.score(build, kind));
         w.int(1); // One target.
         w.boolean(false);
         w.int(record.source);
         w.i64(record.clock);
-        if codec == Codec::Season3 { w.boolean(true); }
+        if build.codec == Codec::Season3 { w.boolean(true); }
     }
     // Totals of the type: score, total score, count, then bonus totals.
     w.int(kind.native());
-    w.int(total.saturating_mul(kind.score()));
-    w.int(total.saturating_mul(kind.score()).saturating_add(bonus_totals.iter().map(|&(_, score)| score).sum::<i32>()));
+    w.int(total.saturating_mul(kind.score(build)));
+    w.int(total.saturating_mul(kind.score(build)).saturating_add(bonus_totals.iter().map(|&(_, score)| score).sum::<i32>()));
     w.int(total);
     write_bonuses(w, bonus_totals);
 }
@@ -156,33 +212,59 @@ mod tests {
     const TARGET: Id = Id { low: 0x10000, high: 0x100000000 };
 
     #[test]
+    fn a_savior_kill_names_its_bonus_beside_the_streak() {
+        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 2, kill_assist: false, savior: true };
+        assert_eq!(record.bonuses(Kind::Kill), [(KILL_STREAK, 50), (SAVIOR, 50)]);
+        assert_eq!(record.score(crate::build::season3(), Kind::Kill), 200);
+    }
+
+    #[test]
+    fn healing_scores_each_completed_interval_per_teammate() {
+        let (build, mut ids) = (crate::build::season3(), IdTable::default());
+        ids.add(&[TARGET]);
+        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 0, kill_assist: false, savior: false };
+        let mut popup = Popup::new(Kind::Heal);
+        assert_eq!(popup.accumulate(build, 2, 8., record, 0, &ids), (0, Vec::new()));
+        assert_eq!(popup.accumulate(build, 3, 8., record, 0, &ids).0, 0, "progress is per teammate");
+        assert_eq!(popup.accumulate(build, 2, 4., record, 0, &ids).0, 25);
+        let (score, frames) = popup.accumulate(build, 2, 8., Record { savior: true, ..record }, 0, &ids);
+        assert_eq!(score, 40, "the 2 left over and 8 complete one interval, with Savior Healing");
+        assert_eq!(Kind::Heal.score(crate::build::season2()), 10, "Season 2 scores healing lower");
+        assert!(!frames.is_empty());
+        assert_eq!(popup.bonus_totals, [(SAVIOR_HEALING, 15)]);
+        assert_eq!(Popup::new(Kind::Blocking).accumulate(build, 2, 120., Record { savior: true, ..record }, 0, &ids).0, 50,
+            "two blocking events of 10, each with Savior Blocking");
+    }
+
+    #[test]
     fn kill_lists_match_the_original_encoders_decoders_and_validators() {
-        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 1, kill_assist: false };
+        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 1, kill_assist: false, savior: false };
         let headshot = Record { source: 4, clock: 1_000_500, ..kill };
-        for (codec, kills, expected) in [
-            (Codec::Season2, vec![kill], fixture!("season2-target-score-raw")),
-            (Codec::Season3, vec![kill], fixture!("season3-target-score-raw")),
-            (Codec::Season2, vec![Record { source: 4, ..kill }], fixture!("season2-target-headshot-score-raw")),
-            (Codec::Season3, vec![Record { source: 4, ..kill }], fixture!("season3-target-headshot-score-raw")),
+        let (season2, season3) = (crate::build::season2(), crate::build::season3());
+        for (build, kills, expected) in [
+            (season2, vec![kill], fixture!("season2-target-score-raw")),
+            (season3, vec![kill], fixture!("season3-target-score-raw")),
+            (season2, vec![Record { source: 4, ..kill }], fixture!("season2-target-headshot-score-raw")),
+            (season3, vec![Record { source: 4, ..kill }], fixture!("season3-target-headshot-score-raw")),
             // Packed bools of later records share the first record's byte.
-            (Codec::Season2, vec![kill, headshot], fixture!("season2-target-score-two-kills-raw")),
-            (Codec::Season3, vec![kill, headshot], fixture!("season3-target-score-two-kills-raw")),
+            (season2, vec![kill, headshot], fixture!("season2-target-score-two-kills-raw")),
+            (season3, vec![kill, headshot], fixture!("season3-target-score-two-kills-raw")),
         ] {
             let mut w = Writer::default();
-            write(codec, &mut w, Kind::Kill, &kills, kills.len() as i32, &[]);
+            write(build, &mut w, Kind::Kill, &kills, kills.len() as i32, &[]);
             assert_eq!(w.into_bytes(), expected);
         }
     }
 
     #[test]
     fn a_streak_kill_carries_its_bonus_as_the_original_codecs_encode_it() {
-        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 4, kill_assist: false };
+        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 4, kill_assist: false, savior: false };
         assert_eq!(streak_bonus(4), 150);
-        for (codec, expected) in [(Codec::Season2, fixture!("season2-target-score-streak-raw")),
-            (Codec::Season3, fixture!("season3-target-score-streak-raw"))] {
+        for (build, expected) in [(crate::build::season2(), fixture!("season2-target-score-streak-raw")),
+            (crate::build::season3(), fixture!("season3-target-score-streak-raw"))] {
             let mut w = Writer::default();
-            write(codec, &mut w, Kind::Kill, &[kill], 1, &[(KILL_STREAK, streak_bonus(4))]);
-            assert_eq!(w.into_bytes(), expected, "{codec:?}");
+            write(build, &mut w, Kind::Kill, &[kill], 1, &[(KILL_STREAK, streak_bonus(4))]);
+            assert_eq!(w.into_bytes(), expected, "{}", build.app_build_id);
         }
     }
 

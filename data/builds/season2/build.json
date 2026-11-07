@@ -101,6 +101,7 @@
     "death": 16,
     "kill": 17
   },
+  "healScore": 10,
   "eventSources": {
     "headshotKill": 4
   },

@@ -253,6 +253,9 @@ pub struct DeployedNpc {
     pub remote_script: Option<Id>,
     pub replicated: Option<ReplicatedMetadata>,
     pub spiderbot: Option<Spiderbot>,
+    /// Stops hostile fire for its team: the damage it takes scores Blocking for whoever controls it.
+    #[serde(default)]
+    pub blocking: bool,
 }
 
 /// DedSec's Spiderbot in its `v2` form (`spiderbotv2` switch): a drone that follows its owner and

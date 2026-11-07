@@ -238,6 +238,8 @@ pub struct Build {
     pub faction_announcers: HashMap<i32, Id>,
     pub event_actions: EventActions,
     pub event_sources: EventSources,
+    /// `ScoreData` "Healing" `myScore` (`score_data.juice`): the score for every 10 health healed on a teammate.
+    pub heal_score: i32,
     pub world_info: WorldInfoLayout,
     /// The "Player" archetype resource referenced by WorldInfo.
     pub player_profile: Id,

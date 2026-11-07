@@ -38,6 +38,8 @@ pub struct ProximityHealing {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AreaHealing {
     pub heal: AreaHeal,
+    /// The player (connection) who heals: the area's owner, or whoever took the device over.
+    pub healer: usize,
     /// The talent-rule instance that shows the status on this player.
     pub instance: Id,
     /// The status graph, started after the client has processed the rule.

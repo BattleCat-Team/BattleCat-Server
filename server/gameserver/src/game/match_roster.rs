@@ -33,6 +33,8 @@ pub struct Stats {
     pub score: i32,
     pub longest_streak: i32,
     pub headshot_kills: i32,
+    /// Kills of enemies who had just damaged a teammate.
+    pub savior_kills: i32,
 }
 
 pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> Vec<u8> {

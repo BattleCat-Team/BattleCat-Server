@@ -190,6 +190,8 @@ impl Deployment {
 
     pub fn alive(&self) -> bool { self.health > 0. }
 
+    pub fn blocking(&self) -> bool { self.npc.blocking }
+
     pub fn position(&self) -> [f32; 3] { self.pos }
 
     /// The EMP drone that follows its controller, while it stands.

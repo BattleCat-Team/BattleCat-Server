@@ -226,6 +226,14 @@ fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32;
 const DAMAGE_ASSIST_SHARE: f32 = 0.10;
 const KILL_ASSIST_SHARE: f32 = 0.66;
 const ASSIST_WINDOW_MS: u64 = 5_000;
+/// How recently an enemy must have damaged a teammate for a Savior bonus on killing that enemy, healing the teammate
+/// or blocking that enemy (server policy: the game data names the bonuses, the original server's rule is unknown).
+const SAVIOR_WINDOW_MS: u64 = 3_000;
+
+/// Whether an enemy damaged `player` within `SAVIOR_WINDOW_MS`.
+fn under_fire(player: &super::player::Player, now: u64) -> bool {
+    player.alive() && player.attackers.iter().any(|attacker| now.saturating_sub(attacker.at) <= SAVIOR_WINDOW_MS)
+}
 
 /// The members other than the killer who earned an assist on a death at `now`, and whether it is a Kill Assist.
 fn assisters(attackers: &[super::player::Attacker], killer: usize, now: u64) -> Vec<(usize, bool)> {
@@ -669,8 +677,15 @@ impl Instance {
             let destroyed = practice.player.abilities.damage_deployment(amount, now);
             let deployment = practice.player.abilities.deployment.expect("hit deployment");
             let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+            let blocker = deployment.blocking().then(|| deployment.taken_by().map_or(member.conn(), |(conn, _)| conn));
             self.members[index].send(("deployment-health", frames), &self.log);
             self.show(index);
+            if let Some(blocker) = blocker {
+                let shooter_conn = self.members[shooter].member.conn();
+                let savior = self.members.iter().position(|seat| seat.member.conn() == blocker)
+                    .is_some_and(|blocker| self.saved_teammate(blocker, shooter_conn));
+                self.credit_support(blocker, score_feedback::Kind::Blocking, shooter_conn, amount, savior);
+            }
             if destroyed {
                 let member = &mut self.members[shooter].member;
                 let gameplay = member.gameplay.as_mut().expect("a shooter plays");
@@ -746,7 +761,12 @@ impl Instance {
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
         for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
         for (victim, hit) in hits { self.damage_player(shooter, victim, shot.action.item_type, hit); }
-        for (victim, hit) in shield_hits { self.confirm_shield_hit(shooter, victim, &shot.action, hit); }
+        let shooter_conn = self.members[shooter].member.conn();
+        for (victim, hit) in shield_hits {
+            let (amount, savior) = (hit.amount, self.saved_teammate(victim, shooter_conn));
+            self.confirm_shield_hit(shooter, victim, &shot.action, hit);
+            self.credit_support(self.members[victim].member.conn(), score_feedback::Kind::Blocking, shooter_conn, amount, savior);
+        }
     }
 
     /// RShared_MeleePushNetworkEvent: the client names the soldier its melee reached. This is also
@@ -878,15 +898,18 @@ impl Instance {
             frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
         }
         self.members[victim].send(("player-damage", frames), &self.log);
+        let savior = killed && self.saved_teammate(shooter, victim_conn);
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
         member.stats.kills += i32::from(killed);
+        member.stats.savior_kills += i32::from(savior);
         let streak = if killed {
             let player = &mut member.gameplay.as_mut().expect("a shooter plays").player;
             player.streak += 1;
             member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
-            member.stats.score += score_feedback::Kind::Kill.score() + score_feedback::streak_bonus(player.streak);
+            member.stats.score += score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(player.streak)
+                + if savior { score_feedback::Kind::Kill.savior().1 } else { 0 };
             player.streak
         } else { 0 };
         let now = member.server_clock();
@@ -897,7 +920,7 @@ impl Instance {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let source = if hit.part == TargetPart::Head { member.build.event_sources.headshot_kill } else { 0 };
             let clock = gameplay.player.snapshot_clock(member.build, now);
-            let record = score_feedback::Record { target, source, clock, streak, kill_assist: false };
+            let record = score_feedback::Record { target, source, clock, streak, kill_assist: false, savior };
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
             frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
                 super::abilities::ChargeEvent::Kill, &member.ids));
@@ -913,6 +936,18 @@ impl Instance {
             self.sync_match_roster(true);
             self.report_death(shooter, victim, weapon, hit.melee, incarnation, position);
         }
+    }
+
+    /// Savior: the killed enemy damaged one of the shooter's living teammates within `SAVIOR_WINDOW_MS`.
+    fn saved_teammate(&self, shooter: usize, enemy: usize) -> bool {
+        let shooter = &self.members[shooter].member;
+        let Some(team) = shooter.team else { return false };
+        self.members.iter().map(|seat| &seat.member).filter(|member| member.conn() != shooter.conn() && member.team == Some(team))
+            .any(|member| {
+                let now = member.server_clock();
+                member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive() && gameplay.player.attackers.iter()
+                    .any(|attacker| attacker.conn == enemy && now.saturating_sub(attacker.at) <= SAVIOR_WINDOW_MS))
+            })
     }
 
     /// Host changes to the whole match: time left and team scores.
@@ -954,15 +989,32 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         let kind = if kill_assist { score_feedback::Kind::Kill } else { score_feedback::Kind::DamageAssist };
         member.stats.assists += 1;
-        member.stats.score += kind.score();
+        member.stats.score += kind.score(member.build);
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
-            streak: 0, kill_assist };
+            streak: 0, kill_assist, savior: false };
         let popup = if kill_assist { &mut gameplay.popup } else { &mut gameplay.assist_popup };
         let mut frames = popup.add(member.build, record, now, &member.ids);
         let event = if kill_assist { super::abilities::ChargeEvent::KillAssist } else { super::abilities::ChargeEvent::DamageAssist };
         frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory, event, &member.ids));
         seat.send(("player-assist", frames), &self.log);
+    }
+
+    /// Healing or blocking by `conn` for `other` (the teammate healed, the enemy blocked): each completed interval
+    /// scores a record that names `other`, with the type's Savior bonus when `savior`.
+    fn credit_support(&mut self, conn: usize, kind: score_feedback::Kind, other: usize, amount: f32, savior: bool) {
+        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
+        let member = &mut seat.member;
+        let now = member.server_clock();
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let Some(Some(remote)) = member.remotes.get(&other) else { return; };
+        let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
+            streak: 0, kill_assist: false, savior };
+        let popup = if kind == score_feedback::Kind::Heal { &mut gameplay.heal_popup } else { &mut gameplay.blocking_popup };
+        let (score, frames) = popup.accumulate(member.build, other, amount, record, now, &member.ids);
+        if score == 0 { return; }
+        member.stats.score += score;
+        seat.send(("support-score", frames), &self.log);
     }
 
     fn score_kill(&mut self, shooter: usize) {
@@ -1252,6 +1304,7 @@ impl Instance {
             (player.alive() && player.has_talent(PROXIMITY_HEAL)).then_some((seat.member.conn(), seat.member.team, player.position.position))
         }).collect();
         let log = &self.log;
+        let mut healed = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
@@ -1277,11 +1330,14 @@ impl Instance {
             let Some(healing) = gameplay.proximity_healing.as_mut() else { continue; };
             let ticks = (now - healing.healed_until) / PROXIMITY_TICK_MS;
             healing.healed_until += ticks * PROXIMITY_TICK_MS;
+            let before = player.health;
             if ticks > 0 && player.heal(build, ticks as f32 * PROXIMITY_HEAL_PER_TICK) {
+                if healing.source != conn { healed.push((healing.source, conn, player.health - before, under_fire(player, now))); }
                 let frames = player.health_snapshot(build, &member.ids, now);
                 seat.send(("proximity-heal", frames), log);
             }
         }
+        for (healer, patient, amount, savior) in healed { self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior); }
     }
 
     /// Applies independent healing statuses from friendly areas. Repeated areas of the same
@@ -1315,6 +1371,7 @@ impl Instance {
             if heal.refreshes { remaining + heal.duration_ms } else { heal.duration_ms }
         };
         let log = &self.log;
+        let mut healed = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
@@ -1354,7 +1411,9 @@ impl Instance {
                 }
                 let ticks = (now.min(healing.until) - healing.healed_until.min(healing.until)) / healing.heal.tick_ms;
                 healing.healed_until += ticks * healing.heal.tick_ms;
+                let before = player.health;
                 if ticks > 0 && player.heal(build, ticks as f32 * healing.heal.heal_per_tick) {
+                    if healing.healer != conn { healed.push((healing.healer, conn, player.health - before, under_fire(player, now))); }
                     frames.extend(player.health_snapshot(build, &member.ids, now));
                 }
                 if healing.heal.ends_at_full_health && player.at_full_health(build) || now >= healing.until {
@@ -1389,8 +1448,12 @@ impl Instance {
                     frames.extend(events::announce(build, &mut member.ids, &[bonus.attribute]));
                     frames.extend(player.set_health_bonus(build, bonus, bonus.amount, &member.ids, now));
                 }
-                if player.heal(build, heal.heal_per_tick) { frames.extend(player.health_snapshot(build, &member.ids, now)); }
-                let healing = AreaHealing { heal, instance, graph: None, until: now + heal.duration_ms,
+                let before = player.health;
+                if player.heal(build, heal.heal_per_tick) {
+                    if source.healer != conn { healed.push((source.healer, conn, player.health - before, under_fire(player, now))); }
+                    frames.extend(player.health_snapshot(build, &member.ids, now));
+                }
+                let healing = AreaHealing { heal, healer: source.healer, instance, graph: None, until: now + heal.duration_ms,
                     healed_until: now, damage_sequence: player.damage_sequence };
                 if heal.ends_at_full_health && player.at_full_health(build) { frames.extend(end(&healing, player, &member.ids)); }
                 else { active.push(healing); }
@@ -1398,6 +1461,7 @@ impl Instance {
             gameplay.area_healing = active;
             if !frames.is_empty() { seat.send(("area-heal", frames), log); }
         }
+        for (healer, patient, amount, savior) in healed { self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior); }
     }
 
     /// Lockout: a sweep growing around its living or dead user disrupts each hostile player it reaches
@@ -2049,6 +2113,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn healing_and_blocking_score_their_intervals_with_savior_bonuses() {
+        use crate::{content::{AreaHeal, Mechanic}, game::{player::Attacker, talents::AreaHealing}};
+        let log = log("support-score");
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for conn in 1..=3 {
+            let mut member = playing(conn, &log);
+            member.team = Some(if conn == 3 { team::Team::Bravo } else { team::Team::Alpha });
+            member.started -= Duration::from_secs(10);
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2, 3], joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33), status,
+            log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        instance.share();
+        let Some(Mechanic::DeployedNpc(remedio)) = crate::content::get().ability(Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap()).unwrap().mechanic else { panic!("El Remedio") };
+        let heal: AreaHeal = remedio.area_heal.unwrap();
+        // Player 1's device heals player 2 for ten ticks.
+        let heal_for = |instance: &mut Instance, healer: usize, under_fire: bool| {
+            let member = &mut instance.members[1].member;
+            let now = member.server_clock();
+            let gameplay = member.gameplay.as_mut().unwrap();
+            gameplay.player.health = 10.;
+            gameplay.player.attackers = if under_fire { vec![Attacker { conn: 3, damage: 20, at: now }] } else { Vec::new() };
+            gameplay.area_healing = vec![AreaHealing { heal, healer, instance: LOCAL_PLAYER, graph: Some(LOCAL_PLAYER), until: now + 1,
+                healed_until: now - 10 * heal.tick_ms, damage_sequence: gameplay.player.damage_sequence }];
+            instance.area_heal();
+        };
+        let healed = 10. * heal.heal_per_tick;
+        let events = (healed / 10.).floor() as i32;
+        assert!(events > 0 && healed <= 90.);
+        let score = |instance: &Instance, index: usize| instance.members[index].member.stats.score;
+        heal_for(&mut instance, 2, false);
+        assert_eq!(score(&instance, 1), 0, "healing oneself scores nothing");
+        heal_for(&mut instance, 1, false);
+        assert_eq!(score(&instance, 0), events * 25);
+        heal_for(&mut instance, 1, true);
+        assert_eq!(score(&instance, 0), events * 25 + events * (25 + 15), "Savior Healing for a teammate under fire");
+        // Player 1 blocks 100 damage of player 3 after player 3 hit player 2.
+        instance.credit_support(1, score_feedback::Kind::Blocking, 3, 100., instance.saved_teammate(0, 3));
+        assert_eq!(score(&instance, 0), events * 65 + 2 * (10 + 15), "two Blocking events with Savior Blocking");
+        assert!(!instance.saved_teammate(1, 3), "player 2 blocking the enemy who hit them saves no teammate");
+    }
+
+    #[tokio::test]
     async fn player_kills_credit_native_charge_to_the_killer_and_both_assist_types() {
         use crate::{build::season3, content::items, game::{abilities::Abilities, player::{Applied, Attacker}}, wire::Message};
         let build = season3();
@@ -2077,6 +2189,10 @@ mod tests {
         let player = &mut victim.gameplay.as_mut().unwrap().player;
         player.health = 10.;
         player.attackers = vec![Attacker { conn: 2, damage: 30, at: now }, Attacker { conn: 3, damage: 80, at: now }];
+        // The victim has just shot the shooter's teammate (connection 2): the kill saves them.
+        let teammate = &mut instance.members[1].member;
+        let now = teammate.server_clock();
+        teammate.gameplay.as_mut().unwrap().player.attackers.push(Attacker { conn: 4, damage: 25, at: now });
         let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
         let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
         instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false });
@@ -2099,6 +2215,12 @@ mod tests {
         assert_eq!(instance.members[0].member.stats.kills, 1);
         assert_eq!(instance.members[1].member.stats.assists, 1);
         assert_eq!(instance.members[2].member.stats.assists, 1);
+        assert_eq!(instance.members[0].member.stats.savior_kills, 1);
+        assert_eq!(instance.members[0].member.stats.score, 150, "a Kill and its Savior bonus");
+        let teammate = &mut instance.members[1].member;
+        teammate.started -= Duration::from_millis(SAVIOR_WINDOW_MS + 1);
+        assert!(!instance.saved_teammate(0, 4), "an older hit saves no one");
+        assert!(!instance.saved_teammate(3, 4), "an enemy's teammates are not saved by the shooter's team");
     }
 
     #[tokio::test]
@@ -2149,7 +2271,7 @@ mod tests {
             let now = member.server_clock();
             let gameplay = member.gameplay.as_mut().unwrap();
             gameplay.proximity_healing.as_mut().unwrap().healed_until -= PROXIMITY_TICK_MS;
-            gameplay.area_healing.push(super::super::talents::AreaHealing { heal, instance: LOCAL_PLAYER, graph: None,
+            gameplay.area_healing.push(super::super::talents::AreaHealing { heal, healer: 1, instance: LOCAL_PLAYER, graph: None,
                 until: now + heal.duration_ms, healed_until: now, damage_sequence: gameplay.player.damage_sequence });
             instance.proximity_heal();
             assert!(healing(&instance, 1).is_none(), "active {guid} ends the passive, including a due heal tick");
@@ -2308,7 +2430,7 @@ mod tests {
         let member = &mut instance.members[1].member;
         let rule_instance = Id { low: 0x300, high: LOCAL_PLAYER.high };
         member.ids.add(&[rule_instance]);
-        let healing_status = super::super::talents::AreaHealing { heal: thrown.area_heal.unwrap(), instance: rule_instance,
+        let healing_status = super::super::talents::AreaHealing { heal: thrown.area_heal.unwrap(), healer: 1, instance: rule_instance,
             graph: None, until: member.server_clock() + 1000, healed_until: member.server_clock() - 500, damage_sequence: 0 };
         let gameplay = member.gameplay.as_mut().unwrap();
         gameplay.area_healing = vec![healing_status];
