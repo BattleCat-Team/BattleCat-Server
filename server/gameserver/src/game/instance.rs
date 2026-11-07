@@ -38,6 +38,9 @@ const IMPACT_TOLERANCE: f32 = 4.;
 const RAY_TOLERANCE: f32 = 0.05;
 /// Height above a shooter's feet from which the reported shot origin must be reachable.
 const BODY_HEIGHT: f32 = 1.;
+/// A soldier's standing height and radius: blast distance counts from the body's surface, so a direct hit does full damage.
+const SOLDIER_HEIGHT: f32 = 1.8;
+const SOLDIER_RADIUS: f32 = 0.4;
 /// The part of a hit segment before the impact that map collision must leave clear; hitboxes reach past
 /// the collision of a wall a soldier stands against.
 const IMPACT_CLEARANCE: f32 = 0.3;
@@ -760,7 +763,13 @@ impl Instance {
         }
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
         for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
-        for (victim, hit) in hits { self.damage_player(shooter, victim, shot.action.item_type, hit); }
+        let incendiary = self.members[shooter].member.gameplay.as_ref().and_then(|gameplay| gameplay.player.applied)
+            .and_then(|applied| self.members[shooter].member.build.incendiary_rounds.get(&applied.faction)).copied();
+        for (victim, hit) in hits {
+            let origin = hit.origin;
+            self.damage_player(shooter, victim, shot.action.item_type, hit);
+            if let Some(burn) = incendiary { self.ignite(shooter, victim, shot.action.item_type, origin, burn.damage, burn.tick_ms, burn.burn_ms); }
+        }
         let shooter_conn = self.members[shooter].member.conn();
         for (victim, hit) in shield_hits {
             let (amount, savior) = (hit.amount, self.saved_teammate(victim, shooter_conn));
@@ -1464,6 +1473,241 @@ impl Instance {
         for (healer, patient, amount, savior) in healed { self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior); }
     }
 
+    fn drones(&mut self) {
+        use super::skills::fire::FirePatch;
+        for owner in 0..self.members.len() {
+            let member = &mut self.members[owner].member;
+            let now = member.server_clock();
+            let (conn, build) = (member.conn(), member.build);
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let (frames, update) = gameplay.player.abilities.fly_deployment(build, now, collision, &member.ids);
+            self.members[owner].send(("incinerator-flight", frames), &self.log);
+            let Some((deployment, patch, finished)) = update else { continue; };
+            let drone = deployment.incinerator().expect("a flying drone");
+            let source_conn = deployment.taken_by().map_or(conn, |(by, _)| by);
+            if let Some(position) = patch {
+                let gameplay = self.members[owner].member.gameplay.as_mut().expect("device owner");
+                gameplay.fire_patches.retain(|patch| now < patch.until);
+                gameplay.fire_patches.push(FirePatch { source: source_conn, weapon: deployment.weapon(), position,
+                    until: now + drone.patch_duration_ms, next_tick: now, radius: drone.patch_radius,
+                    damage: drone.patch_damage, tick_ms: drone.patch_tick_ms, burn_ms: drone.burn_ms });
+            }
+            if !finished { continue; }
+            let Some(source) = self.members.iter().position(|seat| seat.member.conn() == source_conn) else { continue; };
+            let team = self.members[source].member.team;
+            let origin = deployment.position();
+            let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+                if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
+                let player = &seat.member.gameplay.as_ref()?.player;
+                let impact = above(player.position.position, BODY_HEIGHT);
+                if !player.alive() || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot)) { return None; }
+                let feet = player.position.position;
+                let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
+                let damage = drone.blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
+                (damage > 0.).then_some((index, impact, damage))
+            }).collect();
+            for (victim, impact, amount) in victims {
+                self.damage_player(source, victim, deployment.weapon(), PlayerHit { origin, impact,
+                    part: TargetPart::Body, amount, rewind: 0, melee: false });
+            }
+        }
+    }
+
+    /// Sets a living victim on fire; a stronger or longer burn that is already running is kept.
+    fn ignite(&mut self, source: usize, victim: usize, weapon: Id, origin: [f32; 3], damage: u32, tick_ms: u64, burn_ms: u64) {
+        use super::skills::fire::Burning;
+        let conn = self.members[source].member.conn();
+        let member = &mut self.members[victim].member;
+        let now = member.server_clock();
+        let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { return; };
+        match &mut gameplay.burning {
+            Some(burn) if burn.incarnation == gameplay.player.incarnation => {
+                if damage >= burn.damage { burn.weapon = weapon; burn.damage = damage; }
+                burn.incendiary = true;
+                burn.source = conn;
+                burn.origin = origin;
+                burn.until = burn.until.max(now + burn_ms);
+            }
+            _ => gameplay.burning = Some(Burning { incendiary: true, source: conn, weapon, incarnation: gameplay.player.incarnation,
+                origin, until: now + burn_ms, next_tick: now, damage, tick_ms, status: None }),
+        }
+    }
+
+    fn burn_status(&mut self, victim: usize, burn: &mut super::skills::fire::Burning, active: bool) {
+        use super::{remote_player::Shown, skills::UserStatus};
+        let member = &mut self.members[victim].member;
+        let now = member.server_clock();
+        let build = member.build;
+        let player = &mut member.gameplay.as_mut().expect("burn victim").player;
+        let mut frames = Vec::new();
+        match burn.status {
+            Some(status) if !active || now >= status.until => {
+                frames.extend(status.end(build, LOCAL_PLAYER, &member.ids));
+                member.shown.push(Shown::StatusEnded { rule: status.rule });
+                burn.status = None;
+            }
+            Some(mut status) if status.graph.is_none() => {
+                frames.extend(status.start_graph(build, LOCAL_PLAYER, player.inventory.instance(), &mut member.ids));
+                burn.status = Some(status);
+            }
+            None if active => {
+                if let Some(kind) = build.burn_status {
+                    let status = UserStatus { kind, rule: player.inventory.instance(), item: Id::NULL, refill_ms: 0,
+                        graph: None, remaining_ms: burn.until - now, until: burn.until };
+                    frames.extend(status.activate(build, LOCAL_PLAYER, &mut member.ids));
+                    member.shown.push(Shown::Status(status));
+                    burn.status = Some(status);
+                }
+            }
+            _ => {}
+        }
+        if !frames.is_empty() { self.members[victim].send(("burn-status", frames), &self.log); }
+    }
+
+    fn flames(&mut self) {
+        use super::skills::fire::{Burning, in_cone};
+        for victim in 0..self.members.len() {
+            let member = &mut self.members[victim].member;
+            let now = member.server_clock();
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            if let Some(mut burn) = gameplay.burning.filter(|burn| !gameplay.player.alive()
+                || burn.incarnation != gameplay.player.incarnation || now >= burn.until) {
+                gameplay.burning = None;
+                self.burn_status(victim, &mut burn, false);
+            }
+        }
+        for source in 0..self.members.len() {
+            let member = &mut self.members[source].member;
+            let now = member.server_clock();
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            if !gameplay.player.alive() { continue; }
+            let Some((flame, direction)) = gameplay.player.abilities.take_flame(now) else { continue; };
+            let origin = above(gameplay.player.position.position, EYE_HEIGHT);
+            let Some((_, weapon)) = gameplay.player.inventory.skill_items().map(|items| items[0]) else { continue; };
+            let (team, conn) = (member.team, member.conn());
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+                if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
+                let player = &seat.member.gameplay.as_ref()?.player;
+                let impact = above(player.position.position, BODY_HEIGHT);
+                (player.alive() && in_cone(origin, direction, impact, flame.radius as f32, flame.angle_degrees as f32)
+                    && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
+                    .then_some((index, impact))
+            }).collect();
+            for (victim, impact) in victims {
+                self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
+                    amount: flame.damage as f32, rewind: 0, melee: false });
+                let member = &mut self.members[victim].member;
+                let now = member.server_clock();
+                let gameplay = member.gameplay.as_mut().expect("a flame victim plays");
+                if !gameplay.player.alive() { continue; }
+                match &mut gameplay.burning {
+                    Some(burn) if burn.incarnation == gameplay.player.incarnation => {
+                        burn.weapon = weapon;
+                        burn.damage = flame.burn_damage;
+                        burn.refresh(conn, origin, now, flame.burn_ms);
+                    }
+                    _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon, incarnation: gameplay.player.incarnation,
+                        origin, until: now + flame.burn_ms, next_tick: now + flame.burn_tick_ms,
+                        damage: flame.burn_damage, tick_ms: flame.burn_tick_ms, status: None }),
+                }
+            }
+        }
+        for source in 0..self.members.len() {
+            let member = &mut self.members[source].member;
+            let now = member.server_clock();
+            let (conn, team) = (member.conn(), member.team);
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let firebombs = gameplay.player.abilities.take_firebombs(now);
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            for (grenade, blast) in firebombs {
+                let fire = grenade.firebomb.expect("a Firebomb");
+                let origin = above(grenade.position(), 0.1);
+                let patches = super::skills::fire::firebomb_patches(origin);
+                let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+                    if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
+                    let player = &seat.member.gameplay.as_ref()?.player;
+                    let at = player.position.position;
+                    if !player.alive() || collision.is_some_and(|map| map.blocked(origin, above(at, BODY_HEIGHT), Query::Shot)) { return None; }
+                    let damage = if blast { fire.blast.damage(distance(origin, at)) } else { 0. };
+                    let burning = patches.iter().any(|&patch| distance(patch, at) <= fire.patch_radius);
+                    (damage > 0. || burning).then_some((index, at, damage, burning))
+                }).collect();
+                for (victim, impact, amount, burning) in victims {
+                    if amount > 0. {
+                        self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
+                            part: TargetPart::Body, amount, rewind: 0, melee: false });
+                    }
+                    if burning {
+                        let member = &mut self.members[victim].member;
+                        let now = member.server_clock();
+                        let gameplay = member.gameplay.as_mut().expect("a fire victim plays");
+                        if !gameplay.player.alive() { continue; }
+                        match &mut gameplay.burning {
+                            Some(burn) if burn.incarnation == gameplay.player.incarnation => {
+                                burn.weapon = grenade.weapon();
+                                burn.damage = fire.patch_damage;
+                                burn.refresh(conn, origin, now, fire.burn_ms);
+                            }
+                            _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon: grenade.weapon(), incarnation: gameplay.player.incarnation,
+                                origin, until: now + fire.burn_ms, next_tick: now + fire.tick_ms,
+                                damage: fire.patch_damage, tick_ms: fire.tick_ms, status: None }),
+                        }
+                    }
+                }
+            }
+        }
+        let patches: Vec<_> = self.members.iter_mut().flat_map(|seat| {
+            let now = seat.member.server_clock();
+            let Some(gameplay) = seat.member.gameplay.as_mut() else { return Vec::new(); };
+            gameplay.fire_patches.retain(|patch| now < patch.until);
+            gameplay.fire_patches.iter_mut().filter_map(|patch| {
+                if now < patch.next_tick { return None; }
+                patch.next_tick = now + patch.tick_ms;
+                Some(*patch)
+            }).collect()
+        }).collect();
+        for patch in patches {
+            let Some(source) = self.members.iter().position(|seat| seat.member.conn() == patch.source) else { continue; };
+            let team = self.members[source].member.team;
+            for victim in 0..self.members.len() {
+                let member = &mut self.members[victim].member;
+                let now = member.server_clock();
+                if victim == source || team.is_none() || member.team.is_none() || member.team == team { continue; }
+                let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+                let player = &gameplay.player;
+                if !player.alive() || distance(patch.position, player.position.position) > patch.radius { continue; }
+                let next_tick = gameplay.burning.filter(|burn| burn.incarnation == player.incarnation)
+                    .map_or(now + patch.tick_ms, |burn| burn.next_tick);
+                gameplay.burning = Some(Burning { incendiary: gameplay.burning.is_some_and(|burn| burn.incendiary), source: patch.source, weapon: patch.weapon, incarnation: player.incarnation,
+                    origin: patch.position, until: now + patch.burn_ms, next_tick, damage: patch.damage, tick_ms: patch.tick_ms,
+                    status: gameplay.burning.and_then(|burn| burn.status) });
+            }
+        }
+        for victim in 0..self.members.len() {
+            let member = &mut self.members[victim].member;
+            let now = member.server_clock();
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let Some(mut burn) = gameplay.burning.take() else { continue; };
+            let active = gameplay.player.alive() && gameplay.player.incarnation == burn.incarnation && now < burn.until;
+            let impact = above(gameplay.player.position.position, BODY_HEIGHT);
+            let source = self.members.iter().position(|seat| seat.member.conn() == burn.source);
+            self.burn_status(victim, &mut burn, active && source.is_some());
+            let Some(source) = source.filter(|_| active) else { continue; };
+            let due = now >= burn.next_tick;
+            if due { burn.next_tick += burn.tick_ms; }
+            self.members[victim].member.gameplay.as_mut().expect("a burn victim plays").burning = Some(burn);
+            if due {
+                let member = &self.members[victim].member;
+                let mitigation = member.gameplay.as_ref().filter(|_| !burn.incendiary).and_then(|gameplay| gameplay.player.applied)
+                    .and_then(|applied| member.build.faction_burn_mitigation.get(&applied.faction)).copied().unwrap_or(0.);
+                self.damage_player(source, victim, burn.weapon, PlayerHit { origin: burn.origin, impact,
+                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false });
+            }
+        }
+    }
+
     /// Lockout: a sweep growing around its living or dead user disrupts each hostile player it reaches
     /// once and destroys hostile devices inside it. The status outlives the player's death.
     fn lockout(&mut self) {
@@ -1680,6 +1924,8 @@ impl Instance {
         self.lockout();
         self.device_views();
         self.spiderbots();
+        self.drones();
+        self.flames();
         self.area_heal();
         self.proximity_heal();
         for index in 0..self.members.len() {
@@ -2556,6 +2802,46 @@ mod tests {
 
     fn disruption(instance: &Instance, index: usize) -> Option<super::super::talents::Disruption> {
         instance.members[index].member.gameplay.as_ref().unwrap().disruption
+    }
+
+    #[tokio::test]
+    async fn purifier_requires_a_paid_fire_start_and_burn_cannot_cross_respawn() {
+        use super::super::{skills::{EquippedSkill, fire::FireRequest}, team::Team::{Alpha, Bravo}};
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 5.), (3, Alpha, 5.), (4, Bravo, 20.)], 0);
+        let member = &mut instance.members[0].member;
+        let now = member.server_clock();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        let faction = crate::content::get().faction(0).unwrap();
+        player.inventory.grant_skills(member.build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut member.ids);
+        let item = player.inventory.skill_items().unwrap()[0].0;
+        let Some(crate::content::Mechanic::EquippedTimed(timed)) = crate::content::get().ability(faction.ultimate).unwrap().mechanic else { panic!("Purifier"); };
+        player.abilities.field = None;
+        player.abilities.equipped = Some(EquippedSkill::accepted(item, Id { low: 0x350, ..LOCAL_PLAYER }, timed, now, Id::NULL));
+        let request = FireRequest { weapon: faction.ultimate, firing: true, direction: [1., 0., 0.] };
+        player.abilities.on_fire(request, &player.inventory, now).unwrap();
+        instance.flames();
+        let health = |world: &Instance, index: usize| world.members[index].member.gameplay.as_ref().unwrap().player.shown_health();
+        assert_eq!(health(&instance, 1), 100, "a switch without ammunition deals no damage");
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.fired(item, now);
+        instance.flames();
+        assert_eq!(health(&instance, 1), 70);
+        assert_eq!(health(&instance, 2), 100, "allies are excluded");
+        assert_eq!(health(&instance, 3), 100, "range is authoritative");
+        instance.flames();
+        assert_eq!(health(&instance, 1), 70, "input and tick frequency cannot multiply flame damage");
+        let member = &mut instance.members[0].member;
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.abilities.on_fire(FireRequest { firing: false, ..request }, &player.inventory, now).unwrap();
+        let target = &mut instance.members[1].member;
+        target.gameplay.as_mut().unwrap().burning.as_mut().unwrap().next_tick = target.server_clock();
+        instance.flames();
+        assert_eq!(health(&instance, 1), 60, "afterburn continues after releasing fire");
+        let target = instance.members[1].member.gameplay.as_mut().unwrap();
+        target.player.incarnation += 1;
+        target.burning.as_mut().unwrap().next_tick = 0;
+        instance.flames();
+        assert_eq!(health(&instance, 1), 60);
+        assert!(instance.members[1].member.gameplay.as_ref().unwrap().burning.is_none());
     }
 
     fn device_stands(instance: &Instance, index: usize) -> bool {

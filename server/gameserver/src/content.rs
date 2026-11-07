@@ -58,7 +58,7 @@ pub struct Loadout {
 }
 
 /// Rounds per clip and starting reserve of a weapon item type, without attachments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Ammo {
     pub clip: i32,
     pub reserve: i32,
@@ -141,6 +141,34 @@ pub struct ThrownScript {
     pub self_status: Option<SelfStatus>,
     /// Repeating sonar pulses; such a graph runs until the server stops it.
     pub pulse: Option<Pulse>,
+    pub firebomb: Option<Firebomb>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Blast {
+    pub min_damage: f32,
+    pub max_damage: f32,
+    pub min_radius: f32,
+    pub max_radius: f32,
+}
+
+impl Blast {
+    pub fn damage(self, distance: f32) -> f32 {
+        if distance > self.max_radius { return 0.; }
+        let falloff = ((distance - self.min_radius) / (self.max_radius - self.min_radius)).clamp(0., 1.);
+        self.max_damage + (self.min_damage - self.max_damage) * falloff
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Firebomb {
+    pub blast: Blast,
+    pub patch_radius: f32,
+    pub patch_damage: u32,
+    pub tick_ms: u64,
+    pub burn_ms: u64,
 }
 
 /// The graph's CreatePulse node waits for the server to create each pulse.
@@ -256,6 +284,27 @@ pub struct DeployedNpc {
     /// Stops hostile fire for its team: the damage it takes scores Blocking for whoever controls it.
     #[serde(default)]
     pub blocking: bool,
+    pub incinerator: Option<Incinerator>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incinerator {
+    pub range: f32,
+    pub speed: f32,
+    pub acceleration: f32,
+    pub blast: Blast,
+    pub proxy_template: Id,
+    pub proxy_node: i32,
+    /// The graph's `DoMultiRayCast` result: hit, entity, position, sent by the owner's client every 100 ms.
+    pub impact_node: i32,
+    pub proxy_script: Id,
+    pub patch_interval_ms: u64,
+    pub patch_duration_ms: u64,
+    pub patch_radius: f32,
+    pub patch_damage: u32,
+    pub patch_tick_ms: u64,
+    pub burn_ms: u64,
 }
 
 /// DedSec's Spiderbot in its `v2` form (`spiderbotv2` switch): a drone that follows its owner and
@@ -293,9 +342,25 @@ pub struct EquippedTimed {
     pub equip_script: Id,
     pub duration_ms: u64,
     pub charge: i32,
+    /// Purifier pauses its duration until the first accepted shot.
+    #[serde(default)]
+    pub starts_on_fire: bool,
+    pub flame: Option<Flame>,
     /// The child graph's object, when the ultimate has one.
     pub object: Option<SkillObject>,
     pub detection: Option<Detection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flame {
+    pub radius: u32,
+    pub angle_degrees: u32,
+    pub damage: u32,
+    pub tick_ms: u64,
+    pub burn_ms: u64,
+    pub burn_damage: u32,
+    pub burn_tick_ms: u64,
 }
 
 /// Reveals hostile players in range for as long as the ultimate runs.

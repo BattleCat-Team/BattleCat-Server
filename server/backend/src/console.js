@@ -1,6 +1,7 @@
 // Loopback inventory console: one command per line; replies are `ok <json>` or `error <message>`.
 import net from "node:net";
 import { createInventory } from "./inventory.js";
+import { EASTER_EGG_FLAGS } from "./ubiservices/config.js";
 
 const HELP = [
   "help | players",
@@ -10,7 +11,7 @@ const HELP = [
   "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
   "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
   "ban <profile> | unban <profile>: a banned player cannot sign in, and connected sessions end at their next check",
-  "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
+  "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics, custom loadouts and enabled easter-egg features, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
   "The last argument takes the rest of the line.",
@@ -47,7 +48,7 @@ export function createConsole({ address, auth, config, logger }) {
     delete: (profile) => (inventory.remove(profile), {}),
     ban: (profile) => (inventory.ban(profile, true), {}),
     unban: (profile) => (inventory.ban(profile, false), {}),
-    player: (profile, build) => inventory.player(profile, build),
+    player: (profile, build) => ({ ...inventory.player(profile, build), features: EASTER_EGG_FLAGS }),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
   };

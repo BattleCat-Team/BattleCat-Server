@@ -90,6 +90,9 @@
     <None Include="..\..\data\content\abilities\skill_techhack.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\ultimate_flamethrower.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\ultimate_globalpulse.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -239,6 +242,9 @@
     <None Include="src\game\practice.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\practice_horde.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\practice_stations.rs">
       <Filter>src\game</Filter>
     </None>
@@ -258,6 +264,9 @@
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\equipped.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\fire.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\grenade.rs">
@@ -755,6 +764,9 @@
     <None Include="test\fixtures\season3-faction-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-firebomb-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-frag-explosion.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -816,6 +828,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-identified-player-none.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-incinerator-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-initial-health.hex">
@@ -948,6 +963,12 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-practice-zone-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-purifier-fire-start.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-purifier-fire-stop.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-range-target-create-raw.hex">

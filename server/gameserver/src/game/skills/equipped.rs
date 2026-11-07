@@ -157,7 +157,7 @@ pub struct EquippedSkill {
     child: Id,
     /// Absent while waiting for the local prediction request.
     object: Option<Id>,
-    started_at: u64,
+    started_at: Option<u64>,
     last_charge: i32,
     next_detection: u64,
     timed: EquippedTimed,
@@ -175,7 +175,7 @@ impl EquippedSkill {
     }
 
     pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
-        Self { item, instance, child, object: None, started_at: now, last_charge: timed.charge,
+        Self { item, instance, child, object: None, started_at: (!timed.starts_on_fire).then_some(now), last_charge: timed.charge,
             next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed }
     }
 
@@ -242,7 +242,20 @@ impl EquippedSkill {
     /// The ultimate's full charge.
     pub fn charge(self) -> i32 { self.timed.charge }
 
-    pub fn expired(self, now: u64) -> bool { now >= self.started_at + self.timed.duration_ms }
+    pub fn expired(self, now: u64) -> bool {
+        self.started_at.is_some_and(|start| now.saturating_sub(start) >= self.timed.duration_ms)
+    }
+
+    /// Interruptions after ignition do not pause or restart the duration.
+    pub fn fired(&mut self, now: u64) {
+        self.started_at.get_or_insert(now);
+    }
+
+    pub fn unspent_charge(self) -> i32 {
+        if self.started_at.is_none() { self.timed.charge } else { 0 }
+    }
+
+    pub fn flame(self) -> Option<content::Flame> { self.timed.flame }
 
     pub fn detection(self) -> Option<content::Detection> { self.timed.detection }
     pub fn duration_ms(self) -> u64 { self.timed.duration_ms }
@@ -269,8 +282,9 @@ impl EquippedSkill {
 
     /// Publish each percentage change; input frequency cannot change the drain rate.
     pub fn update(&mut self, now: u64) -> Option<i32> {
+        let started_at = self.started_at?;
         let duration = self.timed.duration_ms;
-        let remaining = duration.saturating_sub(now.saturating_sub(self.started_at));
+        let remaining = duration.saturating_sub(now.saturating_sub(started_at));
         let charge = ((remaining * 100 / duration) as i32) * (self.timed.charge / 100);
         if charge == self.last_charge { return None; }
         self.last_charge = charge;
@@ -450,6 +464,20 @@ mod tests {
         assert!(!skill.expired(15_999));
         assert!(skill.expired(16_000));
         assert_eq!(skill.update(16_000), Some(0));
+    }
+
+    #[test]
+    fn first_shot_duration_waits_for_ignition_then_runs_through_interruptions() {
+        let timed = EquippedTimed { starts_on_fire: true, duration_ms: 12_000, ..items::equipped_timed() };
+        let mut skill = EquippedSkill::accepted(Id::NULL, LOCAL_PLAYER, timed, 1000, Id::NULL);
+        assert_eq!(skill.update(100_000), None);
+        assert!(!skill.expired(100_000), "drawing alone spends no fuel");
+        skill.fired(100_000);
+        assert_eq!(skill.update(106_000), Some(1000));
+        skill.fired(110_000);
+        assert!(!skill.expired(111_999));
+        assert!(skill.expired(112_000), "a later shot cannot restart the timer");
+        assert_eq!(skill.update(112_000), Some(0));
     }
 
     fn sonar(instance: Id) -> EquippedSkill {

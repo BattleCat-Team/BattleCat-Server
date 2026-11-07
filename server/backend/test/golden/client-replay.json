@@ -476,6 +476,7 @@
               "validateStoreItemOwnership": true,
               "validateStoreItemOwnership_Cosmetics": true,
               "validateStoreItemOwnership_WeaponsAndAttachments": true,
+              "zombieEasterEgg": true,
               "playCasual": true,
               "playCustomMatch": true,
               "playShootingGallery": true,
@@ -1391,6 +1392,7 @@
               "validateStoreItemOwnership": true,
               "validateStoreItemOwnership_Cosmetics": true,
               "validateStoreItemOwnership_WeaponsAndAttachments": true,
+              "zombieEasterEgg": true,
               "playCasual": true,
               "playShootingGallery": true
             },

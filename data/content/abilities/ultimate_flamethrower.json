@@ -1,0 +1,21 @@
+{
+  "name": "Purifier",
+  "item": "EBE060C25ED6282300033CB8C360A908",
+  "itemName": "player_weapon_ultimate_flamethrower",
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "EBE060C25ED60D1500032D9E79FEBBE2",
+    "durationMs": 12000,
+    "charge": 2000,
+    "startsOnFire": true,
+    "flame": {
+      "radius": 12,
+      "angleDegrees": 10,
+      "damage": 30,
+      "tickMs": 100,
+      "burnMs": 4000,
+      "burnDamage": 10,
+      "burnTickMs": 500
+    }
+  }
+}

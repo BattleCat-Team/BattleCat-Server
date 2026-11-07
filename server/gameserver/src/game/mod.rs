@@ -29,6 +29,7 @@ pub mod plausibility;
 pub(crate) mod playlists;
 pub mod practice;
 pub(crate) mod gameplay;
+mod practice_horde;
 mod practice_stations;
 mod practice_targets;
 mod remote_player;
@@ -197,6 +198,7 @@ impl Member {
         let gameplay = (world.kind == WorldKind::Practice).then(|| {
             let mut practice = Gameplay::practice(settings, player.outfits.clone());
             practice.player.set_custom_loadouts(player.loadouts.clone());
+            if player.zombie_easter_egg { practice.enable_horde(); }
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
@@ -350,7 +352,14 @@ impl Member {
     }
 
     fn ongoing(&self) -> Vec<Shown> {
-        self.gameplay.as_ref().map_or_else(Vec::new, |practice| practice.player.abilities.ongoing(self.server_clock()))
+        let now = self.server_clock();
+        self.gameplay.as_ref().map_or_else(Vec::new, |practice| {
+            let mut shown = practice.player.abilities.ongoing(now);
+            if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
+                shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
+            }
+            shown
+        })
     }
 
     /// Uses of other members held back for this tick.
@@ -478,9 +487,24 @@ impl Member {
             self.on_exit_afterlife(event, server_clock)
         } else if opcode == events.health_snapshot && self.gameplay.is_some() {
             self.on_agent_report(event)
+        } else if Some(opcode) == events.continuous_fire && self.gameplay.is_some() {
+            let result = skills::fire::FireRequest::parse(&event.message.body, world::LOCAL_PLAYER).and_then(|request| {
+                let player = &mut self.gameplay.as_mut().expect("gameplay").player;
+                anyhow::ensure!(player.alive(), "a dead player cannot fire");
+                player.abilities.on_fire(request, &player.inventory, server_clock)
+            });
+            match result { Ok(()) => None, Err(error) => self.rejected(event, error) }
         } else if Some(opcode) == events.validate_targets && let Some(gameplay) = self.gameplay.as_mut() {
             match gameplay.on_hijack_targets(self.build, &event.message.body) {
                 Ok(()) => None,
+                Err(error) => self.rejected(event, error),
+            }
+        } else if Some(opcode) == events.graph_outputs && self.gameplay.is_some() {
+            match skills::NodeOutputs::parse(&event.message.body, world::LOCAL_PLAYER) {
+                Ok(outputs) => {
+                    self.gameplay.as_mut()?.player.abilities.on_graph_outputs(&outputs);
+                    None
+                }
                 Err(error) => self.rejected(event, error),
             }
         } else if opcode == events.skill_start && self.gameplay.is_some() {

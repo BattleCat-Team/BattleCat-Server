@@ -13,6 +13,28 @@ const ANIMATION_DELAY_MS: u64 = 1000;
 const SPAWN_ANIMATION_MS: u64 = 180;
 const SPAWN_ANIMATION: &str = "Spawn";
 const MOVE_ANIMATION: &str = "Ready";
+/// A hit the owner's client reports must lie this close to the drone and to its flight line (server policy: the
+/// client's casts lead the server's steps by a report interval and its latency).
+const REPORTED_HIT_REACH: f32 = 5.;
+const REPORTED_HIT_OFFSET: f32 = 1.5;
+
+/// The distance from `point` to the segment `a`-`b`.
+fn segment_distance(point: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let ab: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
+    let length = ab.iter().map(|v| v * v).sum::<f32>();
+    let t = if length > 0. { ((0..3).map(|axis| (point[axis] - a[axis]) * ab[axis]).sum::<f32>() / length).clamp(0., 1.) } else { 0. };
+    (0..3).map(|axis| (point[axis] - a[axis] - ab[axis] * t).powi(2)).sum::<f32>().sqrt()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DroneFlight {
+    origin: [f32; 3],
+    goal: [f32; 3],
+    next_patch: u64,
+    plan: u64,
+    /// Where the owner's client ray cast hit something the server's map does not know.
+    reported_hit: Option<[f32; 3]>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase { Flying, Spawning, Linked }
@@ -41,6 +63,7 @@ pub struct Deployment {
     animated: bool,
     /// The way it faces now; `heading` stays the throw's, which the deployment graph's transform uses.
     yaw: f32,
+    drone: Option<DroneFlight>,
 }
 
 impl Deployment {
@@ -54,19 +77,28 @@ impl Deployment {
     pub fn accepted(request: &ThrowRequest, npc: DeployedNpc, weapon: Id, input_clock: i64, now: u64, instance: Id, entity: Id) -> Self {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
+        let heading = request.direction[0].atan2(request.direction[2]);
+        let drone = npc.incinerator.map(|drone| {
+            let mut origin = request.end.position;
+            origin[1] += npc.spawn_height;
+            DroneFlight { origin, goal: [origin[0] + heading.sin() * drone.range, origin[1], origin[2] + heading.cos() * drone.range],
+                next_patch: now + flight, plan: 0, reported_hit: None }
+        });
         Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + npc.lifetime_ms,
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
-            pos: request.end.position, stepped_at: now + flight, linked_at: 0, animated: false, yaw: request.direction[0].atan2(request.direction[2]) }
+            pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone }
     }
 
     /// Resources the deployment's events reference, in announcement order.
-    pub fn resources(npc: &DeployedNpc) -> [Id; 4] {
-        [npc.deploy_script, npc.equip_script, npc.npc_template, npc.health_attribute]
+    pub fn resources(npc: &DeployedNpc) -> Vec<Id> {
+        let mut resources = vec![npc.deploy_script, npc.equip_script, npc.npc_template, npc.health_attribute];
+        if let Some(drone) = npc.incinerator { resources.extend([drone.proxy_template, drone.proxy_script]); }
+        resources
     }
 
     /// Scripts and template of this deployment's NPC.
-    pub fn npc_resources(&self) -> [Id; 4] {
+    pub fn npc_resources(&self) -> Vec<Id> {
         Self::resources(&self.npc)
     }
 
@@ -85,6 +117,7 @@ impl Deployment {
     pub fn ids_of(npc: &DeployedNpc, instance: Id, entity: Id) -> Vec<Id> {
         let mut ids = vec![instance, entity];
         if npc.spawn_in_child { ids.push(super::first_child(instance)); }
+        if npc.incinerator.is_some() { ids.extend([Id { low: entity.low + 1, ..entity }, super::first_child(instance)]); }
         ids
     }
 
@@ -104,7 +137,7 @@ impl Deployment {
 
     /// The v2 Spiderbot's server-only graph path does not start its owner's HUD cooldown.
     pub fn cooldown_script(&self) -> Option<Id> {
-        self.npc.spiderbot.map(|_| self.npc.equip_script)
+        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some()).then_some(self.npc.equip_script)
     }
 
     /// Advances to the next phase when it is due and returns what the owner's client receives.
@@ -133,6 +166,13 @@ impl Deployment {
             Phase::Linked => {
                 let mut frames = events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids);
                 frames.extend(self.spawn_result(build, actor, ids));
+                if let Some(drone) = self.npc.incinerator {
+                    let proxy = self.proxy().expect("drone proxy");
+                    let mut w = Writer::with_ids(ids);
+                    w.int(1); w.id(actor); w.id(self.spawn_instance()); w.int(drone.proxy_node); w.boolean(false); w.id(proxy);
+                    frames.extend(w.into_message(build.events.spawn_result));
+                    frames.extend(super::start(build, proxy, drone.proxy_script, super::first_child(self.instance), ids));
+                }
                 frames
             }
         }
@@ -178,6 +218,10 @@ impl Deployment {
     /// Hijack: the device serves `team` and its player from now on.
     pub fn take_over(&mut self, by: usize, team: Option<crate::game::team::Team>) {
         self.taken_by = Some((by, team));
+        if let Some(drone) = &mut self.drone {
+            std::mem::swap(&mut drone.origin, &mut drone.goal);
+            self.yaw = (drone.goal[0] - self.pos[0]).atan2(drone.goal[2] - self.pos[2]);
+        }
     }
 
     /// The player and team that took the device over, if anyone did.
@@ -193,6 +237,55 @@ impl Deployment {
     pub fn blocking(&self) -> bool { self.npc.blocking }
 
     pub fn position(&self) -> [f32; 3] { self.pos }
+
+    pub fn incinerator(&self) -> Option<crate::content::Incinerator> { self.npc.incinerator }
+    pub fn proxy(&self) -> Option<Id> { self.npc.incinerator.map(|_| Id { low: self.entity.low + 1, ..self.entity }) }
+    pub fn weapon(&self) -> Id { self.weapon }
+
+    /// The flight follows the authored bombing-pass acceleration and reverses its destination on Hijack.
+    pub fn fly(&mut self, now: u64, collision: Option<&crate::game::collision::Collision>)
+        -> Option<(crate::game::npc::MotionPlan, Option<[f32; 3]>, bool)> {
+        let config = self.npc.incinerator?;
+        if self.phase != Phase::Linked || !self.alive() || self.expired(now) { return None; }
+        let flight = self.drone.as_mut().expect("incinerator flight");
+        let from = self.pos;
+        let t0 = self.stepped_at.saturating_sub(self.linked_at) as f32 / 1000.;
+        let t1 = now.saturating_sub(self.linked_at) as f32 / 1000.;
+        let travelled = |t: f32| {
+            let acceleration_time = t.min(config.speed / config.acceleration);
+            0.5 * config.acceleration * acceleration_time * acceleration_time + config.speed * (t - acceleration_time)
+        };
+        let budget = (travelled(t1) - travelled(t0)).max(0.);
+        self.stepped_at = now;
+        let delta: [f32; 3] = std::array::from_fn(|axis| flight.goal[axis] - from[axis]);
+        let left = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let fraction = if left > 0. { (budget / left).min(1.) } else { 1. };
+        let mut to = std::array::from_fn(|axis| from[axis] + delta[axis] * fraction);
+        // A report ends the flight only near the drone's path, so it cannot move the blast elsewhere.
+        let reported = flight.reported_hit.take().filter(|&hit| segment_distance(hit, to, to) <= REPORTED_HIT_REACH
+            && segment_distance(hit, from, flight.goal) <= REPORTED_HIT_OFFSET);
+        let collision = collision.and_then(|map| map.impact(from, to, crate::game::collision::Query::Shot)).or(reported);
+        if let Some(impact) = collision { to = impact; }
+        let finished = fraction >= 1. || collision.is_some();
+        self.pos = to;
+        let patch = (now >= flight.next_patch).then(|| {
+            flight.next_patch = now + config.patch_interval_ms;
+            [to[0], to[1] - self.npc.spawn_height, to[2]]
+        });
+        if finished { self.expires_at = now; }
+        flight.plan += 1;
+        let plan = crate::game::npc::MotionPlan::segment(self.entity, flight.plan, from, to,
+            (config.acceleration * t1).min(config.speed).max(0.1), self.yaw);
+        Some((plan, patch, finished))
+    }
+
+    /// The owner's client ray cast hit a surface; the next step ends the flight there.
+    pub fn report_hit(&mut self, outputs: &crate::game::skills::NodeOutputs) {
+        let Some(config) = self.npc.incinerator else { return; };
+        let Some(flight) = self.drone.as_mut() else { return; };
+        if self.phase != Phase::Linked || outputs.instance != self.instance || outputs.node != config.impact_node { return; }
+        flight.reported_hit = outputs.hit();
+    }
 
     /// The EMP drone that follows its controller, while it stands.
     pub fn spiderbot(&self) -> Option<crate::content::Spiderbot> {
@@ -266,9 +359,15 @@ impl Deployment {
         events::health_snapshot(build, self.entity, clock, self.health.ceil() as i32, ids)
     }
 
-    pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+    pub fn remove(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         if self.phase == Phase::Flying { return Vec::new(); }
-        events::remove_entity(build, self.entity, ids)
+        let mut frames = events::remove_entity(build, self.entity, ids);
+        if let Some(proxy) = self.proxy() {
+            frames.extend(events::remove_entity(build, proxy, ids));
+            frames.extend(super::stop(build, proxy, super::first_child(self.instance), ids));
+            frames.extend(super::stop(build, actor, self.instance, ids));
+        }
+        frames
     }
 
     fn start(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
@@ -304,9 +403,15 @@ impl Deployment {
     /// Original common-agent factory defaults followed by NPC ownership.
     fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let [x, y, z] = self.pos;
-        crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
-            spawn: crate::content::Spawn { position: [x, y + self.npc.spawn_height, z], angle: self.yaw },
-            owner: actor, instance: self.spawn_instance() }.create(build, ids)
+        let mut frames = crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
+            spawn: crate::content::Spawn { position: [x, y + if self.drone.is_some() { 0. } else { self.npc.spawn_height }, z], angle: self.yaw },
+            owner: actor, instance: self.spawn_instance() }.create(build, ids);
+        if let Some(drone) = self.npc.incinerator {
+            frames.extend(crate::game::npc::Npc { entity: self.proxy().expect("drone proxy"), template: drone.proxy_template,
+                spawn: crate::content::Spawn { position: [x, y, z], angle: self.yaw },
+                owner: actor, instance: self.spawn_instance() }.create(build, ids));
+        }
+        frames
     }
 
     fn spawn_result(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
@@ -324,6 +429,64 @@ mod tests {
     use crate::content::items::{self, MAG_BARRIER};
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
+
+    fn incinerator() -> Deployment {
+        let frame = Message::parse(&fixture!("season3-incinerator-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [0.; 3];
+        let weapon = Id::from_guid("2736EF8C5DA75D6200032CAD1A5EE460").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(weapon).unwrap().mechanic else { panic!("Incinerator"); };
+        assert!(Deployment::matches(&request, &npc));
+        let mut deployment = Deployment::accepted(&request, npc, weapon, request.input_clock, 1000,
+            Id { low: 0x400, ..LOCAL_PLAYER }, Id { low: 0x401, ..LOCAL_PLAYER });
+        deployment.phase = Phase::Linked;
+        deployment.linked_at = 1000;
+        deployment
+    }
+
+    #[test]
+    fn a_reported_hit_ends_the_flight_only_near_the_drones_path() {
+        let mut drone = incinerator();
+        let origin = drone.position();
+        let goal = drone.drone.unwrap().goal;
+        let ahead = |metres: f32, side: f32| {
+            let length = (goal[0] - origin[0]).hypot(goal[2] - origin[2]);
+            let (x, z) = ((goal[0] - origin[0]) / length, (goal[2] - origin[2]) / length);
+            [origin[0] + x * metres + z * side, origin[1], origin[2] + z * metres - x * side]
+        };
+        for far in [ahead(15., 0.), ahead(1., 3.)] {
+            drone.drone.as_mut().unwrap().reported_hit = Some(far);
+            assert!(!drone.fly(1100, None).unwrap().2, "{far:?} is off the path");
+        }
+        let near = ahead(3., 0.5);
+        drone.drone.as_mut().unwrap().reported_hit = Some(near);
+        assert!(drone.fly(1200, None).unwrap().2);
+        assert_eq!(drone.position(), near);
+    }
+
+    #[test]
+    fn incinerator_accelerates_to_its_range_and_hijack_reverses_without_renewing_lifetime() {
+        let mut drone = incinerator();
+        let origin = drone.position();
+        assert_eq!(origin[1], 1.2);
+        assert_eq!(drone.proxy().unwrap().low, drone.entity.low + 1);
+        let (_, patch, finished) = drone.fly(1100, None).unwrap();
+        assert!(patch.is_some());
+        assert!(!finished);
+        let travelled = |at: [f32; 3]| (at[0] - origin[0]).hypot(at[2] - origin[2]);
+        assert!((travelled(drone.position()) - 0.125).abs() < 0.001);
+        let lifetime = drone.expires_at;
+        drone.take_over(2, Some(crate::game::team::Team::Bravo));
+        assert_eq!(drone.expires_at, lifetime);
+        assert_eq!(drone.taken_by().unwrap().0, 2);
+        assert!(drone.fly(1200, None).unwrap().2, "the hijacked route returns to its initial point");
+        assert!(travelled(drone.position()) < 0.001);
+        assert_eq!(drone.refill_at(30_000), 31_200);
+        let mut drone = incinerator();
+        assert!(drone.fly(2400, None).unwrap().2);
+        assert!((travelled(drone.position()) - 20.).abs() < 0.001);
+        assert!(drone.fly(2401, None).is_none(), "expiry cannot explode again");
+    }
 
     #[test]
     fn a_captured_blocking_hit_uses_the_weapon_range_to_reach_the_server_panels() {
@@ -404,12 +567,12 @@ mod tests {
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms,
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
-            pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25 };
+            pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
-        assert_eq!(barrier.remove(season3(), &ids), fixture!("season3-barrier-npc-remove"));
+        assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
         assert_eq!(barrier.spawn(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-npc-create"));
-        assert_eq!(barrier.remove(season2(), &ids), fixture!("season2-barrier-npc-remove"));
+        assert_eq!(barrier.remove(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-npc-remove"));
         barrier.instance.low = 0xF0000040;
         barrier.entity.low = 0xF0010001;
         let mut ids = IdTable::default();
@@ -558,7 +721,7 @@ mod tests {
             assert_eq!(&start.body[..5], &[1, 2, 3, 6, 3]);
         }
         assert!(barrier.update(LOCAL_PLAYER, 1000, 52105, season3(), &ids).is_empty());
-        assert!(barrier.remove(season3(), &ids).is_empty());
+        assert!(barrier.remove(season3(), LOCAL_PLAYER, &ids).is_empty());
         assert!(!barrier.update(LOCAL_PLAYER, barrier.deploy_at, 52105, season3(), &ids).is_empty());
         let linked = barrier.update(LOCAL_PLAYER, barrier.deploy_at + 1, 52105, season3(), &ids);
         let health = events::npc_health_snapshot(season3(), barrier.entity, 52105, 400, &barrier.npc, &ids);
@@ -569,3 +732,4 @@ mod tests {
         assert!(barrier.expired(barrier.expires_at));
     }
 }
+

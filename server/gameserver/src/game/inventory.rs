@@ -209,7 +209,8 @@ impl Inventory {
         let equip = Route { codec: build.codec, delimiter: equip, agent };
         let skills = [Item { instance: self.instance(), item_type: ability, slot: ABILITY_SLOT },
                       Item { instance: self.instance(), item_type: ultimate, slot: ULTIMATE_SLOT }];
-        let modules = skills.map(|item| content::get().ability(item.item_type).and_then(|ability| ability.module).map(|module| Modifier {
+        let modules = skills.map(|item| build.ability_equipment.get(&item.item_type).map(|equipment| equipment.module)
+            .or_else(|| content::get().ability(item.item_type).and_then(|ability| ability.module)).map(|module| Modifier {
             instance: self.instance(), item_type: module.id, socket: module.socket, pouch: 4,
         }));
         let wanted: Vec<Id> = skills.iter().flat_map(|item| [item.item_type, item.instance])
@@ -223,7 +224,8 @@ impl Inventory {
             frames.extend(equip_item(equip, self.sequence(), item, module.as_slice(), EQUIP_STOWED, ids));
         }
         self.skill_modules = modules;
-        self.signature = content::get().ammo(ultimate).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
+        self.signature = build.ability_equipment.get(&ultimate).map(|equipment| equipment.ammo)
+            .or_else(|| content::get().ammo(ultimate)).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
         for item in self.skills.replace(skills).into_iter().flatten() {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), item.instance, ids));
         }
