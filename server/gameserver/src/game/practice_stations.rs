@@ -4,7 +4,7 @@
 use crate::{build::Build, content};
 use crate::wire::IdTable;
 
-use super::{data_storage::{self, Item, Value}, events, practice_horde::{self, Horde}, practice_targets::Targets};
+use super::{data_storage::{self, Item, Value}, events, practice_horde::Horde, practice_targets::Targets};
 
 /// The original movement-course script (`scr_trainingfield_movementzone`) writes all of its
 /// zone values with every update. Free mode, no run: its initial best time is 1800 s and its
@@ -41,11 +41,7 @@ impl Default for Stations {
 impl Stations {
     pub fn initialize(&mut self, build: &Build, ids: &mut IdTable, position: [f32; 3]) -> Vec<u8> {
         let mut frames = self.targets.initialize(build, ids);
-        match (&mut self.horde, &build.practice.horde) {
-            (Some(horde), _) => frames.extend(horde.reset(build, ids)),
-            (None, Some(props)) => frames.extend(practice_horde::hide(props, build, ids)),
-            (None, None) => {}
-        }
+        if let Some(horde) = &mut self.horde { horde.reset(); }
         self.inside.clear();
         frames.extend(self.position(build, ids, position));
         frames

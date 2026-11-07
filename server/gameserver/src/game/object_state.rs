@@ -30,23 +30,16 @@ impl WorldSkillObject {
     }
 }
 
-/// A prop graph input's value, sent as its native type name and JSON value.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Input<'a> {
-    Bool(bool),
-    Text(&'a str),
-}
-
 /// Prop records (mask 4): type name, JSON value and pin ID. Retained for props still loading.
 /// Fragment state and optional owner keep their native defaults.
-pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, Input<'_>)], ids: &IdTable) -> Vec<u8> {
+pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &IdTable) -> Vec<u8> {
     if props.is_empty() { return Vec::new(); }
     let mut w = Writer::with_ids(ids);
     write_prop_inputs(&mut w, props, inputs);
     w.into_message(build.events.object_state)
 }
 
-fn write_prop_inputs(w: &mut Writer<'_>, props: &[Id], inputs: &[(i32, Input<'_>)]) {
+fn write_prop_inputs(w: &mut Writer<'_>, props: &[Id], inputs: &[(i32, bool)]) {
     w.uint(0); // Persistent state group, not an input-action sequence.
     w.uint(4); // Prop-state collection only.
     w.uint(u32::try_from(props.len()).expect("prop count"));
@@ -55,10 +48,8 @@ fn write_prop_inputs(w: &mut Writer<'_>, props: &[Id], inputs: &[(i32, Input<'_>
         w.empty(); // Fragment state.
         w.uint(u32::try_from(inputs.len()).expect("input count"));
         for &(pin, value) in inputs {
-            match value {
-                Input::Bool(value) => { w.string("bool"); w.string(if value { "true" } else { "false" }); }
-                Input::Text(text) => { w.string("string"); w.string(&serde_json::Value::from(text).to_string()); }
-            }
+            w.string("bool");
+            w.string(if value { "true" } else { "false" });
             w.int(pin);
         }
         w.id(Id::NULL); // Optional owner.
@@ -135,14 +126,14 @@ mod tests {
         ids.add(targets);
         for (props, fixture) in [(&targets[..1], fixture!("season2-practice-target-state")),
                                  (targets, fixture!("season2-practice-targets-state"))] {
-            let frame = prop_inputs(season2(), props, &[(102, Input::Bool(true)), (103, Input::Bool(true)), (104, Input::Bool(true))], &ids);
+            let frame = prop_inputs(season2(), props, &[(102, true), (103, true), (104, true)], &ids);
             let message = Message::parse(&frame).unwrap();
             assert_eq!(message.opcode, 40);
             assert_eq!(message.body, fixture);
         }
-        assert!(prop_inputs(season2(), &[], &[(102, Input::Bool(true))], &ids).is_empty());
+        assert!(prop_inputs(season2(), &[], &[(102, true)], &ids).is_empty());
         let mut raw = Writer::default();
-        write_prop_inputs(&mut raw, &season3().practice.range_targets[..1], &[(102, Input::Bool(true)), (103, Input::Bool(true)), (104, Input::Bool(true))]);
+        write_prop_inputs(&mut raw, &season3().practice.range_targets[..1], &[(102, true), (103, true), (104, true)]);
         assert_eq!(raw.into_bytes(), fixture!("season3-practice-target-state-raw"));
     }
 
@@ -151,7 +142,7 @@ mod tests {
         let prop = Id::from_guid("749E5B7CE72100274CC2B4481C57A93E").unwrap();
         for raw in [fixture!("season2-silhouette-prop-state-raw"), fixture!("season3-silhouette-prop-state-raw")] {
             let mut w = Writer::default();
-            write_prop_inputs(&mut w, &[prop], &[(107, Input::Bool(true))]);
+            write_prop_inputs(&mut w, &[prop], &[(107, true)]);
             assert_eq!(w.into_bytes(), raw);
         }
     }

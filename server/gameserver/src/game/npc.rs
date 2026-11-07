@@ -35,13 +35,38 @@ pub struct Npc {
 pub const PLAYER_ROLE: i32 = 1;
 const NPC_ROLE: i32 = 2;
 
+/// A map portal an NPC spawns through, and its world transform (rows, the translation last).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PortalSpawn {
+    pub portal: Id,
+    pub transform: [[f32; 4]; 4],
+}
+
 impl Npc {
     pub fn create(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.write(build, ids, None)
+    }
+
+    /// Creation spawn kind 7 (S3 `25c7410`, +3828) adds an ID (+3744) and a transform (+3632); the server sends the wall
+    /// portal there so the client can play the portal's spawn sequence (unverified live).
+    pub fn create_from_portal(&self, build: &Build, ids: &IdTable, portal: &PortalSpawn) -> Vec<u8> {
+        self.write(build, ids, Some(portal))
+    }
+
+    fn write(&self, build: &Build, ids: &IdTable, portal: Option<&PortalSpawn>) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         write_base(&mut w, build, self.spawn, self.entity, NPC_ROLE, None, None, -1);
         w.id(self.owner); w.uint(u32::MAX); w.boolean(false);
         w.id(Id::NULL); w.id(self.template);
-        w.byte(0); w.int(58);
+        w.byte(0);
+        match portal {
+            None => w.int(58),
+            Some(spawn) => {
+                w.int(7);
+                w.id(spawn.portal);
+                for value in spawn.transform.into_iter().flatten() { w.float(value); }
+            }
+        }
         w.id(Id::NULL); w.id(self.instance); w.id(Id::NULL);
         w.boolean(false); w.boolean(false); w.boolean(false);
         w.string("");

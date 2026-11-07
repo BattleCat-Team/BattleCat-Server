@@ -287,7 +287,7 @@ impl Gameplay {
             if tick.bites.len() as f32 * super::practice_horde::MELEE_DAMAGE >= player.health {
                 // The original's death listener ends the horde ("GAME OVER"). Practice has no death flow to return
                 // from, so the player recovers instead of dying.
-                frames.extend(horde.game_over(build, ids));
+                frames.extend(horde.stop(build, ids));
                 player.heal(build, maximum);
                 frames.extend(player.health_snapshot(build, ids, server_clock));
             } else {

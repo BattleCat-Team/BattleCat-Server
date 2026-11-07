@@ -243,7 +243,6 @@ pub struct PracticeHorde {
     /// +1, +5 and +10 to the starting wave.
     pub skip_buttons: [Id; 3],
     pub reset_button: Id,
-    pub wave_counter: Id,
     /// The wave spawner's portal groups (world `PortalGroup_ZombieHorde_1` to `4`), in activation order.
     pub portal_groups: Vec<Vec<HordePortal>>,
     /// The spawner's "Portal Group Activation Ramp": wave and active group count keys.
@@ -256,7 +255,10 @@ pub struct PracticeHorde {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HordePortal {
+    /// The world's `Portal_ZombieWall_*` entity, its position and its facing about the vertical axis.
+    pub uid: Id,
     pub position: [f32; 3],
+    pub yaw: f32,
     pub delay_ms: [u64; 2],
     /// Priority portals spawn first.
     pub priority: bool,
