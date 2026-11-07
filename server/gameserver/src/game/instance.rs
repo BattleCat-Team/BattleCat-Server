@@ -1482,7 +1482,7 @@ impl Instance {
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let (frames, update) = gameplay.player.abilities.fly_deployment(build, now, collision, &member.ids);
-            self.members[owner].send(("incinerator-flight", frames), &self.log);
+            if !frames.is_empty() { self.members[owner].send(("incinerator-flight", frames), &self.log); }
             let Some((deployment, patch, finished)) = update else { continue; };
             let drone = deployment.incinerator().expect("a flying drone");
             let source_conn = deployment.taken_by().map_or(conn, |(by, _)| by);

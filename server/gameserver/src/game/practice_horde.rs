@@ -33,9 +33,10 @@ pub const NEW_WAVE_HEAL: f32 = 0.3;
 /// `ui_inWorld_panel` / `ld_blockout_box` graph inputs: the text and whether the prop shows.
 const TEXT_PIN: i32 = 107;
 const VISIBLE_PIN: i32 = 109;
-/// Not in the scripts: the zombies' own pace and bite.
-const WALK_SPEED: f32 = 3.;
-const SPRINT_SPEED: f32 = 5.;
+/// "Zombie Default" motion patterns: Jog and Sprint ideal speeds. Not in the data: the distance where they sprint,
+/// and the bite.
+const JOG_SPEED: f32 = 2.8;
+const SPRINT_SPEED: f32 = 5.2;
 const SPRINT_DISTANCE: f32 = 15.;
 const MELEE_RANGE: f32 = 1.5;
 const MELEE_DAMAGE: f32 = 10.;
@@ -48,13 +49,16 @@ const PORTAL_EXIT_MS: u64 = 2000;
 const SETTLE_MS: u64 = 100;
 const FIRST_HANDLE: u64 = 0xC000_0000;
 
-/// A stand-in humanoid, feet at the origin: the zombie skeleton's collision is not reconstructed.
+/// A stand-in for the hunched zombie, feet at the origin: its skeleton's collision is not reconstructed. Logged
+/// head shots stop 1.4 to 1.5 m above its feet.
 const HITBOXES: [RangeHitbox; 4] = [
-    RangeHitbox { part: TargetPart::Head, center: [0., 1.68, 0.], size: [0.3, 0.3, 0.3], rotation: [0.; 3] },
-    RangeHitbox { part: TargetPart::UpperBody, center: [0., 1.3, 0.], size: [0.55, 0.5, 0.35], rotation: [0.; 3] },
-    RangeHitbox { part: TargetPart::MiddleBody, center: [0., 0.95, 0.], size: [0.45, 0.25, 0.3], rotation: [0.; 3] },
-    RangeHitbox { part: TargetPart::Legs, center: [0., 0.45, 0.], size: [0.4, 0.9, 0.3], rotation: [0.; 3] },
+    RangeHitbox { part: TargetPart::Head, center: [0., 1.47, 0.], size: [0.32, 0.32, 0.32], rotation: [0.; 3] },
+    RangeHitbox { part: TargetPart::UpperBody, center: [0., 1.1, 0.], size: [0.5, 0.42, 0.36], rotation: [0.; 3] },
+    RangeHitbox { part: TargetPart::MiddleBody, center: [0., 0.77, 0.], size: [0.42, 0.24, 0.32], rotation: [0.; 3] },
+    RangeHitbox { part: TargetPart::Legs, center: [0., 0.33, 0.], size: [0.4, 0.66, 0.32], rotation: [0.; 3] },
 ];
+/// The client reports where a round stopped on a zombie's surface; the test continues this far through its body.
+const SHOT_DEPTH: f32 = 0.6;
 
 fn curve(keys: &[(f32, f32)], x: f32) -> f32 {
     let Some(next) = keys.iter().position(|&(key, _)| key >= x) else { return keys[keys.len() - 1].1 };
@@ -309,9 +313,12 @@ impl Horde {
         }
         for ray in &action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue };
+            let length = (0..3).map(|axis| (ray.end[axis] - origin[axis]).powi(2)).sum::<f32>().sqrt();
+            if length == 0. { continue; }
+            let finish: [f32; 3] = std::array::from_fn(|axis| ray.end[axis] + (ray.end[axis] - origin[axis]) / length * SHOT_DEPTH);
             let Some((index, fraction, distance, part)) = self.zombies.iter().enumerate()
                 .filter(|(_, zombie)| zombie.created && zombie.died_at.is_none() && ray.agents.contains(&zombie.entity))
-                .filter_map(|(index, zombie)| practice_targets::intersect_segment(origin, ray.end,
+                .filter_map(|(index, zombie)| practice_targets::intersect_segment(origin, finish,
                     Spawn { position: zombie.position, angle: 0. }, &HITBOXES).map(|(t, distance, part)| (index, t, distance, part)))
                 .min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
             let damage = practice_targets::damage(weapon, bonus, distance, part);
@@ -323,7 +330,7 @@ impl Horde {
             let killed = zombie.health == 0.;
             frames.extend(events::health_snapshot(build, zombie.entity, clock, zombie.health.ceil() as i32, ids));
             frames.extend(damage_feedback::Hit { source: LOCAL_PLAYER, target: zombie.entity, weapon: action.item_type, origin,
-                position: std::array::from_fn(|axis| origin[axis] + fraction * (ray.end[axis] - origin[axis])), part, damage: applied,
+                position: std::array::from_fn(|axis| origin[axis] + fraction * (finish[axis] - origin[axis])), part, damage: applied,
                 health_lost: previous - zombie.health.ceil() as i32, killed }.message(build, ids));
             if killed {
                 zombie.died_at = Some(now);
@@ -358,7 +365,7 @@ impl Zombie {
         let flat = [player[0] - self.position[0], player[2] - self.position[2]];
         let distance = flat[0].hypot(flat[1]);
         let heading = flat[0].atan2(flat[1]);
-        let speed = if distance > SPRINT_DISTANCE { SPRINT_SPEED } else { WALK_SPEED };
+        let speed = if distance > SPRINT_DISTANCE { SPRINT_SPEED } else { JOG_SPEED };
         let dt = now.saturating_sub(self.moved_at) as f32 / 1000.;
         self.moved_at = now;
         let step = (speed * dt).min((distance - MELEE_RANGE * 0.8).max(0.));
@@ -483,6 +490,20 @@ mod tests {
         assert!(horde.unlocked());
         assert!(!horde.press(build, &ids, props.start_button, 0).is_empty());
         assert!(horde.running());
+    }
+
+    #[test]
+    fn a_logged_head_shot_that_stops_on_the_zombie_counts_as_a_head_hit() {
+        // From a live session: the round stopped 3.3 m out, 1.42 m above the floor, on a zombie standing about
+        // 0.3 m behind that point.
+        let (origin, end): ([f32; 3], [f32; 3]) = ([-747.7209, 26.555647, 286.62033], [-749.8942, 26.215448, 284.14325]);
+        let feet = [-750.1, 24.79, 283.9];
+        let length = (0..3).map(|axis| (end[axis] - origin[axis]).powi(2)).sum::<f32>().sqrt();
+        let finish: [f32; 3] = std::array::from_fn(|axis| end[axis] + (end[axis] - origin[axis]) / length * SHOT_DEPTH);
+        assert!(practice_targets::intersect_segment(origin, end, Spawn { position: feet, angle: 0. }, &HITBOXES).is_none(),
+            "the reported segment stops short of the body");
+        let (_, _, part) = practice_targets::intersect_segment(origin, finish, Spawn { position: feet, angle: 0. }, &HITBOXES).unwrap();
+        assert_eq!(part, TargetPart::Head);
     }
 
     #[test]
