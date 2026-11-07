@@ -198,7 +198,7 @@ impl Member {
         let gameplay = (world.kind == WorldKind::Practice).then(|| {
             let mut practice = Gameplay::practice(settings, player.outfits.clone());
             practice.player.set_custom_loadouts(player.loadouts.clone());
-            if let Some(horde) = build.practice.horde.filter(|_| player.zombie_easter_egg) {
+            if let Some(horde) = build.practice.horde.as_ref().filter(|_| player.zombie_easter_egg) {
                 practice.enable_horde(horde, player.zombie_easter_egg_skip_buttons);
             }
             practice

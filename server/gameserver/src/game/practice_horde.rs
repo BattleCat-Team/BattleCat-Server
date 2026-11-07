@@ -1,10 +1,10 @@
 //! WIP: the unreleased Practice Zone easter egg. Shooting all nine Rabbid props (`scr_trainingfield_findrabbitsminigame`)
 //! unlocks the horde, which `scr_trainingfield_hordemodemanager` drives with shot props: a Start/Stop button,
-//! +1/+5/+10 and RESET buttons for the starting wave, and an in-world panel that shows the wave. `scr_trainingfield_rabbidzombieattack` spawns the waves of zombie NPCs that hunt the player.
-//! The original spawned NPC fireteams at map portal groups; those portals are not extracted, so zombies
-//! appear on a ring around the player. Numbers below are the scripts' own values unless noted.
+//! +1/+5/+10 and RESET buttons for the starting wave, and an in-world panel that shows the wave.
+//! `scr_trainingfield_rabbidzombieattack` spawns the waves of zombie NPCs that hunt the player at the map's portal
+//! groups. Numbers below are the scripts' own values unless noted.
 
-use crate::{build::{Build, CombatBonus, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
+use crate::{build::{Build, CombatBonus, HordePortal, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
 use super::{actions::WeaponAction, damage_feedback, events, npc::{MotionPlan, Npc}, object_state::{self, Input},
     practice_targets, score_feedback, world::LOCAL_PLAYER};
 
@@ -41,7 +41,9 @@ const MELEE_RANGE: f32 = 1.5;
 const MELEE_DAMAGE: f32 = 10.;
 const MELEE_INTERVAL_MS: u64 = 1200;
 const REPLAN_MS: u64 = 1000;
-const SPAWN_RADIUS: f32 = 16.;
+/// Not in the data: how long a zombie keeps its portal after appearing (its crawl-out sequence), so zero-delay
+/// priority portals do not take every spawn.
+const PORTAL_EXIT_MS: u64 = 2000;
 /// A zombie is not steered until its creation reached the client.
 const SETTLE_MS: u64 = 100;
 const FIRST_HANDLE: u64 = 0xC000_0000;
@@ -73,7 +75,7 @@ fn panel(build: &Build, ids: &IdTable, prop: Id, text: Option<&str>) -> Vec<u8> 
 fn wave_text(wave: u32) -> String { format!("   WAVE {wave}   ") }
 
 /// Hides the horde's props for players without the easter egg, as the manager does while its feature is off.
-pub fn hide(props: PracticeHorde, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+pub fn hide(props: &PracticeHorde, build: &Build, ids: &mut IdTable) -> Vec<u8> {
     let all = [props.start_button, props.skip_buttons[0], props.skip_buttons[1], props.skip_buttons[2], props.reset_button, props.wave_counter];
     let mut frames = events::announce(build, ids, &all);
     for prop in all { frames.extend(panel(build, ids, prop, None)); }
@@ -85,6 +87,9 @@ struct Zombie {
     entity: Id,
     position: [f32; 3],
     health: f32,
+    /// When it leaves its portal; the client creates it then.
+    appears_at: u64,
+    created: bool,
     created_at: u64,
     moved_at: u64,
     planned_at: u64,
@@ -107,7 +112,7 @@ enum Phase {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Horde {
-    props: PracticeHorde,
+    props: &'static PracticeHorde,
     /// `zombieEasterEggSkipButtons`: the buttons show without the Rabbid hunt.
     skip_buttons: bool,
     /// The Rabbids shot so far, by their index in `props.rabbids`.
@@ -121,6 +126,8 @@ pub struct Horde {
     killed: u32,
     serial: u32,
     zombies: Vec<Zombie>,
+    /// When each portal, counted across the groups, holds no zombie that has yet to appear.
+    busy_until: Vec<u64>,
     /// When the Start/Stop, +1, +5, +10 and RESET buttons take their next hit.
     ready_at: [u64; 5],
     /// The newest prop a shot reported, for checking button UIDs live.
@@ -135,9 +142,9 @@ pub struct Tick {
 }
 
 impl Horde {
-    pub fn new(props: PracticeHorde, skip_buttons: bool) -> Self {
+    pub fn new(props: &'static PracticeHorde, skip_buttons: bool) -> Self {
         Self { props, skip_buttons, rabbids_hit: [false; 9], phase: Phase::Idle, due: 0, wave: 0, start_wave: 1, spawned: 0, killed: 0, serial: 0, zombies: Vec::new(),
-            ready_at: [0; 5], last_prop: None }
+            busy_until: vec![0; props.portal_groups.iter().map(Vec::len).sum()], ready_at: [0; 5], last_prop: None }
     }
 
     pub fn state(&self) -> serde_json::Value {
@@ -194,16 +201,16 @@ impl Horde {
             let size = wave_size(self.wave);
             let (alive, team) = (self.alive(), fireteam_size(self.wave).min(size));
             if self.spawned < size && alive as f32 <= team as f32 * REINFORCE_THRESHOLD {
-                for _ in 0..(team - alive).min(size - self.spawned) {
-                    tick.frames.extend(self.spawn(build, ids, now, player));
-                }
+                for _ in 0..(team - alive).min(size - self.spawned) { self.spawn(now); }
             }
             if self.spawned == size && self.alive() == 0 {
                 (self.phase, self.due) = (Phase::Pause, now + WAVE_PAUSE_MS);
             }
         }
+        let props = self.props;
         for zombie in &mut self.zombies {
-            if zombie.died_at.is_none() && now >= zombie.created_at + SETTLE_MS {
+            if !zombie.created && now >= zombie.appears_at { tick.frames.extend(zombie.create(build, ids, props, player, now)); }
+            if zombie.created && zombie.died_at.is_none() && now >= zombie.created_at + SETTLE_MS {
                 tick.melee_damage += zombie.steer(build, ids, now, clock, player, player_alive, &mut tick.frames);
             }
         }
@@ -223,7 +230,8 @@ impl Horde {
     /// Ends the horde: by its button, or when the zombies would kill the player. The next start opens at the
     /// wave reached.
     pub fn stop(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let mut frames: Vec<u8> = self.zombies.drain(..).flat_map(|zombie| events::remove_entity(build, zombie.entity, ids)).collect();
+        let mut frames: Vec<u8> = self.zombies.drain(..).filter(|zombie| zombie.created)
+            .flat_map(|zombie| events::remove_entity(build, zombie.entity, ids)).collect();
         (self.phase, self.start_wave) = (Phase::Idle, self.wave.max(1));
         frames.extend(self.buttons(build, ids));
         frames.extend(panel(build, ids, self.props.wave_counter, Some(&wave_text(self.start_wave))));
@@ -262,21 +270,25 @@ impl Horde {
         }
     }
 
-    fn spawn(&mut self, build: &Build, ids: &mut IdTable, now: u64, player: [f32; 3]) -> Vec<u8> {
-        let angle = self.serial as f32 * 2.399_963;
-        let radius = SPAWN_RADIUS + (self.serial % 5) as f32 * 2.;
-        let position = [player[0] + radius * angle.sin(), player[1], player[2] + radius * angle.cos()];
+    /// Queues a zombie at the active portal that frees up first: priority portals before the others, which take
+    /// turns (server policy; the map sets the groups, ramp and delays). A portal holds one zombie until it has left.
+    fn spawn(&mut self, now: u64) {
+        let props = self.props;
+        let groups = (curve(&props.portal_group_ramp, self.wave as f32).floor() as usize).clamp(1, props.portal_groups.len());
+        let portals: Vec<(usize, &HordePortal)> = props.portal_groups[..groups].iter().flatten().enumerate().collect();
+        let turn = self.serial as usize % portals.len();
+        let &(index, portal) = portals.iter()
+            .min_by_key(|&&(index, portal)| (self.busy_until[index].max(now), !portal.priority, (index + portals.len() - turn) % portals.len()))
+            .expect("the map's portal groups have portals");
+        let [shortest, longest] = portal.delay_ms;
+        let delay = shortest + ((longest - shortest) as f32 * (self.serial as f32 * 0.618_034).fract()) as u64;
+        let appears_at = self.busy_until[index].max(now) + delay;
+        self.busy_until[index] = appears_at + PORTAL_EXIT_MS;
         let entity = Id { low: FIRST_HANDLE + u64::from(self.serial), ..LOCAL_PLAYER };
         self.serial += 1;
         self.spawned += 1;
-        let (template, faction) = (self.props.zombie, self.props.zombie_faction);
-        let mut frames = events::announce(build, ids, &[entity, template, faction]);
-        let heading = (player[0] - position[0]).atan2(player[2] - position[2]);
-        frames.extend(Npc { entity, template, spawn: Spawn { position, angle: heading }, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
-        frames.extend(events::faction_snapshot(build, entity, faction, ids));
-        self.zombies.push(Zombie { entity, position, health: ZOMBIE_HEALTH, created_at: now, moved_at: now, planned_at: 0, plan_id: 0,
-            moving: false, attacked_at: 0, health_pending: true, died_at: None });
-        frames
+        self.zombies.push(Zombie { entity, position: portal.position, health: ZOMBIE_HEALTH, appears_at, created: false, created_at: 0,
+            moved_at: 0, planned_at: 0, plan_id: 0, moving: false, attacked_at: 0, health_pending: true, died_at: None });
     }
 
     /// Presses the buttons a shot reports hitting and applies its rays to the living zombies the client named as
@@ -298,7 +310,7 @@ impl Horde {
         for ray in &action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue };
             let Some((index, fraction, distance, part)) = self.zombies.iter().enumerate()
-                .filter(|(_, zombie)| zombie.died_at.is_none() && ray.agents.contains(&zombie.entity))
+                .filter(|(_, zombie)| zombie.created && zombie.died_at.is_none() && ray.agents.contains(&zombie.entity))
                 .filter_map(|(index, zombie)| practice_targets::intersect_segment(origin, ray.end,
                     Spawn { position: zombie.position, angle: 0. }, &HITBOXES).map(|(t, distance, part)| (index, t, distance, part)))
                 .min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
@@ -325,6 +337,17 @@ impl Horde {
 }
 
 impl Zombie {
+    /// Creates the zombie at its portal, facing the player.
+    fn create(&mut self, build: &Build, ids: &mut IdTable, props: &PracticeHorde, player: [f32; 3], now: u64) -> Vec<u8> {
+        (self.created, self.created_at, self.moved_at) = (true, now, now);
+        let mut frames = events::announce(build, ids, &[self.entity, props.zombie, props.zombie_faction]);
+        let heading = (player[0] - self.position[0]).atan2(player[2] - self.position[2]);
+        frames.extend(Npc { entity: self.entity, template: props.zombie, spawn: Spawn { position: self.position, angle: heading },
+            owner: Id::NULL, instance: Id::NULL }.create(build, ids));
+        frames.extend(events::faction_snapshot(build, self.entity, props.zombie_faction, ids));
+        frames
+    }
+
     /// Walks toward the player, replans the client's path every second and bites in melee range.
     /// Returns the damage dealt to the player.
     fn steer(&mut self, build: &Build, ids: &IdTable, now: u64, clock: i64, player: [f32; 3], player_alive: bool, frames: &mut Vec<u8>) -> f32 {
@@ -370,7 +393,7 @@ mod tests {
     fn horde() -> (Horde, IdTable) {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let mut horde = Horde::new(crate::build::season3().practice.horde.unwrap(), true);
+        let mut horde = Horde::new(crate::build::season3().practice.horde.as_ref().unwrap(), true);
         assert!(!horde.reset(crate::build::season3(), &mut ids).is_empty());
         (horde, ids)
     }
@@ -413,6 +436,12 @@ mod tests {
         horde.press(build, &ids, horde.props.start_button, 0);
         assert!(!horde.tick(build, &mut ids, 0, 0, [0.; 3], true).frames.is_empty());
         assert_eq!((horde.wave, horde.spawned, horde.alive()), (1, 6, 6));
+        let created = horde.zombies.iter().filter(|zombie| zombie.created).count();
+        assert_eq!(created, 2, "wave 1 opens group 1, whose two priority portals spawn at once");
+        let group: Vec<[f32; 3]> = horde.props.portal_groups[0].iter().map(|portal| portal.position).collect();
+        assert!(horde.zombies.iter().all(|zombie| group.contains(&zombie.position)));
+        let distinct = horde.zombies.iter().map(|zombie| zombie.position).fold(Vec::new(), |mut seen, at| { if !seen.contains(&at) { seen.push(at); } seen });
+        assert_eq!(distinct.len(), 6, "each portal holds one zombie at a time");
         // Killing zombies below the reinforcement threshold spawns nothing: the wave is fully out.
         for zombie in &mut horde.zombies { zombie.died_at = Some(0); }
         horde.tick(build, &mut ids, 100, 0, [0.; 3], true);
@@ -426,10 +455,11 @@ mod tests {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
         horde.press(build, &ids, horde.props.start_button, 0);
+        let player = crate::content::get().practice_zone.spawn.position;
         let (mut now, mut bitten) = (0, 0.);
         while now < 20_000 {
             now += 33;
-            bitten += horde.tick(build, &mut ids, now, 0, [0.; 3], true).melee_damage;
+            bitten += horde.tick(build, &mut ids, now, 0, player, true).melee_damage;
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
         assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
@@ -440,7 +470,7 @@ mod tests {
         let build = crate::build::season3();
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let props = build.practice.horde.unwrap();
+        let props = build.practice.horde.as_ref().unwrap();
         let mut horde = Horde::new(props, false);
         assert!(!horde.reset(build, &mut ids).is_empty(), "the buttons hide");
         assert!(horde.press(build, &ids, props.start_button, 0).is_empty(), "locked buttons do nothing");

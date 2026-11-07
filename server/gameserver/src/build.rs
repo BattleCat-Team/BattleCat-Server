@@ -231,7 +231,7 @@ pub struct Practice {
 
 /// `scr_trainingfield_hordemodemanager`'s NPC and props: shot buttons start or stop the horde and set its
 /// starting wave, an in-world panel shows the wave.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PracticeHorde {
     /// `NPC_Hostile_Default_Zombie` and its faction.
@@ -242,8 +242,22 @@ pub struct PracticeHorde {
     pub skip_buttons: [Id; 3],
     pub reset_button: Id,
     pub wave_counter: Id,
+    /// The wave spawner's portal groups (world `PortalGroup_ZombieHorde_1` to `4`), in activation order.
+    pub portal_groups: Vec<Vec<HordePortal>>,
+    /// The spawner's "Portal Group Activation Ramp": wave and active group count keys.
+    pub portal_group_ramp: Vec<(f32, f32)>,
     /// `scr_trainingfield_findrabbitsminigame`'s Rabbid props: shooting all of them unlocks the buttons.
     pub rabbids: [Id; 9],
+}
+
+/// A zombie spawn portal: where a zombie appears, after a delay within the range, one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HordePortal {
+    pub position: [f32; 3],
+    pub delay_ms: [u64; 2],
+    /// Priority portals spawn first.
+    pub priority: bool,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]

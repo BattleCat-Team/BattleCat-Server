@@ -338,6 +338,53 @@
       ],
       "resetButton": "3E68BC3A671FBD37000A832BB9E8B9FD",
       "waveCounter": "3E68BC3A671A0AEA0012BBA8BB1C2AD9",
+      "portalGroups": [
+        [
+          {"position": [-731.7, 25.0, 264.89], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-739.37, 25.0, 269.88], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-739.92, 25.0, 264.29], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-731.02, 25.0, 261.85], "delayMs": [0, 0], "priority": true},
+          {"position": [-760.25, 25.02, 264.81], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-768.31, 25.02, 261.7], "delayMs": [0, 0], "priority": true},
+          {"position": [-761.94, 25.02, 269.95], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-767.36, 25.02, 265.05], "delayMs": [6000, 8000], "priority": false}
+        ],
+        [
+          {"position": [-758.96, 25.14, 277.15], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-749.03, 25.01, 273.57], "delayMs": [0, 0], "priority": true},
+          {"position": [-743.31, 25.0, 272.07], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-757.4, 25.02, 270.54], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-723.63, 25.0, 256.19], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-728.49, 25.0, 269.05], "delayMs": [0, 0], "priority": true},
+          {"position": [-772.88, 25.17, 273.52], "delayMs": [0, 0], "priority": true},
+          {"position": [-772.79, 25.0, 255.78], "delayMs": [4000, 6000], "priority": false}
+        ],
+        [
+          {"position": [-776.48, 25.0, 251.52], "delayMs": [0, 0], "priority": true},
+          {"position": [-758.89, 25.14, 284.14], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-708.97, 25.0, 270.12], "delayMs": [0, 0], "priority": true},
+          {"position": [-739.09, 25.13, 283.49], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-708.03, 25.0, 263.45], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-739.7, 25.13, 294.05], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-775.76, 25.0, 280.02], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-766.92, 24.39, 295.11], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-752.84, 25.0, 297.26], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-747.74, 25.0, 297.16], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-762.75, 26.13, 283.52], "delayMs": [0, 0], "priority": true},
+          {"position": [-739.84, 25.13, 297.92], "delayMs": [4000, 6000], "priority": false}
+        ],
+        [
+          {"position": [-765.16, 25.13, 303.09], "delayMs": [0, 0], "priority": true},
+          {"position": [-766.78, 24.39, 297.94], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-764.42, 25.14, 291.01], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-751.21, 25.01, 273.36], "delayMs": [4000, 6000], "priority": false},
+          {"position": [-742.21, 25.13, 306.47], "delayMs": [0, 0], "priority": true},
+          {"position": [-734.69, 26.01, 296.45], "delayMs": [6000, 8000], "priority": false},
+          {"position": [-750.24, 25.13, 308.34], "delayMs": [2000, 4000], "priority": false},
+          {"position": [-735.75, 25.13, 301.68], "delayMs": [4000, 6000], "priority": false}
+        ]
+      ],
+      "portalGroupRamp": [[1, 1], [3, 2], [6, 3], [10, 4]],
       "rabbids": [
         "EBD034BB617A4B1D0006477CC4CF5DA6",
         "EBD034BB617A4B1D0006474C2782BB7E",

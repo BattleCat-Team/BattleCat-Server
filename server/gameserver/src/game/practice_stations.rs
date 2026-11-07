@@ -41,7 +41,7 @@ impl Default for Stations {
 impl Stations {
     pub fn initialize(&mut self, build: &Build, ids: &mut IdTable, position: [f32; 3]) -> Vec<u8> {
         let mut frames = self.targets.initialize(build, ids);
-        match (&mut self.horde, build.practice.horde) {
+        match (&mut self.horde, &build.practice.horde) {
             (Some(horde), _) => frames.extend(horde.reset(build, ids)),
             (None, Some(props)) => frames.extend(practice_horde::hide(props, build, ids)),
             (None, None) => {}
