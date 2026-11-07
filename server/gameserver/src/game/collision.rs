@@ -139,10 +139,11 @@ impl Collision {
     }
 
     /// Our map collision file: magic, quantization origin and step, vertex and triangle counts, u16 vertices,
-    /// u32 triangle indices and one flag byte per triangle (bit 0 blocks sight, bit 1 blocks shots).
+    /// each triangle corner's vertex index as the ZigZag varint difference to the corner before it, and one flag
+    /// byte per triangle (bit 0 blocks sight, bit 1 blocks shots).
     pub fn read(bytes: &[u8]) -> anyhow::Result<Self> {
         let mut r = crate::wire::Reader::new(bytes);
-        anyhow::ensure!(r.bytes(8)? == b"BCCOL1\0\0", "not a BattleCat collision file");
+        anyhow::ensure!(r.bytes(8)? == b"BCCOL2\0\0", "not a BattleCat collision file");
         let mut float = || -> anyhow::Result<f32> { Ok(f32::from_le_bytes(r.bytes(4)?.try_into()?)) };
         let (origin, step) = ([float()?, float()?, float()?], [float()?, float()?, float()?]);
         anyhow::ensure!(origin.iter().chain(&step).all(|v| v.is_finite()) && step.iter().all(|&s| s >= 0.), "invalid collision quantization");
@@ -153,17 +154,21 @@ impl Collision {
         let points: Vec<Vec3> = vertex_bytes.chunks_exact(6).map(|v| std::array::from_fn(|axis| {
             origin[axis] + f32::from(u16::from_le_bytes([v[2 * axis], v[2 * axis + 1]])) * step[axis]
         })).collect();
-        let index_bytes = r.bytes(12 * triangles)?;
+        let mut corners = Vec::with_capacity(3 * triangles);
+        let mut index = 0i64;
+        for _ in 0..3 * triangles {
+            let delta = r.varint()?;
+            index = index.wrapping_add((delta >> 1) as i64 ^ -((delta & 1) as i64));
+            let point = usize::try_from(index).ok().and_then(|index| points.get(index))
+                .ok_or_else(|| anyhow::anyhow!("collision triangle index out of range"))?;
+            corners.push(*point);
+        }
         let flags = r.bytes(triangles)?;
         r.finish()?;
         let mut list = Vec::with_capacity(triangles);
-        for (corners, &flag) in index_bytes.chunks_exact(12).zip(flags) {
-            let corner = |i: usize| -> anyhow::Result<Vec3> {
-                let index = u32::from_le_bytes(corners[4 * i..4 * i + 4].try_into()?) as usize;
-                points.get(index).copied().ok_or_else(|| anyhow::anyhow!("collision triangle index out of range"))
-            };
+        for (corners, &flag) in corners.chunks_exact(3).zip(flags) {
             anyhow::ensure!(flag & !3 == 0 && flag != 0, "invalid collision triangle flags");
-            list.push(([corner(0)?, corner(1)?, corner(2)?], Blocks { sight: flag & 1 != 0, shots: flag & 2 != 0 }));
+            list.push(([corners[0], corners[1], corners[2]], Blocks { sight: flag & 1 != 0, shots: flag & 2 != 0 }));
         }
         Ok(Self::new(list))
     }
@@ -306,14 +311,15 @@ mod tests {
 
     #[test]
     fn collision_files_carry_quantized_vertices_and_per_triangle_flags() {
-        let mut file = b"BCCOL1\0\0".to_vec();
+        let mut file = b"BCCOL2\0\0".to_vec();
         for value in [2f32, 0., -5., 0., 0.001, 0.001] { file.extend(value.to_le_bytes()); }
         file.extend(4u32.to_le_bytes());
         file.extend(2u32.to_le_bytes());
         for [y, z] in [[0u16, 0], [5000, 0], [5000, 10000], [0, 10000]] {
             for v in [0, y, z] { file.extend(v.to_le_bytes()); }
         }
-        for index in [0u32, 1, 2, 0, 2, 3] { file.extend(index.to_le_bytes()); }
+        // Corners 0, 1, 2, 0, 2, 3 as ZigZag differences: 0, +1, +1, -2, +2, +1.
+        file.extend([0, 2, 2, 3, 4, 2]);
         file.extend([2, 3]);
         let world = Collision::read(&file).unwrap();
         assert!(world.blocked([0., 1., -4.], [4., 1., -4.], Query::Shot), "the first triangle stops shots");
@@ -323,6 +329,17 @@ mod tests {
         assert!(Collision::read(&file).is_err(), "truncated");
         file.push(4);
         assert!(Collision::read(&file).is_err(), "unknown flags");
+    }
+
+    #[test]
+    #[ignore = "requires the installed Season 3 data pack"]
+    fn every_baked_season3_map_loads() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision/season3");
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let world = Collision::read(&std::fs::read(&path).unwrap()).unwrap();
+            assert!(!world.nodes.is_empty(), "{}", path.display());
+        }
     }
 
     #[test]

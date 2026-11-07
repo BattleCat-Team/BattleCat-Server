@@ -125,6 +125,18 @@ backend settings alongside the common addresses and ports in `[Server]`.
 - `weapons/`: ammunition and attachment sockets
 - `abilities/` and `gadgets/`: one file per item ([abilities.md](abilities.md))
 
+**Data packs.** Map collision (`.bccol`) and navigation (`.bcnav`) are baked from the game files of each client
+build and stay out of the repository. The data repository named in `data/data-packs.json` stores every file once, as
+`<sha256>.z` (zlib) in the release that first needed it, so builds and versions that share a map share its file. Each
+build version's release `<appBuildId>-v<version>` carries its manifest: each `<kind>/<map file>` with its SHA-256,
+size, compressed size and the release holding it. `python tools/package_data.py <build folder> <version>` asks
+GitHub which files are published and writes the manifest and only the new files for upload. The panel's Data packs
+page lists the newest version of each build, checks the manifest (only `collision|navigation/<map>` files, digests,
+sizes and release names), copies files another installed build already has, fetches the rest, verifies each, and
+then replaces the installed files and records them in `data/packs/<build folder>.json`; files stay at
+`data/<kind>/<build folder>/`. `server/data-packs.cjs` lets the services serve only the allowed builds whose recorded
+files match; without any the server does not start. A package built with locally baked data records it as version 0.
+
 The game server reads `data/` once at startup (`XD_DATA_DIR`, set by the service launcher) and stops with a clear error if a file is invalid. The package ships the JSON files with the server. Run `python sdk/generate.py` after changing `data/builds/`.
 
 ## Tests

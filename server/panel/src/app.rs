@@ -1,7 +1,8 @@
 //! BattleCat server controls and developer tools.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
@@ -9,6 +10,7 @@ use serde_json::Value;
 
 use crate::admin::{Admin, Purpose};
 use crate::data::{self, Build, Content};
+use crate::datapacks::{self, Job, Release, Releases};
 use crate::services::{Services, State};
 use crate::settings::{Form, LOG_LEVELS, Line, Settings};
 
@@ -29,8 +31,26 @@ enum Page {
     Sessions,
     Players,
     Settings,
+    DataPacks,
     Developer,
     Advanced,
+}
+
+/// A season's data pack as the Data packs page shows it.
+struct PackView {
+    /// The installed pack's version and whether its files are still as installed.
+    installed: Option<(u32, bool)>,
+    job: Option<Arc<Mutex<Job>>>,
+    error: Option<String>,
+}
+
+fn installed_pack(data: &Path, folder: &str, build: &Build) -> Option<(u32, bool)> {
+    datapacks::installed(data, folder, &build.app_build_id).map(|(pack, intact)| (pack.version, intact))
+}
+
+fn pack_views(server: &Path, builds: &BTreeMap<String, Build>) -> BTreeMap<String, PackView> {
+    let data = data::folder(server);
+    builds.iter().map(|(folder, build)| (folder.clone(), PackView { installed: installed_pack(&data, folder, build), job: None, error: None })).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +102,10 @@ pub struct App {
     admin: Admin,
     services: Services,
     builds: BTreeMap<String, Build>,
+    packs: BTreeMap<String, PackView>,
+    /// The data repository and its newest releases, looked up at start and on request.
+    repository: Result<String, String>,
+    releases: Option<Arc<Mutex<Option<Releases>>>>,
     content: Content,
     page: Page,
     tool: Tool,
@@ -147,11 +171,17 @@ impl App {
         let data = data::folder(&server);
         let builds = data::builds(&data)?;
         let content = data::content(&data)?;
+        let packs = pack_views(&server, &builds);
+        let repository = datapacks::repository(&data);
+        let releases = repository.as_ref().ok().map(|repository| datapacks::check(repository.clone(), cc.egui_ctx.clone()));
         let mut app = Self {
             matches: crate::matches::Matches::default(),
             admin: Admin::start(&cc.egui_ctx)?,
             services: Services::new(),
             builds,
+            packs,
+            repository,
+            releases,
             content,
             server,
             page: Page::Overview,
@@ -208,6 +238,124 @@ impl App {
         self.settings = Settings::load(&self.server);
         self.form = self.settings.as_ref().map_err(Clone::clone).and_then(|settings| Form::read(settings, &self.builds, &self.content.store));
         self.saved_form = self.form.as_ref().ok().cloned();
+    }
+
+    /// Allowed seasons the services leave out because their data pack is missing or changed.
+    fn unserved_seasons(&self) -> Vec<String> {
+        let allowed = |build: &str| self.form.as_ref().map_or(true, |form| form.seasons.get(build).copied().unwrap_or(false));
+        self.packs.iter().rev().filter(|(build, view)| allowed(build) && !view.installed.is_some_and(|(_, intact)| intact))
+            .map(|(build, _)| self.season(build)).collect()
+    }
+
+    /// Seasons whose installed pack is older than the newest release.
+    fn pack_updates(&self) -> Vec<String> {
+        self.packs.iter().rev().filter(|(build, view)| view.installed.is_some_and(|(version, intact)| intact
+            && self.release(build).is_some_and(|release| release.version > version))).map(|(build, _)| self.season(build)).collect()
+    }
+
+    /// The newest release of the build folder's client build, once the check has answered.
+    fn release(&self, folder: &str) -> Option<Release> {
+        let build = &self.builds.get(folder)?.app_build_id;
+        let releases = self.releases.as_ref()?.lock().expect("release check");
+        releases.as_ref()?.as_ref().ok()?.get(build).cloned()
+    }
+
+    fn install_pack(&mut self, folder: &str, release: Release, ctx: &egui::Context) {
+        let target = datapacks::Target { data: data::folder(&self.server), folder: folder.to_owned(),
+            build: self.builds[folder].app_build_id.clone(), repository: self.repository.clone().expect("a release names its repository") };
+        let view = self.packs.get_mut(folder).expect("listed build");
+        view.error = None;
+        view.job = Some(datapacks::install(target, release, ctx.clone()));
+    }
+
+    fn finish_installs(&mut self) {
+        let data = data::folder(&self.server);
+        let mut installed = Vec::new();
+        for (build, view) in &mut self.packs {
+            let Some(result) = view.job.as_ref().and_then(|job| job.lock().expect("pack job").result.take()) else { continue };
+            view.job = None;
+            view.installed = installed_pack(&data, build, &self.builds[build]);
+            match result {
+                Ok(version) => installed.push((build.clone(), version)),
+                Err(error) => view.error = Some(error),
+            }
+        }
+        for (build, version) in installed {
+            let restart = if self.services.running() { "; restart the server to serve it" } else { "" };
+            self.log(format!("{} data pack {version} installed{restart}", self.season(&build)));
+        }
+    }
+
+    fn data_packs_page(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Data packs");
+        ui.add_space(4.0);
+        ui.label("Each season needs its data pack, map data baked from the game files. The server serves a season only once its pack is installed; restart it after installing.");
+        ui.add_space(8.0);
+        let checking = self.releases.as_ref().is_some_and(|releases| releases.lock().expect("release check").is_none());
+        let failure = match &self.repository {
+            Err(error) => Some(error.clone()),
+            Ok(_) => self.releases.as_ref().and_then(|releases| releases.lock().expect("release check").as_ref()
+                .and_then(|found| found.as_ref().err().cloned())),
+        };
+        let mut install = None;
+        card(ui, |ui| {
+            egui::Grid::new("packs").num_columns(4).spacing([24.0, 10.0]).show(ui, |ui| {
+                for heading in ["Season", "Installed", "Published", ""] {
+                    ui.label(RichText::new(heading).strong());
+                }
+                ui.end_row();
+                for (build, view) in self.packs.iter().rev() {
+                    ui.label(self.season(build));
+                    match view.installed {
+                        None => { ui.label("-"); }
+                        Some((0, true)) => { ui.colored_label(GREEN, "Local data"); }
+                        Some((version, true)) => { ui.colored_label(GREEN, format!("Version {version}")); }
+                        Some((0, false)) => { ui.colored_label(RED, "Local data, changed"); }
+                        Some((version, false)) => { ui.colored_label(RED, format!("Version {version}, changed")); }
+                    }
+                    let release = self.release(build);
+                    ui.label(match &release {
+                        Some(release) => format!("Version {}", release.version),
+                        None if checking => "Checking...".into(),
+                        None => "-".into(),
+                    });
+                    if let Some(job) = &view.job {
+                        let job = job.lock().expect("pack job");
+                        let fraction = job.received as f32 / job.total.max(1) as f32;
+                        ui.add(egui::ProgressBar::new(fraction).desired_width(200.0).text(format!("{:.1} MB", job.received as f64 / 1_000_000.0)));
+                    } else if let Some(release) = release.filter(|release| view.installed.is_none_or(|(version, intact)| !intact || version < release.version)) {
+                        ui.horizontal(|ui| {
+                            let action = match view.installed {
+                                None => "Install",
+                                Some((_, false)) => "Repair",
+                                Some(_) => "Update",
+                            };
+                            if ui.button(action).clicked() { install = Some((build.clone(), release)); }
+                            if let Some(error) = &view.error { ui.colored_label(RED, error.as_str()); }
+                        });
+                    } else if view.installed.is_some_and(|(_, intact)| intact) {
+                        ui.colored_label(GREEN, "Up to date");
+                    } else {
+                        ui.colored_label(YELLOW, "No published pack");
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        let mut check = false;
+        ui.horizontal(|ui| {
+            check = ui.add_enabled(!checking && self.repository.is_ok(), egui::Button::new("Check for updates")).clicked();
+            if let Some(error) = &failure { ui.colored_label(RED, error.as_str()); }
+        });
+        if check {
+            self.releases = Some(datapacks::check(self.repository.clone().expect("checked repository"), ui.ctx().clone()));
+        }
+        if self.services.running() && ui.button("Restart server").clicked() {
+            self.services.stop();
+            self.restart = true;
+            self.log("Server restarting".into());
+        }
+        if let Some((build, release)) = install { self.install_pack(&build, release, ui.ctx()); }
     }
 
     fn season(&self, build: &str) -> String {
@@ -438,7 +586,7 @@ impl App {
         });
         ui.add_space(16.0);
         for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
-                              (Page::Settings, "Settings"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
+                              (Page::Settings, "Settings"), (Page::DataPacks, "Data packs"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
                        else { label.to_owned() };
             if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(self.page == page, RichText::new(text).size(15.0))).clicked() {
@@ -495,6 +643,20 @@ impl App {
             ui.add_space(6.0);
             self.server_buttons(ui);
         });
+        let (unserved, updates) = (self.unserved_seasons(), self.pack_updates());
+        if !unserved.is_empty() || !updates.is_empty() {
+            let mut open = false;
+            card(ui, |ui| {
+                if !unserved.is_empty() {
+                    ui.colored_label(YELLOW, format!("Not served until its data pack is installed: {}.", unserved.join(", ")));
+                }
+                if !updates.is_empty() {
+                    ui.label(format!("Data pack update available: {}.", updates.join(", ")));
+                }
+                open = ui.button("Data packs").clicked();
+            });
+            if open { self.page = Page::DataPacks; }
+        }
         card(ui, |ui| {
             egui::Grid::new("overview").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
                 ui.label("Players online");
@@ -1207,6 +1369,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.finish_installs();
         self.services.poll();
         if self.restart && !self.services.running() {
             self.restart = false;
@@ -1228,6 +1391,7 @@ impl eframe::App for App {
             Page::Sessions => self.sessions_page(ui),
             Page::Players => self.players_page(ui),
             Page::Settings => self.settings_page(ui),
+            Page::DataPacks => self.data_packs_page(ui),
             Page::Developer => self.developer_page(ui),
             Page::Advanced => self.advanced(ui),
         });

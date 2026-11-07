@@ -17,6 +17,9 @@
     <None Include="src\data.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\datapacks.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\main.rs">
       <Filter>src</Filter>
     </None>

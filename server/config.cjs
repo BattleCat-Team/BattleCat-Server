@@ -1,7 +1,8 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const net = require("node:net");
-const { BUILDS, parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
+const { BUILDS, DATA_DIRECTORY, parseAllowedBuilds } = require("./backend/src/build-policy.cjs");
+const { servedBuilds } = require("./data-packs.cjs");
 const { CATEGORIES, parseUnlocks } = require("./backend/src/store-items.cjs");
 
 function loadServerConfig(directory = __dirname, environment = process.env) {
@@ -148,7 +149,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, certDirectory, logDirectory, backend, logging });
 }
 
-const settings = loadServerConfig();
+const configured = loadServerConfig();
+// The services serve only the allowed builds whose data pack is installed.
+const packs = servedBuilds(BUILDS, configured.allowedBuilds, DATA_DIRECTORY);
+const settings = Object.freeze({ ...configured, allowedBuilds: Object.freeze(packs.served) });
+const unservedBuilds = packs.unserved;
 const address = process.env.XD_GAMESERVER_ADDRESS || settings.publicAddress;
 const listenAddress = settings.listenAddress;
 const gameServerBuilds = BUILDS.filter(build => settings.allowedBuilds.includes(build.appBuildId))
@@ -224,4 +229,4 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     LOG_FILE: path.join(logs, "backend.ndjson"),
   };
 }
-module.exports = { address, listenAddress, settings, loadServerConfig, gameServerBuilds, sessionEnvironment };
+module.exports = { address, listenAddress, settings, unservedBuilds, loadServerConfig, gameServerBuilds, sessionEnvironment };

@@ -1,4 +1,4 @@
-//! Walkable Pilot triangles from the map's active navigation tiles.
+//! Walkable triangles of each match map, baked from its active Pilot navigation tiles (`tools/bake_navigation.py`).
 
 use crate::build::{Build, MatchMap};
 use anyhow::{Context, ensure};
@@ -12,26 +12,18 @@ use std::{
 type Point = [f32; 3];
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), Navigation>> = OnceLock::new();
 
+/// Reads `<data>/navigation/<build>/<map>.bcnav` of every match map that has one; the season's data pack installs them.
 pub fn load(data: &Path) -> anyhow::Result<()> {
     let mut maps = HashMap::new();
     for build in crate::build::all() {
         for map in build.matchmaking.maps.iter().filter(|map| map.loading.is_some()) {
-            let directory = data.join("navigation").join(&build.name).join(&map.key);
-            if !directory.exists() {
-                continue;
-            }
-            let mut tiles = Vec::new();
-            for entry in std::fs::read_dir(&directory)? {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "navmesh") {
-                    tiles.push(std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?);
-                }
-            }
-            ensure!(!tiles.is_empty(), "no navigation tiles in {}", directory.display());
-            maps.insert(
-                (build.name.as_str(), map.key.as_str()),
-                Navigation::read(&tiles).with_context(|| format!("invalid navigation in {}", directory.display()))?,
-            );
+            let path = data.join("navigation").join(&build.name).join(format!("{}.bcnav", map.key));
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+            };
+            maps.insert((build.name.as_str(), map.key.as_str()), Navigation::read(&bytes).with_context(|| format!("invalid {}", path.display()))?);
         }
     }
     MAPS.set(maps).map_err(|_| anyhow::anyhow!("navigation is already loaded"))
@@ -96,47 +88,29 @@ impl Navigation {
         Ok(Self { triangles })
     }
 
-    /// Pilot version 341, format 3: 73-byte header, 16-byte vertices, an empty auxiliary
-    /// vertex array, u32 triangle count, then 28-byte triangle records. Coordinates are Z-up.
-    fn read(tiles: &[Vec<u8>]) -> anyhow::Result<Self> {
-        let (mut vertices, mut indices, mut shared) = (Vec::new(), Vec::new(), HashMap::new());
-        for bytes in tiles {
-            let mut r = crate::wire::Reader::new(bytes);
-            let header = r.bytes(73)?;
-            ensure!(
-                u32::from_le_bytes(header[..4].try_into()?) == 341 && u16::from_le_bytes(header[4..6].try_into()?) == 3,
-                "unsupported Pilot navigation version"
-            );
-            let scale = f32::from_le_bytes(header[30..34].try_into()?);
-            ensure!(scale.is_finite() && scale > 0., "invalid navigation tile size");
-            let x = f32::from(i16::from_le_bytes(header[34..36].try_into()?)) * scale;
-            let z = f32::from(i16::from_le_bytes(header[36..38].try_into()?)) * scale;
-            let count = usize::from(u16::from_le_bytes(header[71..73].try_into()?));
-            let mut local = Vec::with_capacity(count);
-            for _ in 0..count {
-                let (local_x, local_z, y) = (r.f32()?, r.f32()?, r.f32()?);
-                let point = [local_x + x, y, local_z + z];
-                ensure!(point.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.), "invalid navigation vertex");
-                r.bytes(4)?; // Vertex edge flags and seam metadata.
-                let key = point.map(|v| (v * 1000.).round() as i32);
-                let index = *shared.entry(key).or_insert_with(|| {
-                    vertices.push(point);
-                    vertices.len() - 1
-                });
-                local.push(index);
-            }
-            ensure!(u32::from_le_bytes(r.bytes(4)?.try_into()?) == 0, "unsupported auxiliary navigation vertices");
-            let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
-            let records = r.bytes(count.checked_mul(28).context("navigation triangle count overflow")?)?;
-            for record in records.chunks_exact(28) {
-                let mut t = [0; 3];
-                for j in 0..3 {
-                    let index = usize::from(u16::from_le_bytes(record[2 * j..2 * j + 2].try_into()?));
-                    t[j] = *local.get(index).context("navigation vertex index out of range")?;
-                }
-                indices.push(t);
-            }
+    /// `BCNAV1\0\0`, u32 vertex count, Y-up vertices as three f32, u32 triangle count, triangles as three u32
+    /// vertex indices; all little-endian.
+    fn read(bytes: &[u8]) -> anyhow::Result<Self> {
+        let mut r = crate::wire::Reader::new(bytes);
+        ensure!(r.bytes(8)? == b"BCNAV1\0\0", "not a BattleCat navigation file");
+        let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
+        let mut vertices = Vec::with_capacity(count.min(bytes.len() / 12));
+        for _ in 0..count {
+            let point = [r.f32()?, r.f32()?, r.f32()?];
+            ensure!(point.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.), "invalid navigation vertex");
+            vertices.push(point);
         }
+        let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
+        let mut indices = Vec::with_capacity(count.min(bytes.len() / 12));
+        for _ in 0..count {
+            let mut triangle = [0; 3];
+            for index in &mut triangle {
+                *index = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
+            }
+            ensure!(triangle.iter().all(|&index| index < vertices.len()), "navigation vertex index out of range");
+            indices.push(triangle);
+        }
+        r.finish()?;
         Self::new(vertices, indices)
     }
 
@@ -347,17 +321,30 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires locally extracted Arena navigation tiles (XD_NAV_TILE_DIR)"]
-    fn arena_tiles_route_on_the_authored_floor() {
-        let directory = std::env::var("XD_NAV_TILE_DIR").unwrap();
-        let tiles: Vec<_> = std::fs::read_dir(directory)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "navmesh"))
-            .map(|p| std::fs::read(p).unwrap())
-            .filter(|b| u16::from_le_bytes([b[47], b[48]]) == 11)
-            .collect();
-        let mesh = Navigation::read(&tiles).unwrap();
+    fn a_baked_file_reads_into_connected_triangles() {
+        let mut bytes = b"BCNAV1\0\0".to_vec();
+        bytes.extend(4u32.to_le_bytes());
+        for vertex in [[0f32, 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]] {
+            for coordinate in vertex { bytes.extend(coordinate.to_le_bytes()); }
+        }
+        bytes.extend(2u32.to_le_bytes());
+        for triangle in [[0u32, 1, 2], [0, 2, 3]] {
+            for index in triangle { bytes.extend(index.to_le_bytes()); }
+        }
+        let mesh = Navigation::read(&bytes).unwrap();
+        assert_eq!(mesh.triangles.len(), 2);
+        assert!(mesh.triangles[0].neighbors.contains(&Some(1)), "the shared edge links both triangles");
+        assert!(Navigation::read(&bytes[..bytes.len() - 1]).is_err());
+        let mut outside = bytes.clone();
+        *outside.last_mut().unwrap() = 1;
+        assert!(Navigation::read(&outside).is_err(), "an index past the vertices");
+    }
+
+    #[test]
+    #[ignore = "requires the installed Season 3 data pack"]
+    fn arena_routes_on_the_authored_floor() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/navigation/season3/arena.bcnav");
+        let mesh = Navigation::read(&std::fs::read(path).unwrap()).unwrap();
         for (from, to) in [([-1820.52, -6.48, 752.67], [-1779.12, -6.48, 752.15]), ([-1800., -6.39, 760.], [-1800., -6.43, 780.])] {
             let started = std::time::Instant::now();
             let path = mesh.route(from, to);

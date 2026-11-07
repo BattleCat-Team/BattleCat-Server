@@ -14,7 +14,7 @@ const source = fileURLToPath(new URL("../..", import.meta.url));
 function server(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "revival config "));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const name of ["config.cjs", "backend/src/build-policy.cjs", "backend/src/store-items.cjs",
+  for (const name of ["config.cjs", "data-packs.cjs", "backend/src/build-policy.cjs", "backend/src/store-items.cjs",
     "backend/src/config.js", "backend/src/endpoints.js", "backend/package.json"]) {
     const target = path.join(root, name);
     fs.mkdirSync(path.dirname(target), { recursive: true });

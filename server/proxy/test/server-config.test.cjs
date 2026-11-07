@@ -5,6 +5,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { loadServerConfig } = require("../../config.cjs");
 const { spawnSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 
 function directory(t, settings) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "revival host settings "));
@@ -80,14 +81,33 @@ test("build restrictions select the advertised endpoints and actual game server 
   assert.deepEqual(loadServerConfig(root, { XD_ALLOWED_BUILDS: "all" }).allowedBuilds, ["main_1963", "s02_65"]);
   for (const value of ["", "main_196", "s02_650", "all,s02_65", "main_1963,", "*"])
     assert.throws(() => loadServerConfig(root, { XD_ALLOWED_BUILDS: value }));
-  const result = spawnSync(process.execPath, ["-e", `const c=require(${JSON.stringify(path.resolve(__dirname, "../../config.cjs"))});
-    console.log(JSON.stringify({ builds:c.gameServerBuilds, endpoints:c.sessionEnvironment("logs").XD_GAMESERVER_ENDPOINTS }));`],
-    { env: { ...process.env, XD_ALLOWED_BUILDS: "s02_65", XD_GAMESERVER_ADDRESS: "192.0.2.44" }, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
-  const config = JSON.parse(result.stdout);
-  assert.equal(config.builds.length, 1);
-  assert.equal(config.builds[0].name, "season2");
-  assert.equal(config.endpoints, `s02_65=192.0.2.44:${config.builds[0].port}`);
+  // Season 2's data pack is installed, Season 3's is not.
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "revival data packs "));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  fs.cpSync(path.resolve(__dirname, "../../../data/builds"), path.join(data, "builds"), { recursive: true });
+  const collision = path.join(data, "collision/season2/arena.bccol");
+  fs.mkdirSync(path.dirname(collision), { recursive: true });
+  fs.mkdirSync(path.join(data, "packs"));
+  fs.writeFileSync(collision, "collision");
+  fs.writeFileSync(path.join(data, "packs/season2.json"), JSON.stringify({ build: "s02_65", version: 1,
+    files: { "collision/arena.bccol": createHash("sha256").update("collision").digest("hex") } }));
+  const served = allowed => {
+    const result = spawnSync(process.execPath, ["-e", `const c=require(${JSON.stringify(path.resolve(__dirname, "../../config.cjs"))});
+      console.log(JSON.stringify({ builds:c.gameServerBuilds, endpoints:c.sessionEnvironment("logs").XD_GAMESERVER_ENDPOINTS, unserved:c.unservedBuilds }));`],
+      { env: { ...process.env, XD_DATA_DIR: data, XD_ALLOWED_BUILDS: allowed, XD_GAMESERVER_ADDRESS: "192.0.2.44" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  for (const allowed of ["s02_65", "all"]) {
+    const config = served(allowed);
+    assert.deepEqual(config.builds.map(build => build.name), ["season2"]);
+    assert.equal(config.endpoints, `s02_65=192.0.2.44:${config.builds[0].port}`);
+  }
+  assert.deepEqual(served("all").unserved, [{ build: "season3", reason: "its data pack is not installed" }]);
+  fs.writeFileSync(collision, "changed");
+  const outdated = served("s02_65");
+  assert.deepEqual(outdated.builds, []);
+  assert.deepEqual(outdated.unserved, [{ build: "season2", reason: "its data pack is incomplete or changed" }]);
 });
 
 test("[Unlocks] gives every player whole store item categories and locks everything by default", t => {

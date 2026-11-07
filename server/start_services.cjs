@@ -11,6 +11,7 @@ process.env.XD_DATA_DIR = fs.existsSync(packagedData) ? packagedData : path.join
 const {
   listenAddress,
   settings,
+  unservedBuilds,
   gameServerBuilds,
   sessionEnvironment,
 } = require(path.join(serverDirectory, "config.cjs"));
@@ -80,6 +81,10 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     throw new Error(
       `Game server is missing. Double-click Build.bat in ${root} first.`,
     );
+  for (const { build, reason } of unservedBuilds)
+    console.log(`${build} is not served: ${reason}. Install it on the panel's Data packs page.`);
+  if (!gameServerBuilds.length)
+    throw new Error("No season can be served. Install a data pack on the panel's Data packs page.");
   const ports = [settings.backendPort, settings.wsPort, settings.keyStorePort,
     settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1];
   for (const port of ports)
