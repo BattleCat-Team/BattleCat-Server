@@ -6,7 +6,7 @@
 
 use crate::{build::{Build, CombatBonus, HordePortal, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
 use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{MotionPlan, Npc},
-    object_state::{self, Input}, practice_targets, score_feedback, world::LOCAL_PLAYER};
+    object_state::{self, Input}, practice_targets, score_feedback, skills::{Argument, StartRequest}, world::LOCAL_PLAYER};
 
 /// `npc_zombie_progression` base health.
 const ZOMBIE_HEALTH: f32 = 160.;
@@ -58,6 +58,15 @@ const PORTAL_EXIT_MS: u64 = 2000;
 /// A zombie is not steered until its creation reached the client.
 const SETTLE_MS: u64 = 100;
 const FIRST_HANDLE: u64 = 0xC000_0000;
+/// `scr_pvp_agent_debugTextUI`: the original manager shows its GAME OVER line with this skill script on the player
+/// (UI `bc_pvp_gamemode_agent_temptextui`). Its start arguments are taken to fill the graph's inputs in order, as a
+/// status graph's single uid argument fills its one input: text, lifetime, destroy time, offset, text colour, icon
+/// colour, a flag, timer, scale and icon index, with the manager's values (unverified live).
+const TEXT_SCRIPT: Id = Id { low: 0x21C6_59AE_5F85_1CF8, high: 0x0003_3917_EF45_8F30 };
+const FIRST_TEXT_HANDLE: u64 = 0xC800_0000;
+const WHITE: &str = "1 1 1 1";
+const RED: &str = "1 0 0 1";
+const YELLOW: &str = "1 1 0 1";
 
 /// A stand-in for the hunched zombie, feet at the origin: its skeleton's collision is not reconstructed. Logged
 /// head shots stop 1.4 to 1.5 m above its feet.
@@ -155,6 +164,8 @@ pub struct Horde {
     ready_at: [u64; 5],
     /// The newest prop a shot reported, for checking button UIDs live.
     last_prop: Option<Id>,
+    /// Text messages shown so far; each runs in its own graph instance.
+    messages: u32,
 }
 
 /// A zombie's bite on the player: the zombie and where it stands.
@@ -173,7 +184,7 @@ pub struct Tick {
 impl Horde {
     pub fn new(props: &'static PracticeHorde, skip_buttons: bool) -> Self {
         Self { props, skip_buttons, rabbids_hit: [false; 9], phase: Phase::Idle, due: 0, wave: 0, start_wave: 1, spawned: 0, killed: 0, serial: 0, zombies: Vec::new(),
-            busy_until: vec![0; props.portal_groups.iter().map(Vec::len).sum()], ready_at: [0; 5], last_prop: None }
+            busy_until: vec![0; props.portal_groups.iter().map(Vec::len).sum()], ready_at: [0; 5], last_prop: None, messages: 0 }
     }
 
     pub fn state(&self) -> serde_json::Value {
@@ -226,6 +237,8 @@ impl Horde {
             (self.spawned, self.killed, self.phase) = (0, 0, Phase::Fighting);
             tick.new_wave = true;
             tick.frames.extend(panel(build, ids, self.props.wave_counter, Some(&wave_text(self.wave))));
+            let text = format!("WAVE {}", self.wave);
+            tick.frames.extend(self.message(build, ids, &text, WHITE));
         }
         if self.phase == Phase::Fighting {
             let size = wave_size(self.wave);
@@ -269,27 +282,58 @@ impl Horde {
         frames
     }
 
+    /// The zombies would kill the player: the original's death listener ends the horde and shows this line.
+    pub fn game_over(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let text = format!("     GAME OVER<br>Waves Cleared: {}", self.wave);
+        let mut frames = self.stop(build, ids);
+        frames.extend(self.message(build, ids, &text, RED));
+        frames
+    }
+
+    /// Shows `text` on the player's screen for a few seconds.
+    fn message(&mut self, build: &Build, ids: &mut IdTable, text: &str, colour: &str) -> Vec<u8> {
+        let instance = Id { low: FIRST_TEXT_HANDLE + u64::from(self.messages), ..LOCAL_PLAYER };
+        self.messages += 1;
+        let mut frames = events::announce(build, ids, &[TEXT_SCRIPT, instance]);
+        let arguments = [("string", text), ("float", "4"), ("float", "0"), ("float3", "0 250 0"), ("float4", colour), ("float4", WHITE),
+            ("bool", "false"), ("float", "0"), ("float", "1.75"), ("integer", "-1")]
+            .map(|(type_name, text)| Argument { type_name: type_name.to_owned(), text: text.to_owned() }).to_vec();
+        frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [TEXT_SCRIPT, Id::NULL, Id::NULL], instance, arguments, flags: 0,
+            reused_instance: false }.message(ids, build));
+        frames
+    }
+
     /// A shot at a Rabbid: the last one unlocks the buttons.
     fn hunt(&mut self, build: &Build, ids: &mut IdTable, prop: Id) -> Vec<u8> {
         let Some(rabbid) = self.props.rabbids.iter().position(|&known| known == prop) else { return Vec::new() };
         if self.rabbids_hit[rabbid] || self.unlocked() { return Vec::new(); }
         self.rabbids_hit[rabbid] = true;
-        if self.unlocked() { self.show(build, ids) } else { Vec::new() }
+        if self.unlocked() {
+            let mut frames = self.show(build, ids);
+            frames.extend(self.message(build, ids, "HORDE MODE UNLOCKED", YELLOW));
+            return frames;
+        }
+        let text = format!("RABBIDS {}/{}", self.rabbids_hit.iter().filter(|&&hit| hit).count(), self.rabbids_hit.len());
+        self.message(build, ids, &text, WHITE)
     }
 
     /// A shot at a button: each takes one hit per delay.
-    fn press(&mut self, build: &Build, ids: &IdTable, prop: Id, now: u64) -> Vec<u8> {
+    fn press(&mut self, build: &Build, ids: &mut IdTable, prop: Id, now: u64) -> Vec<u8> {
         if !self.unlocked() { return Vec::new(); }
         let props = self.props;
         let buttons = [props.start_button, props.skip_buttons[0], props.skip_buttons[1], props.skip_buttons[2], props.reset_button];
         let Some(button) = buttons.iter().position(|&known| known == prop) else { return Vec::new() };
         if now < self.ready_at[button] { return Vec::new(); }
         self.ready_at[button] = now + if button == 0 { START_BUTTON_DELAY_MS } else { WAVE_BUTTON_DELAY_MS };
-        match button {
-            0 if self.running() => self.stop(build, ids),
-            0 => self.start(build, ids, now),
+        let mut frames = match button {
+            0 if self.running() => {
+                let mut frames = self.stop(build, ids);
+                frames.extend(self.message(build, ids, "HORDE STOPPED", WHITE));
+                return frames;
+            }
+            0 => return self.start(build, ids, now),
             // The wave buttons are hidden while the horde runs.
-            _ if self.running() => Vec::new(),
+            _ if self.running() => return Vec::new(),
             4 => {
                 self.start_wave = 1;
                 panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave)))
@@ -298,7 +342,10 @@ impl Horde {
                 self.start_wave += WAVE_STEPS[button - 1];
                 panel(build, ids, props.wave_counter, Some(&wave_text(self.start_wave)))
             }
-        }
+        };
+        let text = format!("START WAVE {}", self.start_wave);
+        frames.extend(self.message(build, ids, &text, WHITE));
+        frames
     }
 
     /// Queues a zombie at the active portal that frees up first: priority portals before the others, which take
@@ -485,20 +532,20 @@ mod tests {
         let (mut horde, mut ids) = horde();
         let props = horde.props;
         assert!(horde.tick(build, &mut ids, None, 0, 0, [0.; 3], true).frames.is_empty(), "nothing before the start button");
-        assert!(!horde.press(build, &ids, props.skip_buttons[1], 0).is_empty());
-        assert!(horde.press(build, &ids, props.skip_buttons[1], WAVE_BUTTON_DELAY_MS - 1).is_empty(), "one press per delay");
-        horde.press(build, &ids, props.skip_buttons[2], 0);
+        assert!(!horde.press(build, &mut ids, props.skip_buttons[1], 0).is_empty());
+        assert!(horde.press(build, &mut ids, props.skip_buttons[1], WAVE_BUTTON_DELAY_MS - 1).is_empty(), "one press per delay");
+        horde.press(build, &mut ids, props.skip_buttons[2], 0);
         assert_eq!(horde.start_wave, 16);
-        horde.press(build, &ids, props.reset_button, 0);
-        horde.press(build, &ids, props.skip_buttons[0], 1000);
+        horde.press(build, &mut ids, props.reset_button, 0);
+        horde.press(build, &mut ids, props.skip_buttons[0], 1000);
         assert_eq!(horde.start_wave, 2);
-        horde.press(build, &ids, props.start_button, 1000);
+        horde.press(build, &mut ids, props.start_button, 1000);
         let tick = horde.tick(build, &mut ids, None, 1000, 0, [0.; 3], true);
         assert!(tick.new_wave);
         assert_eq!((horde.wave, horde.spawned), (2, 8), "wave 2 opens at once");
-        horde.press(build, &ids, props.skip_buttons[2], 2000);
+        horde.press(build, &mut ids, props.skip_buttons[2], 2000);
         assert_eq!(horde.start_wave, 2, "the wave buttons are hidden while the horde runs");
-        assert!(!horde.press(build, &ids, props.start_button, 2000).is_empty());
+        assert!(!horde.press(build, &mut ids, props.start_button, 2000).is_empty());
         assert!(!horde.running() && horde.zombies.is_empty());
         assert_eq!(horde.start_wave, 2, "the next start opens at the wave reached");
     }
@@ -507,7 +554,7 @@ mod tests {
     fn a_wave_spawns_in_fireteams_and_waits_for_every_kill() {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
-        horde.press(build, &ids, horde.props.start_button, 0);
+        horde.press(build, &mut ids, horde.props.start_button, 0);
         assert!(!horde.tick(build, &mut ids, None, 0, 0, [0.; 3], true).frames.is_empty());
         assert_eq!((horde.wave, horde.spawned, horde.alive()), (1, 6, 6));
         let created = horde.zombies.iter().filter(|zombie| zombie.created).count();
@@ -528,7 +575,7 @@ mod tests {
     fn zombies_close_in_and_bite_with_a_cooldown() {
         let build = crate::build::season3();
         let (mut horde, mut ids) = horde();
-        horde.press(build, &ids, horde.props.start_button, 0);
+        horde.press(build, &mut ids, horde.props.start_button, 0);
         let player = crate::content::get().practice_zone.spawn.position;
         let (mut now, mut bitten) = (0, 0.);
         while now < 20_000 {
@@ -547,15 +594,15 @@ mod tests {
         let props = build.practice.horde.as_ref().unwrap();
         let mut horde = Horde::new(props, false);
         assert!(!horde.reset(build, &mut ids).is_empty(), "the buttons hide");
-        assert!(horde.press(build, &ids, props.start_button, 0).is_empty(), "locked buttons do nothing");
+        assert!(horde.press(build, &mut ids, props.start_button, 0).is_empty(), "locked buttons do nothing");
         for &rabbid in &props.rabbids[..8] {
-            assert!(horde.hunt(build, &mut ids, rabbid).is_empty());
+            assert!(!horde.hunt(build, &mut ids, rabbid).is_empty(), "the count shows");
             assert!(horde.hunt(build, &mut ids, rabbid).is_empty(), "a second hit counts once");
         }
         assert!(!horde.unlocked());
         assert!(!horde.hunt(build, &mut ids, props.rabbids[8]).is_empty(), "the ninth shows the buttons");
         assert!(horde.unlocked());
-        assert!(!horde.press(build, &ids, props.start_button, 0).is_empty());
+        assert!(!horde.press(build, &mut ids, props.start_button, 0).is_empty());
         assert!(horde.running());
     }
 
@@ -616,6 +663,26 @@ mod tests {
         assert_eq!(bites, 1);
         assert!(now >= wound_up + MELEE_WINDUP_MS, "the bite lands after its wind-up");
         assert!((zombie.position[0] - player[0]).hypot(zombie.position[2] - player[2]) <= MELEE_RANGE);
+    }
+
+    #[test]
+    fn messages_start_the_text_graph_with_the_managers_layout() {
+        let build = crate::build::season3();
+        let (mut horde, mut ids) = horde();
+        let frames = horde.message(build, &mut ids, "WAVE 2", WHITE);
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let mut start = None;
+        while let Ok(Some(frame)) = reader.next_frame() {
+            let message = crate::wire::Message::parse(&frame).unwrap();
+            if message.opcode == build.events.skill_start { start = Some(message); }
+        }
+        let start = start.expect("a skill start");
+        let instance = Id { low: FIRST_TEXT_HANDLE, ..LOCAL_PLAYER };
+        let text = b"WAVE 2";
+        assert!(start.body.windows(text.len()).any(|window| window == text));
+        assert_eq!(horde.messages, 1);
+        assert!(ids.index(instance).is_some() && ids.index(TEXT_SCRIPT).is_some());
     }
 
     #[test]
