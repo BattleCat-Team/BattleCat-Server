@@ -255,10 +255,7 @@ pub struct PracticeHorde {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HordePortal {
-    /// The world's `Portal_ZombieWall_*` entity, its position and its facing about the vertical axis.
-    pub uid: Id,
     pub position: [f32; 3],
-    pub yaw: f32,
     pub delay_ms: [u64; 2],
     /// Priority portals spawn first.
     pub priority: bool,

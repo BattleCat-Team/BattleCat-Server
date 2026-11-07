@@ -6,7 +6,7 @@
 //! groups. Numbers below are the scripts' own values unless noted.
 
 use crate::{build::{Build, CombatBonus, HordePortal, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
-use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{MotionPlan, Npc, PortalSpawn},
+use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{Animation, MotionPlan, Npc},
     practice_targets, score_feedback, world::LOCAL_PLAYER};
 
 /// `npc_zombie_progression` base health.
@@ -34,12 +34,9 @@ pub const NEW_WAVE_HEAL: f32 = 0.3;
 /// "Zombie Default" runs its default pattern, "Zombie - Sprint" (5.2 m/s): motion group 1. Group 0 (Jog) left the
 /// client's zombies in their idle pose while they moved.
 const SPRINT: (f32, i32) = (5.2, 1);
-/// A zombie from a wall portal plays `seq_ZombieCrawl` (10 s, interruptible) and is steered once it has crawled out
-/// (server policy, at the sequence's key at 6.1 s).
-const CRAWL_MS: u64 = 6100;
-/// `npc_melee`'s animation state for ordinary NPCs. Not in the data: the reach, the bite's damage, its wind-up before
-/// the hit lands, the animation's length and the pause between bites.
-const MELEE_ANIMATION: &str = "Short Melee";
+/// `npc_melee` plays state `Short Melee` of the NPC animation system's `Melee` subsystem. Not in the data: the reach,
+/// the bite's damage, its wind-up before the hit lands, the animation's length and the pause between bites.
+const MELEE_ANIMATION: Animation = Animation { subsystem: "Melee", name: "Short Melee" };
 const MELEE_RANGE: f32 = 1.5;
 /// The player can step this much further away during the wind-up and still be hit.
 const MELEE_SLACK: f32 = 0.5;
@@ -107,8 +104,6 @@ struct Zombie {
     next_bite_at: u64,
     /// When the bite that is winding up lands.
     bite_at: Option<u64>,
-    /// The wall portal it crawls out of.
-    portal: PortalSpawn,
     health_pending: bool,
     died_at: Option<u64>,
 }
@@ -293,12 +288,9 @@ impl Horde {
         let entity = Id { low: FIRST_HANDLE + u64::from(self.serial), ..LOCAL_PLAYER };
         self.serial += 1;
         self.spawned += 1;
-        let (sin, cos) = portal.yaw.sin_cos();
-        let [x, y, z] = portal.position;
-        let portal_spawn = PortalSpawn { portal: portal.uid, transform: [[cos, 0., sin, x], [0., 1., 0., y], [-sin, 0., cos, z], [0., 0., 0., 1.]] };
         self.zombies.push(Zombie { entity, position: portal.position, health: ZOMBIE_HEALTH, appears_at, created: false, created_at: 0,
             moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: portal.position, speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
-            portal: portal_spawn, health_pending: true, died_at: None });
+            health_pending: true, died_at: None });
     }
 
     /// Presses the buttons a shot reports hitting and applies its rays to the living zombies the client named as
@@ -350,16 +342,16 @@ impl Horde {
 }
 
 impl Zombie {
-    /// Creates the zombie through its wall portal, so the client can play the portal's crawl, facing the player. Like the
-    /// original (`isSpawnOnNavMesh`), the server places it on the nearest navigation.
+    /// Creates the zombie at its portal, facing the player. Wall portals sit off the walkable ground; like the original
+    /// (`isSpawnOnNavMesh`), the zombie appears on the nearest navigation.
     fn create(&mut self, build: &Build, ids: &mut IdTable, props: &PracticeHorde, navigation: Option<&Navigation>, player: [f32; 3],
         now: u64) -> Vec<u8> {
         (self.created, self.created_at, self.moved_at) = (true, now, now);
         if let Some(at) = navigation.and_then(|mesh| mesh.snap(self.position)) { self.position = at; }
-        let mut frames = events::announce(build, ids, &[self.entity, props.zombie, props.zombie_faction, self.portal.portal]);
+        let mut frames = events::announce(build, ids, &[self.entity, props.zombie, props.zombie_faction]);
         let heading = (player[0] - self.position[0]).atan2(player[2] - self.position[2]);
         frames.extend(Npc { entity: self.entity, template: props.zombie, spawn: Spawn { position: self.position, angle: heading },
-            owner: Id::NULL, instance: Id::NULL }.create_from_portal(build, ids, &self.portal));
+            owner: Id::NULL, instance: Id::NULL }.create(build, ids));
         frames.extend(events::faction_snapshot(build, self.entity, props.zombie_faction, ids));
         frames
     }
@@ -372,10 +364,6 @@ impl Zombie {
         if self.health_pending {
             frames.extend(events::health_snapshot(build, self.entity, clock, ZOMBIE_HEALTH as i32, ids));
             self.health_pending = false;
-        }
-        if now < self.created_at + CRAWL_MS {
-            self.moved_at = now;
-            return false;
         }
         let dt = now.saturating_sub(self.moved_at) as f32 / 1000.;
         self.moved_at = now;
@@ -514,12 +502,12 @@ mod tests {
         horde.press(build, &mut ids, horde.props.start_button, 0);
         let player = crate::content::get().practice_zone.spawn.position;
         let (mut now, mut bitten) = (0, 0.);
-        while now < 30_000 {
+        while now < 20_000 {
             now += 33;
             bitten += horde.tick(build, &mut ids, None, now, 0, player, true).bites.len() as f32 * MELEE_DAMAGE;
         }
         assert!(bitten >= MELEE_DAMAGE, "{bitten}");
-        assert!(bitten <= 6. * MELEE_DAMAGE * (30_000 / MELEE_INTERVAL_MS) as f32);
+        assert!(bitten <= 6. * MELEE_DAMAGE * (20_000 / MELEE_INTERVAL_MS) as f32);
     }
 
     #[test]
@@ -576,13 +564,10 @@ mod tests {
         ids.add(&[entity]);
         let mut zombie = Zombie { entity, position: [5., 0., 15.], health: ZOMBIE_HEALTH, appears_at: 0, created: true, created_at: 0,
             moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: [5., 0., 15.], speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
-            portal: PortalSpawn { portal: Id::NULL, transform: [[1., 0., 0., 5.], [0., 1., 0., 0.], [0., 0., 1., 15.], [0., 0., 0., 1.]] },
             health_pending: false, died_at: None };
         let player = [25., 0., 15.];
         let mut frames = Vec::new();
-        assert!(!zombie.steer(build, &ids, Some(&mesh), CRAWL_MS - 1, 0, player, true, &mut frames) && frames.is_empty(),
-            "nothing moves while it crawls out");
-        zombie.steer(build, &ids, Some(&mesh), CRAWL_MS, 0, player, true, &mut frames);
+        zombie.steer(build, &ids, Some(&mesh), 0, 0, player, true, &mut frames);
         assert!(!frames.is_empty() && zombie.speed == SPRINT.0, "a plan goes out at sprint pace");
         let mut at = zombie.position;
         for &next in &zombie.path {
@@ -592,8 +577,8 @@ mod tests {
             }
             at = next;
         }
-        let (mut now, mut bites, mut wound_up) = (CRAWL_MS, 0, None);
-        while now < CRAWL_MS + 15_000 && bites == 0 {
+        let (mut now, mut bites, mut wound_up) = (0, 0, None);
+        while now < 15_000 && bites == 0 {
             now += 33;
             if zombie.steer(build, &ids, Some(&mesh), now, 0, player, true, &mut frames) { bites += 1; }
             if wound_up.is_none() && zombie.bite_at.is_some() { wound_up = Some(now); }

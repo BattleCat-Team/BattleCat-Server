@@ -5,13 +5,14 @@ use crate::build::Build;
 use crate::content::{AreaHeal, DeployedNpc};
 use crate::game::actions::{ThrowRequest, TrajectoryEnd};
 use crate::game::events;
+use crate::game::npc::Animation;
 use crate::wire::{Id, IdTable, Writer};
 
 /// How long after linking the animation commands wait.
 const ANIMATION_DELAY_MS: u64 = 1000;
 /// Spawn's authored TotalDuration in pr_anb_0217_b.manimsys.
 const SPAWN_ANIMATION_MS: u64 = 180;
-const SPAWN_ANIMATION: &str = "Spawn";
+const SPAWN_ANIMATION: Animation = Animation { subsystem: "", name: "Spawn" };
 const MOVE_ANIMATION: &str = "Ready";
 /// A hit the owner's client reports must lie this close to the drone and to its flight line (server policy: the
 /// client's casts lead the server's steps by a report interval and its latency).
