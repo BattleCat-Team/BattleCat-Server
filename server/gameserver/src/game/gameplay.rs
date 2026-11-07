@@ -207,6 +207,11 @@ impl Gameplay {
         Ok(Some(reply))
     }
 
+    /// Turns on the unreleased zombie horde in this Practice session.
+    pub fn enable_horde(&mut self) {
+        if let Some(stations) = &mut self.stations { stations.horde = Some(Default::default()); }
+    }
+
     pub fn on_teleport_finished(&mut self) {
         if self.initial_spawn == InitialSpawn::Placing { self.initial_spawn = InitialSpawn::Placed; }
     }
@@ -266,6 +271,15 @@ impl Gameplay {
         }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
+        if let Some(horde) = self.stations.as_mut().and_then(|stations| stations.horde.as_mut()) {
+            let tick = horde.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock), player.position.position, player.alive());
+            frames.extend(tick.frames);
+            // The horde wounds but never kills: Practice has no death flow to return from.
+            let amount = tick.melee_damage.min((player.health - 1.).max(0.));
+            if amount > 0. && player.take_damage(build, amount, server_clock).0 > 0. {
+                frames.extend(player.health_snapshot(build, ids, server_clock));
+            }
+        }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
         if !self.burning.is_some_and(|burn| burn.incendiary) && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
         frames
@@ -343,6 +357,9 @@ impl Gameplay {
                             let record_stats = stations.inside_classic();
                             echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
                                 ids, server_clock, player.snapshot_clock(build, server_clock)));
+                            if let Some(horde) = stations.horde.as_mut() {
+                                echoes.extend(horde.on_shot(build, action, rounds, bonus, popup, ids, server_clock, player.snapshot_clock(build, server_clock)));
+                            }
                         }
                     }
                 }
@@ -431,6 +448,7 @@ impl Gameplay {
             "ability": player.applied.map(|applied| applied.ability.to_guid()),
             "character": player.character().map(Id::to_guid),
             "firingRange": self.stations.as_ref().map(|s| s.targets.state()),
+            "horde": self.stations.as_ref().and_then(|s| s.horde.as_ref()).map(|horde| horde.state()),
             "ammunition": player.inventory.ammunition().iter().map(|(item, ammo)|
                 serde_json::json!({"item": item.to_guid(), "clip": ammo.clip, "reserve": ammo.reserve})).collect::<Vec<_>>(),
             "antiCheat": {"shotsOverCadence": self.rejected_shots, "implausibleMoves": self.implausible_moves,

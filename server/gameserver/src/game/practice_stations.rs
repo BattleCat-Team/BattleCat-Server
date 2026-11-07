@@ -4,7 +4,7 @@
 use crate::{build::Build, content};
 use crate::wire::IdTable;
 
-use super::{data_storage::{self, Item, Value}, events, practice_targets::Targets};
+use super::{data_storage::{self, Item, Value}, events, practice_horde::Horde, practice_targets::Targets};
 
 /// The original movement-course script (`scr_trainingfield_movementzone`) writes all of its
 /// zone values with every update. Free mode, no run: its initial best time is 1800 s and its
@@ -26,19 +26,22 @@ const MOVEMENT_IDLE: [(&str, Value<'static>); 10] = [
 pub struct Stations {
     inside: Vec<bool>,
     pub targets: Targets,
+    /// The unreleased zombie horde, present when the backend enables the easter egg.
+    pub horde: Option<Horde>,
 }
 
 impl Default for Stations {
     fn default() -> Self {
         let zone = &content::get().practice_zone;
         Self { inside: zone.stations.iter().map(|station| station.volume.contains(zone.spawn.position)).collect(),
-            targets: Targets::default() }
+            targets: Targets::default(), horde: None }
     }
 }
 
 impl Stations {
     pub fn initialize(&mut self, build: &Build, ids: &mut IdTable, position: [f32; 3]) -> Vec<u8> {
         let mut frames = self.targets.initialize(build, ids);
+        if let Some(horde) = &mut self.horde { *horde = Horde::default(); }
         self.inside.clear();
         frames.extend(self.position(build, ids, position));
         frames
