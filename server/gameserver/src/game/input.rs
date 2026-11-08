@@ -53,14 +53,11 @@ impl Batch {
         self.headings.iter().filter(|(sequence, _)| *sequence <= newest.sequence
             && latest.is_none_or(|latest| *sequence > latest.sequence)).max_by_key(|(sequence, _)| sequence).map(|(_, heading)| *heading)
     }
-    pub fn world_position(&self, codec: Codec, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
+    pub fn world_position(&self, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
         self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
             && latest.is_none_or(|latest| *sequence > latest.sequence))
             .max_by_key(|(sequence, _)| sequence)
-            .map(|(_, position)| match codec {
-                Codec::Season2 => *position,
-                Codec::Season3 => std::array::from_fn(|axis| origin[axis] + position[axis]),
-            })
+            .map(|(_, position)| std::array::from_fn(|axis| origin[axis] + position[axis]))
     }
 
     /// The first record with the highest sequence newer than `latest`, as a checkpoint.
@@ -427,7 +424,16 @@ fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
 /// `health`. Every other byte is kept; each receiver's `Playback` writes the trailing byte. The
 /// receiver's validator (246dba0) requires a record whose delta is zero to keep all eight field
 /// flags. `relayed` is the newest sequence already relayed; older records are left out.
-/// Where a sender's relayed positions appear: the sender's input origin, from which S3 records are measured, and the
+/// Where a client measures its input positions until the server corrects one: S3 from the Practice entry spawn, S2 from
+/// the world origin. A correction (a spawn or respawn) makes its transform the origin in both builds.
+pub fn practice_origin(codec: Codec) -> [f32; 3] {
+    match codec {
+        Codec::Season2 => [0.; 3],
+        Codec::Season3 => content::get().practice_zone.spawn.position,
+    }
+}
+
+/// Where a sender's relayed positions appear: the sender's input origin, from which records are measured, and the
 /// offset an admin mirror shows the sender at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RelayOrigin {
@@ -441,11 +447,11 @@ impl RelayOrigin {
     pub fn shown(self) -> [f32; 3] { std::array::from_fn(|axis| self.input[axis] + self.offset[axis]) }
 }
 
-/// A remote agent takes record positions as world positions: S3 records are offsets from the sender's input origin,
-/// S2 records already world positions. Returns None when the batch held nothing new.
+/// Records are offsets from the sender's input origin, but a remote agent takes them as world positions, so the relay
+/// adds the origin. Returns None when the batch held nothing new.
 pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
     origin: RelayOrigin) -> anyhow::Result<Option<Relayed>> {
-    if build.codec == Codec::Season2 { return relay_season2(build, body, player, health, relayed, origin.offset) }
+    if build.codec == Codec::Season2 { return relay_season2(build, body, player, health, relayed, origin.shown()) }
     let origin = origin.shown();
     let mut r = Reader::new(body);
     let base = r.i64()?;
@@ -516,7 +522,7 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
     Ok((!out.records.is_empty()).then_some(out))
 }
 
-fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &mut Option<i32>, mirror: [f32; 3])
+fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &mut Option<i32>, origin: [f32; 3])
     -> anyhow::Result<Option<Relayed>> {
     let mut r = Reader::new(body);
     r.uint()?; // The receiver gets the remote soldier's numeric handle instead.
@@ -556,10 +562,9 @@ fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &
         if sent.is_some_and(|previous| sequence <= previous) { continue }
         sent = Some(sequence);
         let mut after_position_bool = body[after_bool..before_health].to_vec();
-        // S2 records are world positions; only an admin mirror moves them.
-        if mirror != [0.; 3] && let Some(position) = position {
+        if origin != [0.; 3] && let Some(position) = position {
             for axis in 0..3 {
-                after_position_bool[4 * axis..4 * axis + 4].copy_from_slice(&(position[axis] + mirror[axis]).to_le_bytes());
+                after_position_bool[4 * axis..4 * axis + 4].copy_from_slice(&(position[axis] + origin[axis]).to_le_bytes());
             }
         }
         if flags & 128 != 0 { varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut after_position_bool); }
@@ -778,20 +783,21 @@ mod tests {
     }
 
     #[test]
-    fn season2_relay_ignores_the_input_origin_and_moves_only_a_mirror() {
+    fn season2_relay_adds_the_origin_a_correction_set() {
         let body = Message::parse(&fixture!("season2-practice-input")).unwrap().body;
-        let practice = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap());
-        let in_match = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
-            RelayOrigin::sender([-1795., 3., 770.])).unwrap().unwrap());
-        assert_eq!(in_match, practice, "S2 records are world positions wherever the sender spawned");
+        let practice = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
+            RelayOrigin::sender(practice_origin(Codec::Season2))).unwrap().unwrap());
         let mirror = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
-            RelayOrigin { input: [-1795., 3., 770.], offset: [2., 0., 0.] }).unwrap().unwrap());
+            RelayOrigin { input: practice_origin(Codec::Season2), offset: [2., 0., 0.] }).unwrap().unwrap());
+        let spawned = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
+            RelayOrigin { input: [2., 0., 0.], offset: [0.; 3] }).unwrap().unwrap());
         assert_ne!(mirror, practice);
+        assert_eq!(spawned, mirror, "a corrected origin moves the records as a mirror offset does");
     }
 
     #[test]
     fn season2_relay_keeps_world_positions_and_reencodes_the_shared_bool_stream() {
-        let origin = content::get().practice_zone.spawn.position;
+        let origin = practice_origin(Codec::Season2);
         for (capture, expected) in [(fixture!("season2-practice-input"), fixture!("season2-practice-relay-raw")),
             (fixture!("season2-m4a1-reload-start-input"), fixture!("season2-m4a1-reload-start-relay-raw")),
             (fixture!("season2-equip-input-m9"), fixture!("season2-equip-relay-m9-raw"))] {
@@ -1082,8 +1088,8 @@ mod tests {
         let batch = Batch { positions: vec![(4, [1.; 3]), (9, [2.; 3]), (12, [3.; 3])], ..Batch::default() };
         let checkpoint = Checkpoint { sequence: 9, clock: 100 };
         let origin = [-750., 25., 290.];
-        assert_eq!(batch.world_position(Codec::Season3, Some(Checkpoint { sequence: 4, clock: 0 }), checkpoint, origin), Some([-748., 27., 292.]));
-        assert_eq!(batch.world_position(Codec::Season3, Some(checkpoint), checkpoint, origin), None);
+        assert_eq!(batch.world_position(Some(Checkpoint { sequence: 4, clock: 0 }), checkpoint, origin), Some([-748., 27., 292.]));
+        assert_eq!(batch.world_position(Some(checkpoint), checkpoint, origin), None);
     }
 
     #[test]
@@ -1094,23 +1100,22 @@ mod tests {
         assert_eq!(checkpoint.sequence, 1080);
         assert_eq!(batch.positions, [(1080, [-23.032043, -0.00083732605, -24.906311])]);
         let zone = &crate::content::get().practice_zone;
-        let position = batch.world_position(Codec::Season3, None, checkpoint, zone.spawn.position).unwrap();
+        let position = batch.world_position(None, checkpoint, practice_origin(Codec::Season3)).unwrap();
         assert_eq!(position, [-773.5116, 25.001505, 265.47852]);
         assert!(zone.stations[0].volume.contains(position));
         assert!(!zone.stations[0].volume.contains(batch.positions[0].1));
     }
 
     #[test]
-    fn captured_season2_movement_already_contains_world_coordinates() {
+    fn captured_season2_practice_movement_is_measured_from_the_world_origin() {
         let frame = Message::parse(&fixture!("season2-practice-zone-input")).unwrap();
         let batch = decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
         let checkpoint = batch.newest(None).unwrap();
-        let position = batch.world_position(Codec::Season2, None, checkpoint,
-            crate::content::get().practice_zone.spawn.position).unwrap();
+        let position = batch.world_position(None, checkpoint, practice_origin(Codec::Season2)).unwrap();
         assert_eq!(position, [-779.84766, 25.0017, 277.0682]);
         assert_eq!(position, batch.positions[0].1);
         assert!(crate::content::get().practice_zone.stations[0].volume.contains(position));
-        assert_eq!(batch.world_position(Codec::Season2, Some(checkpoint), checkpoint, [0.; 3]), None);
+        assert_eq!(batch.world_position(Some(checkpoint), checkpoint, [0.; 3]), None);
     }
 
     #[test]

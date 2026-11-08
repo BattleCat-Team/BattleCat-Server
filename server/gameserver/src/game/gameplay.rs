@@ -156,6 +156,7 @@ impl Gameplay {
             reply.extend(world_layers::activate(build, &plan.loading.stream_tags));
             reply.extend(navmesh::sync(build, &plan.loading.navmesh_states));
         } else {
+            player.origin = super::input::practice_origin(build.codec);
             reply.extend(world_layers::practice(build, ids));
             reply.extend(navmesh::practice(build));
         }
@@ -419,7 +420,7 @@ impl Gameplay {
             }
             if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
                 && player.position_correction.is_none()
-                && let Some(position) = batch.world_position(build.codec, player.input, checkpoint, player.origin)
+                && let Some(position) = batch.world_position(player.input, checkpoint, player.origin)
             {
                 let movement = movement_budget.spend(player.position.position, position, server_clock);
                 if movement == Movement::Implausible {
