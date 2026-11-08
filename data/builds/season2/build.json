@@ -241,9 +241,19 @@
       "setPlaylist": "0x2f9e7e0",
       "playlist": "0xe0",
       "state": "0xc8",
-      "instanceName": "0x2008"
+      "instanceName": "0x1df8"
     },
-    "chat": null
+    "chat": {
+      "handler": "0x9e8",
+      "connection": "0xb8",
+      "connected": "0x18",
+      "location": "0x20",
+      "instanceName": "0xa0",
+      "join": "0x2580550",
+      "leave": "0x263a0a0",
+      "select": "0x26ba3b0",
+      "joinedTeam": "0x4dd8"
+    }
   },
   "practice": {
     "mutexLayerIndices": [

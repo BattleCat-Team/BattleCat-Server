@@ -304,8 +304,6 @@
       "join": "0x126c500",
       "leave": "0x131a840",
       "select": "0x1394f60",
-      "getTeam": "0xf7e560",
-      "team": "0x10",
       "joinedTeam": "0x4dd8"
     }
   },
