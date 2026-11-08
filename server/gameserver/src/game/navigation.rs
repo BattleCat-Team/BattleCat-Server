@@ -85,7 +85,9 @@ impl Navigation {
                 let (a, b) = (t[(corner + 1) % 3], t[(corner + 2) % 3]);
                 let key = (a.min(b), a.max(b));
                 if let Some((other, opposite, paired)) = edges.get_mut(&key) {
-                    ensure!(!*paired, "navigation edge has more than two triangles");
+                    // The game's navigation has a few edges with three or four triangles (Bell Tower, Jorvik); only
+                    // the first two link, the others keep that edge closed.
+                    if *paired { continue; }
                     triangles[index].neighbors[corner] = Some(*other);
                     triangles[*other].neighbors[*opposite] = Some(index);
                     *paired = true;
@@ -287,6 +289,16 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edge_with_a_third_triangle_links_only_the_first_two() {
+        // Three triangles fan out from the edge 0-1, as stacked walkways do in the game's navigation.
+        let vertices = vec![[0., 0., 0.], [1., 0., 0.], [0.5, 0., 1.], [0.5, 0., -1.], [0.5, 1., 0.5]];
+        let mesh = Navigation::new(vertices, vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]]).unwrap();
+        assert_eq!(mesh.triangles[0].neighbors[2], Some(1));
+        assert_eq!(mesh.triangles[1].neighbors[2], Some(0));
+        assert_eq!(mesh.triangles[2].neighbors, [None; 3]);
+    }
 
     #[test]
     #[ignore = "requires the installed data packs"]
