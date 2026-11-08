@@ -943,7 +943,7 @@ impl Instance {
             for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
             self.sync_match_roster(true);
-            self.report_death(shooter, victim, weapon, hit.melee, incarnation, position);
+            self.report_death(shooter, victim, weapon, &hit, incarnation, position);
         }
     }
 
@@ -1033,7 +1033,7 @@ impl Instance {
     }
 
     /// Every member who sees both players learns of the death in their own IDs.
-    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, melee: bool, incarnation: u64, position: [f32; 3]) {
+    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, hit: &PlayerHit, incarnation: u64, position: [f32; 3]) {
         // One death per life: the victim's place and life name the record.
         let record = Id { low: 0x6_0000_0000 | self.members[victim].slot << 20 | incarnation & 0xF_FFFF, ..LOCAL_PLAYER };
         self.members[victim].member.death_record = Some(record);
@@ -1050,7 +1050,8 @@ impl Instance {
             };
             let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
-                victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee }.message(member.build, &mut member.ids);
+                victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee: hit.melee,
+                headshot: hit.part == TargetPart::Head }.message(member.build, &mut member.ids);
             seat.send(("player-death", frames), log);
         }
     }

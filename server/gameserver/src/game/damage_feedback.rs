@@ -72,6 +72,7 @@ pub struct Death<'a> {
     pub weapon: Id,
     pub position: [f32; 3],
     pub melee: bool,
+    pub headshot: bool,
 }
 
 /// A victim's emoji reaction to their death. The S3 handler (17fc530 → 1b70df0) sets the emoji on
@@ -132,7 +133,11 @@ impl Death<'_> {
         if self.melee { w.byte(0); }
         w.int(14);
         w.int(0);
-        for _ in 0..3 { w.boolean(false); }
+        // S3 +312 marks the kill feed entry (`1804070`, flag bit 0) and the death screen's IsHeadshot (DeathInfo
+        // +640); +313 and +314 follow, the latter WasKilledBySkill.
+        w.boolean(self.headshot);
+        w.boolean(false);
+        w.boolean(false);
         if codec == Codec::Season3 { w.uint(0); } // Assists.
     }
 }
@@ -225,7 +230,7 @@ mod tests {
         let death = Death { record, attacker, victim: super::super::world::LOCAL_PLAYER,
             attacker_profile: "12345678-1234-5678-9012-345678901234", victim_profile: "87654321-4321-8765-2109-876543210987",
             attacker_team: Some(Team::Bravo), victim_team: Some(Team::Alpha),
-            weapon, position: [-779.84, 26.55, 278.03], melee: false };
+            weapon, position: [-779.84, 26.55, 278.03], melee: false, headshot: false };
         for (codec, original, alpha_kill) in [
             (Codec::Season2, fixture!("season2-player-death-raw"), fixture!("season2-player-death-alpha-raw")),
             (Codec::Season3, fixture!("season3-player-death-raw"), fixture!("season3-player-death-alpha-raw")),
@@ -238,6 +243,14 @@ mod tests {
                 Death { attacker_team: Some(attacker_team), victim_team: Some(victim_team), ..death }.write(codec, &mut w);
                 assert_eq!(w.into_bytes(), expected);
             }
+            let (mut plain, mut headshot) = (Writer::with_ids(&ids), Writer::with_ids(&ids));
+            death.write(codec, &mut plain);
+            Death { headshot: true, ..death }.write(codec, &mut headshot);
+            // The three flags share one bit-packed byte, followed in S3 by the empty assist list.
+            let mut expected = plain.into_bytes();
+            let flags = expected.len() - if codec == Codec::Season3 { 2 } else { 1 };
+            expected[flags] |= 1;
+            assert_eq!(headshot.into_bytes(), expected, "the first flag marks the headshot");
         }
     }
 
