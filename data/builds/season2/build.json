@@ -99,6 +99,12 @@
   "factionMaxHealth": {
     "8": 120
   },
+  "factionBurnMitigation": { "0": 0.3 },
+  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
+  "burnStatus": {
+    "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
+    "statusScript": "777869BC5457BBB300001FCF66E35816"
+  },
   "abilityMechanics": [
     "5C421F5C5FCDF4600002D876115C6466",
     "2736EF8C5E72F0C50003224BF99271FD",
