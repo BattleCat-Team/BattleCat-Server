@@ -59,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
     let data = PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?);
     build::load(&data)?;
     content::load(&data)?;
+    for build in build::all() { content::check_build(build)?; }
     let missing_collision = game::collision::load(&data)?;
     game::navigation::load(&data)?;
     let config = Config::from_env()?;

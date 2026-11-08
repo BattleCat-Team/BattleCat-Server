@@ -13,7 +13,6 @@
     "durationMs": 5000,
     "cooldownMs": 30000,
     "firebomb": {
-      "blast": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
       "patchRadius": 2,
       "patchDamage": 10,
       "tickMs": 500,

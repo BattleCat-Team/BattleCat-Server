@@ -286,6 +286,9 @@ pub struct Build {
     /// Equipment reconstructed for this build only; shared item grants otherwise stay unchanged.
     #[serde(default)]
     pub ability_equipment: HashMap<Id, AbilityEquipment>,
+    /// Explosions of abilities by item: S3 graphs read them from `bc_skill_dictionary` attributes, S2 graphs hold
+    /// their own constants.
+    pub blasts: HashMap<Id, crate::content::Blast>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.
@@ -529,6 +532,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         anyhow::ensure!(build.ultimate_charge.is_none_or(|rules|
             [rules.starting_charge, rules.kill, rules.damage_assist, rules.kill_assist, rules.skill_destroyed].iter().all(|&value| value >= 0)),
             "invalid ultimate charge in {}", path.display());
+        anyhow::ensure!(build.blasts.values().all(|blast| [blast.min_damage, blast.max_damage, blast.min_radius].iter().all(|&v| v >= 0.)
+            && blast.min_radius < blast.max_radius && blast.max_radius.is_finite() && blast.min_damage <= blast.max_damage),
+            "invalid blast in {}", path.display());
         anyhow::ensure!(build.faction_announcers.iter().all(|(&faction, &announcer)|
             (0..build.layout.faction_none).contains(&faction) && announcer != Id::NULL),
             "invalid faction announcer in {}", path.display());

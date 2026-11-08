@@ -120,6 +120,10 @@
       "ammo": { "clip": 9999, "reserve": 0 }
     }
   },
+  "blasts": {
+    "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
+    "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 100, "minRadius": 1, "maxRadius": 6 }
+  },
   "abilityMechanics": [
     "2736EF8C5DA75D6200032CAD1A5EE460",
     "2736EF8C61FC79A20002BA8DDD6A19EA",

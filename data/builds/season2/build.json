@@ -106,6 +106,16 @@
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
     "statusScript": "777869BC5457BBB300001FCF66E35816"
   },
+  "abilityEquipment": {
+    "EBE060C25ED6282300033CB8C360A908": {
+      "module": { "id": "EBE060C25ED66DBB00032CB26EBFC81D", "socket": 0 },
+      "ammo": { "clip": 9999, "reserve": 0 }
+    }
+  },
+  "blasts": {
+    "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 110, "minRadius": 0, "maxRadius": 7 },
+    "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 100, "minRadius": 0, "maxRadius": 6 }
+  },
   "abilityMechanics": [
     "5C421F5C5FCDF4600002D876115C6466",
     "2736EF8C5E72F0C50003224BF99271FD",
@@ -119,7 +129,8 @@
     "EBE060C25ED6282300033CB8C360A908",
     "271647AA623A91630002DF77126361F6",
     "2736EF8C5E3874D00004E7BEEE0A72DB",
-    "93D3086562A757CD0005BD94011DEAC6"
+    "93D3086562A757CD0005BD94011DEAC6",
+    "2736EF8C61FC79A20002BA8DDD6A19EA"
   ],
   "ultimateCharge": {
     "startingCharge": 0,

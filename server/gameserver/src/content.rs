@@ -164,7 +164,6 @@ impl Blast {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Firebomb {
-    pub blast: Blast,
     pub patch_radius: f32,
     pub patch_damage: u32,
     pub tick_ms: u64,
@@ -293,7 +292,6 @@ pub struct Incinerator {
     pub range: f32,
     pub speed: f32,
     pub acceleration: f32,
-    pub blast: Blast,
     pub proxy_template: Id,
     pub proxy_node: i32,
     /// The graph's `DoMultiRayCast` result: hit, entity, position, sent by the owner's client every 100 ms.
@@ -808,6 +806,19 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
 
 static CONTENT: OnceLock<Content> = OnceLock::new();
 
+/// Each explosive ability a build runs needs that build's blast values.
+pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
+    for &item in &build.ability_mechanics {
+        let explodes = match get().ability(item).and_then(|ability| ability.mechanic) {
+            Some(Mechanic::ThrownScript(thrown)) => thrown.firebomb.is_some(),
+            Some(Mechanic::DeployedNpc(npc)) => npc.incinerator.is_some(),
+            _ => false,
+        };
+        anyhow::ensure!(!explodes || build.blasts.contains_key(&item), "build {} has no blast for ability {}", build.name, item.to_guid());
+    }
+    Ok(())
+}
+
 /// Reads the game content under `data`; the server calls this once at startup.
 pub fn load(data: &Path) -> anyhow::Result<()> {
     let content = read_all(data)?;
@@ -857,6 +868,17 @@ mod tests {
 
     fn guid(text: &str) -> Id {
         Id::from_guid(text).unwrap()
+    }
+
+    #[test]
+    fn every_build_has_the_blasts_of_its_explosive_abilities() {
+        let firebomb = guid("2736EF8C61FC79A20002BA8DDD6A19EA");
+        for build in [crate::build::season2(), crate::build::season3()] {
+            check_build(build).unwrap();
+        }
+        // S2's graph holds a 110 maximum and no inner radius; S3 reads 100 and 1 m from its attributes.
+        assert_eq!(crate::build::season2().blasts[&firebomb].damage(0.), 110.);
+        assert_eq!(crate::build::season3().blasts[&firebomb].damage(0.5), 100.);
     }
 
     #[test]

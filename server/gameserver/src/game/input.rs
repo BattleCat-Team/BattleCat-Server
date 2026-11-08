@@ -847,9 +847,9 @@ mod tests {
         let barrier = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap().equip_requests.remove(0);
         assert!(relayable_equip(season3(), &barrier));
         let with = |item_type, slot| { let mut request = barrier.clone(); (request.item_type, request.slot) = (item_type, slot); request };
-        let firebomb = Id::from_guid("2736EF8C61FC79A20002BA8DDD6A19EA").unwrap();
-        assert!(relayable_equip(season3(), &with(firebomb, 3)));
-        assert!(!relayable_equip(season2(), &with(firebomb, 3)), "unverified build");
+        let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
+        assert!(relayable_equip(season3(), &with(spiderbot, 3)));
+        assert!(!relayable_equip(season2(), &with(spiderbot, 3)), "unverified build");
         let unknown = Id::from_guid("00000000000000010000000000000001").unwrap();
         assert!(!relayable_equip(season3(), &with(unknown, 4)), "an unknown ultimate");
         assert!(relayable_equip(season3(), &with(unknown, 0)), "a weapon");

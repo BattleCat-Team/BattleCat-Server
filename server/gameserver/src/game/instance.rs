@@ -1499,6 +1499,7 @@ impl Instance {
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == source_conn) else { continue; };
             let team = self.members[source].member.team;
             let origin = deployment.position();
+            let blast = build.blasts[&deployment.weapon()];
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -1506,7 +1507,7 @@ impl Instance {
                 if !player.alive() || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot)) { return None; }
                 let feet = player.position.position;
                 let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
-                let damage = drone.blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
+                let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
                 (damage > 0.).then_some((index, impact, damage))
             }).collect();
             for (victim, impact, amount) in victims {
@@ -1619,12 +1620,13 @@ impl Instance {
         for source in 0..self.members.len() {
             let member = &mut self.members[source].member;
             let now = member.server_clock();
-            let (conn, team) = (member.conn(), member.team);
+            let (conn, team, build) = (member.conn(), member.team, member.build);
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let firebombs = gameplay.player.abilities.take_firebombs(now);
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
             for (grenade, blast) in firebombs {
                 let fire = grenade.firebomb.expect("a Firebomb");
+                let explosion = build.blasts[&grenade.weapon()];
                 let origin = above(grenade.position(), 0.1);
                 let patches = super::skills::fire::firebomb_patches(origin);
                 let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
@@ -1632,7 +1634,7 @@ impl Instance {
                     let player = &seat.member.gameplay.as_ref()?.player;
                     let at = player.position.position;
                     if !player.alive() || collision.is_some_and(|map| map.blocked(origin, above(at, BODY_HEIGHT), Query::Shot)) { return None; }
-                    let damage = if blast { fire.blast.damage(distance(origin, at)) } else { 0. };
+                    let damage = if blast { explosion.damage(distance(origin, at)) } else { 0. };
                     let burning = patches.iter().any(|&patch| distance(patch, at) <= fire.patch_radius);
                     (damage > 0. || burning).then_some((index, at, damage, burning))
                 }).collect();

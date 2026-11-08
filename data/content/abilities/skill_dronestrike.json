@@ -27,7 +27,6 @@
       "range": 20,
       "speed": 20,
       "acceleration": 25,
-      "blast": { "minDamage": 60, "maxDamage": 100, "minRadius": 1, "maxRadius": 6 },
       "proxyTemplate": "4EF8D9875EE3B9CD0003558C631978D8",
       "proxyNode": 29299,
       "impactNode": 33413,

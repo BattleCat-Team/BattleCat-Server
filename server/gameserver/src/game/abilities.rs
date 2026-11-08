@@ -1229,10 +1229,10 @@ mod tests {
 
     #[test]
     fn an_unverified_build_does_not_start_a_shared_mechanic() {
-        // Season 2's Firebomb deployment graph is a different script from Season 3's.
-        let frame = Message::parse(&fixture!("season3-firebomb-throw-input")).unwrap();
+        // Season 2 has only the older Spiderbot deployment graph.
+        let frame = Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap();
         let request = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
-        let faction = content::get().faction(0).unwrap();
+        let faction = content::get().faction(1).unwrap();
         for (build, accepted) in [(season3(), true), (season2(), false)] {
             let mut inventory = Inventory::starting_at(request.item.low);
             let mut ids = IdTable::default();
@@ -1240,7 +1240,7 @@ mod tests {
             inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
             let mut abilities = Abilities::new(None);
             abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, [0.; 3]);
-            assert_eq!(!abilities.grenades.is_empty(), accepted);
+            assert_eq!(abilities.deployment.is_some(), accepted);
         }
     }
 
