@@ -3,7 +3,7 @@ use anyhow::{Context, ensure};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use crate::{build::{Build, MapLoading, MatchMap, MatchMode}, content::Spawn, wire::Id};
+use crate::{build::{Build, Codec, MapLoading, MatchMap, MatchMode}, content::Spawn, wire::Id};
 use super::{match_info::{self, GameModeState}, playlists::TeamLayout, team::Team};
 
 #[derive(Debug, Deserialize)]
@@ -57,10 +57,16 @@ impl Plan {
         match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, self.mode.playlist)
     }
 
+    /// S2 playlists have no `myRejoinMatchmaking`: its post-game handler (`2f7abd0`) queues again for any match playlist
+    /// it finds in the catalog. Naming no playlist there releases it as S3's cleared flag does.
     pub(super) fn results(&self, build: &Build, ids: &crate::wire::IdTable, scores: [i32; 2], winners: &[Team], local: Option<Team>,
         rows: &[match_info::ResultRow<'_>]) -> Vec<u8> {
-        match_info::match_results(build, ids, &match_info::Results { mode: self.mode, map: self.map, teams: &self.teams(),
-            score_limit: self.rules.score_limit, scores, winners, local, rows })
+        let mut frames = if build.codec == Codec::Season2 {
+            match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, Id::NULL)
+        } else { Vec::new() };
+        frames.extend(match_info::match_results(build, ids, &match_info::Results { mode: self.mode, map: self.map, teams: &self.teams(),
+            score_limit: self.rules.score_limit, scores, winners, local, rows }));
+        frames
     }
 
     fn teams(&self) -> [TeamLayout<'static>; 2] {
@@ -204,6 +210,26 @@ impl Flow {
 mod tests {
     use super::*;
     use crate::build::{season2, season3};
+
+    #[test]
+    fn season2_results_release_the_match_playlist() {
+        for build in [season2(), season3()] {
+            let plan = test_plan(build, 1, 0, 0, 2);
+            let mut ids = crate::wire::IdTable::default();
+            ids.add(&[Id::NULL]);
+            ids.add(&match_info::match_ids(plan.mode, plan.map));
+            let frames = plan.results(build, &ids, [0, 0], &[], Some(Team::Alpha), &[]);
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let first = reader.next_frame().unwrap().map(|frame| crate::wire::Message::parse(&frame).unwrap());
+            let info = first.filter(|message| message.opcode == build.events.match_info);
+            assert_eq!(info.is_some(), build.codec == Codec::Season2, "only S2 needs the release");
+            if let Some(info) = info {
+                let null = ids.index(Id::NULL).unwrap() as u8;
+                assert_eq!(info.body.last(), Some(&null), "the trailing playlist is none");
+            }
+        }
+    }
 
     #[test]
     fn the_frozen_roster_runs_every_native_pregame_phase_with_its_authored_clock() {

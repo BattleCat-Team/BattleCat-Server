@@ -236,7 +236,13 @@
       "0x7e9580",
       "0x38fe70"
     ],
-    "matchmaking": null,
+    "matchmaking": {
+      "getManager": "0x3040d80",
+      "setPlaylist": "0x2f9e7e0",
+      "playlist": "0xe0",
+      "state": "0xc8",
+      "instanceName": "0x2008"
+    },
     "chat": null
   },
   "practice": {
