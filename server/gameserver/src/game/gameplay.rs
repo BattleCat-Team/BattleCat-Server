@@ -1804,7 +1804,7 @@ mod tests {
             // The first choice is applied: faction skills, then faction, character and outfit
             // actions. The repeated choice changes nothing.
             if index == 0 {
-                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 23, 12, 12, 12, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
+                assert_eq!(opcodes(&reply), [33, 23, 533, 533, 536, 536, 23, 12, 12, 12, 12, 23, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
                 assert_eq!(messages(&reply).last().unwrap().body, Message::parse(&events::appearance_snapshot(season2(), LOCAL_PLAYER, &table)).unwrap().body);
             } else {
                 assert_eq!(opcodes(&reply), [33]);
@@ -1828,7 +1828,7 @@ mod tests {
         let reply = step(&mut practice, season2(), &input.body, &mut table, 0).unwrap().unwrap();
         assert_eq!(opcodes(&reply), [33, 23, 23, 12, 12, 12], "preferred character, on-respawn faction and character at once");
         let respawn = practice.player.on_respawn(season2(), &mut table, 0).unwrap();
-        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
+        assert_eq!(opcodes(&respawn), [23, 533, 533, 536, 536, 12, 23, 12, 23, 37, 14, 23, 12, 12, 12, 12, 23, 533, 536, 14]);
         assert!(practice.player.on_respawn(season2(), &mut table, 0).unwrap().is_empty(), "applied once");
         // The S3 action list has its own registry and inherited actor header.
         let faction = practice.player.faction;

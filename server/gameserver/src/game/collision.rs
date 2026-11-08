@@ -344,13 +344,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the installed Season 3 data pack"]
-    fn every_baked_season3_map_loads() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision/season3");
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            let world = Collision::read(&std::fs::read(&path).unwrap()).unwrap();
-            assert!(!world.nodes.is_empty(), "{}", path.display());
+    #[ignore = "requires the installed data packs"]
+    fn every_baked_map_loads() {
+        for build in ["season2", "season3"] {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision").join(build);
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let world = Collision::read(&std::fs::read(&path).unwrap()).unwrap();
+                assert!(!world.nodes.is_empty(), "{}", path.display());
+            }
         }
     }
 

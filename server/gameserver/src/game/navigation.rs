@@ -288,6 +288,19 @@ impl Navigation {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn every_baked_navigation_loads() {
+        for build in ["season2", "season3"] {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/navigation").join(build);
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let mesh = Navigation::read(&std::fs::read(&path).unwrap()).unwrap();
+                assert!(!mesh.triangles.is_empty(), "{}", path.display());
+            }
+        }
+    }
+
     fn courtyard() -> Navigation {
         let vertices: Vec<Point> = (0..4).flat_map(|z| (0..4).map(move |x| [x as f32, (x as f32 - 2.).max(0.) * 0.5, z as f32])).collect();
         let mut triangles = Vec::new();
