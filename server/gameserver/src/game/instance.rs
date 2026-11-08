@@ -927,7 +927,8 @@ impl Instance {
         let mut frames = feedback(LOCAL_PLAYER, target).message(member.build, &mut member.ids);
         if killed {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
-            let source = if hit.part == TargetPart::Head { member.build.event_sources.headshot_kill } else { 0 };
+            let sources = &member.build.event_sources;
+            let source = if hit.melee { sources.melee_attack } else if hit.part == TargetPart::Head { sources.headshot_kill } else { 0 };
             let clock = gameplay.player.snapshot_clock(member.build, now);
             let record = score_feedback::Record { target, source, clock, streak, kill_assist: false, savior };
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));

@@ -158,7 +158,8 @@
   },
   "healScore": 25,
   "eventSources": {
-    "headshotKill": 4
+    "headshotKill": 4,
+    "meleeAttack": 53
   },
   "worldInfo": {
     "intArrayLength": 43,

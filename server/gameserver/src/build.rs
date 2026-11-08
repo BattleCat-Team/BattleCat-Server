@@ -422,6 +422,8 @@ pub struct EventActions {
 #[serde(rename_all = "camelCase")]
 pub struct EventSources {
     pub headshot_kill: i32,
+    /// `MeleeAttack`, the melee kill icon.
+    pub melee_attack: i32,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]

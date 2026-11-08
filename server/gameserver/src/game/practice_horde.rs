@@ -352,8 +352,8 @@ impl Zombie {
         frames
     }
 
-    /// Runs to the player over the navigation and bites in melee range: the attack animation plays and the bite lands
-    /// after its wind-up if the player is still in reach. Returns whether a bite lands now.
+    /// Runs to the player over the navigation and bites in melee range: the bite lands after its wind-up if the player
+    /// is still in reach. Returns whether a bite lands now.
     #[allow(clippy::too_many_arguments)]
     fn steer(&mut self, build: &Build, ids: &IdTable, navigation: Option<&Navigation>, now: u64, clock: i64, player: [f32; 3],
         player_alive: bool, frames: &mut Vec<u8>) -> bool {
