@@ -1232,14 +1232,13 @@ mod tests {
         let build = season2();
         let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
         let remedio = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
+        // Season 2's Biovida status graph and El Remedio impact graph differ from Season 3's; its Medico Supremo is verified.
+        assert!(build.ability_mechanics.contains(&supremo));
         for ability in [content::items::BIOVIDA_BOOST, remedio] {
             let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
             let mut inventory = Inventory::default();
             inventory.grant_skills(build, LOCAL_PLAYER, ability, supremo, &mut ids);
             let mut abilities = Abilities::new(None);
-            let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
-            let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
-            assert!(abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).is_none());
             let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
             let mut thrown = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
             thrown.item = inventory.ability().unwrap().0;

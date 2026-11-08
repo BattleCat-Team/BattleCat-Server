@@ -362,17 +362,19 @@ mod tests {
     fn the_respawn_timer_stamps_its_delays_with_the_game_clock_it_sets() {
         let rules = crate::build::MatchRules { state_durations_ms: [0; 22], score_limit: 100, kill_score: 1,
             respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800 };
-        assert!(respawn_timer(season2(), 61_500, &rules, &table()).is_empty());
-        let mut reader = crate::wire::FrameReader::default();
-        reader.push(&respawn_timer(season3(), 61_500, &rules, &table()));
-        let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
-        let mut clock = Writer::default();
-        clock.uint(61);
-        let ids = table();
-        let mut timer = Writer::with_ids(&ids);
-        timer.id(LOCAL_PLAYER);
-        for value in [61, 1800, 9800] { timer.uint(value); }
-        assert_eq!(messages, [Message::parse(&clock.into_message(334)).unwrap(), Message::parse(&timer.into_message(480)).unwrap()]);
+        // S2 331/478 and S3 334/480 have the same layouts (`1a79360`/`1a567a0`, `217d0c0`/`2177f80`).
+        for (build, clock_event, timer_event) in [(season2(), 331, 478), (season3(), 334, 480)] {
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&respawn_timer(build, 61_500, &rules, &table()));
+            let messages: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect();
+            let mut clock = Writer::default();
+            clock.uint(61);
+            let ids = table();
+            let mut timer = Writer::with_ids(&ids);
+            timer.id(LOCAL_PLAYER);
+            for value in [61, 1800, 9800] { timer.uint(value); }
+            assert_eq!(messages, [Message::parse(&clock.into_message(clock_event)).unwrap(), Message::parse(&timer.into_message(timer_event)).unwrap()]);
+        }
     }
 
     #[test]
@@ -448,7 +450,8 @@ mod tests {
         let event = Message::parse(&metadata_sync(season3(), LOCAL_PLAYER, &values, &ids)).unwrap();
         assert_eq!(event.opcode, 25);
         assert_eq!(event.body, [agent, 2, 50, 0, 1, 0x82, 1, 1, 2]);
-        assert!(metadata_sync(season2(), LOCAL_PLAYER, &values, &ids).is_empty());
+        let season2 = Message::parse(&metadata_sync(season2(), LOCAL_PLAYER, &values, &ids)).unwrap();
+        assert_eq!((season2.opcode, season2.body), (22, event.body), "S2 22 shares S3 25's layout");
     }
 
     #[test]
@@ -470,7 +473,8 @@ mod tests {
         assert_eq!(refresh.body[9..], [4, 1, agent, 0x90, 3]);
         let event = Message::parse(&talent_rule(build, LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
         assert_eq!(event.body[9..], [12, 0]);
-        assert!(talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids).is_empty());
+        let season2 = Message::parse(&talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
+        assert_eq!((season2.opcode, season2.body), (42, event.body), "S2 42 shares S3 45's layout");
     }
 
     #[test]

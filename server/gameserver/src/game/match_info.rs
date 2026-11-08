@@ -173,6 +173,7 @@ pub(super) fn match_winners(build: &Build, winners: &[super::team::Team]) -> Vec
     let mut w = Writer::default();
     w.uint(winners.len() as u32);
     for &team in winners { w.int(super::team::native(Some(team))); }
+    // Trailing flags: S2 `1b20de0` reads two, S3 `266c340` three; both pack into one byte.
     for _ in 0..3 { w.boolean(false); }
     w.into_message(delimiter)
 }
@@ -418,9 +419,10 @@ mod tests {
 
     #[test]
     fn match_winners_list_the_native_teams_with_unset_flags() {
-        assert!(match_winners(crate::build::season2(), &[super::super::team::Team::Bravo]).is_empty());
-        let message = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[super::super::team::Team::Bravo])).unwrap();
-        assert_eq!((message.opcode, message.body), (278, vec![1, 2, 0]));
+        for (build, delimiter) in [(crate::build::season2(), 274), (crate::build::season3(), 278)] {
+            let message = crate::wire::Message::parse(&match_winners(build, &[super::super::team::Team::Bravo])).unwrap();
+            assert_eq!((message.opcode, message.body), (delimiter, vec![1, 2, 0]));
+        }
         let draw = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[])).unwrap();
         assert_eq!(draw.body, vec![0, 0], "the bools pack into one byte");
     }

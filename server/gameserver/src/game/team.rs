@@ -66,7 +66,8 @@ mod tests {
         assert_eq!(event.opcode, 7);
         // The native reader 21775b0 consumes it completely: owner, then entries (vtable 4cbd898) with flags 2 and 0.
         assert_eq!(event.body, fixture!("season3-sensor-targets"));
-        assert!(sensor(season2(), LOCAL_PLAYER, &[(teammate, true)], &ids).is_empty());
+        let season2 = Message::parse(&sensor(season2(), LOCAL_PLAYER, &[(teammate, true), (enemy, false)], &ids)).unwrap();
+        assert_eq!((season2.opcode, season2.body), (5, event.body), "S2 5 shares S3 7's layout (`1a55320`)");
     }
 
     #[test]
