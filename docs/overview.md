@@ -135,7 +135,7 @@ page lists the newest version of each build, checks the manifest (only `collisio
 sizes and release names), copies files another installed build already has, fetches the rest, verifies each, and
 then replaces the installed files and records them in `data/packs/<build folder>.json`; files stay at
 `data/<kind>/<build folder>/`. `server/data-packs.cjs` lets the services serve only the allowed builds whose recorded
-files match; without any the server does not start. A package built with locally baked data records it as version 0.
+files match; without any the server does not start. A package built with locally baked data records it as version 0, unless the panel installed a published pack with the same files.
 
 The game server reads `data/` once at startup (`XD_DATA_DIR`, set by the service launcher) and stops with a clear error if a file is invalid. The package ships the JSON files with the server. Run `python sdk/generate.py` after changing `data/builds/`.
 
