@@ -59,15 +59,7 @@ pub struct MotionPoint {
     pub speed: f32,
     pub distance: f32,
     /// An animated segment (type 1) names the animation the NPC plays along the segment that starts here.
-    pub animation: Option<Animation>,
-}
-
-/// A named state of an NPC's animation system. The client (Xbox `14215D480`) selects `subsystem`, an `AnimSubSystem`
-/// node, and `name` inside it; without a subsystem `name` is a state of the system itself.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Animation {
-    pub subsystem: &'static str,
-    pub name: &'static str,
+    pub animation: Option<&'static str>,
 }
 
 /// An NPC path update (`RShared_NPCMotionPlanNetworkEvent`, S3 event 28, serializer `1a72fc0`).
@@ -108,8 +100,8 @@ impl MotionPlan {
         plan
     }
 
-    pub fn animation(entity: Id, plan_id: u64, position: [f32; 3], heading: f32, animation: Animation, duration_ms: u64) -> Self {
-        let mut plan = Self::through(entity, plan_id, position, &[position], 0., heading, Some(animation));
+    pub fn animation(entity: Id, plan_id: u64, position: [f32; 3], heading: f32, name: &'static str, duration_ms: u64) -> Self {
+        let mut plan = Self::through(entity, plan_id, position, &[position], 0., heading, Some(name));
         plan.duration_ms = duration_ms;
         plan.points[1].time_ms = duration_ms;
         plan
@@ -121,7 +113,7 @@ impl MotionPlan {
     }
 
     /// A path from `from` through `waypoints` at `speed` m/s; a point's time and distance count from `from`.
-    pub fn through(entity: Id, plan_id: u64, from: [f32; 3], waypoints: &[[f32; 3]], speed: f32, heading: f32, run_animation: Option<Animation>) -> Self {
+    pub fn through(entity: Id, plan_id: u64, from: [f32; 3], waypoints: &[[f32; 3]], speed: f32, heading: f32, run_animation: Option<&'static str>) -> Self {
         let mut points = vec![MotionPoint { position: from, start_facing: [0.; 3], end_facing: [0.; 3], time_ms: 0, speed, distance: 0., animation: None }];
         let (mut previous, mut total) = (from, 0.);
         let mut facing = [heading.sin(), 0., heading.cos()];
@@ -179,14 +171,14 @@ impl MotionPlan {
             w.float(point.distance);
             if let Some(animation) = point.animation {
                 // Type 1 adds: a float (+76), an int (+72), three floats (+104..112), two table indices
-                // (+116, +120; -1 is none) and two strings (+128 the state, +144 its subsystem).
+                // (+116, +120; -1 is none) and two strings (+128 the animation, +144).
                 w.float(0.);
                 w.int(0);
                 for _ in 0..3 { w.float(0.); }
                 w.int(-1);
                 w.int(-1);
-                w.string(animation.name);
-                w.string(animation.subsystem);
+                w.string(animation);
+                w.string("");
             }
             w.u16(1);
         }
@@ -315,7 +307,7 @@ mod tests {
         let entity = Handles::default().allocate().unwrap();
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
-        let plan = MotionPlan::animation(entity, 0, [1., 2., 3.], 0., Animation { subsystem: "", name: "Spawn" }, 180);
+        let plan = MotionPlan::animation(entity, 0, [1., 2., 3.], 0., "Spawn", 180);
         assert_eq!(Message::parse(&plan.encode(season3(), &ids, 1)).unwrap().body,
             fixture!("season3-spiderbot-spawn-plan"));
         assert_eq!(plan.motion_group, 1);

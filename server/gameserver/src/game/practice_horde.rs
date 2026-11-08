@@ -6,7 +6,7 @@
 //! groups. Numbers below are the scripts' own values unless noted.
 
 use crate::{build::{Build, CombatBonus, HordePortal, PracticeHorde}, content::{RangeHitbox, Spawn, TargetPart}, wire::{Id, IdTable}};
-use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{Animation, MotionPlan, Npc},
+use super::{actions::WeaponAction, damage_feedback, events, navigation::Navigation, npc::{MotionPlan, Npc},
     practice_targets, score_feedback, world::LOCAL_PLAYER};
 
 /// `npc_zombie_progression` base health.
@@ -34,15 +34,12 @@ pub const NEW_WAVE_HEAL: f32 = 0.3;
 /// "Zombie Default" runs its default pattern, "Zombie - Sprint" (5.2 m/s): motion group 1. Group 0 (Jog) left the
 /// client's zombies in their idle pose while they moved.
 const SPRINT: (f32, i32) = (5.2, 1);
-/// `npc_melee` plays state `Short Melee` of the NPC animation system's `Melee` subsystem. Not in the data: the reach,
-/// the bite's damage, its wind-up before the hit lands, the animation's length and the pause between bites.
-const MELEE_ANIMATION: Animation = Animation { subsystem: "Melee", name: "Short Melee" };
+/// Not in the data: the reach, the bite's damage, its wind-up before the hit lands and the pause between bites.
 const MELEE_RANGE: f32 = 1.5;
 /// The player can step this much further away during the wind-up and still be hit.
 const MELEE_SLACK: f32 = 0.5;
 pub const MELEE_DAMAGE: f32 = 10.;
 const MELEE_WINDUP_MS: u64 = 400;
-const MELEE_ANIMATION_MS: u64 = 1000;
 const MELEE_INTERVAL_MS: u64 = 1200;
 const REPLAN_MS: u64 = 1000;
 /// A path is replanned once the player has moved this far from its goal, and at the latest after the limit.
@@ -99,8 +96,7 @@ struct Zombie {
     path: Vec<[f32; 3]>,
     goal: [f32; 3],
     speed: f32,
-    /// When the attack animation ends and when the zombie can bite again.
-    attacking_until: u64,
+    /// When the zombie can bite again.
     next_bite_at: u64,
     /// When the bite that is winding up lands.
     bite_at: Option<u64>,
@@ -289,7 +285,7 @@ impl Horde {
         self.serial += 1;
         self.spawned += 1;
         self.zombies.push(Zombie { entity, position: portal.position, health: ZOMBIE_HEALTH, appears_at, created: false, created_at: 0,
-            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: portal.position, speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
+            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: portal.position, speed: 0., next_bite_at: 0, bite_at: None,
             health_pending: true, died_at: None });
     }
 
@@ -374,16 +370,12 @@ impl Zombie {
             self.bite_at = None;
             return player_alive && flat(self.position, player) <= MELEE_RANGE + MELEE_SLACK;
         }
-        if now < self.attacking_until { return false; }
         advance(&mut self.position, &mut self.path, self.speed * dt);
         if flat(self.position, player) <= MELEE_RANGE {
-            // The attack's stationary plan, or a stop, also ends what remains of the client's path.
-            if player_alive && now >= self.next_bite_at {
-                (self.attacking_until, self.next_bite_at) = (now + MELEE_ANIMATION_MS, now + MELEE_INTERVAL_MS);
-                (self.bite_at, self.plan_id) = (Some(now + MELEE_WINDUP_MS), self.plan_id + 1);
-                frames.extend(MotionPlan::animation(self.entity, self.plan_id, self.position, heading, MELEE_ANIMATION, MELEE_ANIMATION_MS)
-                    .encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
-            } else if !self.path.is_empty() {
+            let bite = player_alive && now >= self.next_bite_at;
+            if bite { (self.bite_at, self.next_bite_at) = (Some(now + MELEE_WINDUP_MS), now + MELEE_INTERVAL_MS); }
+            if bite || !self.path.is_empty() {
+                // The stop ends what remains of the client's path and turns the zombie to the player.
                 self.plan_id += 1;
                 frames.extend(MotionPlan::stop(self.entity, self.plan_id, self.position, heading).encode(build, ids, MotionPlan::MIN_ELAPSED_MS));
             }
@@ -563,7 +555,7 @@ mod tests {
         let entity = Id { low: FIRST_HANDLE, ..LOCAL_PLAYER };
         ids.add(&[entity]);
         let mut zombie = Zombie { entity, position: [5., 0., 15.], health: ZOMBIE_HEALTH, appears_at: 0, created: true, created_at: 0,
-            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: [5., 0., 15.], speed: 0., attacking_until: 0, next_bite_at: 0, bite_at: None,
+            moved_at: 0, planned_at: 0, plan_id: 0, path: Vec::new(), goal: [5., 0., 15.], speed: 0., next_bite_at: 0, bite_at: None,
             health_pending: false, died_at: None };
         let player = [25., 0., 15.];
         let mut frames = Vec::new();
