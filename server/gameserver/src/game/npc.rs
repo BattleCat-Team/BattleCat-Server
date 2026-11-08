@@ -156,7 +156,8 @@ impl MotionPlan {
         w.float(self.distance);
         w.i64(elapsed_ms as i64);
         w.int(-1);
-        w.int(0);
+        // S2 1a6e220 has no int between +104 and the flags.
+        if build.codec == Codec::Season3 { w.int(0); }
         w.u16(0);
         w.int(self.motion_group);
         w.uint(self.points.len() as u32);
@@ -278,16 +279,18 @@ mod tests {
     }
 
     #[test]
-    fn npc_motion_plan_matches_the_season3_native_serializer_and_validator() {
+    fn npc_motion_plan_matches_the_native_serializers_and_validators() {
         let mut handles = Handles::default();
         let entity = handles.allocate().unwrap();
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
         let plan = MotionPlan::segment(entity, 1, [1., 2., 3.], [1., 2., 6.5], 7., 0.);
-        let event = Message::parse(&plan.encode(season3(), &ids, 1)).unwrap();
-        assert_eq!(event.opcode, 28);
-        assert_eq!(event.body, fixture!("season3-npc-motion-signed"));
-        assert!(plan.encode(season2(), &ids, 0).is_empty());
+        for (build, opcode, raw) in [(season3(), 28, fixture!("season3-npc-motion-signed")),
+                                     (season2(), 25, fixture!("season2-npc-motion-signed"))] {
+            let event = Message::parse(&plan.encode(build, &ids, 1)).unwrap();
+            assert_eq!(event.opcode, opcode);
+            assert_eq!(event.body, raw);
+        }
     }
 
     #[test]

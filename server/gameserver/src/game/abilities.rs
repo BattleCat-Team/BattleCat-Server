@@ -1228,22 +1228,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_build_does_not_start_the_shared_libertad_mechanics() {
-        let build = season2();
-        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
-        let remedio = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
-        // Season 2's Biovida status graph and El Remedio impact graph differ from Season 3's; its Medico Supremo is verified.
-        assert!(build.ability_mechanics.contains(&supremo));
-        for ability in [content::items::BIOVIDA_BOOST, remedio] {
-            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
-            let mut inventory = Inventory::default();
-            inventory.grant_skills(build, LOCAL_PLAYER, ability, supremo, &mut ids);
+    fn an_unverified_build_does_not_start_a_shared_mechanic() {
+        // Season 2's Firebomb deployment graph is a different script from Season 3's.
+        let frame = Message::parse(&fixture!("season3-firebomb-throw-input")).unwrap();
+        let request = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(0).unwrap();
+        for (build, accepted) in [(season3(), true), (season2(), false)] {
+            let mut inventory = Inventory::starting_at(request.item.low);
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
             let mut abilities = Abilities::new(None);
-            let frame = Message::parse(&fixture!("season3-biovida-throw-input")).unwrap();
-            let mut thrown = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
-            thrown.item = inventory.ability().unwrap().0;
-            assert!(abilities.on_throws(build, &mut inventory, &[thrown], &mut ids, 0, 0, [0.; 3]).is_empty());
-            assert!(abilities.field.is_none() && abilities.deployment.is_none() && abilities.grenades.is_empty());
+            abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, [0.; 3]);
+            assert_eq!(!abilities.grenades.is_empty(), accepted);
         }
     }
 

@@ -847,9 +847,9 @@ mod tests {
         let barrier = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap().equip_requests.remove(0);
         assert!(relayable_equip(season3(), &barrier));
         let with = |item_type, slot| { let mut request = barrier.clone(); (request.item_type, request.slot) = (item_type, slot); request };
-        let drone_strike = Id::from_guid("2736EF8C5DA75D6200032CAD1A5EE460").unwrap();
-        assert!(relayable_equip(season3(), &with(drone_strike, 3)));
-        assert!(!relayable_equip(season2(), &with(drone_strike, 3)), "unverified build");
+        let firebomb = Id::from_guid("2736EF8C61FC79A20002BA8DDD6A19EA").unwrap();
+        assert!(relayable_equip(season3(), &with(firebomb, 3)));
+        assert!(!relayable_equip(season2(), &with(firebomb, 3)), "unverified build");
         let unknown = Id::from_guid("00000000000000010000000000000001").unwrap();
         assert!(!relayable_equip(season3(), &with(unknown, 4)), "an unknown ultimate");
         assert!(relayable_equip(season3(), &with(unknown, 0)), "a weapon");
@@ -857,8 +857,7 @@ mod tests {
             assert!(relayable_equip(build, &barrier));
             assert!(relayable_equip(build, &with(content::items::FRAG, 2)), "Frag presentation remains supported");
         }
-        let biovida = with(content::items::BIOVIDA_BOOST, 3);
-        assert!(!relayable_equip(season2(), &biovida), "the S2 ability scripts remain unverified");
+        assert!(relayable_equip(season2(), &with(content::items::BIOVIDA_BOOST, 3)), "verified in both builds");
     }
 
     #[test]
