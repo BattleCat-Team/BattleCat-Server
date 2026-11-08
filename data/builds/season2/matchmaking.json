@@ -8,6 +8,8 @@
       "label": "4EF8D9875D1CDDDE00032C350625C88B",
       "labelVersion": 3,
       "screen": 3,
+      "iconSprite": "mySpriteId = -654991376, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
+      "largeIconSprite": "mySpriteId = -654991376, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 0,
       "rules": {
         "stateDurationsMs": [
@@ -48,6 +50,8 @@
       "label": "32D246155A84B70E0000819D5CB69FC4",
       "labelVersion": 1,
       "screen": 3,
+      "iconSprite": "mySpriteId = 2015809202, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
+      "largeIconSprite": "mySpriteId = 2015809202, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 3
     },
     {
@@ -58,6 +62,8 @@
       "label": "32D246155B16EC970000E1F0D803711A",
       "labelVersion": 1,
       "screen": 3,
+      "iconSprite": "mySpriteId = -2123215670, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
+      "largeIconSprite": "mySpriteId = -2123215670, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 5
     },
     {
@@ -68,6 +74,8 @@
       "label": "4EF8D9875D5DC607000EAB6C96535BF6",
       "labelVersion": 0,
       "screen": 3,
+      "iconSprite": "mySpriteId = 889114635, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
+      "largeIconSprite": "mySpriteId = 889114635, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 9
     },
     {
@@ -78,6 +86,8 @@
       "label": "4EF8D9875F2890E5000201005801D65D",
       "labelVersion": 2,
       "screen": 3,
+      "iconSprite": "mySpriteId = -967320155, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
+      "largeIconSprite": "mySpriteId = -967320155, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 18
     },
     {
@@ -88,6 +98,8 @@
       "label": "CE92A1AE61DC67EF0002BBC96B0BBBDE",
       "labelVersion": 3,
       "screen": 3,
+      "iconSprite": "mySpriteId = -1070565869, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode_small.spritesheet\"",
+      "largeIconSprite": "mySpriteId = -933799571, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 30
     },
     {
@@ -98,6 +110,8 @@
       "label": "7720D9586304FB45000A4A282A6D6850",
       "labelVersion": 5,
       "screen": 3,
+      "iconSprite": "mySpriteId = -1319967983, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode_small.spritesheet\"",
+      "largeIconSprite": "mySpriteId = 1892785747, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 36
     },
     {
@@ -108,6 +122,8 @@
       "label": "7720D958645572B1000303393D45283D",
       "labelVersion": 5,
       "screen": 3,
+      "iconSprite": "mySpriteId = -1587339099, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode_small.spritesheet\"",
+      "largeIconSprite": "mySpriteId = 1654344807, mySpritesheet = F\"battlecat/ui/spritesheets/bc_ui_gamemode.spritesheet\"",
       "nativeType": 41
     }
   ],
