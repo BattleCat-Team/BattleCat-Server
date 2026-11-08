@@ -38,7 +38,7 @@ impl Field {
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
         let (deploy_at, deployed) = match field.effect {
             FieldEffect::Healing { activation, .. } => (now + activation.timeout_ms, false),
-            FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } => (now, true),
+            FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } | FieldEffect::Timed { .. } => (now, true),
         };
         Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field }
     }
@@ -129,7 +129,7 @@ impl Field {
         frames
     }
     pub fn cooldown_ms(self) -> Option<u64> {
-        let FieldEffect::Shield { cooldown_ms, .. } = self.field.effect else { return None; };
+        let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms }) = self.field.effect else { return None; };
         Some(cooldown_ms)
     }
 

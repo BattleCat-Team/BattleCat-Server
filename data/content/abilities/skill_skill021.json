@@ -1,0 +1,17 @@
+{
+  "name": "Eagle Vision",
+  "item": "D678526962E956370002E13FA9E01A0D",
+  "itemName": "player_weapon_skill_skill021",
+  "module": {
+    "id": "D678526962E993F60002FC71C051745C",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "D678526962E982150002FBF4E29A058C",
+    "deployScript": "D678526962E98FC20002FC088C480FCF",
+    "flags": 10,
+    "durationMs": 25000,
+    "cooldownMs": 30000
+  }
+}

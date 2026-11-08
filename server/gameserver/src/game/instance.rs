@@ -899,7 +899,7 @@ impl Instance {
         let mut frames = player.health_snapshot(member.build, &member.ids, now);
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
-            frames.extend(player.abilities.end_shield(member.build, &player.inventory, &member.ids, now));
+            frames.extend(player.abilities.end_ability_field(member.build, &player.inventory, &member.ids, now));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };

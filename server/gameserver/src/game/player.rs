@@ -318,7 +318,7 @@ impl Player {
             None => Vec::new(),
         };
         frames.extend(self.abilities.stop_ultimate(build, ids));
-        frames.extend(self.abilities.end_shield(build, &self.inventory, ids, server_clock));
+        frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));
         frames.extend(self.apply_faction(build, ids, server_clock));
         Ok(frames)

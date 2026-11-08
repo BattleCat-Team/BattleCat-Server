@@ -392,6 +392,8 @@ pub enum FieldEffect {
     Healing { activation: FieldActivation, charge: i32, area_heal: AreaHeal },
     Shield { cooldown_ms: u64, shield: HeldShield },
     Lockout { charge: i32, lockout: Lockout },
+    /// An ability whose deployment graph runs entirely in its user's client; the server times the use and its cooldown.
+    Timed { cooldown_ms: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -971,6 +973,8 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 17);
+        let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
+        assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 18);
     }
 }

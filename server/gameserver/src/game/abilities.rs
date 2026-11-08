@@ -115,7 +115,8 @@ pub struct Abilities {
     firing: Option<skills::fire::Firing>,
     fire_credit: Option<u64>,
     pub(super) field: Option<Field>,
-    shield: Option<Field>,
+    /// The running ability whose deployment its user's client starts, such as a held shield.
+    ability_field: Option<Field>,
     pub(super) status: Option<UserStatus>,
     /// An ended ultimate whose skill object goes with the client's next weapon change.
     pub(super) object_removal: Option<(EquippedSkill, u64)>,
@@ -134,7 +135,7 @@ pub struct Abilities {
 impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None, bot_route: BotRoute::default(), view_owner: None, pending_view: None,
-            equipped: None, firing: None, fire_credit: None, field: None, shield: None, status: None, object_removal: None,
+            equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
     }
 
@@ -204,7 +205,7 @@ impl Abilities {
 
     /// The body part that names the shield this player holds, if any.
     pub fn shield_part(&self) -> Option<Id> {
-        self.shield.and_then(Field::shield_part)
+        self.ability_field.and_then(Field::shield_part)
     }
 
     pub fn take_shown(&mut self) -> Vec<Shown> {
@@ -325,7 +326,7 @@ impl Abilities {
         if let Some(deployment) = self.deployment.filter(|deployment| deployment.created().is_some()) {
             shown.push(Shown::Deployment(deployment));
         }
-        shown.extend([self.field, self.shield].into_iter().flatten().filter(|field| !field.expired(now)).map(Shown::Field));
+        shown.extend([self.field, self.ability_field].into_iter().flatten().filter(|field| !field.expired(now)).map(Shown::Field));
         if let Some(status) = self.status {
             shown.push(Shown::Status(UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
         }
@@ -348,7 +349,7 @@ impl Abilities {
                 self.field.is_some() || self.refill.is_none() && self.ultimate_charge < charge
                     || self.ultra_refill.is_some_and(|refill| now < refill.at)
             } else {
-                self.shield.is_some() || self.deployment_refill.is_some()
+                self.ability_field.is_some() || self.deployment_refill.is_some()
             };
             if busy {
                 frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
@@ -357,8 +358,8 @@ impl Abilities {
             // The original receiver acknowledges this predicted instance without starting it again.
             frames.extend(field.start(LOCAL_PLAYER, request.instance, ids, build));
             self.shown.push(Shown::Field(field));
-            if field.holds_shield() {
-                self.shield = Some(field);
+            if field.cooldown_ms().is_some() {
+                self.ability_field = Some(field);
                 frames.extend(field.shield_raised(LOCAL_PLAYER, field.instance, ids, build));
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 0, reserve: 0 })], ids));
             } else {
@@ -535,8 +536,8 @@ impl Abilities {
     /// The client ends a held ability itself and reports its cooldown when it does.
     pub fn on_cooldowns(&mut self, build: &Build, inventory: &mut Inventory, cooldowns: &[SkillCooldownAction], ids: &mut IdTable, now: u64) -> Vec<u8> {
         let mut frames = Vec::new();
-        if self.shield.is_some_and(|field| cooldowns.iter().any(|cooldown| cooldown.script == field.equip_script())) {
-            frames.extend(self.end_shield(build, inventory, ids, now));
+        if self.ability_field.is_some_and(|field| cooldowns.iter().any(|cooldown| cooldown.script == field.equip_script())) {
+            frames.extend(self.end_ability_field(build, inventory, ids, now));
         }
         let unreported = cooldowns.iter().find(|cooldown| cooldown.seconds == 0.);
         if let (Some(cooldown), Some((_, at))) = (unreported, self.deployment_refill)
@@ -549,12 +550,12 @@ impl Abilities {
         frames
     }
 
-    pub fn end_shield(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
-        let Some(field) = self.shield.take() else { return Vec::new(); };
-        let (item, _) = inventory.ability().expect("active shield belongs to the granted ability");
-        let cooldown = field.cooldown_ms().expect("held shield has a cooldown");
+    pub fn end_ability_field(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let Some(field) = self.ability_field.take() else { return Vec::new(); };
+        let (item, _) = inventory.ability().expect("an ability field belongs to the granted ability");
+        let cooldown = field.cooldown_ms().expect("an ability field has a cooldown");
         self.deployment_refill = Some((item, now + self.refill.map_or(cooldown, |refill| refill.ability_ms)));
-        self.stop_shield(field, build, ids)
+        self.stop_ability_field(field, build, ids)
     }
 
     /// Ends the running ultimate field: the charge is already spent, and a refill starts its recharge.
@@ -575,7 +576,7 @@ impl Abilities {
     pub fn disrupt(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         let mut frames = Vec::new();
         if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
-        if self.shield.is_some() { frames.extend(self.end_shield(build, inventory, ids, now)); }
+        if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
         if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true)); }
         frames.extend(self.end_status(build, ids, now));
         for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
@@ -608,17 +609,17 @@ impl Abilities {
         now >= self.hijack_ready_at
     }
 
-    fn stop_shield(&mut self, field: Field, build: &Build, ids: &IdTable) -> Vec<u8> {
+    fn stop_ability_field(&mut self, field: Field, build: &Build, ids: &IdTable) -> Vec<u8> {
         self.shown.push(Shown::FieldStopped { instance: field.instance });
         let mut frames = field.stop(LOCAL_PLAYER, ids, build);
-        frames.extend(skills::shield_lowered(build, LOCAL_PLAYER, ids));
+        if field.holds_shield() { frames.extend(skills::shield_lowered(build, LOCAL_PLAYER, ids)); }
         frames
     }
 
     pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames = self.stop_ultimate(build, ids);
-        if let Some(field) = self.shield.take() {
-            frames.extend(self.stop_shield(field, build, ids));
+        if let Some(field) = self.ability_field.take() {
+            frames.extend(self.stop_ability_field(field, build, ids));
         }
         frames.extend(self.end_status(build, ids, 0));
         for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
@@ -696,8 +697,8 @@ impl Abilities {
         if let Some(field) = self.field.filter(|field| field.expired(server_clock)) {
             frames.extend(self.end_field(field, build, inventory, ids, server_clock));
         }
-        if self.shield.is_some_and(|field| field.expired(server_clock)) {
-            frames.extend(self.end_shield(build, inventory, ids, server_clock));
+        if self.ability_field.is_some_and(|field| field.expired(server_clock)) {
+            frames.extend(self.end_ability_field(build, inventory, ids, server_clock));
         }
         if self.status.is_some_and(|status| server_clock >= status.until) {
             frames.extend(self.end_status(build, ids, server_clock));
@@ -877,7 +878,7 @@ fn maximum_charge(item: Id) -> Option<i32> {
         Mechanic::EquippedTimed(skill) => Some(skill.charge),
         Mechanic::DeployedField(skill) => match skill.effect {
             content::FieldEffect::Healing { charge, .. } | content::FieldEffect::Lockout { charge, .. } => Some(charge),
-            content::FieldEffect::Shield { .. } => None,
+            content::FieldEffect::Shield { .. } | content::FieldEffect::Timed { .. } => None,
         },
         _ => None,
     }
@@ -1050,7 +1051,7 @@ mod tests {
         abilities.add_charge(build, &inventory, ChargeEvent::Kill, &ids);
         assert_eq!(abilities.ultimate_charge, 100);
 
-        let lowered = abilities.end_shield(build, &inventory, &ids, 2000);
+        let lowered = abilities.end_ability_field(build, &inventory, &ids, 2000);
         assert!(opcodes(&lowered).contains(&build.events.shield_state.unwrap()));
         assert!(abilities.shield_part().is_none());
         let (_, ready_at) = abilities.deployment_refill.unwrap();
@@ -1063,6 +1064,34 @@ mod tests {
         abilities.on_skill_start(build, &mut inventory, &request, &mut ids, ready_at, [0.; 3]).unwrap();
         assert!(abilities.shield_part().is_some());
         assert_eq!(abilities.ultimate_charge, 100);
+    }
+
+    #[test]
+    fn a_client_run_ability_is_acknowledged_and_cools_down_when_its_user_reports_it() {
+        let build = season3();
+        let eagle_vision = Id::from_guid("D678526962E956370002E13FA9E01A0D").unwrap();
+        let assassins = content::get().faction(9).unwrap();
+        let Some(Mechanic::DeployedField(field)) = content::get().ability(eagle_vision).unwrap().mechanic
+            else { panic!("Eagle Vision has a deployment graph"); };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut inventory = Inventory::default();
+        inventory.grant_skills(build, LOCAL_PLAYER, eagle_vision, assassins.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        let request = StartRequest { actor: LOCAL_PLAYER, scripts: [field.deploy_script, field.equip_script, field.equip_script],
+            instance: Id { high: 1, low: 42 }, arguments: Vec::new(), flags: field.flags, reused_instance: false };
+
+        let started = abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap();
+        assert!(opcodes(&started).contains(&build.events.skill_start));
+        assert!(!opcodes(&started).contains(&build.events.shield_state.unwrap()), "no shield is raised");
+        assert!(abilities.ability_field.is_some() && abilities.field.is_none(), "the ultimate slot stays free");
+        let frame = Message::parse(&fixture!("season3-biovida-cooldown-input")).unwrap();
+        let mut reported = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().skill_cooldowns.remove(0);
+        reported.script = field.equip_script;
+        let ended = abilities.on_cooldowns(build, &mut inventory, &[reported], &mut ids, 5_000);
+        assert!(opcodes(&ended).contains(&build.events.skill_stop));
+        assert!(!opcodes(&ended).contains(&build.events.shield_state.unwrap()));
+        assert_eq!(abilities.deployment_refill.unwrap().1, 35_000);
     }
 
     #[test]
