@@ -1088,7 +1088,7 @@ impl Instance {
         // Remote soldiers take their health from relayed records, never from the sender's input.
         let health = sender.health();
         let conn = sender.conn();
-        let mut relayed = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, origin) {
+        let mut relayed = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, input::RelayOrigin::sender(origin)) {
             Ok(Some(relayed)) => relayed,
             Ok(None) => return,
             Err(error) => {
@@ -3612,7 +3612,7 @@ mod tests {
                     let items = source.inventory().unwrap();
                     let deployments = instance.deployment_views(sender);
                     let wall = deployments.iter().find(|view| view.owner == instance.members[0].member.conn()).unwrap();
-                    let relayed = input::relay(build, &message.body, LOCAL_PLAYER, None, 100, &mut None, [0.; 3]).unwrap().unwrap();
+                    let relayed = input::relay(build, &message.body, LOCAL_PLAYER, None, 100, &mut None, input::RelayOrigin::sender([0.; 3])).unwrap().unwrap();
                     let normalized = relayed.translated(|id| Some(if id == captured.weapon_actions[0].item {
                         items.ammunition()[0].0
                     } else if id == (Id { low: captured_wall, ..LOCAL_PLAYER }) { wall.sender_entity } else { id }));

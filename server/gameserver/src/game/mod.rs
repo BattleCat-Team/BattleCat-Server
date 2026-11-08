@@ -306,12 +306,12 @@ impl Member {
     /// The player's input replayed on their mirror, if they have one.
     fn mirror_input(&mut self, body: &[u8], previous: Option<input::Checkpoint>, entry: [f32; 3]) -> anyhow::Result<Option<Vec<u8>>> {
         let (Some(mirror), Some(practice)) = (self.mirror.as_mut(), self.gameplay.as_ref()) else { return Ok(None) };
-        // The player's input origin plus the offset, so they see the stand-in copy them.
-        let origin = std::array::from_fn(|axis| entry[axis] + mirror.offset[axis]);
+        // The player's input moved by the offset, so they see the stand-in copy them.
+        let origin = input::RelayOrigin { input: entry, offset: mirror.offset };
         let health = practice.player.shown_health();
         let Some(mut relayed) = input::relay(self.build, body, world::LOCAL_PLAYER, previous, health, &mut mirror.relayed,
             origin)? else { return Ok(None) };
-        relayed.complete_from(&practice.player.input_history, health, origin);
+        relayed.complete_from(&practice.player.input_history, health, origin.shown());
         let relayed = relayed.translated(|id|
             remote_player::counterpart(id, mirror.entity, &practice.player.inventory, &mirror.inventory, |_| None));
         let Some(played) = relayed.play(&mut mirror.playback) else { return Ok(None) };

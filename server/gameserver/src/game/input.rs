@@ -427,11 +427,26 @@ fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
 /// `health`. Every other byte is kept; each receiver's `Playback` writes the trailing byte. The
 /// receiver's validator (246dba0) requires a record whose delta is zero to keep all eight field
 /// flags. `relayed` is the newest sequence already relayed; older records are left out.
-/// Record positions are offsets from the sender's `origin`, but a remote agent takes them as world
-/// positions, so the relay adds the origin. Returns None when the batch held nothing new.
+/// Where a sender's relayed positions appear: the sender's input origin, from which S3 records are measured, and the
+/// offset an admin mirror shows the sender at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelayOrigin {
+    pub input: [f32; 3],
+    pub offset: [f32; 3],
+}
+
+impl RelayOrigin {
+    pub const fn sender(input: [f32; 3]) -> Self { Self { input, offset: [0.; 3] } }
+
+    pub fn shown(self) -> [f32; 3] { std::array::from_fn(|axis| self.input[axis] + self.offset[axis]) }
+}
+
+/// A remote agent takes record positions as world positions: S3 records are offsets from the sender's input origin,
+/// S2 records already world positions. Returns None when the batch held nothing new.
 pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>, health: i32, relayed: &mut Option<i32>,
-    origin: [f32; 3]) -> anyhow::Result<Option<Relayed>> {
-    if build.codec == Codec::Season2 { return relay_season2(build, body, player, health, relayed, origin) }
+    origin: RelayOrigin) -> anyhow::Result<Option<Relayed>> {
+    if build.codec == Codec::Season2 { return relay_season2(build, body, player, health, relayed, origin.offset) }
+    let origin = origin.shown();
     let mut r = Reader::new(body);
     let base = r.i64()?;
     let mut out = Relayed { codec: build.codec, base: body[..r.position()].to_vec(), records: Vec::new() };
@@ -501,7 +516,7 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
     Ok((!out.records.is_empty()).then_some(out))
 }
 
-fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &mut Option<i32>, origin: [f32; 3])
+fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &mut Option<i32>, mirror: [f32; 3])
     -> anyhow::Result<Option<Relayed>> {
     let mut r = Reader::new(body);
     r.uint()?; // The receiver gets the remote soldier's numeric handle instead.
@@ -541,11 +556,10 @@ fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &
         if sent.is_some_and(|previous| sequence <= previous) { continue }
         sent = Some(sequence);
         let mut after_position_bool = body[after_bool..before_health].to_vec();
-        // S2 already uses world coordinates. Only an admin mirror changes the input origin.
-        let entry = content::get().practice_zone.spawn.position;
-        if origin != entry && let Some(position) = position {
+        // S2 records are world positions; only an admin mirror moves them.
+        if mirror != [0.; 3] && let Some(position) = position {
             for axis in 0..3 {
-                after_position_bool[4 * axis..4 * axis + 4].copy_from_slice(&(position[axis] + (origin[axis] - entry[axis])).to_le_bytes());
+                after_position_bool[4 * axis..4 * axis + 4].copy_from_slice(&(position[axis] + mirror[axis]).to_le_bytes());
             }
         }
         if flags & 128 != 0 { varint(u64::from(((health << 1) ^ (health >> 31)) as u32), &mut after_position_bool); }
@@ -638,7 +652,7 @@ mod tests {
             let frame = Message::parse(&bytes).unwrap();
             let latest = Some(Checkpoint { sequence: previous, clock: 0 });
             let batch = decode(build, &frame.body, LOCAL_PLAYER, latest).unwrap();
-            let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 100, &mut None, [0.; 3]).unwrap().unwrap();
+            let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 100, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap();
             let actions: Vec<_> = relayed.records.iter().flat_map(|record| record.actions.iter().flatten()).collect();
             match action {
                 Some(index) if index == build.actions.weapon => {
@@ -668,7 +682,7 @@ mod tests {
         assert_eq!(action.script, Id::from_guid("271647AA623A95C7000487E68D68C042").unwrap());
         assert_eq!(action.attribute, Id::from_guid("271647AA62ABB5B100031B2B1734568E").unwrap());
         assert_eq!(action.operation, 1);
-        let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 40, &mut None, [0.; 3]).unwrap().unwrap();
+        let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 40, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap();
         assert!(relayed.records.iter().all(|record| record.actions.as_ref().unwrap().is_empty()));
     }
 
@@ -734,7 +748,7 @@ mod tests {
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
         let body = Message::parse(&frame).unwrap().body;
-        let relayed = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None, [0.0; 3]).unwrap().unwrap());
+        let relayed = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut None, RelayOrigin::sender([0.0; 3])).unwrap().unwrap());
         let (original, copy) = (decode(season3(), &body, LOCAL_PLAYER, None).unwrap(), decode(season3(), &relayed, LOCAL_PLAYER, None).unwrap());
         assert_eq!(copy.records, original.records);
         assert_eq!(copy.positions, original.positions);
@@ -743,12 +757,12 @@ mod tests {
         assert_eq!(relayed[2], body[2], "record flags");
         // A compressed sequence resolves against the sender's checkpoint and leaves as an absolute one.
         let latest = Some(Checkpoint { sequence: original.records[0].sequence - 1, clock: 0 });
-        assert_eq!(written(&relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None, [0.0; 3]).unwrap().unwrap()), relayed);
+        assert_eq!(written(&relay(season3(), &relayed, LOCAL_PLAYER, latest, 0, &mut None, RelayOrigin::sender([0.0; 3])).unwrap().unwrap()), relayed);
         // A record is relayed once, as a keyframe one sequence after the previous one.
         let mut sent = Some(original.records[0].sequence - 1);
-        let once = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().unwrap());
+        let once = written(&relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, RelayOrigin::sender([0.0; 3])).unwrap().unwrap());
         assert_eq!(*once.last().unwrap(), 0x81);
-        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, [0.0; 3]).unwrap().is_none(), "a retransmission is not relayed again");
+        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 0, &mut sent, RelayOrigin::sender([0.0; 3])).unwrap().is_none(), "a retransmission is not relayed again");
     }
 
     #[test]
@@ -757,10 +771,22 @@ mod tests {
         let mut broken = body.clone();
         broken.push(0);
         let mut sent = Some(896);
-        assert!(relay(season3(), &broken, LOCAL_PLAYER, None, 100, &mut sent, [0.0; 3]).is_err());
+        assert!(relay(season3(), &broken, LOCAL_PLAYER, None, 100, &mut sent, RelayOrigin::sender([0.0; 3])).is_err());
         assert_eq!(sent, Some(896));
-        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 100, &mut sent, [0.0; 3]).unwrap().is_some());
+        assert!(relay(season3(), &body, LOCAL_PLAYER, None, 100, &mut sent, RelayOrigin::sender([0.0; 3])).unwrap().is_some());
         assert_eq!(sent, Some(897));
+    }
+
+    #[test]
+    fn season2_relay_ignores_the_input_origin_and_moves_only_a_mirror() {
+        let body = Message::parse(&fixture!("season2-practice-input")).unwrap().body;
+        let practice = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap());
+        let in_match = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
+            RelayOrigin::sender([-1795., 3., 770.])).unwrap().unwrap());
+        assert_eq!(in_match, practice, "S2 records are world positions wherever the sender spawned");
+        let mirror = written(&relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None,
+            RelayOrigin { input: [-1795., 3., 770.], offset: [2., 0., 0.] }).unwrap().unwrap());
+        assert_ne!(mirror, practice);
     }
 
     #[test]
@@ -770,7 +796,7 @@ mod tests {
             (fixture!("season2-m4a1-reload-start-input"), fixture!("season2-m4a1-reload-start-relay-raw")),
             (fixture!("season2-equip-input-m9"), fixture!("season2-equip-relay-m9-raw"))] {
             let body = Message::parse(&capture).unwrap().body;
-            let relayed = relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None, origin).unwrap().unwrap();
+            let relayed = relay(season2(), &body, LOCAL_PLAYER, None, 100, &mut None, RelayOrigin::sender(origin)).unwrap().unwrap();
             let remote = Id { low: 0x30001, ..LOCAL_PLAYER };
             let view = relayed.translated(|id| Some(if id == LOCAL_PLAYER { remote } else { id }));
             let played = view.play(&mut Playback::after(-1)).unwrap();
@@ -784,7 +810,7 @@ mod tests {
             let mut sent = None;
             let mut broken = body.clone();
             broken.push(0);
-            assert!(relay(season2(), &broken, LOCAL_PLAYER, None, 100, &mut sent, origin).is_err());
+            assert!(relay(season2(), &broken, LOCAL_PLAYER, None, 100, &mut sent, RelayOrigin::sender(origin)).is_err());
             assert_eq!(sent, None);
         }
     }
@@ -804,7 +830,7 @@ mod tests {
         let batch = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap();
         let request = &batch.equip_requests[0];
         assert_eq!((request.action, request.item, request.slot), (3, Id { low: 0x10b, high: LOCAL_PLAYER.high }, 9));
-        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut None, [0.0; 3]).unwrap().unwrap();
+        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut None, RelayOrigin::sender([0.0; 3])).unwrap().unwrap();
         assert_eq!(relayed.records.iter().flat_map(|record| record.actions.iter().flatten()).map(|(index, _)| *index).collect::<Vec<_>>(),
             [season3().actions.equip]);
     }
@@ -835,7 +861,7 @@ mod tests {
         // which takes its fields from 117. A receiver whose soldier was seeded with 117 never got
         // 117's fields, so 118 waits for the next complete record.
         let raw = Message::parse(&fixture!("season3-partial-record-input")).unwrap();
-        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut Some(117), [0.0; 3]).unwrap().unwrap();
+        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut Some(117), RelayOrigin::sender([0.0; 3])).unwrap().unwrap();
         assert_eq!(relayed.records.iter().map(|record| (record.sequence, record.base)).collect::<Vec<_>>(), [(118, Some(117))]);
         let mut playback = Playback::after(117);
         assert!(relayed.play(&mut playback).is_none());
@@ -855,7 +881,7 @@ mod tests {
         let raw = Message::parse(&fixture!("season3-partial-record-input")).unwrap();
         let mut history = History::default();
         history.observe(&decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap());
-        let mut relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 115, &mut Some(117), [1., 2., 3.]).unwrap().unwrap();
+        let mut relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 115, &mut Some(117), RelayOrigin::sender([1., 2., 3.])).unwrap().unwrap();
         relayed.complete_from(&history, 115, [1., 2., 3.]);
         let remote = Id { low: 0x30001, ..LOCAL_PLAYER };
         let view = relayed.translated(|id| Some(if id == LOCAL_PLAYER { remote } else { id }));
@@ -893,7 +919,7 @@ mod tests {
     fn relayed_season3_shots_name_the_receivers_ids_or_are_left_out() {
         let raw = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap();
         let shot = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
-        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut None, [0.0; 3]).unwrap().unwrap();
+        let relayed = relay(season3(), &raw.body, LOCAL_PLAYER, None, 100, &mut None, RelayOrigin::sender([0.0; 3])).unwrap().unwrap();
         let actions = |relayed: &Relayed| relayed.records.iter().flat_map(|record| record.actions.iter().flatten()).count();
         assert_eq!(actions(&relayed), 1);
         let (soldier, weapon) = (Id { low: 0x3_0001, ..LOCAL_PLAYER }, Id { low: 0x5_0100, ..LOCAL_PLAYER });
