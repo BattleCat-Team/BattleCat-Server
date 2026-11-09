@@ -37,6 +37,8 @@ const HELP: &[&str] = &[
     "ev <session|all> <event name|delimiter> [field ...]: fields id:<table index> guid:<32 hex> u: i: u16: u64: i64: \
      f: v:x,y,z b:0|1 s:<text> hex:<bytes>; GUIDs are announced first",
     "health <session|all> <0-100000>",
+    "godmode <session|all> <on|off>: ignore gameplay damage",
+    "fastmatch <session>: shorten pregame phases and set a 60-minute debug match",
     "kill <session|all>: set the player's health to zero",
     "heal <session|all>: restore the faction's full health",
     "charge <session|all> [0-2000]: set the ultimate meter, full by default",

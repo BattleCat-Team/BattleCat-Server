@@ -9,6 +9,38 @@ const { Playlists } = require("../src/playlists.cjs");
 const hostPlaylists = new Playlists(require("node:path").resolve(__dirname, "../../server.ini"));
 const { Matchmaking } = require("../src/matchmaking.cjs");
 
+test("direct debug matches use authenticated group handoffs and reject busy/foreign profiles", async () => {
+  const { randomUUID } = require("node:crypto");
+  const { MatchAllocations } = require("../src/match-allocation.cjs");
+  const { debugMatch } = require("../src/debug-match.cjs");
+  const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
+    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+  state.allocations = new MatchAllocations({ ...state, key: Buffer.alloc(32, 0x17),
+    gameServer: { address: "127.0.0.1", port: 20003, connectionType: 1 } });
+  const profiles = [], pushed = [];
+  for (let i = 0; i < 2; i++) {
+    const claims = { sid: randomUUID(), gameSessionId: randomUUID(), profileId: randomUUID(), appBuildId: "main_1963", nameOnPlatform: `Debug${i}` };
+    profiles.push(claims.profileId);
+    const session = { claims, expires: Date.now() + 60000 };
+    state.issuedTokens.set(`token${i}`, session);
+    const request = Buffer.alloc(32, i + 1);
+    state.groupChannels.add({ playTokenRequest: request, groupSession: session, groupToken: `token${i}`,
+      push: response => pushed.push({ response, request, game: claims.gameSessionId }) });
+  }
+  assert.throws(() => debugMatch(state, "s02_65", "tdm", "arena", profiles), /No authenticated/);
+  assert.throws(() => debugMatch(state, "main_1963", "occupy", "arena", profiles), /not been reconstructed/);
+  assert.equal(state.matchmaking.lobbies.size, 0);
+  const result = debugMatch(state, "main_1963", "tdm", "arena", profiles);
+  assert.equal(result.players.length, 2);
+  assert.deepEqual(result.players.map(p => p.team), [0, 1]);
+  assert.equal(pushed.length, 2);
+  for (const { response, request, game } of pushed) {
+    const match = state.matches.get(game);
+    assert.deepEqual(response, serverPlayTokenResponse(request, request.subarray(0, 16), match.endpoint, match));
+  }
+  assert.throws(() => debugMatch(state, "main_1963", "tdm", "arena", profiles), /already assigned/);
+});
+
 test("host match commands prepare, edit and cancel a lobby through the loopback console", { timeout: 5000 }, async t => {
   const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
   const { socket } = await connect(t, state);

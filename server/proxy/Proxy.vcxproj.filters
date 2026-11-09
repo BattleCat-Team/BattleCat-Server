@@ -25,6 +25,9 @@
     <None Include="src\console.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\debug-match.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\log.cjs">
       <Filter>src</Filter>
     </None>

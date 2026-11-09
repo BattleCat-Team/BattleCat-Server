@@ -393,7 +393,7 @@ impl Instance {
             }
             return;
         };
-        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::Score(..), .. }) {
+        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..), .. }) {
             let Input::Admin { command, answer, .. } = input else { unreachable!() };
             let _ = answer.send(self.match_command(command));
             return;
@@ -990,6 +990,10 @@ impl Instance {
     fn match_command(&mut self, command: admin::Command) -> anyhow::Result<Value> {
         let flow = self.match_flow.as_mut().expect("a match world");
         match command {
+            admin::Command::FastMatch => {
+                flow.fast_start();
+                Ok(json!({"instance": self.id, "fast": true}))
+            }
             admin::Command::TimeLeft(left) => {
                 let snapshot = flow.set_time_left(Instant::now(), left)?;
                 for seat in &mut self.members {

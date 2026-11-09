@@ -42,6 +42,8 @@ pub enum Command {
     /// A named event (a build.json `events` key) or a delimiter, and its fields.
     Event { event: String, fields: Vec<Field> },
     Health(i32),
+    Godmode(bool),
+    FastMatch,
     Kill,
     Heal,
     /// Sets the ultimate meter, 2000 when full.
@@ -70,6 +72,9 @@ impl Command {
     pub fn parse(verb: &str, args: &[&str]) -> anyhow::Result<Option<Self>> {
         Ok(Some(match (verb, args) {
             ("state", []) => Self::State,
+            ("godmode", ["on"]) => Self::Godmode(true),
+            ("godmode", ["off"]) => Self::Godmode(false),
+            ("fastmatch", []) => Self::FastMatch,
             ("team", ["alpha"]) => Self::Team(Some(Team::Alpha)),
             ("team", ["bravo"]) => Self::Team(Some(Team::Bravo)),
             ("team", ["none"]) => Self::Team(None),
@@ -113,7 +118,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "fastmatch" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -221,6 +226,8 @@ impl Member {
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
             Command::Team(_) | Command::TeamSync | Command::Score(..) => unreachable!("the instance handles world commands"),
+            Command::FastMatch => bail!("fastmatch requires a match world"),
+            Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
             Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
             Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,

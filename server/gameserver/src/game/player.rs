@@ -57,6 +57,7 @@ pub struct Player {
     pub(super) origin: [f32; 3],
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
+    pub(super) godmode: bool,
     pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
     health_bonus: i32,
@@ -129,7 +130,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -221,6 +222,7 @@ impl Player {
 
     /// Removes up to the remaining health; returns the damage applied and the shown health lost.
     pub fn take_damage(&mut self, build: &Build, amount: f32, server_clock: u64) -> (f32, i32) {
+        if self.godmode { return (0., 0); }
         let before = self.shown_health();
         let minimum = self.abilities.minimum_health(self.maximum_health(build), server_clock);
         let applied = amount.min((self.health - minimum).max(0.));
@@ -505,4 +507,19 @@ impl Player {
 
 fn max_health(build: &Build, faction: Option<i32>) -> i32 {
     faction.and_then(|faction| build.faction_max_health.get(&faction).copied()).unwrap_or(INITIAL_HEALTH)
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+    #[test]
+    fn godmode_blocks_damage_and_can_be_disabled() {
+        let mut player = Player::new(None, HashMap::new());
+        player.godmode = true;
+        let health = player.shown_health();
+        assert_eq!(player.take_damage(crate::build::season3(), 1000., 100), (0., 0));
+        assert_eq!(player.shown_health(), health);
+        player.godmode = false;
+        assert!(player.take_damage(crate::build::season3(), 10., 200).0 > 0.);
+    }
 }

@@ -512,6 +512,9 @@ impl Gameplay {
     pub fn admin_state(&self) -> serde_json::Value {
         let player = &self.player;
         serde_json::json!({
+            "godmode": player.godmode, "health": player.shown_health(),
+            "position": player.position.position, "heading": player.position.angle,
+            "matchStarted": self.match_started, "spawnCompleted": self.initial_spawn == InitialSpawn::Completed,
             "phase": format!("{:?}", player.phase),
             "loadout": player.loadout.map(|loadout| match loadout {
                 LoadoutId::Preset(id) => serde_json::Value::String(id.to_guid()),

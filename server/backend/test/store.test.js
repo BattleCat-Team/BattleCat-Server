@@ -415,6 +415,12 @@ test("the console answers one command per line on loopback", async (t) => {
     socket.once("error", reject);
   });
   assert.match(await ask("players"), new RegExp(`^ok .*"id":"${profile}","name":"StoreTester"`, "u"));
+  auth.saveEntity({ profileId: profile, spaceId: ubi.SPACE_ID, type: "GeneralProfileSave", name: "GeneralProfileSave", tags: "[]", obj: '{"other_setting":42}' });
+  const debug = JSON.parse((await ask("debug-profile StoreTester")).slice(3));
+  assert.equal(debug.id, profile);
+  assert.equal(debug.accessToken, undefined);
+  const firstBoot = auth.listEntities(profile, ubi.SPACE_ID).find(row => row.type === "GeneralProfileSave");
+  assert.deepEqual(JSON.parse(firstBoot.obj), { other_setting: 42, has_completed_first_boot: true });
   const admitted = auth.connect("StoreTester", "127.0.0.1");
   assert.equal(await ask(`session ${admitted.sessionId} ${profile} main_1963`), "ok {}\n");
   assert.match(await ask(`session ${admitted.sessionId} foreign main_1963`), /^error Your session has ended/u);

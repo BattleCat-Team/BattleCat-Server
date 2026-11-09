@@ -25,6 +25,8 @@
 *.dmp
 
 # Secrets and machine-local configuration
+/tools/debug_mcp/debug-mcp.json
+/tools/debug_mcp/.venv/
 .env
 .env.*
 *.env

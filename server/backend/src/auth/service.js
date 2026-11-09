@@ -111,6 +111,20 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       sessionId: session.id, serverId: state.serverId, mode, user: userInfo(account) };
   }
 
+  function openProfile(username, address) {
+    if (closed) throw new Error("Account service is closed");
+    if (mode !== "open") throw new AuthError(403, "authentication_required", "This server requires account authentication.");
+    if (address !== undefined) throttle(address);
+    if (typeof username !== "string" || !username.isWellFormed())
+      throw new AuthError(400, "invalid_username", "Choose a player name.");
+    const name = username.normalize("NFC").trim();
+    if (!name || /\p{Cc}/u.test(name) || Buffer.byteLength(name, "utf8") > 64)
+      throw new AuthError(400, "invalid_username", "Choose a player name of up to 64 UTF-8 bytes without control characters.");
+    const account = store.openProfile(name, now());
+    if (account.banned) throw new AuthError(403, "profile_unavailable", "This profile is unavailable.");
+    return account;
+  }
+
   const service = {
     publicKey: issuer.publicPem,
     mode,
@@ -118,19 +132,9 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       return { serverId: state.serverId, allowedBuilds: builds, authentication: { mode, methods: mode === "open" ? ["name"] : ["session", "password"],
         registrationEnabled: mode === "accounts" && registrationEnabled } };
     },
-    connect(username, address) {
-      if (closed) throw new Error("Account service is closed");
-      if (mode !== "open") throw new AuthError(403, "authentication_required", "This server requires account authentication.");
-      throttle(address);
-      if (typeof username !== "string" || !username.isWellFormed())
-        throw new AuthError(400, "invalid_username", "Choose a player name.");
-      const name = username.normalize("NFC").trim();
-      if (!name || /\p{Cc}/u.test(name) || Buffer.byteLength(name, "utf8") > 64)
-        throw new AuthError(400, "invalid_username", "Choose a player name of up to 64 UTF-8 bytes without control characters.");
-      const account = store.openProfile(name, now());
-      if (account.banned) throw new AuthError(403, "profile_unavailable", "This profile is unavailable.");
-      return startSession(account);
-    },
+    connect(username, address) { return startSession(openProfile(username, address)); },
+    // Loopback debug setup creates no login session and consumes no public login budget.
+    debugProfile(username) { return userInfo(openProfile(username)); },
     async register(username, password, address) {
       requireAccounts();
       throttle(address);

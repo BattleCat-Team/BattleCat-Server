@@ -92,6 +92,7 @@ pub(super) struct Flow {
     scores: [i32; 2],
     /// The InGame phase's length; the host can change the time left.
     game_duration: Duration,
+    fast: bool,
 }
 
 pub(super) struct Snapshot {
@@ -103,7 +104,13 @@ pub(super) struct Snapshot {
 impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None,
-            scores: [0; 2], game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
+            scores: [0; 2], fast: false, game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
+    }
+
+    pub fn fast_start(&mut self) {
+        self.fast = true;
+        self.game_duration = Duration::from_secs(3600);
+        self.sent = None;
     }
 
     /// Gives the running match `left` from now on.
@@ -154,6 +161,9 @@ impl Flow {
             // The PC clients show this phase as a "[Dev] Map Selection" screen; it is passed
             // through, because leaving it restores physics disabled by WaitingForPlayers.
             GameModeState::LoadoutSelection => Duration::ZERO,
+            GameModeState::FactionAndLoadoutSelection if self.fast => Duration::from_secs(3),
+            GameModeState::MapIntro | GameModeState::PreGamePlayerPresentation | GameModeState::RoundStart | GameModeState::PlayerPreparation
+                if self.fast => Duration::from_millis(250),
             _ => Duration::from_millis(self.rules.state_durations_ms[state as usize]),
         }
     }
@@ -228,6 +238,22 @@ mod tests {
                 let null = ids.index(Id::NULL).unwrap() as u8;
                 assert_eq!(info.body.last(), Some(&null), "the trailing playlist is none");
             }
+        }
+    }
+
+    #[test]
+    fn debug_fast_start_preserves_phase_order_and_sets_one_hour() {
+        let now = Instant::now();
+        for build in [season2(), season3()] {
+            let mut flow = Flow::new(test_plan(build, 1, 0, 0, 2), now);
+            flow.fast_start();
+            let initial = flow.tick(now, 2);
+            assert_eq!(initial[0].state, GameModeState::LoadoutSelection);
+            let phases = flow.tick(now + Duration::from_secs(4), 2);
+            assert_eq!(phases.iter().map(|s| s.state).collect::<Vec<_>>(), [
+                GameModeState::PreGamePlayerPresentation, GameModeState::FactionAndLoadoutSelection,
+                GameModeState::RoundStart, GameModeState::PlayerPreparation, GameModeState::InGame]);
+            assert_eq!(phases.last().unwrap().duration, Duration::from_secs(3600));
         }
     }
 

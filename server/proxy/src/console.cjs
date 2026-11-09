@@ -5,6 +5,7 @@ const { returnToMenu } = require("./services/group.cjs");
 
 const HELP = [
   "help",
+  "debug-match <build> <mode> <map> <profile,...>: authenticated direct debug match",
   "matches: lists match catalogs and waiting lobbies",
   "playlist-menu <appBuildId>: returns enabled native menu definitions",
   "playlist-save <json>: validates and saves one host playlist in server.ini",
@@ -35,6 +36,8 @@ function createConsole({ address, state, settings, log }) {
       return result;
     }
     const [verb, ...args] = line.trim().split(/\s+/u);
+    if (verb === "debug-match" && args.length === 4)
+      return require("./debug-match.cjs").debugMatch(state, args[0], args[1], args[2], args[3].split(","));
     if (verb === "help" && !args.length) return HELP;
     if (verb === "matches" && !args.length) {
       const snapshot = state.matchmaking.snapshot();

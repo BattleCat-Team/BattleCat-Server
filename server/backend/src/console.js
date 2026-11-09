@@ -4,6 +4,7 @@ import { createInventory } from "./inventory.js";
 
 const HELP = [
   "help | players",
+  "debug-profile <name>: creates an open-mode debug profile and completes first boot",
   "session <sessionId> <profile> <appBuildId>: checks whether an admitted game session is still authorized",
   "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
@@ -37,6 +38,14 @@ export function createConsole({ address, auth, config, logger }) {
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
   const inventory = createInventory(auth, config);
   const commands = {
+    "debug-profile": (name) => {
+      const user = auth.debugProfile(name);
+      const spaceId = "30101a43-422c-4c6b-ab19-e6ea319a5dfa";
+      const existing = auth.listEntities(user.id, spaceId).find(row => row.type === "GeneralProfileSave" && row.name === "GeneralProfileSave");
+      auth.saveEntity({ profileId: user.id, spaceId, type: "GeneralProfileSave", name: "GeneralProfileSave",
+        tags: existing?.tags ?? "[]", obj: JSON.stringify({ ...JSON.parse(existing?.obj ?? "{}"), has_completed_first_boot: true }) });
+      return user;
+    },
     help: () => HELP,
     players: () => inventory.players(),
     session: (sessionId, profile, build) => (auth.checkGameSession(sessionId, profile, build), {}),
