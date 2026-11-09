@@ -111,6 +111,7 @@
   },
   "factionBurnMitigation": { "0": 0.3 },
   "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
+  "turretAcquireMetadata": 78,
   "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.125, 0.25, 0.375] } },
   "burnStatus": {
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
@@ -127,8 +128,24 @@
     }
   },
   "blasts": {
+    "D67852696024474E0002D00AF381C1B0": { "minDamage": 60, "maxDamage": 120, "minRadius": 0, "maxRadius": 4 },
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
     "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 100, "minRadius": 1, "maxRadius": 6 }
+  },
+  "projectileWeapons": {
+    "D67852696024474E0002D00AF381C1B0": {
+      "rounds": 2, "intervalMs": 2400, "shotElapsedMs": 0, "speed": 35, "acceleration": 0, "accelerationMs": 0,
+      "mass": 1.4, "radius": 0.2, "lifetimeMs": 10000,
+      "damage": 120, "minDamage": 120, "damagePerBounce": 0, "maxBounces": 0,
+      "armingDistance": 4, "cooldownMs": 40000,
+      "roundScripts": ["64F4C54964363074001BCE077E08DE33", "64F4C5496415281000049DCE460E376D"]
+    },
+    "D68B02A460181F030002CF215D01EDB2": {
+      "rounds": 9, "intervalMs": 400, "shotElapsedMs": 3334, "speed": 50, "acceleration": -100, "accelerationMs": 250,
+      "mass": 0, "radius": 1.2, "lifetimeMs": 10000,
+      "damage": 140, "minDamage": 50, "damagePerBounce": -15, "maxBounces": 25,
+      "armingDistance": 0
+    }
   },
   "abilityMechanics": [
     "D678526962E956370002E13FA9E01A0D",

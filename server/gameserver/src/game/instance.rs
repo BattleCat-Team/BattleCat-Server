@@ -922,8 +922,7 @@ impl Instance {
             let player = &mut member.gameplay.as_mut().expect("a shooter plays").player;
             player.streak += 1;
             if player.applied.is_some_and(|applied| member.build.revved.contains_key(&applied.faction)) && !hit.melee
-                && (member.build.combat.weapons.contains_key(&weapon) || crate::content::get().ability(weapon).is_some_and(|ability|
-                    matches!(ability.mechanic, Some(crate::content::Mechanic::EquippedTimed(timed)) if timed.projectile.is_some()))) {
+                && (member.build.combat.weapons.contains_key(&weapon) || member.build.projectile_weapons.contains_key(&weapon)) {
                 player.revved_kills = player.revved_kills.saturating_add(1);
             }
             member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
@@ -1065,7 +1064,7 @@ impl Instance {
                 victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee: hit.melee,
                 headshot: hit.part == TargetPart::Head }.message(member.build, &mut member.ids);
             // The victim's own client dies from its health snapshot.
-            let killed = (member.conn() != victim_conn && member.build.codec == crate::build::Codec::Season3).then(|| {
+            let killed = (member.conn() != victim_conn).then(|| {
                 let clock = member.server_clock() as i64;
                 super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids)
             });

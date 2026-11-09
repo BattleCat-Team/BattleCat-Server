@@ -299,8 +299,6 @@ pub struct Turret {
     pub long_range: f32,
     pub tick_ms: u64,
     pub acquire_ms: u64,
-    /// Network ID of the replicated Float `BattleCat/Skill013_AcquireTime` (seconds) the alert graph reads.
-    pub acquire_metadata: i32,
     pub spread_degrees: f32,
     pub max_rotation_degrees: f32,
     pub rotation_acceleration_degrees: f32,
@@ -368,7 +366,6 @@ pub struct EquippedTimed {
     /// The child graph's object, when the ultimate has one.
     pub object: Option<SkillObject>,
     pub detection: Option<Detection>,
-    pub projectile: Option<ProjectileWeapon>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -387,7 +384,6 @@ pub struct ProjectileWeapon {
     pub min_damage: f32,
     pub damage_per_bounce: f32,
     pub max_bounces: u32,
-    pub blast: Option<Blast>,
     pub arming_distance: f32,
     /// Present for a skill weapon; absent for an ultimate.
     pub cooldown_ms: Option<u64>,
@@ -865,6 +861,14 @@ pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
             _ => false,
         };
         anyhow::ensure!(!explodes || build.blasts.contains_key(&item), "build {} has no blast for ability {}", build.name, item.to_guid());
+    }
+    for &item in &build.ability_mechanics {
+        let turret = matches!(get().ability(item).and_then(|ability| ability.mechanic), Some(Mechanic::DeployedNpc(npc)) if npc.turret.is_some());
+        anyhow::ensure!(!turret || build.turret_acquire_metadata.is_some(), "build {} has no turret acquire metadata", build.name);
+    }
+    for item in build.projectile_weapons.keys() {
+        anyhow::ensure!(build.ability_mechanics.contains(item) && matches!(get().ability(*item).and_then(|ability| ability.mechanic),
+            Some(Mechanic::EquippedTimed(_))), "build {} flies rounds of {}, which is not an equipped ability", build.name, item.to_guid());
     }
     Ok(())
 }

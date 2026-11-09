@@ -210,12 +210,14 @@ mod tests {
 
     #[test]
     fn a_kill_snapshot_has_the_native_death_info_layout() {
-        use crate::{build::season3, game::world::LOCAL_PLAYER, wire::Message};
+        use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::Message};
         let (victim, weapon) = (Id { low: 0x20001, ..LOCAL_PLAYER }, Id { low: 7, high: 9 });
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, victim, LOCAL_PLAYER, weapon]);
         let kill = KillSync { victim, attacker: LOCAL_PLAYER, weapon, clock: 52105, position: [1., 2., 3.] };
+        let older = Message::parse(&kill.message(season2(), &mut ids)).unwrap();
         let message = Message::parse(&kill.message(season3(), &mut ids)).unwrap();
+        assert_eq!((older.opcode, &older.body), (season2().events.health_snapshot, &message.body), "both native codecs read this body");
         assert_eq!(message.opcode, season3().events.health_snapshot);
         let index = |id| u64::try_from(ids.index(id).unwrap()).unwrap();
         let mut r = Reader::new(&message.body);

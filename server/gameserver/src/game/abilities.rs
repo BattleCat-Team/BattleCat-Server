@@ -395,7 +395,7 @@ impl Abilities {
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
         }
-        if EquippedSkill::is_round_script(request, skills) {
+        if EquippedSkill::is_round_script(request, skills, build) {
             if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
                 && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
                 && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
@@ -410,9 +410,10 @@ impl Abilities {
             return Some(frames);
         }
         let (item, timed) = EquippedSkill::matches(request, skills)?;
-        let ability_weapon = timed.projectile.is_some_and(|p| p.cooldown_ms.is_some());
         let item_type = skills.iter().find(|&&(instance, _)| instance == item)?.1;
         if !build.ability_mechanics.contains(&item_type) { return None; }
+        let projectile = build.projectile_weapons.get(&item_type).copied();
+        let ability_weapon = projectile.is_some_and(|p| p.cooldown_ms.is_some());
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
         if !ability_weapon && self.refill.is_none() && self.ultimate_charge < timed.charge || self.locked(now)
             || self.equipped.is_some() || if ability_weapon { self.deployment_refill.is_some() } else { self.ultra_refill.is_some_and(|refill| now < refill.at) } {
@@ -427,7 +428,7 @@ impl Abilities {
         // The original receiver acknowledges this predicted instance without starting it again.
         frames.extend(request.message(ids, build));
         let child = inventory.instance();
-        let skill = EquippedSkill::accepted(item, request.instance, timed, now, child);
+        let skill = EquippedSkill::accepted(item, request.instance, timed, now, child).with_projectile(projectile);
         if !ability_weapon { frames.extend(inventory.refill_signature(build, LOCAL_PLAYER, ids)); }
         frames.extend(events::announce(build, ids, &skill.resources()));
         frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
@@ -930,7 +931,9 @@ fn maximum_charge(item: Id) -> Option<i32> {
 pub(super) fn granted_item(build: &Build, inventory: &Inventory) -> Option<(Id, Mechanic)> {
     let (_, item_type) = inventory.ability()?;
     if !build.ability_mechanics.contains(&item_type) { return None; }
-    Some((item_type, content::get().ability(item_type)?.mechanic?))
+    let mut mechanic = content::get().ability(item_type)?.mechanic?;
+    if let (Mechanic::DeployedNpc(npc), Some(&cooldown)) = (&mut mechanic, build.ability_cooldowns.get(&item_type)) { npc.cooldown_ms = cooldown; }
+    Some((item_type, mechanic))
 }
 
 /// The granted ability's item type and mechanic, when this throw uses it.

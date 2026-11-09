@@ -292,6 +292,15 @@ pub struct Build {
     /// Explosions of abilities by item: S3 graphs read them from `bc_skill_dictionary` attributes, S2 graphs hold
     /// their own constants.
     pub blasts: HashMap<Id, crate::content::Blast>,
+    /// Server-flown rounds of ability weapons by item; an entry in `blasts` makes the round explode.
+    #[serde(default)]
+    pub projectile_weapons: HashMap<Id, crate::content::ProjectileWeapon>,
+    /// Native cooldowns of deployed abilities whose value in this build differs from the content's.
+    #[serde(default)]
+    pub ability_cooldowns: HashMap<Id, u64>,
+    /// Network ID of the replicated Float `BattleCat/Skill013_AcquireTime` the Scrap Turret's alert graph reads:
+    /// its index among the replicated variables of `_bc_metadata.juice`.
+    pub turret_acquire_metadata: Option<i32>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.

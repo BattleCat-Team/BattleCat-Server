@@ -123,9 +123,7 @@ mod tests {
     use super::*;
 
     fn config(item: &str) -> ProjectileWeapon {
-        let id = Id::from_guid(item).unwrap();
-        let Some(crate::content::Mechanic::EquippedTimed(skill)) = crate::content::get().ability(id).unwrap().mechanic else { panic!("skill weapon") };
-        skill.projectile.unwrap()
+        crate::build::season3().projectile_weapons[&Id::from_guid(item).unwrap()]
     }
 
     #[test]

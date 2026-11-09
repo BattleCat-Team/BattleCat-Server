@@ -24,7 +24,7 @@
     ],
     "turret": {
       "range": 30, "damage": 9, "minDamage": 7, "optimalRange": 25, "longRange": 50,
-      "tickMs": 200, "acquireMs": 250, "acquireMetadata": 78, "spreadDegrees": 2,
+      "tickMs": 200, "acquireMs": 250, "spreadDegrees": 2,
       "maxRotationDegrees": 720, "rotationAccelerationDegrees": 360, "firingAngleDegrees": 8
     }
   }

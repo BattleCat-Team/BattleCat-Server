@@ -7,12 +7,6 @@
     "type": "equipped-timed",
     "equipScript": "D68B02A460181EE00002CF1C0FC4400B",
     "durationMs": 20000,
-    "charge": 2000,
-    "projectile": {
-      "rounds": 9, "intervalMs": 400, "shotElapsedMs": 3334, "speed": 50, "acceleration": -100, "accelerationMs": 250,
-      "mass": 0, "radius": 1.2, "lifetimeMs": 10000,
-      "damage": 140, "minDamage": 50, "damagePerBounce": -15, "maxBounces": 25,
-      "armingDistance": 0
-    }
+    "charge": 2000
   }
 }

@@ -68,6 +68,7 @@
     "spawnResult": 36,
     "createNpc": 24,
     "npcMotionPlan": 25,
+    "aiComponent": 46,
     "aiAnim": 45,
     "agentAudio": 77,
     "createPlayer": 29,
@@ -106,17 +107,43 @@
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
     "statusScript": "777869BC5457BBB300001FCF66E35816"
   },
+  "turretAcquireMetadata": 81,
+  "abilityCooldowns": { "657B1595593EA9AC000034C46FE37752": 35000 },
+  "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.11, 0.22, 0.33] } },
   "abilityEquipment": {
+    "D68B02A460181F030002CF215D01EDB2": {
+      "module": { "id": "D68B02A460181F030002CF222CFA9E25", "socket": 0 },
+      "ammo": { "clip": 999, "reserve": 0 }
+    },
     "EBE060C25ED6282300033CB8C360A908": {
       "module": { "id": "EBE060C25ED66DBB00032CB26EBFC81D", "socket": 0 },
       "ammo": { "clip": 9999, "reserve": 0 }
     }
   },
   "blasts": {
+    "D67852696024474E0002D00AF381C1B0": { "minDamage": 60, "maxDamage": 120, "minRadius": 0, "maxRadius": 4 },
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 110, "minRadius": 0, "maxRadius": 7 },
     "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 100, "minRadius": 0, "maxRadius": 6 }
   },
+  "projectileWeapons": {
+    "D67852696024474E0002D00AF381C1B0": {
+      "rounds": 2, "intervalMs": 3000, "shotElapsedMs": 0, "speed": 32, "acceleration": 0, "accelerationMs": 0,
+      "mass": 1.4, "radius": 0.2, "lifetimeMs": 10000,
+      "damage": 120, "minDamage": 120, "damagePerBounce": 0, "maxBounces": 0,
+      "armingDistance": 4, "cooldownMs": 60000,
+      "roundScripts": ["64F4C54964363074001BCE077E08DE33", "64F4C5496415281000049DCE460E376D"]
+    },
+    "D68B02A460181F030002CF215D01EDB2": {
+      "rounds": 6, "intervalMs": 400, "shotElapsedMs": 3334, "speed": 45, "acceleration": -100, "accelerationMs": 250,
+      "mass": 0, "radius": 1.0, "lifetimeMs": 10000,
+      "damage": 140, "minDamage": 50, "damagePerBounce": -15, "maxBounces": 25,
+      "armingDistance": 0
+    }
+  },
   "abilityMechanics": [
+    "657B1595593EA9AC000034C46FE37752",
+    "D67852696024474E0002D00AF381C1B0",
+    "D68B02A460181F030002CF215D01EDB2",
     "5C421F5C5FCDF4600002D876115C6466",
     "2736EF8C5E72F0C50003224BF99271FD",
     "D68B02A45F6B22DD0002F702AE7FDD86",

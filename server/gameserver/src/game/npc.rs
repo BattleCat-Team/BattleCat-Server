@@ -148,7 +148,14 @@ mod aim_tests {
             }
             assert!(r.next_frame().unwrap().is_none());
         }
-        assert!(turret_aim(build::season2(), &ids, entity, LOCAL_PLAYER, None).is_empty());
+        // S2 event 46 (`1a65950`, handler `2ac48f0`) is S3 49; both native snapshot codecs read the aim body.
+        let aim = Some(WeaponAim { target: LOCAL_PLAYER, offset: [1., 2., 3.] });
+        let mut r = FrameReader::default();
+        r.push(&turret_aim(build::season2(), &ids, entity, LOCAL_PLAYER, aim));
+        let alert = Message::parse(&r.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((alert.opcode, alert.body), (46, fixture!("season3-turret-alert-combat-raw")));
+        let focus = Message::parse(&r.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!((focus.opcode, focus.body), (build::season2().events.health_snapshot, fixture!("season3-turret-weapon-aim-raw")));
     }
 
 

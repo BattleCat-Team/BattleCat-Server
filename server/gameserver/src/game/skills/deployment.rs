@@ -355,7 +355,7 @@ impl Deployment {
     /// The acquire time every client's alert graph reads before it switches the turret to Combat.
     fn turret_metadata(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         self.npc.turret.map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
-            &[(turret.acquire_metadata, events::MetaValue::Float(turret.acquire_ms as f32 / 1000.))], ids))
+            &[(build.turret_acquire_metadata.expect("checked with the build"), events::MetaValue::Float(turret.acquire_ms as f32 / 1000.))], ids))
     }
 
     /// How far a shot reached before something stopped it, without the client naming the device.

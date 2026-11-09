@@ -227,10 +227,7 @@ impl Inventory {
         self.skill_modules = modules;
         self.signature = build.ability_equipment.get(&ultimate).map(|equipment| equipment.ammo)
             .or_else(|| content::get().ammo(ultimate)).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
-        self.ability_weapon = content::get().ability(ability).and_then(|ability| match ability.mechanic {
-            Some(Mechanic::EquippedTimed(timed)) => timed.projectile.filter(|p| p.cooldown_ms.is_some()),
-            _ => None,
-        }).map(|projectile| Weapon::new(build, skills[0], Ammo { clip: projectile.rounds as i32, reserve: 0 }, Vec::new()));
+        self.ability_weapon = build.projectile_weapons.get(&ability).filter(|p| p.cooldown_ms.is_some()).map(|projectile| Weapon::new(build, skills[0], Ammo { clip: projectile.rounds as i32, reserve: 0 }, Vec::new()));
         if let Some(weapon) = &self.ability_weapon {
             frames.extend(ammo_snapshot(build, agent, &[(weapon.item.instance, weapon.ammo)], ids));
         }

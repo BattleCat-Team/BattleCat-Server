@@ -66,8 +66,10 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let flights = std::mem::take(&mut gameplay.player.abilities.projectiles);
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let build = member.build;
             let mut active = Vec::new();
             for mut flight in flights {
+                let blast = build.blasts.contains_key(&flight.weapon);
                 let mut finished = false;
                 while flight.stepped < now && !flight.expired(flight.stepped) && !finished {
                     let from = flight.position;
@@ -89,7 +91,7 @@ impl Instance {
                         flight.hit.push((conn, life));
                         self.damage_player(source, victim, flight.weapon, PlayerHit { origin: flight.origin, impact,
                             part: TargetPart::Body, amount: flight.damage(), rewind: 0, melee: false });
-                        if flight.config.blast.is_some() {
+                        if blast {
                             if flight.armed() { self.projectile_blast(source, &flight, Some(victim), collision); }
                             finished = true;
                             break;
@@ -98,7 +100,7 @@ impl Instance {
                     if finished { break; }
                     flight.position = end;
                     if let Some((point, normal)) = wall {
-                        if flight.config.blast.is_some() && flight.armed() { self.projectile_blast(source, &flight, None, collision); }
+                        if blast && flight.armed() { self.projectile_blast(source, &flight, None, collision); }
                         finished = !flight.bounce(point, normal);
                     } else if length == 0. { finished = true; }
                 }
@@ -110,7 +112,7 @@ impl Instance {
 
     fn projectile_blast(&mut self, source: usize, flight: &super::super::skills::ballistic::Flight,
         direct: Option<usize>, collision: Option<&Collision>) {
-        let blast = flight.config.blast.expect("explosive projectile");
+        let blast = self.members[source].member.build.blasts[&flight.weapon];
         if flight.config.round_scripts[1] != Id::NULL {
             let member = &mut self.members[source].member;
             let player = &mut member.gameplay.as_mut().expect("flight owner").player;
