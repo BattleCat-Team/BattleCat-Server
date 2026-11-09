@@ -24,6 +24,9 @@ use super::collision::{Collision, Query};
 use super::plausibility::{self, HitChecks, REWIND_LIMIT_MS, SHOOTER_WINDOW_MS};
 use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, score_feedback, team};
 
+#[path = "instance_highwaymen.rs"]
+mod highwaymen;
+
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
 /// own, the range's and admin stand-ins.
@@ -673,29 +676,32 @@ impl Instance {
                 if amount > 0. { *damage.entry(index).or_default() += amount; }
             }
         }
-        for (index, amount) in damage {
-            let member = &mut self.members[index].member;
-            let now = member.server_clock();
-            let practice = member.gameplay.as_mut().expect("deployment owner");
-            let destroyed = practice.player.abilities.damage_deployment(amount, now);
-            let deployment = practice.player.abilities.deployment.expect("hit deployment");
-            let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
-            let blocker = deployment.blocking().then(|| deployment.taken_by().map_or(member.conn(), |(conn, _)| conn));
-            self.members[index].send(("deployment-health", frames), &self.log);
-            self.show(index);
-            if let Some(blocker) = blocker {
-                let shooter_conn = self.members[shooter].member.conn();
-                let savior = self.members.iter().position(|seat| seat.member.conn() == blocker)
-                    .is_some_and(|blocker| self.saved_teammate(blocker, shooter_conn));
-                self.credit_support(blocker, score_feedback::Kind::Blocking, shooter_conn, amount, savior);
-            }
-            if destroyed {
-                let member = &mut self.members[shooter].member;
-                let gameplay = member.gameplay.as_mut().expect("a shooter plays");
-                let frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
-                    super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
-                self.members[shooter].send(("skill-destroyed-charge", frames), &self.log);
-            }
+        for (index, amount) in damage { self.damage_deployment(shooter, index, amount); }
+    }
+
+    /// Damages a hostile device of `index` on the shooter's behalf and credits the blocker and the destroyer.
+    pub(super) fn damage_deployment(&mut self, shooter: usize, index: usize, amount: f32) {
+        let member = &mut self.members[index].member;
+        let now = member.server_clock();
+        let practice = member.gameplay.as_mut().expect("deployment owner");
+        let destroyed = practice.player.abilities.damage_deployment(amount, now);
+        let deployment = practice.player.abilities.deployment.expect("hit deployment");
+        let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+        let blocker = deployment.blocking().then(|| deployment.taken_by().map_or(member.conn(), |(conn, _)| conn));
+        self.members[index].send(("deployment-health", frames), &self.log);
+        self.show(index);
+        if let Some(blocker) = blocker {
+            let shooter_conn = self.members[shooter].member.conn();
+            let savior = self.members.iter().position(|seat| seat.member.conn() == blocker)
+                .is_some_and(|blocker| self.saved_teammate(blocker, shooter_conn));
+            self.credit_support(blocker, score_feedback::Kind::Blocking, shooter_conn, amount, savior);
+        }
+        if destroyed {
+            let member = &mut self.members[shooter].member;
+            let gameplay = member.gameplay.as_mut().expect("a shooter plays");
+            let frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
+                super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
+            self.members[shooter].send(("skill-destroyed-charge", frames), &self.log);
         }
     }
 
@@ -915,6 +921,11 @@ impl Instance {
         let streak = if killed {
             let player = &mut member.gameplay.as_mut().expect("a shooter plays").player;
             player.streak += 1;
+            if player.applied.is_some_and(|applied| member.build.revved.contains_key(&applied.faction)) && !hit.melee
+                && (member.build.combat.weapons.contains_key(&weapon) || crate::content::get().ability(weapon).is_some_and(|ability|
+                    matches!(ability.mechanic, Some(crate::content::Mechanic::EquippedTimed(timed)) if timed.projectile.is_some()))) {
+                player.revved_kills = player.revved_kills.saturating_add(1);
+            }
             member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
             member.stats.score += score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(player.streak)
@@ -1053,7 +1064,13 @@ impl Instance {
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
                 victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee: hit.melee,
                 headshot: hit.part == TargetPart::Head }.message(member.build, &mut member.ids);
+            // The victim's own client dies from its health snapshot.
+            let killed = (member.conn() != victim_conn && member.build.codec == crate::build::Codec::Season3).then(|| {
+                let clock = member.server_clock() as i64;
+                super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids)
+            });
             seat.send(("player-death", frames), log);
+            if let Some(frames) = killed { seat.send(("player-killed", frames), log); }
         }
     }
 
@@ -1796,7 +1813,7 @@ impl Instance {
                 } else {
                     gameplay.swept_by.push(sweep.key);
                 }
-                frames.extend(player.abilities.disrupt(build, &player.inventory, &member.ids, now));
+                frames.extend(player.abilities.disrupt(build, &mut player.inventory, &member.ids, now));
                 if let Some(old) = gameplay.disruption.filter(|d| d.lockout.status_action != lockout.status_action) {
                     // A different status takes the slot: the old one ends first.
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, old.instance, old.lockout.status_action, TalentRuleState::End, &member.ids));
@@ -1929,6 +1946,8 @@ impl Instance {
         self.device_views();
         self.spiderbots();
         self.drones();
+        self.turrets();
+        self.ballistic_weapons();
         self.flames();
         self.area_heal();
         self.proximity_heal();

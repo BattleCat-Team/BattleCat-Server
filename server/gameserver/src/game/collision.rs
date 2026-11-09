@@ -210,6 +210,31 @@ impl Collision {
         }
         Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * high))
     }
+
+    /// The nearest solid contact and its unit surface normal, for projectile ricochets.
+    pub fn contact(&self, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+        let direction = sub(to, from);
+        let inverse = direction.map(|v| 1. / v);
+        let mut nearest = 1.;
+        let mut contact = None;
+        let mut stack = vec![0usize];
+        if self.nodes.is_empty() { return None; }
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index];
+            if node.bounds.enter(from, inverse).is_none_or(|t| t > nearest) { continue; }
+            if node.count == 0 { stack.extend([index + 1, node.start as usize]); continue; }
+            for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                if !triangle.blocks.shots || !intersect(triangle, from, direction) { continue; }
+                let normal = cross(triangle.ab, triangle.ac);
+                let fraction = dot(sub(triangle.a, from), normal) / dot(direction, normal);
+                if fraction >= nearest { continue; }
+                nearest = fraction;
+                let length = dot(normal, normal).sqrt();
+                contact = Some((std::array::from_fn(|i| from[i] + fraction * direction[i]), normal.map(|v| v / length)));
+            }
+        }
+        contact
+    }
 }
 
 /// Möller–Trumbore, both faces; the segment's own end points are excluded.

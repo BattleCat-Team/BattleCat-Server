@@ -105,6 +105,9 @@ pub struct Abilities {
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<ActiveGrenade>,
+    pub(super) projectiles: Vec<skills::ballistic::Flight>,
+    /// The Rev Meter's signature-weapon rate-of-fire bonus when the last skill request arrived.
+    pub(super) rev_rpm: f32,
     pub(super) deployment: Option<Deployment>,
     /// Where a standing Spiderbot is running.
     bot_route: BotRoute,
@@ -134,7 +137,8 @@ pub struct Abilities {
 
 impl Abilities {
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), deployment: None, bot_route: BotRoute::default(), view_owner: None, pending_view: None,
+        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
+            bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
     }
@@ -151,7 +155,7 @@ impl Abilities {
     }
 
     pub fn add_charge(&mut self, build: &Build, inventory: &Inventory, event: ChargeEvent, ids: &IdTable) -> Vec<u8> {
-        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none() && self.equipped.is_none()
+        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none() && self.equipped.is_none_or(|skill| skill.ability_cooldown().is_some())
             && self.field.is_none_or(Field::deployed)) else { return Vec::new(); };
         let Some(maximum) = inventory.skill_items().and_then(|skills| maximum_charge(skills[0].1)) else { return Vec::new(); };
         let amount = match event {
@@ -219,6 +223,17 @@ impl Abilities {
         self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
         self.shown.push(Shown::DeploymentHealth(*deployment));
         destroyed
+    }
+
+    pub fn track_turret(&mut self, config: content::Turret, target: Option<(usize, [f32; 3])>, target_entity: Option<(Id, [f32; 3])>, now: u64)
+        -> (Option<super::npc::WeaponAim>, Option<[f32; 3]>) {
+        let device = self.deployment.as_mut().expect("a standing turret");
+        let (point, ray) = device.track_target(config, target, now);
+        let aim = point.zip(target_entity).map(|(point, (target, position))| super::npc::WeaponAim {
+            target, offset: std::array::from_fn(|i| point[i] - position[i]),
+        });
+        self.shown.push(Shown::DeploymentAim(*device, aim));
+        (aim, ray)
     }
 
     /// Steps a standing Spiderbot along its path toward `target` (its controller's feet). The owner's
@@ -380,16 +395,32 @@ impl Abilities {
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
         }
-        if !build.ability_mechanics.contains(&skills[0].1) { return None; }
+        if EquippedSkill::is_round_script(request, skills) {
+            if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
+                && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
+                && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
+                && skills::ballistic::distance(origin, position) <= 4.
+                && let Some(&(_, item_type)) = skills.iter().find(|&&(item, _)| item == skill.item)
+                && let Some(flight) = skills::ballistic::Flight::new(item_type, config, origin, std::array::from_fn(|i| origin[i] + direction[i]), now) {
+                self.projectiles.push(flight);
+                self.fired(skill.item, now);
+            }
+            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
+            frames.extend(request.message(ids, build));
+            return Some(frames);
+        }
         let (item, timed) = EquippedSkill::matches(request, skills)?;
+        let ability_weapon = timed.projectile.is_some_and(|p| p.cooldown_ms.is_some());
+        let item_type = skills.iter().find(|&&(instance, _)| instance == item)?.1;
+        if !build.ability_mechanics.contains(&item_type) { return None; }
         let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-        if self.refill.is_none() && self.ultimate_charge < timed.charge || self.locked(now)
-            || self.equipped.is_some() || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+        if !ability_weapon && self.refill.is_none() && self.ultimate_charge < timed.charge || self.locked(now)
+            || self.equipped.is_some() || if ability_weapon { self.deployment_refill.is_some() } else { self.ultra_refill.is_some_and(|refill| now < refill.at) } {
             // A rejected prediction must end too, otherwise its HUD stays active locally.
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
             return Some(frames);
         }
-        if self.ultra_refill.take().is_some() {
+        if !ability_weapon && self.ultra_refill.take().is_some() {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, timed.charge, ids));
         }
         frames.extend(self.remove_object(build, ids));
@@ -397,12 +428,12 @@ impl Abilities {
         frames.extend(request.message(ids, build));
         let child = inventory.instance();
         let skill = EquippedSkill::accepted(item, request.instance, timed, now, child);
-        frames.extend(inventory.refill_signature(build, LOCAL_PLAYER, ids));
+        if !ability_weapon { frames.extend(inventory.refill_signature(build, LOCAL_PLAYER, ids)); }
         frames.extend(events::announce(build, ids, &skill.resources()));
         frames.extend(skill.spawn(LOCAL_PLAYER, ids, build));
         self.shown.push(Shown::SkillStarted { request: request.clone(), skill });
         self.equipped = Some(skill);
-        self.ultimate_charge = 0;
+        if !ability_weapon { self.ultimate_charge = 0; }
         Some(frames)
     }
 
@@ -515,7 +546,7 @@ impl Abilities {
             frames.extend(self.remove_skill_object(skill, build, ids));
             frames.extend(self.stop_skill(skill, build, ids));
         }
-        if let Some(charge) = skill.map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
+        if let Some(charge) = skill.filter(|skill| skill.ability_cooldown().is_none()).map(EquippedSkill::charge).or(refill.map(|refill| refill.charge)) {
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER,
                 if self.refill.is_some() || build.ultimate_charge.is_none() { charge } else { self.ultimate_charge }, ids));
         }
@@ -573,11 +604,11 @@ impl Abilities {
 
     /// A disruption stops what this player has running, as the native status does, but every use
     /// still goes on cooldown or spends its charge. Devices are separate entities and stay.
-    pub fn disrupt(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+    pub fn disrupt(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         let mut frames = Vec::new();
         if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
         if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
-        if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true)); }
+        if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence())); }
         frames.extend(self.end_status(build, ids, now));
         for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
             active.grenade.explode_at = active.grenade.explode_at.min(now);
@@ -617,6 +648,7 @@ impl Abilities {
     }
 
     pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.projectiles.clear();
         let mut frames = self.stop_ultimate(build, ids);
         if let Some(field) = self.ability_field.take() {
             frames.extend(self.stop_ability_field(field, build, ids));
@@ -648,10 +680,18 @@ impl Abilities {
 
     /// The client plays the dome's break effect on its weapon change. After a weapon change the
     /// object goes at once; after expiry it waits for the client's automatic weapon change.
-    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool) -> Vec<u8> {
+    pub(super) fn finish_ultimate(&mut self, build: &Build, ids: &IdTable, now: u64, weapon_changed: bool, sequence: u32) -> Vec<u8> {
         self.firing = None;
         self.fire_credit = None;
         let skill = self.equipped.take().expect("active ultimate");
+        if let Some(cooldown) = skill.ability_cooldown() {
+            let cooldown = self.refill.map_or(cooldown, |refill| refill.ability_ms);
+            self.deployment_refill = Some((skill.item, now + cooldown));
+            // The server ends the graph, so its own cooldown never starts on the client.
+            let mut frames = self.stop_skill(skill, build, ids);
+            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, sequence, skill.equip_script(), cooldown as f32 / 1000., ids).unwrap_or_default());
+            return frames;
+        }
         self.ultimate_charge = skill.unspent_charge();
         self.ultra_refill = self.refill.filter(|_| self.ultimate_charge == 0)
             .map(|refill| UltraRefill { item: skill.item, charge: skill.charge(), at: now + refill.ultimate_ms });
@@ -706,7 +746,7 @@ impl Abilities {
             frames.extend(status.start_graph(build, LOCAL_PLAYER, inventory.instance(), ids));
         }
         if self.equipped.is_some_and(|skill| skill.expired(server_clock)) {
-            frames.extend(self.finish_ultimate(build, ids, server_clock, false));
+            frames.extend(self.finish_ultimate(build, ids, server_clock, false, inventory.sequence()));
         } else if let Some(skill) = &mut self.equipped {
             if let Some(detection) = skill.take_detection(server_clock) {
                 self.pulses += 1;
@@ -750,7 +790,9 @@ impl Abilities {
         }
         if let Some((item, _)) = self.deployment_refill.filter(|&(_, at)| server_clock >= at) {
             if inventory.ability().is_some_and(|(instance, _)| instance == item) {
-                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 1, reserve: 0 })], ids));
+                inventory.refill_ability_weapon();
+                let ammo = inventory.weapon(item).map_or(Ammo { clip: 1, reserve: 0 }, |(ammo, _)| ammo);
+                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, ammo)], ids));
             }
             self.deployment_refill = None;
         }
@@ -801,10 +843,10 @@ impl Abilities {
         frames
     }
 
-    pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64) -> Vec<u8> {
+    pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64, sequence: u32) -> Vec<u8> {
         let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {
-            frames.extend(self.finish_ultimate(build, ids, now, true));
+            frames.extend(self.finish_ultimate(build, ids, now, true, sequence));
         }
         frames
     }
@@ -901,6 +943,40 @@ fn granted_ability(build: &Build, inventory: &Inventory, request: &ThrowRequest)
 mod tests {
     use super::*;
     use crate::{build::{season2, season3}, game::gameplay::Gameplay, wire::{FrameReader, Message}};
+
+    #[test]
+    fn a_captured_turret_throw_is_owned_deduplicated_and_refills_only_after_destruction() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(5).unwrap();
+        let mut inventory = Inventory::starting_at(request.item.low);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        request.item.low += 1;
+        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, 0, request.origin).is_empty());
+        request.item.low -= 1;
+        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin).is_empty());
+        let instance = abilities.deployment.unwrap().instance;
+        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1, request.input_clock as u64, request.origin).is_empty());
+        abilities.tick(build, &mut inventory, &mut ids, 86_400_000, 0);
+        abilities.tick(build, &mut inventory, &mut ids, 86_400_001, 0);
+        assert_eq!(abilities.deployment.unwrap().instance, instance);
+        assert_eq!(abilities.deployment_refill.unwrap().1, u64::MAX);
+        assert!(abilities.damage_deployment(250., 86_400_002));
+        assert_eq!(abilities.deployment_refill.unwrap().1, 86_440_002);
+        abilities.tick(build, &mut inventory, &mut ids, 86_440_001, 0);
+        assert!(abilities.deployment.is_none() && abilities.deployment_refill.is_some());
+        abilities.tick(build, &mut inventory, &mut ids, 86_440_002, 0);
+        assert!(abilities.deployment_refill.is_none());
+        request.echo.sequence += 1;
+        request.object_ids[0].low += 1; request.object_ids[1].low += 1;
+        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 86_440_003,
+            request.input_clock as u64, request.origin).is_empty());
+        assert!(!abilities.end_skill_uses(build, &ids).is_empty() || abilities.deployment.is_none());
+        assert!(abilities.deployment.is_none());
+    }
 
     #[test]
     fn firebomb_uses_server_position_once_and_refills_after_fire_and_native_cooldown() {

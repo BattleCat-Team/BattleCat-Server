@@ -64,6 +64,8 @@ pub struct Deployment {
     /// The way it faces now; `heading` stays the throw's, which the deployment graph's transform uses.
     yaw: f32,
     drone: Option<DroneFlight>,
+    next_shot: u64,
+    tracking: super::turret::Tracking,
 }
 
 impl Deployment {
@@ -84,10 +86,11 @@ impl Deployment {
             DroneFlight { origin, goal: [origin[0] + heading.sin() * drone.range, origin[1], origin[2] + heading.cos() * drone.range],
                 next_patch: now + flight, plan: 0, reported_hit: None }
         });
-        Self { instance, entity, deploy_at: now + flight, expires_at: now + flight + npc.lifetime_ms,
+        Self { instance, entity, deploy_at: now + flight, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| now + flight + lifetime),
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
-            pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone }
+            pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
+            next_shot: 0, tracking: super::turret::Tracking::new(heading) }
     }
 
     /// Resources the deployment's events reference, in announcement order.
@@ -128,7 +131,7 @@ impl Deployment {
     }
 
     /// Native cooldown starts when the deployed skill ends, not while it is being thrown.
-    pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at + delay_ms }
+    pub fn refill_at(&self, delay_ms: u64) -> u64 { self.expires_at.saturating_add(delay_ms) }
 
     /// The game mode's refill delay, or the native cooldown without one.
     pub fn refill_delay(&self, refill: Option<crate::game::abilities::Refill>) -> u64 {
@@ -166,6 +169,7 @@ impl Deployment {
             Phase::Linked => {
                 let mut frames = events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids);
                 frames.extend(self.spawn_result(build, actor, ids));
+                frames.extend(self.turret_metadata(build, ids));
                 if let Some(drone) = self.npc.incinerator {
                     let proxy = self.proxy().expect("drone proxy");
                     let mut w = Writer::with_ids(ids);
@@ -237,6 +241,24 @@ impl Deployment {
     pub fn blocking(&self) -> bool { self.npc.blocking }
 
     pub fn position(&self) -> [f32; 3] { self.pos }
+
+    /// The turret's settings while it stands; it tracks every tick and fires on its own cadence.
+    pub fn standing_turret(&self, now: u64) -> Option<crate::content::Turret> {
+        self.npc.turret.filter(|_| self.linked() && self.alive() && !self.expired(now))
+    }
+
+    pub fn take_turret_shot(&mut self, now: u64) -> bool {
+        let Some(turret) = self.npc.turret else { return false };
+        if now < self.next_shot { return false; }
+        self.next_shot = now + turret.tick_ms;
+        true
+    }
+
+    pub fn track_target(&mut self, config: crate::content::Turret, target: Option<(usize, [f32; 3])>, now: u64)
+        -> (Option<[f32; 3]>, Option<[f32; 3]>) {
+        let origin = [self.pos[0], self.pos[1] + 0.8, self.pos[2]];
+        self.tracking.step(config, target, origin, now)
+    }
 
     pub fn incinerator(&self) -> Option<crate::content::Incinerator> { self.npc.incinerator }
     pub fn proxy(&self) -> Option<Id> { self.npc.incinerator.map(|_| Id { low: self.entity.low + 1, ..self.entity }) }
@@ -330,6 +352,12 @@ impl Deployment {
             &[(metadata.deployed, MetaValue::Bool(true)), (metadata.number_in_radius, MetaValue::Int(1))], ids))
     }
 
+    /// The acquire time every client's alert graph reads before it switches the turret to Combat.
+    fn turret_metadata(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.npc.turret.map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
+            &[(turret.acquire_metadata, events::MetaValue::Float(turret.acquire_ms as f32 / 1000.))], ids))
+    }
+
     /// How far a shot reached before something stopped it, without the client naming the device.
     pub fn reported_distance(ray: &crate::game::actions::ProjectileRay) -> Option<f32> {
         let origin = ray.origin?;
@@ -345,6 +373,13 @@ impl Deployment {
         // The client stops at its blocking mesh, before the authored server panels.
         // Use its shot direction with the authoritative weapon range for the damage trace.
         let end = std::array::from_fn(|i| origin[i] + direction[i] * (max_distance / length));
+        let spawn = crate::content::Spawn { position: self.pos, angle: self.yaw };
+        crate::game::practice_targets::intersect_segment(origin, end, spawn, &self.npc.hitboxes).map(|(fraction, distance, _)| (fraction, distance))
+    }
+
+    /// Where a segment first meets this device's panels: (fraction of the segment, distance).
+    pub fn hit_segment(&self, origin: [f32; 3], end: [f32; 3]) -> Option<(f32, f32)> {
+        if self.phase != Phase::Linked || self.health == 0. { return None; }
         let spawn = crate::content::Spawn { position: self.pos, angle: self.yaw };
         crate::game::practice_targets::intersect_segment(origin, end, spawn, &self.npc.hitboxes).map(|(fraction, distance, _)| (fraction, distance))
     }
@@ -397,6 +432,7 @@ impl Deployment {
         let mut frames = self.spawn(build, owner, ids);
         frames.extend(events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids));
         frames.extend(self.replicated(build, ids));
+        frames.extend(self.turret_metadata(build, ids));
         frames
     }
 
@@ -560,14 +596,32 @@ mod tests {
     }
 
     #[test]
+    fn a_turret_round_meets_a_linked_barrier_before_the_soldier_behind_it() {
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.position = [0.; 3]; request.direction = [0., 0., 1.];
+        let mut barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        assert!(barrier.hit_segment([0., 1., -5.], [0., 1., 5.]).is_none(), "a flying wall has no blocking surface");
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance]);
+        ids.add(&barrier.npc_resources());
+        barrier.update(LOCAL_PLAYER, 10_000, 0, season3(), &ids);
+        barrier.update(LOCAL_PLAYER, 10_001, 0, season3(), &ids);
+        let (fraction, distance) = barrier.hit_segment([0., 1., -5.], [0., 1., 5.]).expect("through the wall");
+        assert!(fraction < 0.9 && distance < 9., "the wall stops the round well before a soldier 10 m away: {fraction} {distance}");
+        assert!(barrier.hit_segment([0., 6., -5.], [0., 6., 5.]).is_none(), "above the wall");
+    }
+
+    #[test]
     fn npc_creation_spawn_result_and_removal_match_the_original_codecs() {
         let npc = items::deployed_npc();
         let mut ids = IdTable::default();
         let mut barrier = Deployment { instance: Id { low: 0x201, high: 0x100000000 },
-            entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms,
+            entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms.unwrap(),
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
-            pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None };
+            pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25) };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
@@ -597,7 +651,7 @@ mod tests {
         remedio.update(LOCAL_PLAYER, remedio.deploy_at, 0, season3(), &ids);
         remedio.update(LOCAL_PLAYER, remedio.deploy_at + 1, 0, season3(), &ids);
         let (heal, remaining, at) = remedio.area_heal(remedio.deploy_at + 1).unwrap();
-        assert_eq!((heal.radius, remaining, at), (6., npc.lifetime_ms - 1, [1., 2., 3.]));
+        assert_eq!((heal.radius, remaining, at), (6., npc.lifetime_ms.unwrap() - 1, [1., 2., 3.]));
         assert!(remedio.area_heal(remedio.expires_at).is_none());
     }
 
@@ -731,5 +785,44 @@ mod tests {
         assert!(!barrier.expired(barrier.expires_at - 1));
         assert!(barrier.expired(barrier.expires_at));
     }
-}
 
+    #[test]
+    fn scrap_turret_survives_time_and_hijack_then_starts_cooldown_when_destroyed() {
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let turret = Id::from_guid("657B1595593EA9AC000034C46FE37752").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(turret).unwrap().mechanic else { panic!("turret") };
+        assert!(Deployment::matches(&request, &npc));
+        assert_eq!(npc.lifetime_ms, None);
+        let mut device = Deployment::accepted(&request, npc, turret, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x8000_0001, ..LOCAL_PLAYER });
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, device.entity, device.instance]);
+        ids.add(&device.npc_resources());
+        let landed = device.deploy_at;
+        assert!(device.standing_turret(landed.saturating_sub(1)).is_none(), "a flying turret cannot aim or fire");
+        device.update(LOCAL_PLAYER, landed, 0, season3(), &ids);
+        assert!(device.standing_turret(landed).is_none(), "creation must precede linking");
+        let linked = device.update(LOCAL_PLAYER, landed + 1, 0, season3(), &ids);
+        let acquire = events::metadata_sync(season3(), device.entity, &[(78, events::MetaValue::Float(0.25))], &ids);
+        assert!(linked.windows(acquire.len()).any(|frame| frame == acquire), "linking sets the alert graph's acquire time");
+        assert!(!device.expired(86_400_000));
+        assert_eq!(device.refill_at(40_000), u64::MAX);
+        assert!(device.standing_turret(0).is_some());
+        assert!(device.take_turret_shot(0));
+        assert!(!device.take_turret_shot(199));
+        assert!(device.take_turret_shot(200));
+        assert!(device.take_turret_shot(10_000));
+        assert!(!device.take_turret_shot(10_000), "a delayed tick cannot replay missed rounds as a burst");
+        device.take_over(2, Some(crate::game::team::Team::Bravo));
+        assert_eq!(device.taken_by(), Some((2, Some(crate::game::team::Team::Bravo))));
+        assert!(!device.take_turret_shot(10_199), "hijack preserves the firing cadence");
+        assert!(device.take_turret_shot(10_200));
+        assert!(!device.expired(86_400_000));
+        assert!(!device.damage(249., 86_400_000));
+        assert!(device.damage(1., 86_400_001));
+        assert!(device.expired(86_400_001));
+        assert_eq!(device.refill_at(40_000), 86_440_001);
+        assert!(device.standing_turret(86_400_001).is_none(), "a destroyed turret stops tracking");
+    }
+}

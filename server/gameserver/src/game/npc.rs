@@ -88,6 +88,72 @@ pub fn ai_anim(build: &Build, ids: &IdTable, entity: Id, name: &str, kind: i32) 
     w.into_message(opcode)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponAim {
+    pub target: Id,
+    /// Target-relative point, resolved to world space by the native snapshot consumer.
+    pub offset: [f32; 3],
+}
+
+/// The graph reads the detection component's alert enum, independently of the weapon target.
+/// Event 49 also carries the controlling agent, which must remain the NPC's creation owner.
+pub fn turret_aim(build: &Build, ids: &IdTable, entity: Id, owner: Id, aim: Option<WeaponAim>) -> Vec<u8> {
+    let Some(event) = build.events.ai_component else { return Vec::new(); };
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.id(owner);
+    w.byte(if aim.is_some() { 11 } else { 2 }); // AI_AlertLevel: Combat / Idle.
+    let mut frames = w.into_message(event);
+    // Agent snapshot mask 2 updates the weapon target reference and world-space aim point.
+    // The visual updater leaves AimTargetPositionLocal unchanged without that reference.
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.byte(2);
+    w.u64(2);
+    for axis in aim.map_or([0.; 3], |aim| aim.offset) { w.float(axis); }
+    w.id(aim.map_or(Id::NULL, |aim| aim.target));
+    frames.extend(w.into_message(build.events.health_snapshot));
+    frames
+}
+
+#[cfg(test)]
+mod aim_tests {
+    use super::*;
+    #[test]
+    fn turret_alert_precedes_weapon_aim_and_returns_to_idle_without_changing_controller() {
+        use crate::{build, game::world::LOCAL_PLAYER, wire::{Message, FrameReader}};
+        let entity = Id { low: 0x8000_0001, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        for (point, expected) in [(Some(WeaponAim { target: LOCAL_PLAYER, offset: [1., 2., 3.] }), fixture!("season3-turret-alert-combat-raw")),
+            (None, fixture!("season3-turret-alert-idle-raw")),
+            (Some(WeaponAim { target: LOCAL_PLAYER, offset: [1., 2., 3.] }), fixture!("season3-turret-alert-combat-raw"))] {
+            let bytes = turret_aim(build::season3(), &ids, entity, LOCAL_PLAYER, point);
+            let mut r = FrameReader::default();
+            r.push(&bytes);
+            let alert = Message::parse(&r.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!(alert.opcode, 49);
+            assert_eq!(alert.body, expected);
+            let focus = Message::parse(&r.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!(focus.opcode, build::season3().events.health_snapshot);
+            if point.is_some() {
+                assert_eq!(focus.body, fixture!("season3-turret-weapon-aim-raw"));
+            } else {
+                let mut fields = crate::wire::Reader::new(&focus.body);
+                assert_eq!(fields.uint().unwrap(), 2);
+                assert_eq!(fields.byte().unwrap(), 2);
+                assert_eq!(fields.u64().unwrap(), 2);
+                assert_eq!(fields.finite_vec3().unwrap(), [0.; 3]);
+                assert_eq!(fields.uint().unwrap(), 0);
+                fields.finish().unwrap();
+            }
+            assert!(r.next_frame().unwrap().is_none());
+        }
+        assert!(turret_aim(build::season2(), &ids, entity, LOCAL_PLAYER, None).is_empty());
+    }
+
+
+}
+
 impl MotionPlan {
     /// The smallest playhead offset that starts a plan on an idle controller.
     pub const MIN_ELAPSED_MS: u64 = 1;

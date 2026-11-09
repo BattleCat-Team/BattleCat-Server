@@ -123,6 +123,7 @@ pub struct Events {
     pub create_npc: u16,
     /// An NPC's path waypoints and speed (`RShared_NPCMotionPlanNetworkEvent`, S3 28).
     pub npc_motion_plan: Option<u16>,
+    pub ai_component: Option<u16>,
     /// An NPC's animation command (`RShared_AIAnimNetworkEvent`, S3 48): the agent, an animation name and a kind.
     pub ai_anim: Option<u16>,
     /// Plays an audio event on an agent (S3 80, serializer `232bb20`: the agent, then the audio event).
@@ -280,6 +281,8 @@ pub struct Build {
     /// Factions whose weapon hits set the victim on fire (Cleaners' Incendiary Rounds).
     #[serde(default)]
     pub incendiary_rounds: HashMap<i32, Incendiary>,
+    #[serde(default)]
+    pub revved: HashMap<i32, Revved>,
     pub burn_status: Option<crate::content::SelfStatus>,
     /// Ability mechanics whose client scripts have been verified for this build.
     pub ability_mechanics: HashSet<Id>,
@@ -314,6 +317,24 @@ pub struct Build {
 pub struct AbilityEquipment {
     pub module: crate::content::Module,
     pub ammo: crate::content::Ammo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revved {
+    pub thresholds: [u32; 3],
+    pub rpm_per_tier: f32,
+    /// The extra rate of fire per tier while a signature weapon (ultimate or M79) is held.
+    pub signature_rpm: [f32; 3],
+}
+
+impl Revved {
+    pub fn tier(self, kills: u32) -> u32 { self.thresholds.iter().filter(|&&threshold| kills >= threshold).count() as u32 }
+
+    pub fn rpm(self, kills: u32, signature: bool) -> f32 {
+        let tier = self.tier(kills) as usize;
+        tier as f32 * self.rpm_per_tier + if signature && tier > 0 { self.signature_rpm[tier - 1] } else { 0. }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -626,6 +647,15 @@ pub fn season3() -> &'static Build {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn the_rev_meter_adds_its_tiers_and_the_signature_bonus_from_the_client_values() {
+        let revved = season3().revved[&5];
+        assert_eq!([0, 1, 2, 3, 4, 9].map(|kills| revved.tier(kills)), [0, 1, 2, 2, 3, 3]);
+        assert_eq!(revved.rpm(0, true), 0.);
+        assert_eq!(revved.rpm(2, false), 0.05);
+        assert_eq!(revved.rpm(4, true), 0.075 + 0.375);
+    }
 
     #[test]
     fn builds_are_found_by_name_and_app_build_id() {

@@ -41,6 +41,7 @@ pub enum Shown {
     DeploymentAnimated(Deployment),
     /// A moving device follows a new plan; the plan names the owner's entity.
     DeploymentMoved(Deployment, super::npc::MotionPlan),
+    DeploymentAim(Deployment, Option<npc::WeaponAim>),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
@@ -68,6 +69,10 @@ impl Shown {
         Some(match self {
             Shown::Thrown { request, clock } => Shown::Thrown {
                 request: ThrowRequest { item: translate(request.item)?, echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
+            Shown::DeploymentAim(deployment, aim) => Shown::DeploymentAim(*deployment, match aim {
+                Some(aim) => Some(npc::WeaponAim { target: translate(aim.target)?, ..*aim }),
+                None => None,
+            }),
             other => other.clone(),
         })
     }
@@ -247,6 +252,8 @@ impl Remote {
             },
             Shown::DeploymentAnimated(deployment) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| view.animations(build, ids)),
+            Shown::DeploymentAim(deployment, point) => self.deployments.get(&deployment.instance)
+                .map_or_else(Vec::new, |view| super::npc::turret_aim(build, ids, view.entity, self.entity, *point)),
             Shown::DeploymentMoved(deployment, plan) => match self.deployments.get_mut(&deployment.instance) {
                 Some(view) => {
                     *view = deployment.with_ids(view.instance, view.entity);
@@ -693,6 +700,59 @@ mod tests {
         assert_eq!(opcodes(&remote.render(season3(), &Shown::SkillObjectRemoved(skill), &mut ids, &mut handles, 0).unwrap()), [events.object_removal]);
         assert!(remote.skills.is_empty());
         assert!(remote.render(season3(), &Shown::SkillObjectRemoved(skill), &mut ids, &mut handles, 0).unwrap().is_empty(), "removed once");
+    }
+
+    #[test]
+    fn turret_alert_and_focus_use_the_observers_npc_and_owner_and_stop_after_removal() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let request = super::super::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let item = Id::from_guid("657B1595593EA9AC000034C46FE37752").unwrap();
+        let Some(content::Mechanic::DeployedNpc(npc)) = content::get().ability(item).unwrap().mechanic else { panic!("turret") };
+        let mut device = Deployment::accepted(&request, npc, item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x8000_0001, ..LOCAL_PLAYER });
+        let owner = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let appearance = Appearance { faction: 5, ability: item, character: None, outfit: None,
+            loadout: content::get().loadouts[0].clone(), health: 100 };
+        let mut remote = Remote::new(owner, Inventory::for_agent(owner), appearance, 0);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, owner]);
+        let mut handles = npc::Handles::default();
+        let weapon_aim = npc::WeaponAim { target: LOCAL_PLAYER, offset: [3., 1., 5.] };
+        let aim = Shown::DeploymentAim(device, Some(weapon_aim));
+        let enemy = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let source = Shown::DeploymentAim(device, Some(npc::WeaponAim { target: enemy, ..weapon_aim }));
+        assert_eq!(source.translated(|id| (id == enemy).then_some(LOCAL_PLAYER)), Some(aim.clone()));
+        assert!(source.translated(|_| None).is_none(), "unresolved targets cannot name another entity in the receiver's world");
+        assert!(remote.render(build, &aim, &mut ids, &mut handles, 0).unwrap().is_empty());
+        let mut own_ids = IdTable::default(); own_ids.add(&[Id::NULL, LOCAL_PLAYER, device.entity, device.instance]);
+        own_ids.add(&device.npc_resources());
+        device.update(LOCAL_PLAYER, 10_000, 0, build, &own_ids);
+        remote.render(build, &Shown::Deployment(device), &mut ids, &mut handles, 0).unwrap();
+        remote.render_pending(build, &mut ids, &mut handles, 0).unwrap();
+        let view = remote.deployments[&device.instance];
+        for point in [None, Some(weapon_aim), None] {
+            let bytes = remote.render(build, &Shown::DeploymentAim(device, point), &mut ids, &mut handles, 0).unwrap();
+            let mut frames = crate::wire::FrameReader::default(); frames.push(&bytes);
+            let alert = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+            let mut r = crate::wire::Reader::new(&alert.body);
+            assert_eq!(alert.opcode, 49);
+            assert_eq!(r.uint().unwrap(), ids.index(view.entity).unwrap());
+            assert_eq!(r.uint().unwrap(), ids.index(owner).unwrap(), "the observer's local player must not become the controller");
+            assert_eq!(r.byte().unwrap(), if point.is_some() { 11 } else { 2 });
+            r.finish().unwrap();
+            let snapshot = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!(snapshot.opcode, build.events.health_snapshot);
+            let mut r = crate::wire::Reader::new(&snapshot.body);
+            assert_eq!(r.uint().unwrap(), ids.index(view.entity).unwrap());
+            assert_eq!(r.byte().unwrap(), 2);
+            assert_eq!(r.u64().unwrap(), 2);
+            assert_eq!(r.finite_vec3().unwrap(), point.map_or([0.; 3], |aim| aim.offset));
+            assert_eq!(r.uint().unwrap(), if point.is_some() { ids.index(LOCAL_PLAYER).unwrap() } else { 0 });
+            r.finish().unwrap();
+        }
+        device.damage(250., 11_000);
+        remote.render(build, &Shown::DeploymentRemoved(device), &mut ids, &mut handles, 0).unwrap();
+        assert!(remote.render(build, &aim, &mut ids, &mut handles, 0).unwrap().is_empty(), "an old aim cannot resurrect a destroyed turret");
     }
 
     #[test]

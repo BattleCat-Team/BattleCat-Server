@@ -7,11 +7,13 @@ use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Reader, Writer};
 
 mod deployment;
+pub mod ballistic;
 mod equipped;
 pub mod fire;
 mod grenade;
 mod hijack;
 mod status;
+pub mod turret;
 pub use deployment::Deployment;
 pub use equipped::{EquippedSkill, Field};
 pub use grenade::Grenade;
