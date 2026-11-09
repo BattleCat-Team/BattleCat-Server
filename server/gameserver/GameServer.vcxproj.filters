@@ -90,6 +90,12 @@
     <None Include="..\..\data\content\abilities\skill_techhack.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill_turretdefault.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_buzzsawlauncher.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\ultimate_flamethrower.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -194,6 +200,9 @@
     <None Include="src\game\instance.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_highwaymen.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\inventory.rs">
       <Filter>src\game</Filter>
     </None>
@@ -260,6 +269,9 @@
     <None Include="src\game\skills.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\skills\ballistic.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\deployment.rs">
       <Filter>src\game\skills</Filter>
     </None>
@@ -276,6 +288,9 @@
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\status.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\turret.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\talents.rs">
@@ -1062,6 +1077,18 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-tdm-selection-clock-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-turret-alert-combat-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-turret-alert-idle-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-turret-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-turret-weapon-aim-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\set-team-alpha-raw.hex">

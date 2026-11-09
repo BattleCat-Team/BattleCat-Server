@@ -75,6 +75,7 @@
     "spawnResult": 39,
     "createNpc": 27,
     "npcMotionPlan": 28,
+    "aiComponent": 49,
     "aiAnim": 48,
     "agentAudio": 80,
     "createPlayer": 32,
@@ -110,17 +111,25 @@
   },
   "factionBurnMitigation": { "0": 0.3 },
   "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
+  "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.125, 0.25, 0.375] } },
   "burnStatus": {
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
     "statusScript": "777869BC5457BBB300001FCF66E35816"
   },
   "abilityEquipment": {
+    "D68B02A460181F030002CF215D01EDB2": {
+      "module": { "id": "D68B02A460181F030002CF222CFA9E25", "socket": 0 },
+      "ammo": { "clip": 999, "reserve": 0 }
+    },
     "EBE060C25ED6282300033CB8C360A908": {
       "module": { "id": "EBE060C25ED66DBB00032CB26EBFC81D", "socket": 0 },
       "ammo": { "clip": 9999, "reserve": 0 }
     }
   },
   "abilityMechanics": [
+    "657B1595593EA9AC000034C46FE37752",
+    "D67852696024474E0002D00AF381C1B0",
+    "D68B02A460181F030002CF215D01EDB2",
     "2736EF8C5DA75D6200032CAD1A5EE460",
     "2736EF8C61FC79A20002BA8DDD6A19EA",
     "EBE060C25ED6282300033CB8C360A908",

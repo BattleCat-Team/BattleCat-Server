@@ -1,0 +1,31 @@
+{
+  "name": "Scrap Turret",
+  "item": "657B1595593EA9AC000034C46FE37752",
+  "itemName": "player_weapon_skill_turretdefault",
+  "module": { "id": "F34855CA59BB93570000368DBD92F285", "socket": 0 },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "F34855CA591AED8000012FFFE0DAEE06",
+    "deployScript": "F34855CA591C11D000013136ED240487",
+    "npcTemplate": "08F17DF164E7FCBF00031C952C43D227",
+    "spawnNode": 25514,
+    "trajectoryGraph": true,
+    "lifetimeMs": null,
+    "cooldownMs": 40000,
+    "maxFlightMs": 10000,
+    "spawnHeight": 0,
+    "maxHealth": 250,
+    "baseHealth": 250,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "hitboxes": [
+      { "part": "body", "center": [0, 0.4, 0], "size": [0.75, 0.9, 0.75], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0.4, 0], "size": [0.75, 0.9, 0.75], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0.4, 0], "size": [0.75, 0.9, 0.75], "rotation": [0, 0, 0] }
+    ],
+    "turret": {
+      "range": 30, "damage": 9, "minDamage": 7, "optimalRange": 25, "longRange": 50,
+      "tickMs": 200, "acquireMs": 250, "acquireMetadata": 78, "spreadDegrees": 2,
+      "maxRotationDegrees": 720, "rotationAccelerationDegrees": 360, "firingAngleDegrees": 8
+    }
+  }
+}

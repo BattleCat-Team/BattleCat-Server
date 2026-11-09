@@ -228,11 +228,11 @@ pub fn ultimate_snapshot(build: &Build, agent: Id, charge: i32, ids: &IdTable) -
     w.into_message(build.events.health_snapshot)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MetaValue { Bool(bool), Int(i32) }
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MetaValue { Bool(bool), Int(i32), Float(f32) }
 
 /// RShared_MetaDataSyncNetworkEvent: values of an entity's replicated metadata, by network ID.
-/// A variable the entity cannot resolve ends the client's connection (DELTA-08).
+/// Tags as in the native variant serializer (`d618e50`). A variable the entity cannot resolve ends the client's connection (DELTA-08).
 pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.metadata_sync else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
@@ -243,6 +243,7 @@ pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids
         match value {
             MetaValue::Bool(value) => { w.uint(0); w.boolean(value); }
             MetaValue::Int(value) => { w.uint(1); w.int(value); }
+            MetaValue::Float(value) => { w.uint(2); w.float(value); }
         }
     }
     w.boolean(false);
@@ -449,6 +450,8 @@ mod tests {
         assert_eq!(event.opcode, 25);
         assert_eq!(event.body, [agent, 2, 50, 0, 1, 0x82, 1, 1, 2]);
         assert!(metadata_sync(season2(), LOCAL_PLAYER, &values, &ids).is_empty());
+        let float = Message::parse(&metadata_sync(season3(), LOCAL_PLAYER, &[(78, MetaValue::Float(0.25))], &ids)).unwrap();
+        assert_eq!(float.body, [agent, 1, 156, 1, 2, 0, 0, 128, 62, 0]);
     }
 
     #[test]

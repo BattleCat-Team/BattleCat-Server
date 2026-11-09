@@ -43,6 +43,7 @@ pub struct Player {
     pub(super) trail: super::plausibility::Trail,
     /// Kills in this life, for the Kill Streak bonus.
     pub(super) streak: i32,
+    pub(super) revved_kills: u32,
     next_melee: u64,
     /// The running "you were detected" warning graph.
     pub(super) warning_graph: Option<Id>,
@@ -128,7 +129,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn,
-            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -224,6 +225,7 @@ impl Player {
         let minimum = self.abilities.minimum_health(self.maximum_health(build), server_clock);
         let applied = amount.min((self.health - minimum).max(0.));
         self.health -= applied;
+        if self.health == 0. { self.revved_kills = 0; }
         if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
         (applied, before - self.shown_health())
@@ -264,6 +266,7 @@ impl Player {
         if self.phase != Phase::Playing {
             return None;
         }
+        self.abilities.rev_rpm = self.revved_rpm(build, true);
         self.abilities.on_skill_start(build, &mut self.inventory, request, ids, now, self.position.position)
     }
 
@@ -337,6 +340,7 @@ impl Player {
         self.position = spawn;
         self.trail.clear();
         self.streak = 0;
+        self.revved_kills = 0;
         self.attackers.clear();
         self.incarnation += 1;
         Ok(frames)
@@ -385,6 +389,11 @@ impl Player {
         frames
     }
 
+    /// The Rev Meter's rate-of-fire bonus for the held weapon.
+    pub(super) fn revved_rpm(&self, build: &Build, signature: bool) -> f32 {
+        self.applied.and_then(|applied| build.revved.get(&applied.faction)).map_or(0., |revved| revved.rpm(self.revved_kills, signature))
+    }
+
     /// Grant skills before confirming faction, character and outfit with immediate actions.
     /// Only changed selections are sent.
     pub fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
@@ -397,6 +406,7 @@ impl Player {
         }
         let mut frames = Vec::new();
         let faction_changed = previous.is_none_or(|applied| applied.faction != faction);
+        if faction_changed { self.revved_kills = 0; }
         let skills_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
         let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
         if skills_changed {

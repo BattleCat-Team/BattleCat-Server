@@ -137,6 +137,41 @@ impl Death<'_> {
     }
 }
 
+/// The victim's agent snapshot with zero health and the death-info group (mask 0x4), which makes the
+/// recipient's client post its agent-killed event with the killer; skill scripts such as Revved Reload
+/// listen to that event. Field order follows the native snapshot reader (`agent_state`).
+pub struct KillSync {
+    pub victim: Id,
+    pub attacker: Id,
+    pub weapon: Id,
+    pub clock: i64,
+    pub position: [f32; 3],
+}
+
+impl KillSync {
+    pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let mut frames = super::events::announce(build, ids, &[self.victim, self.attacker, self.weapon]);
+        let mut w = Writer::with_ids(ids);
+        w.id(self.victim);
+        w.byte(2);
+        w.u64(0x14);
+        w.i64(self.clock);
+        // The slots' meanings are not all known; an ID in the wrong kind of slot resolves to nothing.
+        for id in [self.attacker, self.attacker, self.attacker, self.weapon, self.weapon] { w.id(id); }
+        w.boolean(false);
+        w.int(0);
+        w.int(0);
+        w.id(self.weapon);
+        w.id(self.weapon);
+        for _ in 0..2 { for value in self.position { w.float(value); } }
+        w.byte(0);
+        w.int(0); // Health.
+        w.int(0);
+        frames.extend(w.into_message(build.events.health_snapshot));
+        frames
+    }
+}
+
 /// The body part a client reports for a character hit; None for other UIDs.
 pub fn part_of(id: Id) -> Option<TargetPart> {
     use TargetPart::*;
@@ -167,6 +202,30 @@ fn body_part(part: TargetPart) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kill_snapshot_has_the_native_death_info_layout() {
+        use crate::{build::season3, game::world::LOCAL_PLAYER, wire::Message};
+        let (victim, weapon) = (Id { low: 0x20001, ..LOCAL_PLAYER }, Id { low: 7, high: 9 });
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, victim, LOCAL_PLAYER, weapon]);
+        let kill = KillSync { victim, attacker: LOCAL_PLAYER, weapon, clock: 52105, position: [1., 2., 3.] };
+        let message = Message::parse(&kill.message(season3(), &mut ids)).unwrap();
+        assert_eq!(message.opcode, season3().events.health_snapshot);
+        let index = |id| u64::try_from(ids.index(id).unwrap()).unwrap();
+        let mut r = Reader::new(&message.body);
+        assert_eq!(u64::from(r.uint().unwrap()), index(victim));
+        assert_eq!((r.byte().unwrap(), r.u64().unwrap(), r.i64().unwrap()), (2, 0x14, 52105));
+        let agents: Vec<_> = (0..5).map(|_| u64::from(r.uint().unwrap())).collect();
+        assert_eq!(agents, [index(LOCAL_PLAYER), index(LOCAL_PLAYER), index(LOCAL_PLAYER), index(weapon), index(weapon)]);
+        assert!(!r.boolean().unwrap());
+        assert_eq!((r.int().unwrap(), r.int().unwrap()), (0, 0));
+        assert_eq!((u64::from(r.uint().unwrap()), u64::from(r.uint().unwrap())), (index(weapon), index(weapon)));
+        for _ in 0..2 { assert_eq!(r.finite_vec3().unwrap(), [1., 2., 3.]); }
+        assert_eq!(r.byte().unwrap(), 0);
+        assert_eq!((r.int().unwrap(), r.int().unwrap()), (0, 0));
+        r.finish().unwrap();
+    }
 
     #[test]
     fn a_captured_reaction_names_the_emoji_the_death_record_and_the_victim() {

@@ -273,7 +273,7 @@ impl Gameplay {
         frames.extend(self.heal_popup.tick(build, server_clock, ids));
         frames.extend(self.blocking_popup.tick(build, server_clock, ids));
         if !player.alive() && player.abilities.equipped.is_some_and(|skill| skill.flame().is_some()) {
-            frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true));
+            frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true, player.inventory.sequence()));
         }
         frames.extend(self.stations.as_mut().map_or_else(Vec::new, |stations|
             stations.targets.tick(build, ids, server_clock, player.snapshot_clock(build, server_clock))));
@@ -349,12 +349,12 @@ impl Gameplay {
             let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
             weapons.sort_by_key(|action| action.echo.sequence);
             for action in weapons {
-                if player.inventory.is_signature(action.item)
+                if player.inventory.is_skill_weapon(action.item)
                     && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock)) {
                     continue;
                 }
                 if player.weapon.is_none_or(|newest| action.echo.sequence > newest)
-                    && let Some((before, bonus)) = player.inventory.weapon(action.item)
+                    && let Some((before, mut bonus)) = player.inventory.weapon(action.item)
                     && let Some(confirm) = player.inventory.on_weapon(action)
                 {
                     // This client already predicted its shots and reload transitions.
@@ -365,12 +365,24 @@ impl Gameplay {
                     let rounds = before.clip - after.clip;
                     // Rounds a dying client still fired before it learned of its death hit nothing.
                     if rounds > 0 && action.reload_state == 0 && player.alive() {
+                        let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
+                        if player.inventory.is_skill_weapon(action.item)
+                            && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved)) { continue; }
+                        bonus.rpm += revved;
                         // Nor do rounds beyond the weapon's cadence or right after implausible movement.
                         let plausible = server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
                             .is_none_or(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock));
                         if !plausible {
                             *rejected_shots += 1;
                             continue;
+                        }
+                        if let Some(config) = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.projectile()).filter(|config| config.round_scripts[0] == Id::NULL) {
+                            if rounds != 1 || player.abilities.projectiles.len() >= 16 { continue; }
+                            if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin
+                                && super::skills::ballistic::distance(origin, player.position.position) <= 4.
+                                && let Some(flight) = super::skills::ballistic::Flight::new(action.item_type, config, origin, ray.end, server_clock) {
+                                player.abilities.projectiles.push(flight);
+                            }
                         }
                         player.abilities.fired(action.item, server_clock);
                         if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin {
@@ -394,7 +406,7 @@ impl Gameplay {
             for request in &batch.equip_requests {
                 if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
                     player.inventory.select_weapon(request);
-                    echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock));
+                    echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock, player.inventory.sequence()));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
@@ -1045,7 +1057,7 @@ mod tests {
             let reply = practice.player.on_skill_start(build, &request, &mut table, 100).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);
             assert_eq!(practice.player.abilities.equipped, active, "a rejected new prediction cannot replace the active graph");
-            practice.player.abilities.finish_ultimate(build, &table, 1000, true);
+            practice.player.abilities.finish_ultimate(build, &table, 1000, true, 0);
             request.instance.low += 1;
             let reply = practice.player.on_skill_start(build, &request, &mut table, 1999).unwrap();
             assert_eq!(opcodes(&reply), [build.events.id_table, stop]);

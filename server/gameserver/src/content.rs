@@ -265,7 +265,8 @@ pub struct DeployedNpc {
     /// The SpawnNPC node runs in the deployment graph's first native child, not in the graph itself.
     #[serde(default)]
     pub spawn_in_child: bool,
-    pub lifetime_ms: u64,
+    /// No timed expiry for a device that remains until destruction.
+    pub lifetime_ms: Option<u64>,
     /// The native cooldown, which starts when the deployment ends.
     pub cooldown_ms: u64,
     pub max_flight_ms: i64,
@@ -285,6 +286,26 @@ pub struct DeployedNpc {
     #[serde(default)]
     pub blocking: bool,
     pub incinerator: Option<Incinerator>,
+    pub turret: Option<Turret>,
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turret {
+    pub range: f32,
+    pub damage: f32,
+    pub min_damage: f32,
+    pub optimal_range: f32,
+    pub long_range: f32,
+    pub tick_ms: u64,
+    pub acquire_ms: u64,
+    /// Network ID of the replicated Float `BattleCat/Skill013_AcquireTime` (seconds) the alert graph reads.
+    pub acquire_metadata: i32,
+    pub spread_degrees: f32,
+    pub max_rotation_degrees: f32,
+    pub rotation_acceleration_degrees: f32,
+    pub firing_angle_degrees: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -336,7 +357,7 @@ pub struct ReplicatedMetadata {
 }
 
 /// An ultimate the client equips and the server drains over its duration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EquippedTimed {
     pub equip_script: Id,
@@ -349,6 +370,33 @@ pub struct EquippedTimed {
     /// The child graph's object, when the ultimate has one.
     pub object: Option<SkillObject>,
     pub detection: Option<Detection>,
+    pub projectile: Option<ProjectileWeapon>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectileWeapon {
+    pub rounds: u32,
+    pub interval_ms: u64,
+    pub shot_elapsed_ms: u64,
+    pub speed: f32,
+    pub acceleration: f32,
+    pub acceleration_ms: u64,
+    pub mass: f32,
+    pub radius: f32,
+    pub lifetime_ms: u64,
+    pub damage: f32,
+    pub min_damage: f32,
+    pub damage_per_bounce: f32,
+    pub max_bounces: u32,
+    pub blast: Option<Blast>,
+    pub arming_distance: f32,
+    /// Present for a skill weapon; absent for an ultimate.
+    pub cooldown_ms: Option<u64>,
+    /// The graphs the client starts for each round (`myTrajectorySkillScript`, `myImpactSkillScript`);
+    /// the server acknowledges their predicted instances.
+    #[serde(default)]
+    pub round_scripts: [Id; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -949,6 +997,6 @@ mod tests {
         assert!(matches!(barrier.mechanic, Some(Mechanic::DeployedNpc(npc)) if npc.spawn_node == 3343));
         assert!(matches!(get().ability(items::AEGIS).unwrap().mechanic, Some(Mechanic::EquippedTimed(_))));
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 17);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 19);
     }
 }

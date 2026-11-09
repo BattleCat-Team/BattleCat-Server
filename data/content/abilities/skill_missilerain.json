@@ -1,8 +1,21 @@
 {
+  "name": "M79",
   "item": "D67852696024474E0002D00AF381C1B0",
   "itemName": "player_weapon_skill_missilerain",
-  "module": {
-    "id": "D678526960246DA2000306F9D6F20562",
-    "socket": 0
+  "module": { "id": "D678526960246DA2000306F9D6F20562", "socket": 0 },
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "64F4C54964153C8A000635507C3B154C",
+    "durationMs": 0,
+    "charge": 0,
+    "startsOnFire": true,
+    "projectile": {
+      "rounds": 2, "intervalMs": 2400, "shotElapsedMs": 0, "speed": 35, "acceleration": 0, "accelerationMs": 0,
+      "mass": 1.4, "radius": 0.2, "lifetimeMs": 10000,
+      "damage": 120, "minDamage": 120, "damagePerBounce": 0, "maxBounces": 0,
+      "blast": { "minDamage": 60, "maxDamage": 120, "minRadius": 0, "maxRadius": 4 },
+      "armingDistance": 4, "cooldownMs": 40000,
+      "roundScripts": ["64F4C54964363074001BCE077E08DE33", "64F4C5496415281000049DCE460E376D"]
+    }
   }
 }

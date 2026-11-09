@@ -150,7 +150,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EquippedSkill {
     pub item: Id,
     pub instance: Id,
@@ -161,22 +161,35 @@ pub struct EquippedSkill {
     last_charge: i32,
     next_detection: u64,
     timed: EquippedTimed,
+    shots: u32,
+    last_shot: Option<u64>,
 }
 
 impl EquippedSkill {
     /// The granted ultimate when the observed graph is its equipment graph, without executing
     /// client scripts.
     pub fn matches(request: &StartRequest, skills: [(Id, Id); 2]) -> Option<(Id, EquippedTimed)> {
-        let (item, item_type) = skills[0];
-        let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item_type)?.mechanic else { return None };
-        (request.scripts == [timed.equip_script, timed.equip_script, Id::NULL]
-            && request.arguments.is_empty() && request.flags == 0 && !request.reused_instance)
-            .then_some((item, timed))
+        skills.into_iter().find_map(|(item, item_type)| {
+            let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item_type)?.mechanic else { return None };
+            (request.scripts == [timed.equip_script, timed.equip_script, Id::NULL]
+                && request.arguments.is_empty() && request.flags == 0 && !request.reused_instance)
+                .then_some((item, timed))
+        })
     }
+
+    /// A round's trajectory or impact graph, started by the client for a projectile skill weapon.
+    pub fn is_round_script(request: &StartRequest, skills: [(Id, Id); 2]) -> bool {
+        skills.into_iter().any(|(_, item_type)| {
+            let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item_type).and_then(|ability| ability.mechanic) else { return false };
+            timed.projectile.is_some_and(|projectile| projectile.round_scripts.contains(&request.scripts[0]))
+        })
+    }
+
+    pub fn equip_script(self) -> Id { self.timed.equip_script }
 
     pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
         Self { item, instance, child, object: None, started_at: (!timed.starts_on_fire).then_some(now), last_charge: timed.charge,
-            next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed }
+            next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed, shots: 0, last_shot: None }
     }
 
     /// Resources the use's server events reference, in announcement order.
@@ -243,19 +256,29 @@ impl EquippedSkill {
     pub fn charge(self) -> i32 { self.timed.charge }
 
     pub fn expired(self, now: u64) -> bool {
-        self.started_at.is_some_and(|start| now.saturating_sub(start) >= self.timed.duration_ms)
+        self.timed.projectile.is_some_and(|projectile| self.shots >= projectile.rounds)
+            || self.timed.duration_ms != 0 && self.started_at.is_some_and(|start| now.saturating_sub(start)
+                + u64::from(self.shots) * self.timed.projectile.map_or(0, |p| p.shot_elapsed_ms) >= self.timed.duration_ms)
     }
 
     /// Interruptions after ignition do not pause or restart the duration.
     pub fn fired(&mut self, now: u64) {
         self.started_at.get_or_insert(now);
+        self.shots += 1;
+        self.last_shot = Some(now);
     }
 
     pub fn unspent_charge(self) -> i32 {
-        if self.started_at.is_none() { self.timed.charge } else { 0 }
+        if self.started_at.is_none() || self.timed.projectile.is_some() && self.shots == 0 { self.timed.charge } else { 0 }
     }
 
     pub fn flame(self) -> Option<content::Flame> { self.timed.flame }
+    pub fn projectile(self) -> Option<content::ProjectileWeapon> { self.timed.projectile }
+    pub fn can_fire(self, now: u64, rpm_bonus: f32) -> bool {
+        !self.expired(now) && self.timed.projectile.is_none_or(|p|
+            self.last_shot.is_none_or(|last| now.saturating_sub(last) as f32 >= p.interval_ms as f32 * 0.85 / (1. + rpm_bonus)))
+    }
+    pub fn ability_cooldown(self) -> Option<u64> { self.timed.projectile.and_then(|p| p.cooldown_ms) }
 
     pub fn detection(self) -> Option<content::Detection> { self.timed.detection }
     pub fn duration_ms(self) -> u64 { self.timed.duration_ms }
@@ -282,6 +305,13 @@ impl EquippedSkill {
 
     /// Publish each percentage change; input frequency cannot change the drain rate.
     pub fn update(&mut self, now: u64) -> Option<i32> {
+        if let Some(projectile) = self.timed.projectile {
+            if projectile.cooldown_ms.is_some() { return None; }
+            let charge = self.unspent_charge();
+            if charge == self.last_charge { return None; }
+            self.last_charge = charge;
+            return Some(charge);
+        }
         let started_at = self.started_at?;
         let duration = self.timed.duration_ms;
         let remaining = duration.saturating_sub(now.saturating_sub(started_at));
