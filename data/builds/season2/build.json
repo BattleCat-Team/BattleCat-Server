@@ -108,7 +108,7 @@
     "statusScript": "777869BC5457BBB300001FCF66E35816"
   },
   "turretAcquireMetadata": 81,
-  "abilityCooldowns": { "657B1595593EA9AC000034C46FE37752": 35000 },
+  "deployedNpcs": { "657B1595593EA9AC000034C46FE37752": { "cooldownMs": 35000, "maxHealth": 300, "baseHealth": 300 } },
   "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.11, 0.22, 0.33] } },
   "abilityEquipment": {
     "D68B02A460181F030002CF215D01EDB2": {

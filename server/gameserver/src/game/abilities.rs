@@ -932,7 +932,9 @@ pub(super) fn granted_item(build: &Build, inventory: &Inventory) -> Option<(Id, 
     let (_, item_type) = inventory.ability()?;
     if !build.ability_mechanics.contains(&item_type) { return None; }
     let mut mechanic = content::get().ability(item_type)?.mechanic?;
-    if let (Mechanic::DeployedNpc(npc), Some(&cooldown)) = (&mut mechanic, build.ability_cooldowns.get(&item_type)) { npc.cooldown_ms = cooldown; }
+    if let (Mechanic::DeployedNpc(npc), Some(values)) = (&mut mechanic, build.deployed_npcs.get(&item_type)) {
+        (npc.cooldown_ms, npc.max_health, npc.base_health) = (values.cooldown_ms, values.max_health, values.base_health);
+    }
     Some((item_type, mechanic))
 }
 
