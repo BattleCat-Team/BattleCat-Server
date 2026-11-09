@@ -22,8 +22,11 @@ pub use status::UserStatus;
 
 /// The instance of a graph's first native child. Native contexts seed their child counter with
 /// 100 times the third dword of the instance; the child keeps the other dwords.
-pub fn first_child(instance: Id) -> Id {
-    let counter = (instance.high as u32).wrapping_mul(100).wrapping_add(1);
+pub fn first_child(instance: Id) -> Id { nth_child(instance, 1) }
+
+/// The `n`th native child (counting from 1) of an instance.
+pub fn nth_child(instance: Id, n: u32) -> Id {
+    let counter = (instance.high as u32).wrapping_mul(100).wrapping_add(n);
     Id { low: instance.low, high: (instance.high & 0xffff_ffff_0000_0000) | u64::from(counter) }
 }
 
@@ -246,6 +249,11 @@ impl StartRequest {
     /// Server starts use indexed IDs, announced before this frame.
     pub fn message(&self, ids: &IdTable, build: &Build) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
+        self.write(&mut w);
+        w.into_message(build.events.skill_start)
+    }
+
+    fn write(&self, w: &mut Writer) {
         for id in [self.actor, self.scripts[0], self.scripts[1], self.instance, self.scripts[2]] { w.id(id); }
         w.uint(self.arguments.len() as u32);
         for argument in &self.arguments {
@@ -255,7 +263,6 @@ impl StartRequest {
         w.byte(self.flags);
         w.boolean(self.reused_instance);
         w.empties(3);
-        w.into_message(build.events.skill_start)
     }
 
     /// Captured S3 client requests have empty graph-state collections. Nonempty state

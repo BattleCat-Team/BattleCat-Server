@@ -526,6 +526,7 @@ impl Abilities {
             let delay = deployment.refill_delay(self.refill);
             if let Some((_, at)) = &mut self.deployment_refill { *at = deployment.refill_at(delay); }
         }
+        if let Some(at) = patch { self.shown.push(Shown::DeploymentFire(*deployment, at)); }
         self.shown.push(Shown::DeploymentMoved(*deployment, plan.clone()));
         let frames = if self.pending_view.is_some() { Vec::new() } else { plan.encode(build, ids, crate::game::npc::MotionPlan::MIN_ELAPSED_MS) };
         (frames, Some((*deployment, patch, finished)))

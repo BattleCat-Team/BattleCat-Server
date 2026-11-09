@@ -32,6 +32,8 @@ struct DroneFlight {
     goal: [f32; 3],
     next_patch: u64,
     plan: u64,
+    /// Fire patches started so far: each is the flame graph's next native child.
+    patches: u32,
     /// Where the owner's client ray cast hit something the server's map does not know.
     reported_hit: Option<[f32; 3]>,
 }
@@ -84,7 +86,7 @@ impl Deployment {
             let mut origin = request.end.position;
             origin[1] += npc.spawn_height;
             DroneFlight { origin, goal: [origin[0] + heading.sin() * drone.range, origin[1], origin[2] + heading.cos() * drone.range],
-                next_patch: now + flight, plan: 0, reported_hit: None }
+                next_patch: now + flight, plan: 0, patches: 0, reported_hit: None }
         });
         Self { instance, entity, deploy_at: now + flight, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| now + flight + lifetime),
             phase: Phase::Flying, end: request.end,
@@ -176,6 +178,8 @@ impl Deployment {
                     w.int(1); w.id(actor); w.id(self.spawn_instance()); w.int(drone.proxy_node); w.boolean(false); w.id(proxy);
                     frames.extend(w.into_message(build.events.spawn_result));
                     frames.extend(super::start(build, proxy, drone.proxy_script, super::first_child(self.instance), ids));
+                    // The behavior tree sets this on the server; the flame graph reads it in every client.
+                    frames.extend(events::metadata_sync(build, self.entity, &[(drone.moving_metadata, events::MetaValue::Bool(true))], ids));
                 }
                 frames
             }
@@ -264,6 +268,29 @@ impl Deployment {
     pub fn proxy(&self) -> Option<Id> { self.npc.incinerator.map(|_| Id { low: self.entity.low + 1, ..self.entity }) }
     pub fn weapon(&self) -> Id { self.weapon }
 
+    /// The proxy's flame graph, a child of the proxy graph.
+    pub fn flame_graph(&self) -> Id { super::first_child(super::first_child(self.instance)) }
+
+    /// The instances the flame graph's waiting patch nodes may use for the latest patch: its own count
+    /// can differ from the node counter by a patch or two.
+    pub fn patch_instances(&self) -> Vec<Id> {
+        let latest = self.drone.as_ref().expect("an incinerator").patches;
+        (latest.saturating_sub(1).max(1)..=latest + 2).map(|n| super::nth_child(self.flame_graph(), n)).collect()
+    }
+
+    /// The ground flame the flame graph starts under the drone: land position, drone and surface normal.
+    pub fn fire_patch(&self, build: &Build, at: [f32; 3], ids: &IdTable) -> Vec<u8> {
+        let drone = self.npc.incinerator.expect("an incinerator");
+        let [x, y, z] = at;
+        self.patch_instances().into_iter().flat_map(|instance| super::StartRequest { actor: self.proxy().expect("drone proxy"),
+            scripts: [drone.patch_script, Id::NULL, Id::NULL], instance,
+            arguments: vec![
+                super::Argument { type_name: "float3".to_owned(), text: format!("{x} {y} {z}") },
+                super::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#{}", self.entity.to_guid()) },
+                super::Argument { type_name: "float3".to_owned(), text: "0 1 0".to_owned() }],
+            flags: 0, reused_instance: false }.message(ids, build)).collect()
+    }
+
     /// The flight follows the authored bombing-pass acceleration and reverses its destination on Hijack.
     pub fn fly(&mut self, now: u64, collision: Option<&crate::game::collision::Collision>)
         -> Option<(crate::game::npc::MotionPlan, Option<[f32; 3]>, bool)> {
@@ -292,6 +319,7 @@ impl Deployment {
         self.pos = to;
         let patch = (now >= flight.next_patch).then(|| {
             flight.next_patch = now + config.patch_interval_ms;
+            flight.patches += 1;
             [to[0], to[1] - self.npc.spawn_height, to[2]]
         });
         if finished { self.expires_at = now; }

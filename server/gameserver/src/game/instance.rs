@@ -1510,6 +1510,11 @@ impl Instance {
                 gameplay.fire_patches.push(FirePatch { source: source_conn, weapon: deployment.weapon(), position,
                     until: now + drone.patch_duration_ms, next_tick: now, radius: drone.patch_radius,
                     damage: drone.patch_damage, tick_ms: drone.patch_tick_ms, burn_ms: drone.burn_ms });
+                let seat = &mut self.members[owner];
+                let build = seat.member.build;
+                let mut frames = super::events::announce(build, &mut seat.member.ids, &[&[drone.patch_script][..], &deployment.patch_instances()].concat());
+                frames.extend(deployment.fire_patch(build, position, &seat.member.ids));
+                seat.send(("incinerator-fire", frames), &self.log);
             }
             if !finished { continue; }
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == source_conn) else { continue; };

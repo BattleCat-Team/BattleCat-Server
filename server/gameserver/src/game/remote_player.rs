@@ -41,6 +41,8 @@ pub enum Shown {
     DeploymentAnimated(Deployment),
     /// A moving device follows a new plan; the plan names the owner's entity.
     DeploymentMoved(Deployment, super::npc::MotionPlan),
+    /// The drone's flame graph starts a fire patch at this point.
+    DeploymentFire(Deployment, [f32; 3]),
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
@@ -254,6 +256,16 @@ impl Remote {
                 .map_or_else(Vec::new, |view| view.animations(build, ids)),
             Shown::DeploymentAim(deployment, point) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| super::npc::turret_aim(build, ids, view.entity, self.entity, *point)),
+            Shown::DeploymentFire(deployment, at) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    let patch_script = view.incinerator().expect("a drone").patch_script;
+                    let mut frames = events::announce(build, ids, &[&[patch_script][..], &view.patch_instances()].concat());
+                    frames.extend(view.fire_patch(build, *at, ids));
+                    frames
+                }
+                None => Vec::new(),
+            },
             Shown::DeploymentMoved(deployment, plan) => match self.deployments.get_mut(&deployment.instance) {
                 Some(view) => {
                     *view = deployment.with_ids(view.instance, view.entity);

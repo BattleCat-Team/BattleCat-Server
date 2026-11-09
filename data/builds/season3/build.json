@@ -130,7 +130,7 @@
   "blasts": {
     "D67852696024474E0002D00AF381C1B0": { "minDamage": 60, "maxDamage": 120, "minRadius": 0, "maxRadius": 4 },
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
-    "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 100, "minRadius": 1, "maxRadius": 6 }
+    "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 90, "minRadius": 1, "maxRadius": 6 }
   },
   "projectileWeapons": {
     "D67852696024474E0002D00AF381C1B0": {

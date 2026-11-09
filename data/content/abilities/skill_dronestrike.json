@@ -31,12 +31,14 @@
       "proxyNode": 29299,
       "impactNode": 33413,
       "proxyScript": "4EF8D9875EE40CE3000340B5590D4984",
+      "movingMetadata": 8,
+      "patchScript": "4EF8D9875DE54D85000BF2DB1624C1A4",
       "patchIntervalMs": 300,
       "patchDurationMs": 7000,
       "patchRadius": 3,
       "patchDamage": 10,
       "patchTickMs": 500,
-      "burnMs": 1000
+      "burnMs": 15000
     }
   }
 }
