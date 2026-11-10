@@ -44,6 +44,8 @@ pub enum Shown {
     /// The drone's flame graph starts a fire patch at this point.
     DeploymentFire(Deployment, [f32; 3]),
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
+    /// The v1 Spiderbot jumps on this soldier's face.
+    DeploymentJump(Deployment, Id),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
@@ -71,6 +73,7 @@ impl Shown {
         Some(match self {
             Shown::Thrown { request, clock } => Shown::Thrown {
                 request: ThrowRequest { item: translate(request.item)?, echo: request.echo.translated(translate)?, ..request.clone() }, clock: *clock },
+            Shown::DeploymentJump(deployment, target) => Shown::DeploymentJump(*deployment, translate(*target)?),
             Shown::DeploymentAim(deployment, aim) => Shown::DeploymentAim(*deployment, match aim {
                 Some(aim) => Some(npc::WeaponAim { target: translate(aim.target)?, ..*aim }),
                 None => None,
@@ -256,6 +259,10 @@ impl Remote {
                 .map_or_else(Vec::new, |view| view.animations(build, ids)),
             Shown::DeploymentAim(deployment, point) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| super::npc::turret_aim(build, ids, view.entity, self.entity, *point)),
+            Shown::DeploymentJump(deployment, target) => match self.deployments.get(&deployment.instance) {
+                Some(view) => deployment.with_ids(view.instance, view.entity).face_jump(build, *target, ids),
+                None => Vec::new(),
+            },
             Shown::DeploymentFire(deployment, at) => match self.deployments.get_mut(&deployment.instance) {
                 Some(view) => {
                     *view = deployment.with_ids(view.instance, view.entity);

@@ -41,6 +41,9 @@ struct DroneFlight {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase { Flying, Spawning, Linked }
 
+/// The face jump graph's instance: a native child of the deployment graph no other graph uses.
+const JUMP_CHILD: u32 = 90;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Deployment {
     pub instance: Id,
@@ -69,6 +72,8 @@ pub struct Deployment {
     next_shot: u64,
     tracking: super::turret::Tracking,
     hunter: Option<crate::build::SpiderbotHunter>,
+    /// The v1 Spiderbot jumped on a soldier's face: it hides on them until its shock ends.
+    attacked: bool,
 }
 
 impl Deployment {
@@ -93,7 +98,7 @@ impl Deployment {
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None }
+            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, attacked: false }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -102,6 +107,27 @@ impl Deployment {
     }
 
     pub fn hunter(&self) -> Option<crate::build::SpiderbotHunter> { self.hunter }
+
+    pub fn attacked(&self) -> bool { self.attacked }
+
+    /// The face jump ends the hunt; the bot lasts on its target until the shock it applies ends.
+    pub fn attack(&mut self, shock_ms: u64, now: u64) {
+        self.attacked = true;
+        self.expires_at = self.expires_at.min(now + shock_ms);
+    }
+
+    /// Starts the face jump graph on the bot with `target` as this client names it.
+    pub fn face_jump(&self, build: &Build, target: Id, ids: &mut IdTable) -> Vec<u8> {
+        let hunter = self.hunter.expect("a hunting Spiderbot");
+        // A server-chosen instance of the bot's own; the graph waits for nothing.
+        let instance = super::nth_child(self.instance, JUMP_CHILD);
+        let mut frames = events::announce(build, ids, &[hunter.jump_script, instance, target]);
+        frames.extend(super::StartRequest { actor: self.entity, scripts: [hunter.jump_script, Id::NULL, Id::NULL], instance,
+            // Entities are written `#&<id>` in graph values (the client's own reports); `#<id>` names resources.
+            arguments: vec![super::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", target.to_guid()) }],
+            flags: 0, reused_instance: false }.message(ids, build));
+        frames
+    }
 
     /// Resources the deployment's events reference, in announcement order.
     pub fn resources(npc: &DeployedNpc) -> Vec<Id> {
@@ -668,7 +694,7 @@ mod tests {
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None };
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, attacked: false };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));

@@ -514,6 +514,17 @@ impl Abilities {
         }
     }
 
+    /// The v1 Spiderbot's face jump on `target` (the owner's ID of the soldier): the owner's frames now, the
+    /// other views through `shown`.
+    pub fn spiderbot_attack(&mut self, build: &Build, target: Id, ids: &mut IdTable, now: u64) -> Vec<u8> {
+        let Some(deployment) = self.deployment.as_mut() else { return Vec::new() };
+        let Some(hunter) = deployment.hunter() else { return Vec::new() };
+        deployment.attack(hunter.shock_ms, now);
+        let deployment = *deployment;
+        self.shown.push(Shown::DeploymentJump(deployment, target));
+        deployment.face_jump(build, target, ids)
+    }
+
     pub fn take_area_shot(&mut self) -> Option<content::AreaWeapon> { self.area_shot.take() }
 
     pub fn take_flame(&mut self, now: u64) -> Option<(content::Flame, [f32; 3])> {

@@ -344,6 +344,8 @@ pub struct SpiderbotHunter {
     /// The graph kills the bot when its target is this far; it hunts only within it and in sight.
     pub chase_range: f32,
     pub jump_distance: f32,
+    /// `skill_player_skill020_facejump`, which the behavior tree runs on the bot with its target (pin 200).
+    pub jump_script: Id,
     /// The `skill020` shock: a talent action of its rule, its status graph and duration.
     pub shock_action: Id,
     pub shock_script: Id,

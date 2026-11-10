@@ -1810,7 +1810,7 @@ impl Instance {
             if let Some(hunter) = deployment.hunter() {
                 let lockout = crate::content::Lockout { status_action: hunter.shock_action, status_script: hunter.shock_script,
                     cures_healing: Id::NULL, delay_ms: 0, sweep_ms: 1, radius: hunter.jump_distance, status_ms: hunter.shock_ms };
-                return (deployment.linked() && deployment.alive()).then_some(Sweep { key, controller, team, position: deployment.position(),
+                return (deployment.linked() && deployment.alive() && !deployment.attacked()).then_some(Sweep { key, controller, team, position: deployment.position(),
                     lockout, radius: hunter.jump_distance, standing: false, disrupts: false });
             }
             let lockout = crate::content::Lockout { status_action: bot.disrupt_action, status_script: bot.disrupt_script, cures_healing: Id::NULL,
@@ -1869,7 +1869,7 @@ impl Instance {
                     gameplay.swept_by.push(sweep.key);
                 }
                 if sweep.disrupts { frames.extend(player.abilities.disrupt(build, &mut player.inventory, &member.ids, now)); }
-                else { attacked.push(sweep.key.0); }
+                else { attacked.push((sweep.key.0, conn)); }
                 if let Some(old) = gameplay.disruption.filter(|d| d.lockout.status_action != lockout.status_action) {
                     // A different status takes the slot: the old one ends first.
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, old.instance, old.lockout.status_action, TalentRuleState::End, &member.ids));
@@ -1895,15 +1895,14 @@ impl Instance {
             }
             if !frames.is_empty() { seat.send(("lockout", frames), log); }
         }
-        // The v1 Spiderbot dies on its face jump (`KillAgent` in the facejump graph).
-        for owner in attacked {
+        // The v1 Spiderbot jumps on its target's face and stays there until the shock ends.
+        for (owner, victim) in attacked {
             let Some(index) = self.members.iter().position(|seat| seat.member.conn() == owner) else { continue };
             let member = &mut self.members[index].member;
+            let Some(Some(target)) = member.remotes.get(&victim).map(|remote| remote.as_ref().map(|remote| remote.entity)) else { continue };
             let now = member.server_clock();
             let practice = member.gameplay.as_mut().expect("bot owner");
-            practice.player.abilities.damage_deployment(f32::MAX, now);
-            let Some(deployment) = practice.player.abilities.deployment else { continue };
-            let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+            let frames = practice.player.abilities.spiderbot_attack(member.build, target, &mut member.ids, now);
             self.members[index].send(("spiderbot-attack", frames), &self.log);
             self.show(index);
         }
@@ -1947,7 +1946,7 @@ impl Instance {
         for index in 0..self.members.len() {
             let member = &self.members[index].member;
             let Some(deployment) = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { continue };
-            if deployment.spiderbot().is_none() { continue; }
+            if deployment.spiderbot().is_none() || deployment.attacked() { continue; }
             let controller = deployment.taken_by().map_or(member.conn(), |(by, _)| by);
             let team = deployment.taken_by().map_or(member.team, |(_, team)| team);
             // The v1 bot hunts the nearest hostile soldier it can see; otherwise it stays with its controller.
