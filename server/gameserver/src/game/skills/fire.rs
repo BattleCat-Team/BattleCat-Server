@@ -1,33 +1,37 @@
-//! Purifier's native fire switch (S3 event 454, nested serializer 1a718f0).
+//! Purifier's native fire switch (S3 event 454, nested serializer 1a718f0; S2 event 453 has no direction).
 
 use anyhow::ensure;
-use crate::wire::{Id, Reader};
+use crate::{build::Codec, wire::{Id, Reader}};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FireRequest {
     pub weapon: Id,
     pub firing: bool,
-    pub direction: [f32; 3],
+    /// S3's aim at the switch; otherwise the weapon actions' rays aim the flame.
+    pub direction: Option<[f32; 3]>,
 }
 
 impl FireRequest {
-    pub fn parse(body: &[u8], actor: Id) -> anyhow::Result<Self> {
+    pub fn parse(body: &[u8], actor: Id, codec: Codec) -> anyhow::Result<Self> {
         let mut r = Reader::new(body);
         ensure!(r.raw_id()? == actor, "fire switch belongs to another player");
         let weapon = r.raw_id()?;
         let firing = r.boolean()?;
         ensure!(r.int()? == 0, "unsupported fire event index");
-        let direction = r.finite_vec3()?;
+        let direction = if codec == Codec::Season3 {
+            let direction = r.finite_vec3()?;
+            let length_squared: f32 = direction.iter().map(|v| v * v).sum();
+            ensure!((0.98..=1.02).contains(&length_squared), "fire direction is not normalized");
+            Some(direction)
+        } else { None };
         r.finish()?;
-        let length_squared: f32 = direction.iter().map(|v| v * v).sum();
-        ensure!((0.98..=1.02).contains(&length_squared), "fire direction is not normalized");
         Ok(Self { weapon, firing, direction })
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Firing {
-    pub direction: [f32; 3],
+    pub direction: Option<[f32; 3]>,
     pub next_tick: u64,
     pub authorized_until: Option<u64>,
 }
@@ -97,20 +101,26 @@ mod tests {
     #[test]
     fn captured_native_fire_switches_validate_the_actor_weapon_index_and_direction() {
         let actor = crate::game::world::LOCAL_PLAYER;
-        for (bytes, firing) in [(fixture!("season3-purifier-fire-start"), true), (fixture!("season3-purifier-fire-stop"), false)] {
+        for (build, bytes, firing) in [
+            (crate::build::season3(), fixture!("season3-purifier-fire-start"), true), (crate::build::season3(), fixture!("season3-purifier-fire-stop"), false),
+            (crate::build::season2(), fixture!("season2-purifier-fire-start"), true), (crate::build::season2(), fixture!("season2-purifier-fire-stop"), false),
+        ] {
             let message = crate::wire::Message::parse(&bytes).unwrap();
-            assert_eq!(message.opcode, crate::build::season3().events.continuous_fire.unwrap());
-            let request = FireRequest::parse(&message.body, actor).unwrap();
+            assert_eq!(message.opcode, build.events.continuous_fire.unwrap());
+            let request = FireRequest::parse(&message.body, actor, build.codec).unwrap();
             assert_eq!(request.weapon.to_guid(), "EBE060C25ED6282300033CB8C360A908");
             assert_eq!(request.firing, firing);
-            assert!(FireRequest::parse(&message.body, Id::NULL).is_err());
+            assert_eq!(request.direction.is_some(), build.codec == Codec::Season3);
+            assert!(FireRequest::parse(&message.body, Id::NULL, build.codec).is_err());
             for length in 0..message.body.len() {
-                assert!(FireRequest::parse(&message.body[..length], actor).is_err());
+                assert!(FireRequest::parse(&message.body[..length], actor, build.codec).is_err());
             }
-            let mut malformed = message.body.clone();
-            let len = malformed.len();
-            malformed[len - 12..].fill(0);
-            assert!(FireRequest::parse(&malformed, actor).is_err());
+            if build.codec == Codec::Season3 {
+                let mut malformed = message.body.clone();
+                let len = malformed.len();
+                malformed[len - 12..].fill(0);
+                assert!(FireRequest::parse(&malformed, actor, build.codec).is_err());
+            }
         }
     }
 

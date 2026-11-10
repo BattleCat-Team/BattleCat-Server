@@ -499,7 +499,7 @@ impl Abilities {
         let delta: [f32; 3] = std::array::from_fn(|axis| end[axis] - origin[axis]);
         let length = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
         if let Some(firing) = &mut self.firing && length > 0.001 {
-            firing.direction = delta.map(|v| v / length);
+            firing.direction = Some(delta.map(|v| v / length));
         }
     }
 
@@ -507,8 +507,9 @@ impl Abilities {
         let skill = self.equipped.filter(|skill| !skill.expired(now))?;
         let flame = skill.flame()?;
         let firing = self.firing.as_mut().filter(|f| f.authorized_until.is_some_and(|until| now < until) && now >= f.next_tick)?;
+        let direction = firing.direction?;
         firing.next_tick = now + flame.tick_ms;
-        Some((flame, firing.direction))
+        Some((flame, direction))
     }
 
     pub fn take_firebombs(&mut self, now: u64) -> Vec<(Grenade, bool)> {

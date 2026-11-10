@@ -490,7 +490,7 @@ impl Member {
         } else if opcode == events.health_snapshot && self.gameplay.is_some() {
             self.on_agent_report(event)
         } else if Some(opcode) == events.continuous_fire && self.gameplay.is_some() {
-            let result = skills::fire::FireRequest::parse(&event.message.body, world::LOCAL_PLAYER).and_then(|request| {
+            let result = skills::fire::FireRequest::parse(&event.message.body, world::LOCAL_PLAYER, self.build.codec).and_then(|request| {
                 let player = &mut self.gameplay.as_mut().expect("gameplay").player;
                 anyhow::ensure!(player.alive(), "a dead player cannot fire");
                 player.abilities.on_fire(request, &player.inventory, server_clock)

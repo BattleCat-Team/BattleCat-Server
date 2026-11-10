@@ -626,6 +626,12 @@
     <None Include="test\fixtures\season2-practice-zone-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-purifier-fire-start.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-purifier-fire-stop.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-range-target-create-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>

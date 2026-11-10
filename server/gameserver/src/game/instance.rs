@@ -2858,7 +2858,7 @@ mod tests {
         let Some(crate::content::Mechanic::EquippedTimed(timed)) = crate::content::get().ability(faction.ultimate).unwrap().mechanic else { panic!("Purifier"); };
         player.abilities.field = None;
         player.abilities.equipped = Some(EquippedSkill::accepted(item, Id { low: 0x350, ..LOCAL_PLAYER }, timed, now, Id::NULL));
-        let request = FireRequest { weapon: faction.ultimate, firing: true, direction: [1., 0., 0.] };
+        let request = FireRequest { weapon: faction.ultimate, firing: true, direction: Some([1., 0., 0.]) };
         player.abilities.on_fire(request, &player.inventory, now).unwrap();
         instance.flames();
         let health = |world: &Instance, index: usize| world.members[index].member.gameplay.as_ref().unwrap().player.shown_health();
