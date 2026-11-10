@@ -1603,6 +1603,31 @@ impl Instance {
         if !frames.is_empty() { self.members[victim].send(("burn-status", frames), &self.log); }
     }
 
+    /// Aegis's shot damages every enemy within its radius of the shooter, the dome included, unless a wall is between.
+    fn area_weapons(&mut self) {
+        for source in 0..self.members.len() {
+            let member = &mut self.members[source].member;
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let Some(area) = gameplay.player.abilities.take_area_shot() else { continue; };
+            if !gameplay.player.alive() { continue; }
+            let Some((_, weapon)) = gameplay.player.inventory.skill_items().map(|items| items[0]) else { continue; };
+            let origin = above(gameplay.player.position.position, BODY_HEIGHT);
+            let team = member.team;
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+                if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
+                let player = &seat.member.gameplay.as_ref()?.player;
+                let impact = above(player.position.position, BODY_HEIGHT);
+                (player.alive() && distance(origin, impact) <= area.radius
+                    && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot))).then_some((index, impact))
+            }).collect();
+            for (victim, impact) in victims {
+                self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
+                    amount: area.damage, rewind: 0, melee: false });
+            }
+        }
+    }
+
     fn flames(&mut self) {
         use super::skills::fire::{Burning, in_cone};
         for victim in 0..self.members.len() {
@@ -1967,6 +1992,7 @@ impl Instance {
         self.turrets();
         self.ballistic_weapons();
         self.flames();
+        self.area_weapons();
         self.area_heal();
         self.proximity_heal();
         for index in 0..self.members.len() {
@@ -2859,7 +2885,7 @@ mod tests {
         player.abilities.field = None;
         player.abilities.equipped = Some(EquippedSkill::accepted(item, Id { low: 0x350, ..LOCAL_PLAYER }, timed, now, Id::NULL));
         let request = FireRequest { weapon: faction.ultimate, firing: true, direction: Some([1., 0., 0.]) };
-        player.abilities.on_fire(request, &player.inventory, now).unwrap();
+        player.abilities.on_fire(member.build, request, &player.inventory, now).unwrap();
         instance.flames();
         let health = |world: &Instance, index: usize| world.members[index].member.gameplay.as_ref().unwrap().player.shown_health();
         assert_eq!(health(&instance, 1), 100, "a switch without ammunition deals no damage");
@@ -2872,7 +2898,7 @@ mod tests {
         assert_eq!(health(&instance, 1), 70, "input and tick frequency cannot multiply flame damage");
         let member = &mut instance.members[0].member;
         let player = &mut member.gameplay.as_mut().unwrap().player;
-        player.abilities.on_fire(FireRequest { firing: false, ..request }, &player.inventory, now).unwrap();
+        player.abilities.on_fire(member.build, FireRequest { firing: false, ..request }, &player.inventory, now).unwrap();
         let target = &mut instance.members[1].member;
         target.gameplay.as_mut().unwrap().burning.as_mut().unwrap().next_tick = target.server_clock();
         instance.flames();

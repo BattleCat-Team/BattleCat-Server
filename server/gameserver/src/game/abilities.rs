@@ -126,6 +126,9 @@ pub struct Abilities {
     pub(super) ultra_refill: Option<UltraRefill>,
     /// The deployed ability's item instance and the time it is refilled.
     pub(super) deployment_refill: Option<(Id, u64)>,
+    /// The area weapon's accepted shot the world has yet to resolve, and the latest shot's time.
+    area_shot: Option<content::AreaWeapon>,
+    last_area_shot: Option<u64>,
     pub(super) gadget_refill_at: Option<u64>,
     /// New abilities and ultimates are refused before this server clock.
     locked_until: u64,
@@ -147,7 +150,7 @@ impl Abilities {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
+            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -469,12 +472,20 @@ impl Abilities {
         Ok(frames)
     }
 
-    pub fn on_fire(&mut self, request: skills::fire::FireRequest, inventory: &Inventory, now: u64) -> anyhow::Result<()> {
+    pub fn on_fire(&mut self, build: &Build, request: skills::fire::FireRequest, inventory: &Inventory, now: u64) -> anyhow::Result<()> {
         use anyhow::{Context, ensure};
         let skill = self.equipped.context("fire switch has no active ultimate")?;
         let (_, weapon) = inventory.skill_items().context("no granted skills")?[0];
-        ensure!(weapon == request.weapon && skill.flame().is_some() && !skill.expired(now) && !self.locked(now),
-            "fire switch does not match the active flame weapon");
+        ensure!(weapon == request.weapon && !skill.expired(now) && !self.locked(now), "fire switch does not match the active ultimate");
+        if let Some(&area) = build.area_weapons.get(&weapon) {
+            // The shot cadence allows the same slack as other weapons' cadence checks.
+            if request.firing && self.last_area_shot.is_none_or(|last| now.saturating_sub(last) as f32 >= area.interval_ms as f32 * 0.85) {
+                self.last_area_shot = Some(now);
+                self.area_shot = Some(area);
+            }
+            return Ok(());
+        }
+        ensure!(skill.flame().is_some(), "fire switch does not match the active flame weapon");
         if !request.firing {
             self.firing = None;
             self.fire_credit = None;
@@ -502,6 +513,8 @@ impl Abilities {
             firing.direction = Some(delta.map(|v| v / length));
         }
     }
+
+    pub fn take_area_shot(&mut self) -> Option<content::AreaWeapon> { self.area_shot.take() }
 
     pub fn take_flame(&mut self, now: u64) -> Option<(content::Flame, [f32; 3])> {
         let skill = self.equipped.filter(|skill| !skill.expired(now))?;

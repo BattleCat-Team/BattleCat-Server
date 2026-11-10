@@ -297,6 +297,9 @@ pub struct Build {
     /// Server-flown rounds of ability weapons by item; an entry in `blasts` makes the round explode.
     #[serde(default)]
     pub projectile_weapons: HashMap<Id, crate::content::ProjectileWeapon>,
+    /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
+    #[serde(default)]
+    pub area_weapons: HashMap<Id, crate::content::AreaWeapon>,
     /// Deployed devices whose cooldown and health differ in this build from the content's.
     #[serde(default)]
     pub deployed_npcs: HashMap<Id, DeployedNpcValues>,

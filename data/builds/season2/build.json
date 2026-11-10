@@ -127,6 +127,9 @@
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 110, "minRadius": 0, "maxRadius": 7 },
     "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 90, "minRadius": 0, "maxRadius": 6 }
   },
+  "areaWeapons": {
+    "D68B02A45F6B22DD0002F702AE7FDD86": { "damage": 640, "radius": 4, "intervalMs": 1000 }
+  },
   "projectileWeapons": {
     "D67852696024474E0002D00AF381C1B0": {
       "rounds": 2, "intervalMs": 3000, "shotElapsedMs": 0, "speed": 32, "acceleration": 0, "accelerationMs": 0,

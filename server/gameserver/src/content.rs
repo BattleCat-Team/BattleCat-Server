@@ -399,6 +399,16 @@ pub struct EquippedTimed {
     pub detection: Option<Detection>,
 }
 
+/// An ultimate weapon whose shot damages every enemy within `radius` of the shooter
+/// (`AreaOfEffectFireEvent`), at most once per `interval_ms` (its RPM).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AreaWeapon {
+    pub damage: f32,
+    pub radius: f32,
+    pub interval_ms: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectileWeapon {

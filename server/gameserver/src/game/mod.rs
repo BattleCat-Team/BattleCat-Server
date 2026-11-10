@@ -493,7 +493,7 @@ impl Member {
             let result = skills::fire::FireRequest::parse(&event.message.body, world::LOCAL_PLAYER, self.build.codec).and_then(|request| {
                 let player = &mut self.gameplay.as_mut().expect("gameplay").player;
                 anyhow::ensure!(player.alive(), "a dead player cannot fire");
-                player.abilities.on_fire(request, &player.inventory, server_clock)
+                player.abilities.on_fire(self.build, request, &player.inventory, server_clock)
             });
             match result { Ok(()) => None, Err(error) => self.rejected(event, error) }
         } else if Some(opcode) == events.validate_targets && let Some(gameplay) = self.gameplay.as_mut() {
