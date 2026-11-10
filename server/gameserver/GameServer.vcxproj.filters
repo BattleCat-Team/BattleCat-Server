@@ -653,6 +653,9 @@
     <None Include="test\fixtures\season2-skill-cooldown-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-skill-cooldown-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-skill-inventory.hex">
       <Filter>test\fixtures</Filter>
     </None>

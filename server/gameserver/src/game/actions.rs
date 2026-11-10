@@ -547,15 +547,18 @@ impl SkillCooldownAction {
     /// Starts a cooldown on the owner's HUD through the action list, as the client's own graph
     /// would. Some graphs report 0 s; the server's cooldown is the real one.
     pub fn start(build: &Build, agent: Id, sequence: u32, script: Id, seconds: f32, ids: &IdTable) -> Option<Vec<u8>> {
-        // S2 reads its clients' cooldown action (entry 18), but the client dropped the connection on the
-        // server-to-client form built after the faction action; that form is not reconstructed.
-        if build.codec != Codec::Season3 { return None; }
         let index = build.actions.skill_cooldown?;
+        let codec = build.codec;
         let mut w = Writer::with_ids(ids);
         w.id(agent);
+        if codec == Codec::Season2 { w.uint(1); }
         w.u64(0);
         w.byte(1); // Action count.
         w.u16(index);
+        if codec == Codec::Season2 {
+            w.id(agent);
+            w.i64(0);
+        }
         w.uint(sequence);
         w.id(agent);
         w.id(script);
@@ -575,6 +578,7 @@ impl SkillCooldownAction {
         let seconds = f.float()?;
         let operation = f.int()?;
         ensure!((0..=5).contains(&operation), "unsupported skill cooldown operation");
+        // A captured S2 input record has no flag here, unlike the server-to-client form.
         if codec == Codec::Season3 { f.boolean()?; }
         Ok(Self { script, attribute, seconds, operation, echo: Echo { sequence, fields: f.fields } })
     }
@@ -857,6 +861,19 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn season2_cooldown_action_matches_the_native_decoder() {
+        // Validated with S2's event-12 decoder (1922980) and its action registry entry 18; without the
+        // trailing flag the decoder reads past the end and the client drops the connection.
+        let script = Id { low: 7, high: 9 };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, Id { low: 1, high: 2 }, crate::game::world::LOCAL_PLAYER, script]);
+        let build = crate::build::season2();
+        let message = crate::wire::Message::parse(&SkillCooldownAction::start(build, crate::game::world::LOCAL_PLAYER, 100, script, 0.225, &ids).unwrap()).unwrap();
+        assert_eq!(message.opcode, build.events.agent_actions);
+        assert_eq!(message.body, fixture!("season2-skill-cooldown-raw"));
+    }
 
     #[test]
     fn other_views_receive_each_contact_with_its_hit_but_without_candidate_agents() {
