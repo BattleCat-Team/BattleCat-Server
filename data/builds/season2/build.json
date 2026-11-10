@@ -92,7 +92,7 @@
     "throw": 14,
     "impact": 15,
     "faction": 17,
-    "skillCooldown": null
+    "skillCooldown": 18
   },
   "layout": {
     "npcStateCounters": 21,
@@ -143,7 +143,8 @@
       "rounds": 6, "intervalMs": 400, "shotElapsedMs": 3334, "speed": 45, "acceleration": -100, "accelerationMs": 250,
       "mass": 0, "radius": 1.0, "lifetimeMs": 10000,
       "damage": 140, "minDamage": 50, "damagePerBounce": -15, "maxBounces": 25,
-      "armingDistance": 0
+      "armingDistance": 0,
+      "roundScripts": ["9C1F7B5F651348380004A78027C24F85", "00000000000000000000000000000000"]
     }
   },
   "abilityMechanics": [

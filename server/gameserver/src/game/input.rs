@@ -87,7 +87,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64
         _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, clock, codec)?),
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
-        _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player)?),
+        _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player, codec)?),
         _ => bail!("unsupported input action registry entry {index}"),
     }
     Ok(())
@@ -1153,6 +1153,16 @@ mod tests {
         trailing.push(0);
         assert!(decode(season2(), &trailing, LOCAL_PLAYER, None).is_err());
         assert!(decode(season2(), &[0, 1, 64, 0, 0, 2, 0, 1, 0, 0], LOCAL_PLAYER, None).is_err());
+    }
+
+    #[test]
+    fn season2_reports_a_skill_cooldown_without_s3s_trailing_flag() {
+        let body = Message::parse(&fixture!("season2-skill-cooldown-input")).unwrap().body;
+        let batch = decode(season2(), &body, LOCAL_PLAYER, None).unwrap();
+        let [cooldown] = batch.skill_cooldowns.as_slice() else { panic!("one cooldown") };
+        assert_eq!(cooldown.script.to_guid(), "5C421F5C60B5E8A40004E1B95B6CA763", "Hijack's equip graph");
+        assert_eq!((cooldown.attribute, cooldown.operation), (Id::NULL, 1));
+        assert!((cooldown.seconds - 25.546).abs() < 0.01);
     }
 
     #[test]

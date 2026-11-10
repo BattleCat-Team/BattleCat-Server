@@ -706,7 +706,9 @@ impl Instance {
         let now = member.server_clock();
         let kind = score_feedback::Kind::Destroyed(deployment.destroyed_score());
         member.stats.score += kind.score(member.build);
-        let target = member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance));
+        // A hijacked device can be destroyed by its original owner, who sees it under its own entity.
+        let target = if owner == shooter { Some(deployment.entity) }
+            else { member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance)) };
         let gameplay = member.gameplay.as_mut().expect("a shooter plays");
         let mut frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
             super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
