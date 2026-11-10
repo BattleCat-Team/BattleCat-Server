@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(points.len(), 13);
         let gap = [6. * (std::f32::consts::PI / 7.).cos(), 0., 6. * (std::f32::consts::PI / 7.).sin()];
         assert!(points.iter().all(|point| point.iter().zip(gap).map(|(a, b)| (a - b).powi(2)).sum::<f32>() > 4.));
-        let blast = crate::content::Blast { min_damage: 33., max_damage: 100., min_radius: 1., max_radius: 7. };
+        let blast = crate::content::Blast { min_damage: 33., max_damage: 100., min_radius: 1., max_radius: 7., falloff: None };
         assert_eq!(blast.damage(0.), 100.);
         assert_eq!(blast.damage(1.), 100.);
         assert_eq!(blast.damage(4.), 66.5);

@@ -151,13 +151,30 @@ pub struct Blast {
     pub max_damage: f32,
     pub min_radius: f32,
     pub max_radius: f32,
+    /// The inner Bezier control points of an authored `ExplosionDamageCurve`, as (distance, damage) fractions
+    /// between the radii and of `max_damage`; the curve runs from (0, 1) to (1, min/max). Linear without one.
+    #[serde(default)]
+    pub falloff: Option<[[f32; 2]; 2]>,
 }
 
 impl Blast {
     pub fn damage(self, distance: f32) -> f32 {
         if distance > self.max_radius { return 0.; }
-        let falloff = ((distance - self.min_radius) / (self.max_radius - self.min_radius)).clamp(0., 1.);
-        self.max_damage + (self.min_damage - self.max_damage) * falloff
+        let x = ((distance - self.min_radius) / (self.max_radius - self.min_radius)).clamp(0., 1.);
+        let Some([p1, p2]) = self.falloff else {
+            return self.max_damage + (self.min_damage - self.max_damage) * x;
+        };
+        let bezier = |t: f32, a: f32, b: f32, c: f32, d: f32| {
+            let s = 1. - t;
+            s * s * s * a + 3. * s * s * t * b + 3. * s * t * t * c + t * t * t * d
+        };
+        // The control points' distances increase, so the parameter for `x` is found by bisection.
+        let (mut low, mut high) = (0f32, 1f32);
+        for _ in 0..24 {
+            let mid = (low + high) / 2.;
+            if bezier(mid, 0., p1[0], p2[0], 1.) < x { low = mid } else { high = mid }
+        }
+        self.max_damage * bezier((low + high) / 2., 1., p1[1], p2[1], self.min_damage / self.max_damage)
     }
 }
 
@@ -947,6 +964,11 @@ mod tests {
         // S2's graph holds a 110 maximum and no inner radius; S3 reads 100 and 1 m from its attributes.
         assert_eq!(crate::build::season2().blasts[&firebomb].damage(0.), 110.);
         assert_eq!(crate::build::season3().blasts[&firebomb].damage(0.5), 100.);
+        // The M79's ExplosionDamageCurve drops steeply past the 1.2 m inner radius and levels out at 60.
+        let m79 = crate::build::season3().blasts[&guid("D67852696024474E0002D00AF381C1B0")];
+        let damage = [1., 1.2, 1.48, 2.6, 4.].map(|distance| m79.damage(distance).round());
+        assert_eq!(damage, [120., 120., 90., 66., 60.]);
+        assert_eq!(m79.damage(4.1), 0.);
     }
 
     #[test]
