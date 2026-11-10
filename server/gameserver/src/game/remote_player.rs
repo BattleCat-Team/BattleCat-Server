@@ -118,7 +118,10 @@ impl Remote {
     pub fn deployment_entity(&self, instance: Id) -> Option<Id> {
         self.deployments.get(&instance).map(|view| view.entity)
     }
-    pub fn requested_object(&self, build: &Build, request: &ObjectRequest, ids: &IdTable) -> anyhow::Result<Option<Vec<u8>>> {
+    pub fn requested_object(&self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Some(frames) = self.deployments.values().find_map(|view| view.jump_object(build, request, self.entity, ids)) {
+            return Ok(Some(frames));
+        }
         if let Some(grenade) = self.grenades.values().find(|grenade| grenade.instance == request.source) {
             anyhow::ensure!(!request.bound && request.node == grenade.kind.spawn_node
                 && request.type_id == grenade.kind.type_id, "skill object does not match the remote grenade");
@@ -259,8 +262,11 @@ impl Remote {
                 .map_or_else(Vec::new, |view| view.animations(build, ids)),
             Shown::DeploymentAim(deployment, point) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| super::npc::turret_aim(build, ids, view.entity, self.entity, *point)),
-            Shown::DeploymentJump(deployment, target) => match self.deployments.get(&deployment.instance) {
-                Some(view) => deployment.with_ids(view.instance, view.entity).face_jump(build, *target, ids),
+            Shown::DeploymentJump(deployment, target) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    view.face_jump(build, *target, ids)
+                }
                 None => Vec::new(),
             },
             Shown::DeploymentFire(deployment, at) => match self.deployments.get_mut(&deployment.instance) {
@@ -709,13 +715,13 @@ mod tests {
         assert_eq!(opcodes(&remote.render(season3(), &Shown::SkillObject(skill), &mut ids, &mut handles, 0).unwrap()), [events.object_state]);
         assert_eq!(remote.skills[&skill.instance].0.object(), view.object(), "a repeated update keeps the same object");
         let query = ObjectRequest { source: view.child(), node: timed.object.unwrap().spawn_node, type_id: timed.object.unwrap().type_id,
-            object: Id { low: 99, high: 0x55 }, bound: false };
+            object: Id { low: 99, high: 0x55 }, bound: false, position: [0.; 3], rotation: [0.; 3] };
         let count = ids.next_index();
-        let refreshed = remote.requested_object(season3(), &query, &ids).unwrap().unwrap();
+        let refreshed = remote.requested_object(season3(), &query, &mut ids).unwrap().unwrap();
         assert_eq!(opcodes(&refreshed), [events.object_state]);
         assert_eq!(ids.next_index(), count, "a remote query cannot adopt a second prediction");
         assert_eq!(opcodes(&remote.render(season3(), &Shown::SkillStopped(skill), &mut ids, &mut handles, 0).unwrap()), [events.skill_stop]);
-        assert!(remote.requested_object(season3(), &query, &ids).is_err());
+        assert!(remote.requested_object(season3(), &query, &mut ids).is_err());
         assert_eq!(opcodes(&remote.render(season3(), &Shown::SkillObjectRemoved(skill), &mut ids, &mut handles, 0).unwrap()), [events.object_removal]);
         assert!(remote.skills.is_empty());
         assert!(remote.render(season3(), &Shown::SkillObjectRemoved(skill), &mut ids, &mut handles, 0).unwrap().is_empty(), "removed once");

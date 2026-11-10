@@ -534,7 +534,7 @@ impl Member {
                 } else {
                     let remote = self.remotes.values().flatten().find(|remote| remote.entity == actor)
                         .context("skill object targets an unknown player")?;
-                    remote.requested_object(self.build, &request, &self.ids)
+                    remote.requested_object(self.build, &request, &mut self.ids)
                 }
             });
             match request {

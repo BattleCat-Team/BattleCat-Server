@@ -116,6 +116,18 @@ impl Deployment {
         self.expires_at = self.expires_at.min(now + shock_ms);
     }
 
+    /// Confirms the leaping bot a client's head-collision graph predicted for this jump, as `owner` in that client.
+    pub fn jump_object(&self, build: &Build, request: &super::ObjectRequest, owner: Id, ids: &mut IdTable) -> Option<Vec<u8>> {
+        let hunter = self.hunter.filter(|_| self.attacked)?;
+        if request.bound || request.type_id != hunter.jump_object_type || ids.index(request.object).is_some() { return None; }
+        let object = crate::game::object_state::WorldSkillObject { object: request.object, owner, source: request.source,
+            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node },
+            position: request.position, rotation: request.rotation };
+        let mut frames = events::announce(build, ids, &[object.object, object.source]);
+        frames.extend(object.message(build, ids));
+        Some(frames)
+    }
+
     /// Starts the face jump graph on the bot with `target` as this client names it.
     pub fn face_jump(&self, build: &Build, target: Id, ids: &mut IdTable) -> Vec<u8> {
         let hunter = self.hunter.expect("a hunting Spiderbot");

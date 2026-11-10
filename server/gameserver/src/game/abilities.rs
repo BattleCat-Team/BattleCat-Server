@@ -463,6 +463,9 @@ impl Abilities {
             self.shown.push(Shown::GrenadeObject(object));
             return Ok(Some(frames));
         }
+        if let Some(frames) = self.deployment.and_then(|deployment| deployment.jump_object(build, request, LOCAL_PLAYER, ids)) {
+            return Ok(Some(frames));
+        }
         let skill = self.equipped.as_mut().context("no active ultimate for the skill object")?;
         let frames = skill.on_object(request, LOCAL_PLAYER, ids, build)?;
         if frames.is_some() {

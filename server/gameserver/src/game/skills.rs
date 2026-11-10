@@ -184,13 +184,16 @@ impl NodeOutputs {
 }
 
 /// A local skill-object prediction, identified by its server-owned graph and spawn node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ObjectRequest {
     pub source: Id,
     pub node: i32,
     pub object: Id,
     pub type_id: u32,
     pub bound: bool,
+    /// An unbound object's world position and rotation; a bound object's offset and no rotation.
+    pub position: [f32; 3],
+    pub rotation: [f32; 3],
 }
 
 impl ObjectRequest {
@@ -221,26 +224,28 @@ impl ObjectRequest {
             let kind = r.string(128)?;
             let value = r.string(4096)?;
             // Parameters are validated but never executed or echoed; the server supplies its own state.
-            let value: serde_json::Value = serde_json::from_str(value)?;
+            let finite = |text: &str| text.parse::<f32>().is_ok_and(f32::is_finite);
             ensure!(match kind {
-                "bool" => value.is_boolean(),
-                "float" => value.as_f64().is_some_and(f64::is_finite),
+                "bool" => matches!(value, "true" | "false"),
+                "float" => finite(value),
+                "float3" => value.split(' ').filter(|part| !part.is_empty()).map(finite).collect::<Vec<_>>() == [true; 3],
                 _ => false,
             }, "unsupported skill-object parameter");
         }
         let bound = r.boolean()?;
-        r.finite_vec3()?;
-        if bound {
+        let position = r.finite_vec3()?;
+        let rotation = if bound {
             ensure!(r.int()? == -1, "skill object targets an unsupported bone");
             ensure!(r.raw_id()? == player, "skill object has a different owner");
+            [0.; 3]
         } else {
-            r.finite_vec3()?;
-        }
+            r.finite_vec3()?
+        };
         let object = r.raw_id()?;
         let type_id = r.uint()?;
         r.finish()?;
         ensure!(object != Id::NULL && object.high != player.high, "invalid predicted skill-object ID");
-        Ok(Self { source, node, object, type_id, bound })
+        Ok(Self { source, node, object, type_id, bound, position, rotation })
     }
 }
 
@@ -345,9 +350,10 @@ mod tests {
         assert_eq!(request, ObjectRequest {
             source: Id::from_guid("00000000000001210000000100000000").unwrap(), node: 575,
             object: Id::from_guid("C25310436ADE47F20001095C56E4CCB7").unwrap(), type_id: 306684066, bound: true,
+            position: request.position, rotation: request.rotation,
         });
         let empty = fixture!("season3-aegis-object-request-empty-raw");
-        assert_eq!(ObjectRequest::parse(build, &empty, LOCAL_PLAYER).unwrap(), request,
+        assert_eq!(ObjectRequest { position: request.position, ..ObjectRequest::parse(build, &empty, LOCAL_PLAYER).unwrap() }, request,
             "the original encoder, decoder and IsValid accept the empty parameter collections");
         for end in 0..body.len() { assert!(ObjectRequest::parse(build, &body[..end], LOCAL_PLAYER).is_err(), "{end}"); }
         assert!(ObjectRequest::parse(build, &body, Id::NULL).is_err());
@@ -371,9 +377,10 @@ mod tests {
         assert_eq!(request, ObjectRequest {
             source: Id::from_guid("00000000000001160000000100000000").unwrap(), node: 575,
             object: Id::from_guid("C25310436ADE3DF00000F4D16B2F6C94").unwrap(), type_id: 306684066, bound: true,
+            position: request.position, rotation: request.rotation,
         });
         let empty = fixture!("season2-aegis-object-request-empty-raw");
-        assert_eq!(ObjectRequest::parse(crate::build::season2(), &empty, LOCAL_PLAYER).unwrap(), request,
+        assert_eq!(ObjectRequest { position: request.position, ..ObjectRequest::parse(crate::build::season2(), &empty, LOCAL_PLAYER).unwrap() }, request,
             "the original encoder, decoder and IsValid also accept the empty parameter collections");
         for end in 0..body.len() { assert!(ObjectRequest::parse(crate::build::season2(), &body[..end], LOCAL_PLAYER).is_err(), "{end}"); }
         assert!(ObjectRequest::parse(crate::build::season2(), &body, Id::NULL).is_err());
