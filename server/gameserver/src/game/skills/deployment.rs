@@ -140,9 +140,10 @@ impl Deployment {
         refill.map_or(self.npc.cooldown_ms, |refill| refill.ability_ms)
     }
 
-    /// The v2 Spiderbot's server-only graph path does not start its owner's HUD cooldown.
+    /// Devices the server removes at once (the v2 Spiderbot's server-only path, the drone, a destroyed turret)
+    /// never reach their graph's own cooldown start, so the server starts the owner's HUD cooldown.
     pub fn cooldown_script(&self) -> Option<Id> {
-        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some()).then_some(self.npc.equip_script)
+        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some() || self.npc.turret.is_some()).then_some(self.npc.equip_script)
     }
 
     /// Advances to the next phase when it is due and returns what the owner's client receives.
