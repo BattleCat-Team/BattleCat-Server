@@ -44,6 +44,15 @@ impl Targets {
         Ok(Self { actor, instance, node, entities, camera })
     }
 
+    /// S2's report from its `WaitForSource` node. It carries no positions or camera; only S3's
+    /// answer echoes them.
+    pub fn reported(outputs: &super::NodeOutputs, player: Id) -> anyhow::Result<Self> {
+        let ids = outputs.entities().ok_or_else(|| anyhow::anyhow!("Hijack candidates are not an entity array"))?;
+        ensure!(ids.len() as u32 <= MAX_TARGETS, "too many Hijack candidates");
+        Ok(Self { actor: player, instance: outputs.instance, node: outputs.node,
+            entities: ids.into_iter().map(|id| (id, [0.; 3])).collect(), camera: [0.; 3] })
+    }
+
     /// The answer: `valid` are the candidates the server accepts, as the sender's own entity IDs.
     /// IDs must be announced to the receiving client first.
     pub fn reply(&self, event: u16, valid: &[(Id, [f32; 3])], ids: &IdTable) -> Vec<u8> {
@@ -68,6 +77,16 @@ mod tests {
     use super::*;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn a_season2_report_names_the_hijacked_entity() {
+        let message = Message::parse(&fixture!("season2-hijack-outputs-barrier-input")).unwrap();
+        assert_eq!(message.opcode, crate::build::season2().events.graph_outputs.unwrap());
+        let outputs = crate::game::skills::NodeOutputs::parse(&message.body, LOCAL_PLAYER).unwrap();
+        assert_eq!(Some(outputs.node), crate::build::season2().hijack_outputs_node);
+        let targets = Targets::reported(&outputs, LOCAL_PLAYER).unwrap();
+        assert_eq!(targets.entities, [(Id { low: 0x8000_0000, high: 0x1_0000_0000 }, [0.; 3])]);
+    }
 
     #[test]
     fn captured_requests_parse_as_the_empty_and_one_target_cases() {

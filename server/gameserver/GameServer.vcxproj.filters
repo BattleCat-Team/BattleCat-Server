@@ -503,6 +503,9 @@
     <None Include="test\fixtures\season2-grenade-object-request-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-hijack-outputs-barrier-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-identified-player-alpha.hex">
       <Filter>test\fixtures</Filter>
     </None>

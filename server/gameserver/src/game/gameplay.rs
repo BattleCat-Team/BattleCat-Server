@@ -141,6 +141,16 @@ impl Gameplay {
         Ok(())
     }
 
+    /// S2's Hijack graph reports its candidates itself; the world takes the valid ones as S3's answer does.
+    pub fn on_hijack_outputs(&mut self, build: &Build, outputs: &super::skills::NodeOutputs) -> anyhow::Result<()> {
+        let targets = super::skills::Targets::reported(outputs, LOCAL_PLAYER)?;
+        let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)
+            else { anyhow::bail!("no Hijack is granted") };
+        anyhow::ensure!(self.hijacks.len() < 4, "too many unhandled Hijack reports");
+        self.hijacks.push((targets, hijack));
+        Ok(())
+    }
+
     pub(super) fn take_hijacks(&mut self) -> Vec<(super::skills::Targets, content::Hijack)> { std::mem::take(&mut self.hijacks) }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.

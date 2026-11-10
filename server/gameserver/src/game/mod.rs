@@ -503,6 +503,12 @@ impl Member {
             }
         } else if Some(opcode) == events.graph_outputs && self.gameplay.is_some() {
             match skills::NodeOutputs::parse(&event.message.body, world::LOCAL_PLAYER) {
+                Ok(outputs) if self.build.hijack_outputs_node == Some(outputs.node) => {
+                    match self.gameplay.as_mut()?.on_hijack_outputs(self.build, &outputs) {
+                        Ok(()) => None,
+                        Err(error) => self.rejected(event, error),
+                    }
+                }
                 Ok(outputs) => {
                     self.gameplay.as_mut()?.player.abilities.on_graph_outputs(&outputs);
                     None

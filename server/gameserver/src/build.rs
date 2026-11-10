@@ -297,6 +297,9 @@ pub struct Build {
     /// Server-flown rounds of ability weapons by item; an entry in `blasts` makes the round explode.
     #[serde(default)]
     pub projectile_weapons: HashMap<Id, crate::content::ProjectileWeapon>,
+    /// The `WaitForSource` node from which S2's Hijack graph reports its own candidates (S3 asks for
+    /// validation instead, event `validateTargets`).
+    pub hijack_outputs_node: Option<i32>,
     /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
     #[serde(default)]
     pub area_weapons: HashMap<Id, crate::content::AreaWeapon>,

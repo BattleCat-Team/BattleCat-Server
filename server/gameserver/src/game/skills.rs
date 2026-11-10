@@ -163,6 +163,16 @@ impl NodeOutputs {
         Ok(Self { instance, node, values })
     }
 
+    /// A reported entity array: one `RShared:Entity` value written `{ #&<32 hex digits>, ... }`, the IDs
+    /// as the sender's world names them.
+    pub fn entities(&self) -> Option<Vec<Id>> {
+        let [(kind, text)] = self.values.as_slice() else { return None; };
+        if kind != "RShared:Entity" { return None; }
+        let list = text.strip_prefix('{')?.strip_suffix('}')?;
+        list.split(',').map(str::trim).filter(|item| !item.is_empty())
+            .map(|item| Id::from_guid(item.strip_prefix("#&")?).ok()).collect()
+    }
+
     /// Where a ray cast hit, if this reports one: `bool true`, the entity, `float3`.
     pub fn hit(&self) -> Option<[f32; 3]> {
         let [(kind, hit), _, (position_kind, position)] = self.values.as_slice() else { return None; };
