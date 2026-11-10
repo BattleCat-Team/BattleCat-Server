@@ -40,6 +40,7 @@ const HELP: &[&str] = &[
     "kill <session|all>: set the player's health to zero",
     "heal <session|all>: restore the faction's full health",
     "charge <session|all> [0-2000]: set the ultimate meter, full by default",
+    "unlimited <session|all> on|off: in a match, abilities and ultimates are ready again right after each use",
     "refill <session|all>: magazines (unless reloading), reserve ammunition and gadget",
     "spawn <session|all> [x y z [heading]]: respawn with full health and fresh equipment; by default at the Practice entry or the match team placement farthest from enemies",
     "timeleft <session|all> <seconds>: the time left; in a running match for every player in it",

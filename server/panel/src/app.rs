@@ -871,6 +871,19 @@ impl App {
                             commands.push((format!("spawn {id}"), format!("Respawned {name}")));
                         }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Charge ultimate").on_hover_text("Fills the ultimate meter.").clicked() {
+                            commands.push((format!("charge {id}"), format!("Charged the ultimate of {name}")));
+                        }
+                        if in_match {
+                            let mut unlimited = practice_state.as_ref().is_some_and(|state| state["unlimited"] == true);
+                            if ui.checkbox(&mut unlimited, "Unlimited abilities")
+                                .on_hover_text("Ability and ultimate are ready again right after each use, as in Practice.").changed() {
+                                let (verb, done) = if unlimited { ("on", "Enabled") } else { ("off", "Disabled") };
+                                commands.push((format!("unlimited {id} {verb}"), format!("{done} unlimited abilities for {name}")));
+                            }
+                        }
+                    });
                 });
             }
             // A disconnect appears as a network error; in the menu it can leave an endless loader.

@@ -48,6 +48,8 @@ pub enum Command {
     Charge(i32),
     /// Refills the magazines of weapons not reloading, reserve ammunition and the gadget.
     Refill,
+    /// Gives a match player Practice's refills: abilities and ultimates are ready again right after each use.
+    Unlimited(bool),
     /// Respawns the player, at the Practice entry spawn unless a position is given.
     Spawn(Option<Spawn>),
     TimeLeft(Duration),
@@ -90,6 +92,8 @@ impl Command {
                 Self::Charge(charge)
             }
             ("refill", []) => Self::Refill,
+            ("unlimited", ["on"]) => Self::Unlimited(true),
+            ("unlimited", ["off"]) => Self::Unlimited(false),
             ("spawn", []) => Self::Spawn(None),
             ("spawn", [x, y, z, heading @ ..]) if heading.len() <= 1 => Self::Spawn(Some(position(x, y, z, heading)?)),
             ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
@@ -109,7 +113,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -225,6 +229,7 @@ impl Member {
                 practice.player.abilities.admin_charge(build, &practice.player.inventory, *charge, ids)?
             }
             Command::Refill => practice.player.admin_refill(build, ids)?,
+            Command::Unlimited(on) => practice.set_unlimited(build, *on, ids)?,
             Command::Spawn(spawn) => {
                 let spawn = spawn.or(practice.respawn_at.take()).unwrap_or(practice.spawn);
                 practice.respawn(build, spawn, ids, server_clock)?
@@ -315,6 +320,8 @@ mod tests {
             Some(Command::Spawn(Some(Spawn { position: [1.0, 2.0, 3.0], angle: 0.0 }))));
         assert_eq!(Command::parse("timeleft", &["600"]).unwrap(), Some(Command::TimeLeft(Duration::from_secs(600))));
         assert_eq!(Command::parse("kill", &[]).unwrap(), Some(Command::Kill));
+        assert_eq!(Command::parse("unlimited", &["on"]).unwrap(), Some(Command::Unlimited(true)));
+        assert!(Command::parse("unlimited", &["yes"]).is_err());
         assert_eq!(Command::parse("score", &["3", "12"]).unwrap(), Some(Command::Score(3, 12)));
         assert!(Command::parse("score", &["-1", "0"]).is_err());
         assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));

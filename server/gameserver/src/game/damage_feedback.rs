@@ -128,9 +128,10 @@ impl Death<'_> {
         w.id(self.weapon);
         if codec == Codec::Season3 { w.id(Id::NULL); } // Source object.
         w.uint(0); // Attachments.
-        // SOURCE_MELEE (+296) carries an extra byte; the death screen and kill feed name it.
+        // S3's SOURCE_MELEE (+296) carries an extra byte; the death screen and kill feed name it. S2's
+        // serializer (`1b21040`) has no such field.
         w.int(if self.melee { COMBAT_SOURCE_MELEE } else { 0 });
-        if self.melee { w.byte(0); }
+        if self.melee && codec == Codec::Season3 { w.byte(0); }
         w.int(14);
         w.int(0);
         // S3 +312 marks the kill feed entry (`1804070`, flag bit 0) and the death screen's IsHeadshot (DeathInfo
@@ -312,7 +313,17 @@ mod tests {
             let flags = expected.len() - if codec == Codec::Season3 { 2 } else { 1 };
             expected[flags] |= 1;
             assert_eq!(headshot.into_bytes(), expected, "the first flag marks the headshot");
+            let mut melee = Writer::with_ids(&ids);
+            Death { melee: true, ..death }.write(codec, &mut melee);
+            let extra = usize::from(codec == Codec::Season3);
+            assert_eq!(melee.into_bytes().len(), plain_length(&ids, codec, &death) + extra, "only S3 follows the melee source with a byte");
         }
+    }
+
+    fn plain_length(ids: &IdTable, codec: Codec, death: &Death) -> usize {
+        let mut w = Writer::with_ids(ids);
+        death.write(codec, &mut w);
+        w.into_bytes().len()
     }
 
     #[test]

@@ -479,6 +479,26 @@ impl Gameplay {
         Ok(Some(reply))
     }
 
+    /// Gives a match player Practice's refills (an admin test aid): the native Practice graph removes each
+    /// cooldown, and the server accepts the next use as soon as the graph allows it.
+    pub fn set_unlimited(&mut self, build: &Build, on: bool, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(self.plan.is_some(), "Practice always refills");
+        self.player.playing()?;
+        if on == self.player.abilities.refill().is_some() { return Ok(Vec::new()); }
+        let script = content::get().practice_zone.refill_script;
+        if !on {
+            self.player.abilities.set_refill(None);
+            return Ok(skills::stop(build, LOCAL_PLAYER, REFILL_INSTANCE, ids));
+        }
+        self.player.abilities.set_refill(Some(Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
+            gadget_ms: GADGET_REFILL_MS }));
+        // The client starts an ultimate only from a full meter; the server restores it after each use.
+        let mut frames = self.player.abilities.admin_charge(build, &self.player.inventory, i32::MAX, ids)?;
+        frames.extend(events::announce(build, ids, &[script, REFILL_INSTANCE]));
+        frames.extend(skills::start(build, LOCAL_PLAYER, script, REFILL_INSTANCE, ids));
+        Ok(frames)
+    }
+
     pub fn admin_state(&self) -> serde_json::Value {
         let player = &self.player;
         serde_json::json!({
@@ -494,6 +514,7 @@ impl Gameplay {
             "horde": self.stations.as_ref().and_then(|s| s.horde.as_ref()).map(|horde| horde.state()),
             "ammunition": player.inventory.ammunition().iter().map(|(item, ammo)|
                 serde_json::json!({"item": item.to_guid(), "clip": ammo.clip, "reserve": ammo.reserve})).collect::<Vec<_>>(),
+            "unlimited": self.plan.is_some() && player.abilities.refill().is_some(),
             "antiCheat": {"shotsOverCadence": self.rejected_shots, "implausibleMoves": self.implausible_moves,
                 "rejectedHits": &self.rejected_hits},
         })

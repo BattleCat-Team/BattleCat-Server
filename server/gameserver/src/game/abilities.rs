@@ -136,6 +136,13 @@ pub struct Abilities {
 }
 
 impl Abilities {
+    pub fn refill(&self) -> Option<Refill> { self.refill }
+
+    pub fn set_refill(&mut self, refill: Option<Refill>) {
+        self.refill = refill;
+        if refill.is_some() { (self.deployment_refill, self.ultra_refill, self.gadget_refill_at) = (None, None, None); }
+    }
+
     pub fn new(refill: Option<Refill>) -> Self {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,

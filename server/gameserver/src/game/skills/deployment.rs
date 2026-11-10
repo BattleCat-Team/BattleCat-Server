@@ -536,7 +536,7 @@ mod tests {
     fn incinerator_accelerates_to_its_range_and_hijack_reverses_without_renewing_lifetime() {
         let mut drone = incinerator();
         let origin = drone.position();
-        assert_eq!(origin[1], 1.2);
+        assert_eq!(origin[1], 2.);
         assert_eq!(drone.proxy().unwrap().low, drone.entity.low + 1);
         let (_, patch, finished) = drone.fly(1100, None).unwrap();
         assert!(patch.is_some());
