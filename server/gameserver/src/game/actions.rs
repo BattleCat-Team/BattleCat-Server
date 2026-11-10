@@ -547,26 +547,22 @@ impl SkillCooldownAction {
     /// Starts a cooldown on the owner's HUD through the action list, as the client's own graph
     /// would. Some graphs report 0 s; the server's cooldown is the real one.
     pub fn start(build: &Build, agent: Id, sequence: u32, script: Id, seconds: f32, ids: &IdTable) -> Option<Vec<u8>> {
+        // S2 reads its clients' cooldown action (entry 18), but the client dropped the connection on the
+        // server-to-client form built after the faction action; that form is not reconstructed.
+        if build.codec != Codec::Season3 { return None; }
         let index = build.actions.skill_cooldown?;
-        let codec = build.codec;
         let mut w = Writer::with_ids(ids);
         w.id(agent);
-        if codec == Codec::Season2 { w.uint(1); }
         w.u64(0);
         w.byte(1); // Action count.
         w.u16(index);
-        if codec == Codec::Season2 {
-            w.id(agent);
-            w.i64(0);
-        }
         w.uint(sequence);
         w.id(agent);
         w.id(script);
         w.id(Id::NULL);
         w.float(seconds);
         w.int(1);
-        // S2's action (registry entry 18) ends with the operation.
-        if codec == Codec::Season3 { w.boolean(true); }
+        w.boolean(true);
         Some(w.into_message(build.events.agent_actions))
     }
 
