@@ -435,6 +435,9 @@ impl Deployment {
             frames.extend(super::stop(build, proxy, super::first_child(self.instance), ids));
             frames.extend(super::stop(build, actor, self.instance, ids));
         }
+        // The turret's deploy graph waits for a death it never sees once the NPC is gone and keeps the
+        // HUD active until it times out; the server's cooldown takes over.
+        if self.npc.turret.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
         frames
     }
 
