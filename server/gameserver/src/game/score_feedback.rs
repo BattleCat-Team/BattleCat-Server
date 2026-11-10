@@ -1,6 +1,6 @@
 //! Native score records (kills, assists, healing, blocking) for the existing score-event HUD.
 
-use crate::{build::{Build, Codec}, wire::{Id, IdTable, Writer}};
+use crate::{build::{Build, Codec}, content::DestroyedScore, wire::{Id, IdTable, Writer}};
 
 /// `ScoreData.myLifeTimeEvent` of Kill: kills within this time merge into one popup.
 pub const LIFETIME_MS: u64 = 4_000;
@@ -27,6 +27,7 @@ pub enum Kind {
     DamageAssist,
     Heal,
     Blocking,
+    Destroyed(crate::content::DestroyedScore),
 }
 
 impl Kind {
@@ -37,6 +38,10 @@ impl Kind {
             Kind::DamageAssist => 2,
             Kind::Heal => 26,
             Kind::Blocking => 28,
+            Kind::Destroyed(DestroyedScore::TurretDestroyed) => 18,
+            Kind::Destroyed(DestroyedScore::ShieldDestroyed) => 19,
+            Kind::Destroyed(DestroyedScore::DroneDestroyed) => 20,
+            Kind::Destroyed(DestroyedScore::SkillDestroyed) => 21,
         }
     }
 
@@ -47,13 +52,14 @@ impl Kind {
             Kind::DamageAssist => 50,
             Kind::Heal => build.heal_score,
             Kind::Blocking => 10,
+            Kind::Destroyed(_) => 50,
         }
     }
 
     /// `ScoreData.myInterval`: the health healed or damage blocked that one event takes.
     fn interval(self) -> f32 {
         match self {
-            Kind::Kill | Kind::DamageAssist => 1.,
+            Kind::Kill | Kind::DamageAssist | Kind::Destroyed(_) => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -62,7 +68,7 @@ impl Kind {
     /// This type's Savior bonus and its score.
     pub fn savior(self) -> (i32, i32) {
         match self {
-            Kind::Kill | Kind::DamageAssist => (SAVIOR, 50),
+            Kind::Kill | Kind::DamageAssist | Kind::Destroyed(_) => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
@@ -118,6 +124,8 @@ impl Popup {
     pub fn new(kind: Kind) -> Self {
         Self { kind, ..Self::default() }
     }
+
+    pub fn kind(&self) -> Kind { self.kind }
 
     /// Shows `record` with the records still on screen; each record restarts the lifetime.
     pub fn add(&mut self, build: &Build, record: Record, now: u64, ids: &IdTable) -> Vec<u8> {

@@ -148,12 +148,7 @@ impl Instance {
             let frames = gameplay.player.abilities.deployment.expect("damaged device").health(member.build,
                 gameplay.player.snapshot_clock(member.build, now), &member.ids);
             self.members[owner].send(("projectile-device-damage", frames), &self.log);
-            if destroyed {
-                let member = &mut self.members[source].member;
-                let player = &mut member.gameplay.as_mut().expect("shooter").player;
-                let frames = player.abilities.add_charge(member.build, &player.inventory, super::super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
-                self.members[source].send(("projectile-device-charge", frames), &self.log);
-            }
+            if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);
         }
     }

@@ -696,13 +696,27 @@ impl Instance {
                 .is_some_and(|blocker| self.saved_teammate(blocker, shooter_conn));
             self.credit_support(blocker, score_feedback::Kind::Blocking, shooter_conn, amount, savior);
         }
-        if destroyed {
-            let member = &mut self.members[shooter].member;
-            let gameplay = member.gameplay.as_mut().expect("a shooter plays");
-            let frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
-                super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
-            self.members[shooter].send(("skill-destroyed-charge", frames), &self.log);
+        if destroyed { self.credit_destroyed(shooter, index, deployment); }
+    }
+
+    /// The destroyer of `owner`'s device gets the device's score popup (stacking like kills) and ultimate charge.
+    pub(super) fn credit_destroyed(&mut self, shooter: usize, owner: usize, deployment: super::skills::Deployment) {
+        let owner_conn = self.members[owner].member.conn();
+        let member = &mut self.members[shooter].member;
+        let now = member.server_clock();
+        let kind = score_feedback::Kind::Destroyed(deployment.destroyed_score());
+        member.stats.score += kind.score(member.build);
+        let target = member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance));
+        let gameplay = member.gameplay.as_mut().expect("a shooter plays");
+        let mut frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
+            super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
+        if let Some(target) = target {
+            if gameplay.destroyed_popup.kind() != kind { gameplay.destroyed_popup = score_feedback::Popup::new(kind); }
+            let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
+                streak: 0, kill_assist: false, savior: false };
+            frames.extend(gameplay.destroyed_popup.add(member.build, record, now, &member.ids));
         }
+        self.members[shooter].send(("device-destroyed", frames), &self.log);
     }
 
     /// Each pellet damages the first hostile soldier it reports hitting. Its reported body part

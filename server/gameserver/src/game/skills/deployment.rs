@@ -178,8 +178,11 @@ impl Deployment {
                     w.int(1); w.id(actor); w.id(self.spawn_instance()); w.int(drone.proxy_node); w.boolean(false); w.id(proxy);
                     frames.extend(w.into_message(build.events.spawn_result));
                     frames.extend(super::start(build, proxy, drone.proxy_script, super::first_child(self.instance), ids));
-                    // The behavior tree sets this on the server; the flame graph reads it in every client.
-                    frames.extend(events::metadata_sync(build, self.entity, &[(drone.moving_metadata, events::MetaValue::Bool(true))], ids));
+                    // The owner's deploy graph binds the proxy to the drone only in its own client, and the behavior
+                    // tree sets IsMoving on the server; every client's proxy and flame graphs read them.
+                    frames.extend(events::metadata_sync(build, proxy, &[(drone.bound_metadata, events::MetaValue::Id(self.entity))], ids));
+                    frames.extend(events::metadata_sync(build, self.entity, &[(drone.proxy_metadata, events::MetaValue::Id(proxy)),
+                        (drone.moving_metadata, events::MetaValue::Bool(true))], ids));
                 }
                 frames
             }
@@ -267,6 +270,7 @@ impl Deployment {
     pub fn incinerator(&self) -> Option<crate::content::Incinerator> { self.npc.incinerator }
     pub fn proxy(&self) -> Option<Id> { self.npc.incinerator.map(|_| Id { low: self.entity.low + 1, ..self.entity }) }
     pub fn weapon(&self) -> Id { self.weapon }
+    pub fn destroyed_score(&self) -> crate::content::DestroyedScore { self.npc.destroyed_score }
 
     /// The proxy's flame graph, a child of the proxy graph.
     pub fn flame_graph(&self) -> Id { super::first_child(super::first_child(self.instance)) }

@@ -18,6 +18,7 @@
     "maxHealth": 200,
     "baseHealth": 100,
     "healthAttribute": "BAE5695B514B73410000001317336172",
+    "destroyedScore": "SkillDestroyed",
     "hitboxes": [
       {
         "part": "body",

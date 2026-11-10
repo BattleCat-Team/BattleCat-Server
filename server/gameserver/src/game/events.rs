@@ -229,7 +229,7 @@ pub fn ultimate_snapshot(build: &Build, agent: Id, charge: i32, ids: &IdTable) -
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MetaValue { Bool(bool), Int(i32), Float(f32) }
+pub enum MetaValue { Bool(bool), Int(i32), Float(f32), Id(Id) }
 
 /// RShared_MetaDataSyncNetworkEvent: values of an entity's replicated metadata, by network ID.
 /// Tags as in the native variant serializer (`d618e50`). A variable the entity cannot resolve ends the client's connection (DELTA-08).
@@ -244,6 +244,7 @@ pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids
             MetaValue::Bool(value) => { w.uint(0); w.boolean(value); }
             MetaValue::Int(value) => { w.uint(1); w.int(value); }
             MetaValue::Float(value) => { w.uint(2); w.float(value); }
+            MetaValue::Id(value) => { w.uint(6); w.id(value); }
         }
     }
     w.boolean(false);
@@ -455,6 +456,9 @@ mod tests {
         assert_eq!((season2.opcode, season2.body), (22, event.body), "S2 22 shares S3 25's layout");
         let float = Message::parse(&metadata_sync(season3(), LOCAL_PLAYER, &[(78, MetaValue::Float(0.25))], &ids)).unwrap();
         assert_eq!(float.body, [agent, 1, 156, 1, 2, 0, 0, 128, 62, 0]);
+        // Tag 6 is the ID writer in both variant serializers (S3 `25c8e50`, S2 `1a6fe00`).
+        let id = Message::parse(&metadata_sync(crate::build::season2(), LOCAL_PLAYER, &[(1, MetaValue::Id(LOCAL_PLAYER))], &ids)).unwrap();
+        assert_eq!(id.body, [agent, 1, 2, 6, agent, 0]);
     }
 
     #[test]

@@ -247,6 +247,10 @@ pub struct PredictedObject {
     pub spawn_node: i32,
 }
 
+/// The score event the device's graph awards its destroyer (`AddScoreToPlayer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum DestroyedScore { TurretDestroyed, ShieldDestroyed, DroneDestroyed, SkillDestroyed }
+
 /// A thrown device that becomes an owned NPC for a limited time.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +278,7 @@ pub struct DeployedNpc {
     pub max_health: u16,
     pub base_health: u16,
     pub health_attribute: Id,
+    pub destroyed_score: DestroyedScore,
     pub hitboxes: [RangeHitbox; 3],
     pub area_heal: Option<AreaHeal>,
     /// Runs on the NPC once the deployment graph's area exists. That area is local to the owner's
@@ -318,6 +323,11 @@ pub struct Incinerator {
     pub proxy_script: Id,
     /// Replicated `BattleCat/DroneStrike_IsMoving`: the flame graph spawns fire patches only while it is true.
     pub moving_metadata: i32,
+    /// Replicated `BattleCat/ProxyEntity_BoundSkill` on the proxy: its graph starts the flame graph once
+    /// this names an agent within 10 m.
+    pub bound_metadata: i32,
+    /// Replicated `BattleCat/DroneStrike_ProxyEntity` on the drone.
+    pub proxy_metadata: i32,
     /// `flamethrower_drone_fire_patch`, which the proxy's flame graph waits for the server to start.
     pub patch_script: Id,
     pub patch_interval_ms: u64,
