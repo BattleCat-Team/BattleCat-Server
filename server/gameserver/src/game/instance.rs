@@ -1788,6 +1788,8 @@ impl Instance {
             radius: f32,
             /// A standing area reapplies its status while a player stays inside; a sweep reaches each once.
             standing: bool,
+            /// Lockout and the EMP also cancel abilities and destroy devices; the v1 Spiderbot's shock does not.
+            disrupts: bool,
         }
         let mut sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| {
             let member = &seat.member;
@@ -1795,7 +1797,7 @@ impl Instance {
             let field = player.abilities.field?;
             let (lockout, radius) = field.lockout(member.server_clock())?;
             Some(Sweep { key: (member.conn(), field.instance), controller: member.conn(), team: member.team, position: player.position.position,
-                lockout, radius, standing: false })
+                lockout, radius, standing: false, disrupts: true })
         }).collect();
         // A Spiderbot's EMP area disrupts hostile players and devices around it while it stands.
         sweeps.extend(self.members.iter().filter_map(|seat| {
@@ -1803,15 +1805,22 @@ impl Instance {
             let deployment = member.gameplay.as_ref()?.player.abilities.deployment?;
             let bot = deployment.spiderbot()?;
             let (controller, team) = deployment.taken_by().map_or((member.conn(), member.team), |(by, team)| (by, team));
+            let key = (member.conn(), deployment.instance);
+            // The v1 Spiderbot shocks a hunted soldier at jump distance instead of pulsing.
+            if let Some(hunter) = deployment.hunter() {
+                let lockout = crate::content::Lockout { status_action: hunter.shock_action, status_script: hunter.shock_script,
+                    cures_healing: Id::NULL, delay_ms: 0, sweep_ms: 1, radius: hunter.jump_distance, status_ms: hunter.shock_ms };
+                return (deployment.linked() && deployment.alive()).then_some(Sweep { key, controller, team, position: deployment.position(),
+                    lockout, radius: hunter.jump_distance, standing: false, disrupts: false });
+            }
             let lockout = crate::content::Lockout { status_action: bot.disrupt_action, status_script: bot.disrupt_script, cures_healing: Id::NULL,
                 delay_ms: 0, sweep_ms: 1, radius: bot.pulse_radius, status_ms: bot.disrupt_ms };
-            Some(Sweep { key: (member.conn(), deployment.instance), controller, team, position: deployment.position(),
-                lockout, radius: bot.pulse_radius, standing: true })
+            Some(Sweep { key, controller, team, position: deployment.position(), lockout, radius: bot.pulse_radius, standing: true, disrupts: true })
         }));
         let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.controller != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
         let destroyed: Vec<usize> = self.members.iter().enumerate().filter(|(_, seat)| {
             let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
-            deployment.linked() && deployment.alive() && sweeps.iter().any(|sweep| hostile(sweep, deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by), deployment.team(seat.member.team))
+            deployment.linked() && deployment.alive() && sweeps.iter().filter(|sweep| sweep.disrupts).any(|sweep| hostile(sweep, deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by), deployment.team(seat.member.team))
                 && distance(sweep.position, deployment.position()) <= sweep.radius)
         }).map(|(index, _)| index).collect();
         for index in destroyed {
@@ -1825,6 +1834,7 @@ impl Instance {
             self.show(index);
         }
         let log = &self.log;
+        let mut attacked = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
@@ -1858,7 +1868,8 @@ impl Instance {
                 } else {
                     gameplay.swept_by.push(sweep.key);
                 }
-                frames.extend(player.abilities.disrupt(build, &mut player.inventory, &member.ids, now));
+                if sweep.disrupts { frames.extend(player.abilities.disrupt(build, &mut player.inventory, &member.ids, now)); }
+                else { attacked.push(sweep.key.0); }
                 if let Some(old) = gameplay.disruption.filter(|d| d.lockout.status_action != lockout.status_action) {
                     // A different status takes the slot: the old one ends first.
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, old.instance, old.lockout.status_action, TalentRuleState::End, &member.ids));
@@ -1879,10 +1890,22 @@ impl Instance {
                         gameplay.disruption = Some(Disruption { lockout, instance, graph: None, until: now + lockout.status_ms });
                     }
                 }
-                player.abilities.lock_until(now + lockout.status_ms);
+                if sweep.disrupts { player.abilities.lock_until(now + lockout.status_ms); }
                 log.event("lockout-reached", json!({"instance": self.id, "source": sweep.key.0, "victim": conn}));
             }
             if !frames.is_empty() { seat.send(("lockout", frames), log); }
+        }
+        // The v1 Spiderbot dies on its face jump (`KillAgent` in the facejump graph).
+        for owner in attacked {
+            let Some(index) = self.members.iter().position(|seat| seat.member.conn() == owner) else { continue };
+            let member = &mut self.members[index].member;
+            let now = member.server_clock();
+            let practice = member.gameplay.as_mut().expect("bot owner");
+            practice.player.abilities.damage_deployment(f32::MAX, now);
+            let Some(deployment) = practice.player.abilities.deployment else { continue };
+            let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
+            self.members[index].send(("spiderbot-attack", frames), &self.log);
+            self.show(index);
         }
     }
 
@@ -1926,8 +1949,21 @@ impl Instance {
             let Some(deployment) = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { continue };
             if deployment.spiderbot().is_none() { continue; }
             let controller = deployment.taken_by().map_or(member.conn(), |(by, _)| by);
-            let Some(target) = self.members.iter().filter(|seat| seat.member.conn() == controller)
-                .find_map(|seat| seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive()).map(|gameplay| gameplay.player.position.position)) else { continue };
+            let team = deployment.taken_by().map_or(member.team, |(_, team)| team);
+            // The v1 bot hunts the nearest hostile soldier it can see; otherwise it stays with its controller.
+            let prey = deployment.hunter().and_then(|hunter| {
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                let eye = above(deployment.position(), 0.3);
+                self.members.iter().filter(|seat| team.is_some() && seat.member.team.is_some() && seat.member.team != team)
+                    .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| &gameplay.player))
+                    .filter(|player| player.alive())
+                    .map(|player| player.position.position)
+                    .filter(|&at| distance(eye, at) <= hunter.chase_range
+                        && collision.is_none_or(|map| in_sight(map, eye, above(at, BODY_HEIGHT))))
+                    .min_by(|a, b| distance(eye, *a).total_cmp(&distance(eye, *b)))
+            });
+            let Some(target) = prey.or_else(|| self.members.iter().filter(|seat| seat.member.conn() == controller)
+                .find_map(|seat| seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive()).map(|gameplay| gameplay.player.position.position))) else { continue };
             let member = &mut self.members[index].member;
             let (build, now) = (member.build, member.server_clock());
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));

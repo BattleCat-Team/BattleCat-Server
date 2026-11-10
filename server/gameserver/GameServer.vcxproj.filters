@@ -725,6 +725,9 @@
     <None Include="test\fixtures\season2-ultimate-charge.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-wait-for-source-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-weapon-input-hit.hex">
       <Filter>test\fixtures</Filter>
     </None>

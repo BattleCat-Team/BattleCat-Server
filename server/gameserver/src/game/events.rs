@@ -251,6 +251,21 @@ pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids
     w.into_message(event)
 }
 
+/// A server's answer to a graph's `WaitForSource` node with source Server, without values (graphOutputs: the
+/// actor count, actor, graph instance, node, a false flag and the value list). `season2-wait-for-source-raw.hex`
+/// passes S2's native decoder and validator.
+pub fn wait_for_source(build: &Build, actor: Id, instance: Id, node: i32, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.graph_outputs else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.uint(0);
+    w.into_message(event)
+}
+
 /// What a talent-rule record does to its rule instance on the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalentRuleState {
@@ -483,6 +498,16 @@ mod tests {
         // S2 42 (record serializer `1ce1810`) lacks the int S3 45 (`281f500`) reads after the bool.
         let older = Message::parse(&talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
         assert_eq!((older.opcode, &older.body[..8], &older.body[8..]), (42, &header[..8], &[12, 0][..]));
+    }
+
+    #[test]
+    fn a_wait_for_source_answer_matches_the_native_decoder() {
+        let instance = Id { low: 7, high: 9 };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, Id { low: 0x10, high: 0x20 }, LOCAL_PLAYER, instance]);
+        let event = Message::parse(&wait_for_source(season2(), LOCAL_PLAYER, instance, 2231, &ids)).unwrap();
+        assert_eq!(event.opcode, season2().events.graph_outputs.unwrap());
+        assert_eq!(event.body, fixture!("season2-wait-for-source-raw"));
     }
 
     #[test]

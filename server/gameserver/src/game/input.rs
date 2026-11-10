@@ -849,7 +849,8 @@ mod tests {
         let with = |item_type, slot| { let mut request = barrier.clone(); (request.item_type, request.slot) = (item_type, slot); request };
         let spiderbot = Id::from_guid("93D3086562B5BA440011B9FB1942B98B").unwrap();
         assert!(relayable_equip(season3(), &with(spiderbot, 3)));
-        assert!(!relayable_equip(season2(), &with(spiderbot, 3)), "unverified build");
+        let eagle_vision = Id::from_guid("D678526962E956370002E13FA9E01A0D").unwrap();
+        assert!(!relayable_equip(season2(), &with(eagle_vision, 3)), "an ability S2 does not run");
         let unknown = Id::from_guid("00000000000000010000000000000001").unwrap();
         assert!(!relayable_equip(season3(), &with(unknown, 4)), "an unknown ultimate");
         assert!(relayable_equip(season3(), &with(unknown, 0)), "a weapon");

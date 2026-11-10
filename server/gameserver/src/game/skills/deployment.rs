@@ -68,6 +68,7 @@ pub struct Deployment {
     drone: Option<DroneFlight>,
     next_shot: u64,
     tracking: super::turret::Tracking,
+    hunter: Option<crate::build::SpiderbotHunter>,
 }
 
 impl Deployment {
@@ -92,8 +93,15 @@ impl Deployment {
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading) }
+            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None }
     }
+
+    /// The build's v1 Spiderbot behavior, for a Spiderbot.
+    pub fn with_hunter(self, hunter: Option<crate::build::SpiderbotHunter>) -> Self {
+        Self { hunter: hunter.filter(|_| self.npc.spiderbot.is_some()), ..self }
+    }
+
+    pub fn hunter(&self) -> Option<crate::build::SpiderbotHunter> { self.hunter }
 
     /// Resources the deployment's events reference, in announcement order.
     pub fn resources(npc: &DeployedNpc) -> Vec<Id> {
@@ -172,6 +180,9 @@ impl Deployment {
             Phase::Linked => {
                 let mut frames = events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids);
                 frames.extend(self.spawn_result(build, actor, ids));
+                if let Some(hunter) = self.hunter {
+                    for node in hunter.server_nodes { frames.extend(events::wait_for_source(build, actor, self.instance, node, ids)); }
+                }
                 frames.extend(self.turret_metadata(build, ids));
                 if let Some(drone) = self.npc.incinerator {
                     let proxy = self.proxy().expect("drone proxy");
@@ -657,7 +668,7 @@ mod tests {
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25) };
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));

@@ -300,6 +300,8 @@ pub struct Build {
     /// The `WaitForSource` node from which S2's Hijack graph reports its own candidates (S3 asks for
     /// validation instead, event `validateTargets`).
     pub hijack_outputs_node: Option<i32>,
+    /// S2's Spiderbot (v1): a hunter instead of S3's escort, with its own template and graph waits.
+    pub spiderbot_hunter: Option<SpiderbotHunter>,
     /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
     #[serde(default)]
     pub area_weapons: HashMap<Id, crate::content::AreaWeapon>,
@@ -328,6 +330,24 @@ pub struct Build {
     pub combat: Combat,
     #[serde(skip)]
     pub matchmaking: MatchCatalog,
+}
+
+/// The v1 Spiderbot (`npc_skill020`, `bhv_skill_skill020`): it stays with its controller until it sees a hostile
+/// soldier, chases them and shocks them from `jump_distance` (`skill_player_skill020_facejump`), then dies.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpiderbotHunter {
+    pub npc_template: Id,
+    pub lifetime_ms: u64,
+    /// The deploy graph's `WaitForSource` nodes with source Server; each waits for the server's (empty) answer.
+    pub server_nodes: [i32; 2],
+    /// The graph kills the bot when its target is this far; it hunts only within it and in sight.
+    pub chase_range: f32,
+    pub jump_distance: f32,
+    /// The `skill020` shock: a talent action of its rule, its status graph and duration.
+    pub shock_action: Id,
+    pub shock_script: Id,
+    pub shock_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

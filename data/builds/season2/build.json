@@ -128,6 +128,16 @@
     "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 90, "minRadius": 0, "maxRadius": 6 }
   },
   "hijackOutputsNode": 1194,
+  "spiderbotHunter": {
+    "npcTemplate": "93D3086562B5BAE10011BA0FC98E7234",
+    "lifetimeMs": 20000,
+    "serverNodes": [2231, 3909],
+    "chaseRange": 100,
+    "jumpDistance": 2.5,
+    "shockAction": "222CDCC4668D48EB00030BD73230F701",
+    "shockScript": "222CDCC4668D85A9000310E3AA62CAEA",
+    "shockMs": 3000
+  },
   "areaWeapons": {
     "D68B02A45F6B22DD0002F702AE7FDD86": { "damage": 640, "radius": 4, "intervalMs": 1000 }
   },
@@ -148,6 +158,7 @@
     }
   },
   "abilityMechanics": [
+    "93D3086562B5BA440011B9FB1942B98B",
     "5C421F5C60B5E59B0005501B5E3FE613",
     "657B1595593EA9AC000034C46FE37752",
     "D67852696024474E0002D00AF381C1B0",

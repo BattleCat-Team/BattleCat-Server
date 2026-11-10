@@ -899,7 +899,8 @@ impl Abilities {
                 let authoritative = if npc.incinerator.is_some() {
                     ThrowRequest { origin: position, end: crate::game::actions::TrajectoryEnd { position, ..request.end }, ..request.clone() }
                 } else { request.clone() };
-                let deployment = Deployment::accepted(&authoritative, npc, weapon, clock as i64, server_clock, instance, entity);
+                let deployment = Deployment::accepted(&authoritative, npc, weapon, clock as i64, server_clock, instance, entity)
+                    .with_hunter(build.spiderbot_hunter);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
                 self.deployment = Some(deployment);
                 self.bot_route = BotRoute::default();
@@ -956,6 +957,10 @@ pub(super) fn granted_item(build: &Build, inventory: &Inventory) -> Option<(Id, 
     let mut mechanic = content::get().ability(item_type)?.mechanic?;
     if let (Mechanic::DeployedNpc(npc), Some(values)) = (&mut mechanic, build.deployed_npcs.get(&item_type)) {
         (npc.cooldown_ms, npc.max_health, npc.base_health) = (values.cooldown_ms, values.max_health, values.base_health);
+    }
+    if let (Mechanic::DeployedNpc(npc), Some(hunter)) = (&mut mechanic, build.spiderbot_hunter) && npc.spiderbot.is_some() {
+        // The v1 deploy graph spawns the bot itself, not in a v2 child graph.
+        (npc.npc_template, npc.spawn_in_child, npc.lifetime_ms) = (hunter.npc_template, false, Some(hunter.lifetime_ms));
     }
     Some((item_type, mechanic))
 }
@@ -1360,20 +1365,22 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_build_does_not_start_a_shared_mechanic() {
-        // Season 2 has only the older Spiderbot deployment graph.
+    fn season2_throws_the_older_hunting_spiderbot() {
+        // Season 2 has only the older Spiderbot deployment graph: its own template, no v2 child graph, a hunter.
         let frame = Message::parse(&fixture!("season3-spiderbot-throw-input")).unwrap();
         let request = crate::game::input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         let faction = content::get().faction(1).unwrap();
-        for (build, accepted) in [(season3(), true), (season2(), false)] {
+        for build in [season3(), season2()] {
             let mut inventory = Inventory::starting_at(request.item.low);
             let mut ids = IdTable::default();
             ids.add(&[Id::NULL, LOCAL_PLAYER]);
             inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
             let mut abilities = Abilities::new(None);
             abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, [0.; 3]);
-            assert_eq!(abilities.deployment.is_some(), accepted);
+            let deployment = abilities.deployment.expect("a thrown Spiderbot");
+            assert_eq!(deployment.hunter(), build.spiderbot_hunter);
         }
+        assert!(season3().spiderbot_hunter.is_none() && season2().spiderbot_hunter.is_some());
     }
 
     #[test]
