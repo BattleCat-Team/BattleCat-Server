@@ -175,6 +175,8 @@ pub struct Layout {
     pub npc_state_counters: usize,
     /// The native faction enum's "none" value; requests above it are invalid.
     pub faction_none: i32,
+    /// A talent-rule record's int after the optional byte (S3 record +172); S2 records (176 bytes) have none.
+    pub talent_rule_int: bool,
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.

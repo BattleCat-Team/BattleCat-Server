@@ -104,7 +104,8 @@
   },
   "layout": {
     "npcStateCounters": 35,
-    "factionNone": 31
+    "factionNone": 31,
+    "talentRuleInt": true
   },
   "factionMaxHealth": {
     "8": 115

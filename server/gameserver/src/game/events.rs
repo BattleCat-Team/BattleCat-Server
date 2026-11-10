@@ -267,7 +267,7 @@ pub fn talent_rule(build: &Build, agent: Id, instance: Id, action: Id, state: Ta
     w.uint(1);
     for id in [agent, instance, action, Id::NULL, Id::NULL, agent] { w.id(id); }
     w.boolean(false);
-    w.int(0);
+    if build.layout.talent_rule_int { w.int(0); }
     match state {
         TalentRuleState::Activate { remaining_ms } | TalentRuleState::Refresh { remaining_ms } => {
             w.int(if matches!(state, TalentRuleState::Refresh { .. }) { 2 } else { 1 });
@@ -476,8 +476,9 @@ mod tests {
         assert_eq!(refresh.body[9..], [4, 1, agent, 0x90, 3]);
         let event = Message::parse(&talent_rule(build, LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
         assert_eq!(event.body[9..], [12, 0]);
-        let season2 = Message::parse(&talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
-        assert_eq!((season2.opcode, season2.body), (42, event.body), "S2 42 shares S3 45's layout");
+        // S2 42 (record serializer `1ce1810`) lacks the int S3 45 (`281f500`) reads after the bool.
+        let older = Message::parse(&talent_rule(season2(), LOCAL_PLAYER, instance, rule, TalentRuleState::End, &ids)).unwrap();
+        assert_eq!((older.opcode, &older.body[..8], &older.body[8..]), (42, &header[..8], &[12, 0][..]));
     }
 
     #[test]
