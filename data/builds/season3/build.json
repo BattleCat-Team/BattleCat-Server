@@ -89,6 +89,7 @@
     "agentVisibility": 7,
     "matchWinners": 278,
     "matchResults": 285,
+    "cutsceneChange": 115,
     "streamTags": 403,
     "matchPlayer": 35
   },
@@ -193,6 +194,13 @@
     "kill": 17
   },
   "healScore": 25,
+  "mvpScene": {
+    "cutscene": "77CAF215620EE1E800031E52D173926C",
+    "maleNpc": "2736B3656140CCB000084F0E4D8E62F7",
+    "femaleNpc": "CD2AF9496345F0B10006378C7863833C",
+    "outfitScript": "2736B3656140C36C0036695563ACE279",
+    "fallbackOutfit": "75CD3A2460ECB22600030A79F4C13499"
+  },
   "eventSources": {
     "headshotKill": 4,
     "meleeAttack": 53

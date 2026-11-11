@@ -70,6 +70,8 @@ pub struct Events {
     pub match_winners: Option<u16>,
     /// The retained match result the post-game screens list (S3 285); not reconstructed for Season 2.
     pub match_results: Option<u16>,
+    /// A cutscene state change for the recipient's local soldier (S3 115); not reconstructed for Season 2.
+    pub cutscene_change: Option<u16>,
     pub set_team: u16,
     pub teammates: u16,
     pub profile_operation: u16,
@@ -302,6 +304,8 @@ pub struct Build {
     pub hijack_outputs_node: Option<i32>,
     /// S2's Spiderbot (v1): a hunter instead of S3's escort, with its own template and graph waits.
     pub spiderbot_hunter: Option<SpiderbotHunter>,
+    /// The post-game MVP scene (`scr_bc_lt_mvp`); not reconstructed for Season 2.
+    pub mvp_scene: Option<MvpScene>,
     /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
     #[serde(default)]
     pub area_weapons: HashMap<Id, crate::content::AreaWeapon>,
@@ -330,6 +334,18 @@ pub struct Build {
     pub combat: Combat,
     #[serde(skip)]
     pub matchmaking: MatchCatalog,
+}
+
+/// The post-game MVP scene: the presentation NPC (`bc_mvp_npc`, `bc_mvp_female_npc`), dressed by `bc_mvp_oufit` in the
+/// MVP outfit of the player's outfit (or `fallback_outfit`), plays `cutscene` (the fallback pose's `.mcutscene`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MvpScene {
+    pub cutscene: Id,
+    pub male_npc: Id,
+    pub female_npc: Id,
+    pub outfit_script: Id,
+    pub fallback_outfit: Id,
 }
 
 /// The v1 Spiderbot (`npc_skill020`, `bhv_skill_skill020`): it stays with its controller until it sees a hostile
@@ -485,6 +501,8 @@ pub struct MapLoading {
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
     /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
     pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
+    /// The MVP stage's NPC portal; the stage's sequence entities place the NPC.
+    pub mvp_stage: Option<crate::content::Spawn>,
 }
 
 /// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that

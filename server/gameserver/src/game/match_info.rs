@@ -311,6 +311,11 @@ const PVP_SCORE: usize = 26;
 const GENERAL_ASSISTS: usize = 28;
 const RESULT_STATS: usize = 59;
 
+/// Players best first: most kills, then most damage, then fewest deaths. The best player is the MVP once they killed.
+pub(super) fn rank(stats: &super::match_roster::Stats) -> impl Ord + use<> {
+    (std::cmp::Reverse(stats.kills), std::cmp::Reverse(stats.damage), stats.deaths)
+}
+
 /// The match result the post-game screens list (S3 285, retained by `115a570`). The top-level personal bests and the
 /// XP block stay zero: there is no progression yet. Teams list their players best first, and the MVP team is the
 /// team whose first player is the best (`264e9e0` takes that team's first player).
@@ -318,7 +323,7 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
     use super::team::native;
     let Some(delimiter) = build.events.match_results else { return Vec::new() };
     let mut ranked = results.rows.iter().collect::<Vec<_>>();
-    ranked.sort_by_key(|row| (std::cmp::Reverse(row.stats.kills), std::cmp::Reverse(row.stats.damage), row.stats.deaths));
+    ranked.sort_by_key(|row| rank(&row.stats));
     let highlights = highlights(&ranked);
     let mvp = ranked.first().filter(|row| row.stats.kills > 0).map(|row| row.team);
     let local = results.local.map_or(0, |team| results.scores[team as usize]);

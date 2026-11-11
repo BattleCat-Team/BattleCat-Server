@@ -38,6 +38,7 @@ impl Faction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Character {
     pub faction: i32,
+    pub female: bool,
     /// Confirm its selection (FactionUpdate kind 7), then grant and equip it.
     pub default_outfit: Option<Id>,
 }
@@ -737,6 +738,8 @@ struct CharacterFile {
 struct CharacterEntry {
     id: Id,
     faction: i32,
+    /// 0 is female.
+    gender: u8,
     default_outfit: Option<Named>,
 }
 
@@ -846,6 +849,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     })).collect();
     let characters = read::<CharacterFile>(&folder.join("characters.json"))?.characters.into_iter().map(|entry| (entry.id, Character {
         faction: entry.faction,
+        female: entry.gender == 0,
         default_outfit: entry.default_outfit.map(|outfit| outfit.id),
     })).collect();
     let weapon = |weapon: Named, modifiers: Vec<Named>| LoadoutWeapon {

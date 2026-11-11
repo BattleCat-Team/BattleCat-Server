@@ -596,6 +596,36 @@ impl Instance {
         }
     }
 
+    /// Plays the MVP scene in every client: the best player, as the results rank them, once they killed.
+    fn show_mvp(&mut self) {
+        let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene) else { return };
+        let Some(mvp) = self.members.iter().filter(|seat| seat.member.team.is_some())
+            .min_by_key(|seat| super::match_info::rank(&seat.member.stats)).filter(|seat| seat.member.stats.kills > 0) else { return };
+        let mvp_conn = mvp.member.conn();
+        let female = mvp.member.appearance().and_then(|appearance| appearance.character)
+            .and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { continue };
+            let agent = if member.conn() == mvp_conn { LOCAL_PLAYER } else {
+                match member.remotes.get(&mvp_conn) { Some(Some(remote)) => remote.entity, _ => continue }
+            };
+            let Ok(npc) = member.remote_npcs.allocate() else { continue };
+            member.mvp_npc = Some(npc);
+            let frames = super::mvp::show(member.build, &scene, stage, female, agent, npc, &mut member.ids);
+            seat.send(("mvp-scene", frames), &self.log);
+        }
+    }
+
+    fn hide_mvp(&mut self) {
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (Some(npc), Some(scene)) = (member.mvp_npc.take(), member.build.mvp_scene) else { continue };
+            let frames = super::mvp::hide(member.build, &scene, npc, &member.ids);
+            seat.send(("mvp-scene-end", frames), &self.log);
+        }
+    }
+
     /// Answers Hijack's candidate list. A hostile standing device the aim names changes to the
     /// hijacker's team and healer when it lies within the aim's range and sight; a hijacker under a
     /// disruption or still on cooldown takes nothing.
@@ -2061,7 +2091,12 @@ impl Instance {
         let loaded = self.members.iter().filter(|seat| seat.member.ready).count();
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(Instant::now(), loaded));
         for snapshot in snapshots {
-            if snapshot.state == super::match_info::GameModeState::PostRoundLogic { self.send_results(); }
+            match snapshot.state {
+                super::match_info::GameModeState::PostRoundLogic => self.send_results(),
+                super::match_info::GameModeState::PostGamePlayerPresentation => self.show_mvp(),
+                super::match_info::GameModeState::PostGameResults => self.hide_mvp(),
+                _ => {}
+            }
             for seat in &mut self.members {
                 if !seat.member.ready { continue; }
                 let frames = seat.member.match_state(&snapshot);

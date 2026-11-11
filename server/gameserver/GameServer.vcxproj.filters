@@ -227,6 +227,9 @@
     <None Include="src\game\mod.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\mvp.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\navigation.rs">
       <Filter>src\game</Filter>
     </None>
