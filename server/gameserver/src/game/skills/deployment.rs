@@ -514,9 +514,9 @@ impl Deployment {
             frames.extend(super::stop(build, proxy, super::first_child(self.instance), ids));
             frames.extend(super::stop(build, actor, self.instance, ids));
         }
-        // The turret's deploy graph waits for a death it never sees once the NPC is gone and keeps the
-        // HUD active until it times out; the server's cooldown takes over.
-        if self.npc.turret.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
+        // The turret's and the hunting Spiderbot's deploy graphs wait for a death or lifetime they never see
+        // once the NPC is gone and keep the HUD active until they time out; the server's cooldown takes over.
+        if self.npc.turret.is_some() || self.hunter.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
         frames
     }
 

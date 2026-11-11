@@ -523,6 +523,8 @@ impl Abilities {
     pub fn spiderbot_attack(&mut self, build: &Build, target: Id, victim: usize, ids: &mut IdTable, now: u64) -> Vec<u8> {
         let Some(deployment) = self.deployment.as_mut().filter(|deployment| deployment.hunter().is_some()) else { return Vec::new() };
         deployment.attack(victim, now);
+        let delay = deployment.refill_delay(self.refill);
+        if let Some((_, at)) = &mut self.deployment_refill { *at = deployment.refill_at(delay); }
         let deployment = *deployment;
         self.bot_route.path.clear();
         self.shown.push(Shown::DeploymentJump(deployment, target));
