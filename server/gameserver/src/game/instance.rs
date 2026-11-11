@@ -469,6 +469,7 @@ impl Instance {
         let shots = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_shots()).unwrap_or_default();
         for shot in shots {
             self.damage_deployments(index, &shot);
+            self.shoot_mines(index, &shot);
             self.damage_players(index, &shot);
         }
         let hijacks = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_hijacks()).unwrap_or_default();
@@ -910,7 +911,9 @@ impl Instance {
         let player = &mut member.gameplay.as_mut().expect("a victim plays").player;
         let (applied, health_lost) = player.take_damage(member.build, hit.amount, now);
         let killed = !player.alive();
+        let own = shooter == victim;
         match player.attackers.iter_mut().find(|attacker| attacker.conn == shooter_conn) {
+            _ if own => {}
             Some(attacker) => { attacker.damage += health_lost; attacker.at = now; }
             None => player.attackers.push(super::player::Attacker { conn: shooter_conn, damage: health_lost, at: now }),
         }
@@ -922,6 +925,7 @@ impl Instance {
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
             frames.extend(player.abilities.end_ability_field(member.build, &player.inventory, &member.ids, now));
+            frames.extend(player.abilities.clear_mines(member.build, &member.ids));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
@@ -929,6 +933,15 @@ impl Instance {
             frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
         }
         self.members[victim].send(("player-damage", frames), &self.log);
+        if own {
+            // A soldier's own blast gives neither kill credit nor a hit marker.
+            if killed {
+                for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
+                self.sync_match_roster(true);
+                self.report_death(shooter, victim, weapon, &hit, incarnation, position);
+            }
+            return;
+        }
         let savior = killed && self.saved_teammate(shooter, victim_conn);
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
@@ -1324,8 +1337,11 @@ impl Instance {
             }
             let Some(died_at) = gameplay.died_at else {
                 gameplay.died_at = Some(now);
-                let frames = super::events::respawn_timer(member.build, now, plan.rules, &member.ids);
+                // Deaths without a damage source (admin kill, falling) leave mines too.
+                let mut frames = gameplay.player.abilities.clear_mines(member.build, &member.ids);
+                frames.extend(super::events::respawn_timer(member.build, now, plan.rules, &member.ids));
                 self.members[index].send(("respawn-timer", frames), &self.log);
+                self.show(index);
                 continue;
             };
             let requested = gameplay.respawn_requested;
@@ -1792,17 +1808,31 @@ impl Instance {
             radius: f32,
             /// A standing area reapplies its status while a player stays inside; a sweep reaches each once.
             standing: bool,
-            /// Lockout and the EMP also cancel abilities and destroy devices; the v1 Spiderbot's shock does not.
+            /// Lockout and the EMP also cancel abilities and damage devices; the v1 Spiderbot's shock does not.
             disrupts: bool,
+            /// What a disrupting sweep does to a hostile device: Lockout and the Spiderbot destroy it.
+            device_damage: f32,
         }
+        let pulses: Vec<(usize, super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
+            let pulses = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_emp_pulses());
+            pulses.into_iter().map(move |grenade| (index, grenade))
+        }).collect();
         let mut sweeps: Vec<Sweep> = self.members.iter().filter_map(|seat| {
             let member = &seat.member;
             let player = &member.gameplay.as_ref()?.player;
             let field = player.abilities.field?;
             let (lockout, radius) = field.lockout(member.server_clock())?;
             Some(Sweep { key: (member.conn(), field.instance), controller: member.conn(), team: member.team, position: player.position.position,
-                lockout, radius, standing: false, disrupts: true })
+                lockout, radius, standing: false, disrupts: true, device_damage: f32::MAX })
         }).collect();
+        // An EMP grenade disrupts hostile players and devices once, where it landed.
+        sweeps.extend(pulses.into_iter().filter_map(|(index, grenade)| {
+            let member = &self.members[index].member;
+            let crate::content::GrenadeEffect::Emp { radius, disrupt_ms, status_action, status_script, device_damage } = grenade.effect else { return None };
+            let lockout = crate::content::Lockout { status_action, status_script, cures_healing: Id::NULL, delay_ms: 0, sweep_ms: 1, radius, status_ms: disrupt_ms };
+            Some(Sweep { key: (member.conn(), grenade.weapon()), controller: member.conn(), team: member.team, position: grenade.position(),
+                lockout, radius, standing: false, disrupts: true, device_damage })
+        }));
         // A Spiderbot's EMP area disrupts hostile players and devices around it while it stands.
         sweeps.extend(self.members.iter().filter_map(|seat| {
             let member = &seat.member;
@@ -1815,23 +1845,26 @@ impl Instance {
                 let lockout = crate::content::Lockout { status_action: hunter.shock_action, status_script: hunter.shock_script,
                     cures_healing: Id::NULL, delay_ms: 0, sweep_ms: 1, radius: hunter.jump_distance, status_ms: hunter.shock_ms };
                 return (deployment.linked() && deployment.alive() && !deployment.attacked()).then_some(Sweep { key, controller, team, position: deployment.position(),
-                    lockout, radius: hunter.jump_distance, standing: false, disrupts: false });
+                    lockout, radius: hunter.jump_distance, standing: false, disrupts: false, device_damage: 0. });
             }
             let lockout = crate::content::Lockout { status_action: bot.disrupt_action, status_script: bot.disrupt_script, cures_healing: Id::NULL,
                 delay_ms: 0, sweep_ms: 1, radius: bot.pulse_radius, status_ms: bot.disrupt_ms };
-            Some(Sweep { key, controller, team, position: deployment.position(), lockout, radius: bot.pulse_radius, standing: true, disrupts: true })
+            Some(Sweep { key, controller, team, position: deployment.position(), lockout, radius: bot.pulse_radius, standing: true, disrupts: true, device_damage: f32::MAX })
         }));
         let hostile = |sweep: &Sweep, conn: usize, team: Option<team::Team>| sweep.controller != conn && sweep.team.is_some() && team.is_some() && sweep.team != team;
-        let destroyed: Vec<usize> = self.members.iter().enumerate().filter(|(_, seat)| {
-            let Some(deployment) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { return false };
-            deployment.linked() && deployment.alive() && sweeps.iter().filter(|sweep| sweep.disrupts).any(|sweep| hostile(sweep, deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by), deployment.team(seat.member.team))
+        let damaged: Vec<(usize, f32)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
+            let deployment = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment)?;
+            if !deployment.linked() || !deployment.alive() { return None; }
+            let owner = deployment.taken_by().map_or(seat.member.conn(), |(by, _)| by);
+            sweeps.iter().filter(|sweep| sweep.disrupts && hostile(sweep, owner, deployment.team(seat.member.team))
                 && distance(sweep.position, deployment.position()) <= sweep.radius)
-        }).map(|(index, _)| index).collect();
-        for index in destroyed {
+                .map(|sweep| sweep.device_damage).reduce(f32::max).map(|damage| (index, damage))
+        }).collect();
+        for (index, damage) in damaged {
             let member = &mut self.members[index].member;
             let now = member.server_clock();
             let practice = member.gameplay.as_mut().expect("device owner");
-            practice.player.abilities.damage_deployment(f32::MAX, now);
+            practice.player.abilities.damage_deployment(damage, now);
             let deployment = practice.player.abilities.deployment.expect("destroyed device");
             let frames = deployment.health(member.build, practice.player.snapshot_clock(member.build, now), &member.ids);
             self.members[index].send(("lockout-device", frames), &self.log);
@@ -2032,6 +2065,11 @@ impl Instance {
         self.drones();
         self.turrets();
         self.ballistic_weapons();
+        self.mine_triggers();
+        self.stuck_grenades();
+        self.grenade_blasts();
+        self.flash_victims();
+        self.smoke_clouds();
         self.flames();
         self.area_weapons();
         self.area_heal();

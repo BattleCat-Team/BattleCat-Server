@@ -36,6 +36,8 @@ pub struct Batch {
     /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
     pub positions: Vec<(i32, [f32; 3])>,
     pub headings: Vec<(i32, f32)>,
+    /// S3 movement-state bytes (input part 4); bit 4 is set while crouched or sliding.
+    pub movement_states: Vec<(i32, u8)>,
     pub baseline: u64,
     pub actions: Vec<BasicAction>,
     pub faction_requests: Vec<FactionRequest>,
@@ -50,8 +52,10 @@ pub struct Batch {
 
 impl Batch {
     pub fn heading(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<f32> {
-        self.headings.iter().filter(|(sequence, _)| *sequence <= newest.sequence
-            && latest.is_none_or(|latest| *sequence > latest.sequence)).max_by_key(|(sequence, _)| sequence).map(|(_, heading)| *heading)
+        newest_value(&self.headings, latest, newest)
+    }
+    pub fn crouched(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
+        newest_value(&self.movement_states, latest, newest).map(|state| state & CROUCHED != 0)
     }
     pub fn world_position(&self, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
         self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
@@ -67,6 +71,14 @@ impl Batch {
         // The clock keeps all 64 bits: the acknowledgement writes it as signed64 ZigZag.
         Some(Checkpoint { sequence: record.sequence, clock: self.baseline.wrapping_add_signed(record.offset.into()) as i64 })
     }
+}
+
+const CROUCHED: u8 = 4;
+
+/// The value of the newest record up to `newest` that `latest` has not applied yet.
+fn newest_value<T: Copy>(values: &[(i32, T)], latest: Option<Checkpoint>, newest: Checkpoint) -> Option<T> {
+    values.iter().filter(|(sequence, _)| *sequence <= newest.sequence && latest.is_none_or(|latest| *sequence > latest.sequence))
+        .max_by_key(|(sequence, _)| sequence).map(|(_, value)| *value)
 }
 
 /// Decodes a client input batch. `latest` resolves compressed S3 sequences.
@@ -199,9 +211,11 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         if flags & 128 != 0 {
             r.int()?;
         }
-        if flags & 8 != 0 {
-            state.parts[4] = Some(vec![r.byte()?]);
-        }
+        let movement_state = if flags & 8 != 0 {
+            let state_byte = r.byte()?;
+            state.parts[4] = Some(vec![state_byte]);
+            Some(state_byte)
+        } else { None };
         if flags & 32 != 0 {
             state.parts[5] = Some(vec![r.byte()?]);
         }
@@ -217,6 +231,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             if let Some(position) = position { batch.positions.push((sequence, position)); }
             if let Some(heading) = heading { batch.headings.push((sequence, heading)); }
+            if let Some(movement_state) = movement_state { batch.movement_states.push((sequence, movement_state)); }
             newest = Some(Checkpoint { sequence, clock });
             batch.records.push(Record { sequence, offset: i32::try_from(clock - base)? });
         }

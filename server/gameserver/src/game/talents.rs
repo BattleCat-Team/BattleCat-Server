@@ -1,7 +1,7 @@
 //! Starts and stops native passive-talent scripts when the faction changes.
 
 use crate::build::Build;
-use crate::content::{AreaHeal, Faction, Lockout};
+use crate::content::{AreaHeal, Faction, Flash, Lockout};
 use crate::wire::{Id, IdTable};
 
 use super::events;
@@ -61,6 +61,47 @@ pub struct Disruption {
     /// The status graph, started after the client has processed the rule.
     pub graph: Option<Id>,
     pub until: u64,
+}
+
+/// A flashbang look-at script started on this player, waiting for the camera report that decides the blind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlashLook {
+    pub instance: Id,
+    pub flash: Flash,
+    pub position: [f32; 3],
+    /// Only hostile victims get the status (its talent rule targets no friendly agents).
+    pub blinds: bool,
+    /// The script finishes 5 s after it starts.
+    pub until: u64,
+}
+
+/// A flashbang's `Blind` status on this player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blind {
+    pub flash: Flash,
+    pub instance: Id,
+    /// The status graph, started after the client has processed the rule.
+    pub graph: Option<Id>,
+    pub until: u64,
+}
+
+impl Blind {
+    /// Starts the status graph one tick after the rule, and ends both when the status runs out.
+    pub fn tick(blind: &mut Option<Blind>, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) -> Vec<u8> {
+        let Some(status) = blind.as_mut() else { return Vec::new() };
+        let mut frames = Vec::new();
+        if now >= status.until {
+            frames.extend(events::talent_rule(build, LOCAL_PLAYER, status.instance, status.flash.status_action, events::TalentRuleState::End, ids));
+            if let Some(graph) = status.graph { frames.extend(skills::stop(build, LOCAL_PLAYER, graph, ids)); }
+            *blind = None;
+        } else if status.graph.is_none() {
+            let graph = inventory.instance();
+            frames.extend(events::announce(build, ids, &[status.flash.status_script, graph]));
+            frames.extend(skills::start_for_rule(build, LOCAL_PLAYER, status.flash.status_script, graph, status.instance, ids));
+            status.graph = Some(graph);
+        }
+        frames
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

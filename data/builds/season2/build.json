@@ -122,6 +122,7 @@
     }
   },
   "blasts": {
+    "5C421F5C5FCDF4600002D876115C6466": { "minDamage": 35, "maxDamage": 140, "minRadius": 0.75, "maxRadius": 6 },
     "D67852696024474E0002D00AF381C1B0": { "minDamage": 60, "maxDamage": 120, "minRadius": 1.2, "maxRadius": 4,
       "falloff": [[0.016037733, 0.55914825], [0.6666667, 0.5]] },
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 110, "minRadius": 0, "maxRadius": 7 },

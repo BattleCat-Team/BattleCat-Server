@@ -16,7 +16,7 @@ mod status;
 pub mod turret;
 pub use deployment::Deployment;
 pub use equipped::{EquippedSkill, Field};
-pub use grenade::Grenade;
+pub use grenade::{Stuck, Grenade, MineEvent};
 pub use hijack::Targets;
 pub use status::UserStatus;
 
@@ -68,6 +68,16 @@ pub fn pulse_created(build: &Build, actor: Id, instance: Id, node: i32, pulse: i
 
 /// Confirms networked graph variables before their five-second local predictions expire.
 pub fn sync_floats(build: &Build, actor: Id, instance: Id, values: &[(i32, f32)], ids: &IdTable) -> Vec<u8> {
+    let values: Vec<_> = values.iter().map(|&(index, value)| (index, "float", value.to_string())).collect();
+    sync_variables(build, actor, instance, &values, ids)
+}
+
+pub fn sync_bool(build: &Build, actor: Id, instance: Id, index: i32, value: bool, ids: &IdTable) -> Vec<u8> {
+    sync_variables(build, actor, instance, &[(index, "bool", value.to_string())], ids)
+}
+
+/// Variable index, native type name and JSON value of each networked graph variable.
+fn sync_variables(build: &Build, actor: Id, instance: Id, values: &[(i32, &str, String)], ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.skill_variables else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.int(1);
@@ -76,10 +86,10 @@ pub fn sync_floats(build: &Build, actor: Id, instance: Id, values: &[(i32, f32)]
     w.int(0);
     w.boolean(false);
     w.uint(values.len() as u32);
-    for &(index, value) in values {
-        w.int(index);
-        w.string("float");
-        w.string(&value.to_string());
+    for (index, type_name, value) in values {
+        w.int(*index);
+        w.string(type_name);
+        w.string(value);
     }
     w.into_message(event)
 }
@@ -171,6 +181,19 @@ impl NodeOutputs {
         let list = text.strip_prefix('{')?.strip_suffix('}')?;
         list.split(',').map(str::trim).filter(|item| !item.is_empty())
             .map(|item| Id::from_guid(item.strip_prefix("#&")?).ok()).collect()
+    }
+
+    /// Exactly `N` finite `float3` values.
+    pub fn vectors<const N: usize>(&self) -> Option<[[f32; 3]; N]> {
+        if self.values.len() != N { return None; }
+        let mut vectors = [[0.; 3]; N];
+        for (vector, (kind, text)) in vectors.iter_mut().zip(&self.values) {
+            if kind != "float3" { return None; }
+            let mut axes = text.split(' ').map(str::parse::<f32>);
+            *vector = [axes.next()?.ok()?, axes.next()?.ok()?, axes.next()?.ok()?];
+            if axes.next().is_some() || !vector.iter().all(|v| v.is_finite()) { return None; }
+        }
+        Some(vectors)
     }
 
     /// Where a ray cast hit, if this reports one: `bool true`, the entity, `float3`.

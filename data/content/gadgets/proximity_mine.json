@@ -1,0 +1,30 @@
+{
+  "name": "Proximity Mine",
+  "item": "5C421F5C5FCDF9AD0002D8B470659181",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "5C421F5C5FD7870F00219FE359494DCC",
+    "variant": 0,
+    "maxFuseMs": 0,
+    "detonation": "triggered",
+    "effect": {
+      "kind": "mine",
+      "armMs": 1750,
+      "triggerRadius": 3,
+      "hopMs": 750,
+      "hopHeight": 1.5,
+      "triggerVariable": 1,
+      "serverNodes": [12648, 9989, 9986, 9984],
+      "pollNode": 10155,
+      "pollMs": 1000,
+      "ownerDeathNode": 9982,
+      "crouchedDamage": 25,
+      "limit": 2
+    },
+    "groundObject": {
+      "spawnNode": 10007,
+      "typeId": 2967393795,
+      "health": 1
+    }
+  }
+}

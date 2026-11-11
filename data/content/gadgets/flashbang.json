@@ -1,0 +1,26 @@
+{
+  "name": "Flashbang Grenade",
+  "item": "5C421F5C5FCDF5BA0002D89095A8DA37",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "5C421F5C5FCA0923000314C6F85D27D3",
+    "variant": 0,
+    "maxFuseMs": 1500,
+    "effect": {
+      "kind": "flash",
+      "radius": 20,
+      "lookAtScript": "5C421F5C5FD74E56000F952C1FE207CF",
+      "cameraNode": 635,
+      "durationMs": 4500,
+      "minDurationMs": 500,
+      "distanceCurve": [[0, 1], [5, 1], [20, 0]],
+      "angleCurve": [[-0.112923, 1], [0, 1], [30, 0.6666], [60, 0.3333], [90, 0.1], [100, 0]],
+      "statusAction": "886631C55AB4D8DC00028184F79EB475",
+      "statusScript": "777869BC553923340000569483DCEB1E"
+    },
+    "groundObject": {
+      "spawnNode": 8248,
+      "typeId": 2471704738
+    }
+  }
+}

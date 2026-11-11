@@ -121,7 +121,7 @@ impl Deployment {
         let hunter = self.hunter.filter(|_| self.attacked)?;
         if request.bound || request.type_id != hunter.jump_object_type || ids.index(request.object).is_some() { return None; }
         let object = crate::game::object_state::WorldSkillObject { object: request.object, owner, source: request.source,
-            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node },
+            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node, health: None },
             position: request.position, rotation: request.rotation };
         let mut frames = events::announce(build, ids, &[object.object, object.source]);
         frames.extend(object.message(build, ids));

@@ -1,0 +1,23 @@
+{
+  "name": "Smoke Grenade",
+  "item": "5C421F5C5FCDF94F0002D8AE59999EB6",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "BCDE37F15FCA456C0003148BEF8260BC",
+    "variant": 0,
+    "maxFuseMs": 0,
+    "detonation": "impact",
+    "effect": {
+      "kind": "smoke",
+      "radius": 4.5,
+      "height": 3,
+      "durationMs": 10000,
+      "statusMs": 200,
+      "statusAction": "56F094C865F339770004A46792FF965E"
+    },
+    "groundObject": {
+      "spawnNode": 7887,
+      "typeId": 2304706298
+    }
+  }
+}

@@ -50,6 +50,10 @@ pub struct Gameplay {
     /// Non-renewing areas already applied to this player, by owner connection and graph instance.
     pub(super) applied_healing_areas: Vec<(usize, Id)>,
     pub(super) disruption: Option<super::talents::Disruption>,
+    pub(super) flash_looks: Vec<super::talents::FlashLook>,
+    pub(super) blind: Option<super::talents::Blind>,
+    /// The smoke status: its rule instance and when it runs out unless renewed.
+    pub(super) smoked: Option<(Id, u64)>,
     pub(super) burning: Option<super::skills::fire::Burning>,
     pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.
@@ -106,7 +110,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
@@ -120,7 +124,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -142,6 +146,35 @@ impl Gameplay {
     }
 
     /// S2's Hijack graph reports its candidates itself; the world takes the valid ones as S3's answer does.
+    /// A flashbang look-at script's camera report: blinds a hostile victim for the duration its graph computes.
+    /// Returns None when the outputs belong to no waiting look-at script.
+    pub fn on_flash_camera(&mut self, build: &Build, outputs: &super::skills::NodeOutputs, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
+        self.flash_looks.retain(|look| now < look.until);
+        let index = self.flash_looks.iter().position(|look| look.instance == outputs.instance && look.flash.camera_node == outputs.node)?;
+        let look = self.flash_looks.swap_remove(index);
+        let [camera, view] = outputs.vectors::<2>()?;
+        let player = &mut self.player;
+        if !look.blinds || !player.alive() { return Some(Vec::new()); }
+        let distance = super::skills::ballistic::distance(look.position, player.position.position);
+        let Some(duration) = look.flash.blind_ms(look.position, distance, camera, view) else { return Some(Vec::new()) };
+        let until = now + duration;
+        Some(match self.blind.as_mut() {
+            Some(blind) => {
+                blind.until = blind.until.max(until);
+                super::events::talent_rule(build, LOCAL_PLAYER, blind.instance, look.flash.status_action,
+                    super::events::TalentRuleState::Refresh { remaining_ms: blind.until - now }, ids)
+            }
+            None => {
+                let instance = player.inventory.instance();
+                let mut frames = super::events::announce(build, ids, &[look.flash.status_action, instance]);
+                frames.extend(super::events::talent_rule(build, LOCAL_PLAYER, instance, look.flash.status_action,
+                    super::events::TalentRuleState::Activate { remaining_ms: duration }, ids));
+                self.blind = Some(super::talents::Blind { flash: look.flash, instance, graph: None, until });
+                frames
+            }
+        })
+    }
+
     pub fn on_hijack_outputs(&mut self, build: &Build, outputs: &super::skills::NodeOutputs) -> anyhow::Result<()> {
         let targets = super::skills::Targets::reported(outputs, LOCAL_PLAYER)?;
         let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)
@@ -427,6 +460,7 @@ impl Gameplay {
                 }
             }
             echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
+            player.abilities.on_impacts(&batch.impacts);
             echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
@@ -445,6 +479,7 @@ impl Gameplay {
             if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
                 player.position.angle = heading;
             }
+            if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
             if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
                 && player.position_correction.is_none()
                 && let Some(position) = batch.world_position(player.input, checkpoint, player.origin)
