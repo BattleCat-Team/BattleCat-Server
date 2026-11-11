@@ -341,6 +341,8 @@ pub struct SpiderbotHunter {
     pub lifetime_ms: u64,
     /// The deploy graph's `WaitForSource` nodes with source Server; each waits for the server's (empty) answer.
     pub server_nodes: [i32; 2],
+    /// The same wait in the graph's owner listener: a client that sees the bot change owner (Hijack) waits here.
+    pub owner_change_node: i32,
     /// The graph kills the bot when its target is this far; it hunts only within it and in sight.
     pub chase_range: f32,
     pub jump_distance: f32,

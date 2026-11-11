@@ -1942,6 +1942,9 @@ impl Instance {
             if let Some(owner) = owner.filter(|_| deployment.alive()) {
                 let clock = member.gameplay.as_ref().expect("device owner").player.snapshot_clock(member.build, now);
                 let mut frames = deployment.recreated(owner, clock, member.build, &member.ids);
+                if let Some(hunter) = deployment.hunter() {
+                    frames.extend(super::events::wait_for_source(member.build, LOCAL_PLAYER, deployment.instance, hunter.owner_change_node, &member.ids));
+                }
                 // The device's visuals (El Remedio's mist) come from a script that only runs on devices owned by others.
                 if let Some(script) = deployment.remote_script() {
                     let instance = member.gameplay.as_mut().expect("device owner").player.inventory.instance();

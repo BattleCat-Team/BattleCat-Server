@@ -132,6 +132,7 @@
     "npcTemplate": "93D3086562B5BAE10011BA0FC98E7234",
     "lifetimeMs": 20000,
     "serverNodes": [2231, 3909],
+    "ownerChangeNode": 2333,
     "chaseRange": 100,
     "jumpDistance": 2.5,
     "jumpScript": "93D3086562AAFCF70002FE1BFEF8D715",
