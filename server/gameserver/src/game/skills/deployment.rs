@@ -43,6 +43,8 @@ enum Phase { Flying, Spawning, Linked }
 
 /// The face jump graph's instance: a native child of the deployment graph no other graph uses.
 const JUMP_CHILD: u32 = 90;
+/// The jump graph starts its animation script first and the head-collision graph second.
+const HEAD_COLLISION_CHILD: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Deployment {
@@ -72,8 +74,9 @@ pub struct Deployment {
     next_shot: u64,
     tracking: super::turret::Tracking,
     hunter: Option<crate::build::SpiderbotHunter>,
-    /// The v1 Spiderbot jumped on a soldier's face: it hides on them until its shock ends.
-    attacked: bool,
+    /// The v1 Spiderbot jumped at this player (connection): its shock starts at this server clock, and
+    /// the bot rides them until it ends.
+    prey: Option<(usize, u64)>,
 }
 
 impl Deployment {
@@ -98,7 +101,7 @@ impl Deployment {
             phase: Phase::Flying, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, attacked: false }
+            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -108,18 +111,45 @@ impl Deployment {
 
     pub fn hunter(&self) -> Option<crate::build::SpiderbotHunter> { self.hunter }
 
-    pub fn attacked(&self) -> bool { self.attacked }
+    /// The player the bot jumped at.
+    pub fn prey(&self) -> Option<usize> { self.prey.map(|(victim, _)| victim) }
+
+    /// The jumped-at player once the jump has landed.
+    pub fn shocking(&self, now: u64) -> Option<usize> {
+        self.prey.filter(|&(_, lands_at)| now >= lands_at).map(|(victim, _)| victim)
+    }
 
     /// The face jump ends the hunt; the bot lasts on its target until the shock it applies ends.
-    pub fn attack(&mut self, shock_ms: u64, now: u64) {
-        self.attacked = true;
-        self.expires_at = self.expires_at.min(now + shock_ms);
+    pub fn attack(&mut self, victim: usize, now: u64) {
+        let hunter = self.hunter.expect("a hunting Spiderbot");
+        self.prey = Some((victim, now + hunter.jump_ms));
+        self.expires_at = self.expires_at.min(now + hunter.jump_ms + hunter.shock_ms);
+    }
+
+    /// The riding bot's hit box follows its victim's head.
+    pub fn ride(&mut self, head: [f32; 3]) { self.pos = head; }
+
+    fn head_collision(&self) -> Id {
+        super::nth_child(super::nth_child(self.instance, JUMP_CHILD), HEAD_COLLISION_CHILD)
+    }
+
+    /// The leap's hitbox for a client whose head-collision graph runs on another player's soldier: such a
+    /// graph does not request the object and waits for the server's, under its own instance.
+    pub fn remote_jump_object(&self, build: &Build, object: Id, owner: Id, ids: &mut IdTable) -> Vec<u8> {
+        let hunter = self.hunter.expect("a hunting Spiderbot");
+        let world = crate::game::object_state::WorldSkillObject { object, owner, source: self.head_collision(),
+            kind: crate::content::PredictedObject { type_id: hunter.jump_object_type, spawn_node: hunter.jump_object_node },
+            position: self.pos, rotation: [0., 0., 1.] };
+        let mut frames = events::announce(build, ids, &[world.object, world.source]);
+        frames.extend(world.message(build, ids));
+        frames
     }
 
     /// Confirms the leaping bot a client's head-collision graph predicted for this jump, as `owner` in that client.
     pub fn jump_object(&self, build: &Build, request: &super::ObjectRequest, owner: Id, ids: &mut IdTable) -> Option<Vec<u8>> {
-        let hunter = self.hunter.filter(|_| self.attacked)?;
-        if request.bound || request.type_id != hunter.jump_object_type || ids.index(request.object).is_some() { return None; }
+        let hunter = self.hunter.filter(|_| self.prey.is_some())?;
+        if request.bound || request.type_id != hunter.jump_object_type || request.node != hunter.jump_object_node
+            || request.source != self.head_collision() || ids.index(request.object).is_some() { return None; }
         let object = crate::game::object_state::WorldSkillObject { object: request.object, owner, source: request.source,
             kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node },
             position: request.position, rotation: request.rotation };
@@ -706,7 +736,7 @@ mod tests {
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, attacked: false };
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));

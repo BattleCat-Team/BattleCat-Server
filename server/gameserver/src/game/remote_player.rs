@@ -46,6 +46,8 @@ pub enum Shown {
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
     /// The v1 Spiderbot jumps on this soldier's face.
     DeploymentJump(Deployment, Id),
+    /// The leap's hitbox exists: other clients' jump graphs wait for it before they show the leap.
+    DeploymentJumpObject(Deployment),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
     FieldStopped { instance: Id },
@@ -266,6 +268,13 @@ impl Remote {
                 Some(view) => {
                     *view = deployment.with_ids(view.instance, view.entity);
                     view.face_jump(build, *target, ids)
+                }
+                None => Vec::new(),
+            },
+            Shown::DeploymentJumpObject(deployment) => match self.deployments.get(&deployment.instance).copied() {
+                Some(view) => {
+                    let object = self.inventory.instance();
+                    deployment.with_ids(view.instance, view.entity).remote_jump_object(build, object, self.entity, ids)
                 }
                 None => Vec::new(),
             },

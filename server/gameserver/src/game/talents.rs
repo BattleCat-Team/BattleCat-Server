@@ -61,6 +61,20 @@ pub struct Disruption {
     /// The status graph, started after the client has processed the rule.
     pub graph: Option<Id>,
     pub until: u64,
+    pub shock: Option<Shock>,
+}
+
+/// A riding Spiderbot's shock: it damages in ticks and ends with the bot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shock {
+    /// The bot: its owner's connection and deployment instance.
+    pub bot: (usize, Id),
+    /// The player it works for, and the Spiderbot item for the kill feed.
+    pub source: usize,
+    pub weapon: Id,
+    pub tick_damage: f32,
+    pub tick_ms: u64,
+    pub next_tick: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

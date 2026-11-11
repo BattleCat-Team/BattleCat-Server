@@ -135,10 +135,14 @@
     "chaseRange": 100,
     "jumpDistance": 2.5,
     "jumpScript": "93D3086562AAFCF70002FE1BFEF8D715",
+    "jumpMs": 500,
     "jumpObjectType": 3135842552,
+    "jumpObjectNode": 14,
     "shockAction": "222CDCC4668D48EB00030BD73230F701",
-    "shockScript": "222CDCC4668D85A9000310E3AA62CAEA",
-    "shockMs": 3000
+    "shockScript": "777869BC5457578100001F642F1B00DC",
+    "shockMs": 3000,
+    "shockDamage": 40,
+    "shockTickMs": 300
   },
   "areaWeapons": {
     "D68B02A45F6B22DD0002F702AE7FDD86": { "damage": 640, "radius": 4, "intervalMs": 1000 }

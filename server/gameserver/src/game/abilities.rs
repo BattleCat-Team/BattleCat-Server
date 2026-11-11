@@ -463,7 +463,8 @@ impl Abilities {
             self.shown.push(Shown::GrenadeObject(object));
             return Ok(Some(frames));
         }
-        if let Some(frames) = self.deployment.and_then(|deployment| deployment.jump_object(build, request, LOCAL_PLAYER, ids)) {
+        if let Some(deployment) = self.deployment && let Some(frames) = deployment.jump_object(build, request, LOCAL_PLAYER, ids) {
+            self.shown.push(Shown::DeploymentJumpObject(deployment));
             return Ok(Some(frames));
         }
         let skill = self.equipped.as_mut().context("no active ultimate for the skill object")?;
@@ -519,13 +520,17 @@ impl Abilities {
 
     /// The v1 Spiderbot's face jump on `target` (the owner's ID of the soldier): the owner's frames now, the
     /// other views through `shown`.
-    pub fn spiderbot_attack(&mut self, build: &Build, target: Id, ids: &mut IdTable, now: u64) -> Vec<u8> {
-        let Some(deployment) = self.deployment.as_mut() else { return Vec::new() };
-        let Some(hunter) = deployment.hunter() else { return Vec::new() };
-        deployment.attack(hunter.shock_ms, now);
+    pub fn spiderbot_attack(&mut self, build: &Build, target: Id, victim: usize, ids: &mut IdTable, now: u64) -> Vec<u8> {
+        let Some(deployment) = self.deployment.as_mut().filter(|deployment| deployment.hunter().is_some()) else { return Vec::new() };
+        deployment.attack(victim, now);
         let deployment = *deployment;
+        self.bot_route.path.clear();
         self.shown.push(Shown::DeploymentJump(deployment, target));
         deployment.face_jump(build, target, ids)
+    }
+
+    pub fn ride_deployment(&mut self, head: [f32; 3]) {
+        if let Some(deployment) = self.deployment.as_mut() { deployment.ride(head); }
     }
 
     pub fn take_area_shot(&mut self) -> Option<content::AreaWeapon> { self.area_shot.take() }
@@ -1391,8 +1396,15 @@ mod tests {
             inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
             let mut abilities = Abilities::new(None);
             abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, [0.; 3]);
-            let deployment = abilities.deployment.expect("a thrown Spiderbot");
+            let mut deployment = abilities.deployment.expect("a thrown Spiderbot");
             assert_eq!(deployment.hunter(), build.spiderbot_hunter);
+            let Some(hunter) = build.spiderbot_hunter else { continue };
+            // The jump lands after its duration; the bot rides the victim until the shock ends.
+            deployment.attack(7, 2_000);
+            assert_eq!((deployment.prey(), deployment.shocking(2_000 + hunter.jump_ms - 1)), (Some(7), None));
+            assert_eq!(deployment.shocking(2_000 + hunter.jump_ms), Some(7));
+            assert!(!deployment.expired(2_000 + hunter.jump_ms + hunter.shock_ms - 1));
+            assert!(deployment.expired(2_000 + hunter.jump_ms + hunter.shock_ms));
         }
         assert!(season3().spiderbot_hunter.is_none() && season2().spiderbot_hunter.is_some());
     }
