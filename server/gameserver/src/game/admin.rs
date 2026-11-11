@@ -43,6 +43,8 @@ pub enum Command {
     Event { event: String, fields: Vec<Field> },
     Health(i32),
     Godmode(bool),
+    /// Faction, ability and optionally weapons or gadget (`none` removes it); respawns the player.
+    Kit { faction: i32, ability: Option<Id>, primary: Option<Id>, secondary: Option<Id>, gadget: Option<Option<Id>> },
     FastMatch,
     Kill,
     Heal,
@@ -75,6 +77,22 @@ impl Command {
             ("godmode", ["on"]) => Self::Godmode(true),
             ("godmode", ["off"]) => Self::Godmode(false),
             ("fastmatch", []) => Self::FastMatch,
+            ("kit", [faction, options @ ..]) => {
+                let faction = faction.parse().context("kit takes a faction number first")?;
+                let (mut ability, mut primary, mut secondary, mut gadget) = (None, None, None, None);
+                for option in options {
+                    let (key, value) = option.split_once('=').with_context(|| format!("kit option {option:?} needs key=GUID"))?;
+                    let guid = || Id::from_guid(value).with_context(|| format!("kit option {option:?}"));
+                    match key {
+                        "ability" => ability = Some(guid()?),
+                        "primary" => primary = Some(guid()?),
+                        "secondary" => secondary = Some(guid()?),
+                        "gadget" => gadget = Some(if value == "none" { None } else { Some(guid()?) }),
+                        _ => bail!("kit options are ability, primary, secondary and gadget"),
+                    }
+                }
+                Self::Kit { faction, ability, primary, secondary, gadget }
+            }
             ("team", ["alpha"]) => Self::Team(Some(Team::Alpha)),
             ("team", ["bravo"]) => Self::Team(Some(Team::Bravo)),
             ("team", ["none"]) => Self::Team(None),
@@ -118,7 +136,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "fastmatch" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -228,6 +246,34 @@ impl Member {
             Command::Team(_) | Command::TeamSync | Command::Score(..) => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
+            Command::Kit { faction, ability, primary, secondary, gadget } => {
+                let content = crate::content::get();
+                let data = content.faction(*faction).with_context(|| format!("unknown faction {faction}"))?;
+                let ability = ability.or(data.abilities.first().copied()).context("the faction has no ability")?;
+                let held = practice.player.loadout_contents.clone();
+                let loadout = if primary.is_some() || secondary.is_some() || gadget.is_some() {
+                    let held = held.context("the player has no loadout yet to change")?;
+                    let weapon = |item: &Option<Id>, held: &crate::content::LoadoutWeapon| {
+                        if let Some(item) = item {
+                            ensure!(content.ammo(*item).is_some() && content.ability(*item).is_none(), "{} is not a weapon with ammunition data", item.to_guid());
+                            Ok(crate::content::LoadoutWeapon { item_type: *item, modifiers: Vec::new() })
+                        } else { Ok(held.clone()) }
+                    };
+                    let gadget = match gadget {
+                        Some(Some(item)) => {
+                            ensure!(content.ammo(*item).is_some(), "{} is not a gadget with ammunition data", item.to_guid());
+                            Some(*item)
+                        }
+                        Some(None) => None,
+                        None => held.gadget,
+                    };
+                    Some(crate::content::Loadout { id: Id::NULL, primary: weapon(primary, &held.primary)?,
+                        secondary: weapon(secondary, &held.secondary)?, gadget })
+                } else { None };
+                practice.player.admin_kit(*faction, ability, loadout)?;
+                let spawn = practice.respawn_at.take().unwrap_or(practice.spawn);
+                practice.respawn(build, spawn, ids, server_clock)?
+            }
             Command::Health(health) => practice.player.admin_health(build, *health, ids, server_clock)?,
             Command::Kill => practice.player.admin_health(build, 0, ids, server_clock)?,
             Command::Heal => practice.player.admin_heal(build, ids, server_clock)?,
@@ -319,6 +365,18 @@ mod tests {
         assert!(event(season3(), &mut ids, "noSuchEvent", &[]).is_err());
         assert!(event(season3(), &mut ids, "17", &[Field::Index(1)]).is_err(), "index 1 was never announced");
         assert_eq!(messages(&event(season3(), &mut ids, "17", &[Field::Index(0)]).unwrap())[0].opcode, 17);
+    }
+
+    #[test]
+    fn kit_takes_a_faction_and_named_options() {
+        let guid = "2736EF8C5E72F0C50003224BF99271FD";
+        let id = Id::from_guid(guid).unwrap();
+        assert_eq!(Command::parse("kit", &["5"]).unwrap(), Some(Command::Kit { faction: 5, ability: None, primary: None, secondary: None, gadget: None }));
+        assert_eq!(Command::parse("kit", &["5", &format!("ability={guid}"), &format!("primary={guid}"), "gadget=none"]).unwrap(),
+            Some(Command::Kit { faction: 5, ability: Some(id), primary: Some(id), secondary: None, gadget: Some(None) }));
+        assert!(Command::parse("kit", &[]).is_err());
+        assert!(Command::parse("kit", &["x"]).is_err());
+        assert!(Command::parse("kit", &["5", "bogus=1"]).is_err());
     }
 
     #[test]

@@ -43,6 +43,8 @@ const MAX_ITEMS: usize = 8;
 pub enum LoadoutId {
     Preset(Id),
     Custom(usize),
+    /// Set by the `kit` admin command; the player holds its contents.
+    Admin,
 }
 
 impl From<Id> for LoadoutId {

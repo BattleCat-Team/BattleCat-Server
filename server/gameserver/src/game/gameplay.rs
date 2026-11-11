@@ -519,6 +519,7 @@ impl Gameplay {
             "loadout": player.loadout.map(|loadout| match loadout {
                 LoadoutId::Preset(id) => serde_json::Value::String(id.to_guid()),
                 LoadoutId::Custom(index) => serde_json::json!({"custom": index}),
+                LoadoutId::Admin => serde_json::json!("admin"),
             }),
             "faction": player.applied.map(|applied| applied.faction),
             "ability": player.applied.map(|applied| applied.ability.to_guid()),

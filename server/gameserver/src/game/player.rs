@@ -78,6 +78,8 @@ pub struct Player {
     /// A loadout changed during play, granted at the next respawn.
     pub(super) respawn_loadout: Option<LoadoutId>,
     custom_loadouts: HashMap<usize, CustomLoadout>,
+    /// The loadout the `kit` admin command chose.
+    admin_loadout: Option<content::Loadout>,
     /// Each faction's character choice and its newest request sequence.
     characters: HashMap<i32, (Id, u32)>,
     /// Newest faction and ability choice and the sequence of its request.
@@ -133,7 +135,7 @@ impl Player {
             health_bonus: 0, godmode: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
-            respawn_loadout: None, custom_loadouts: HashMap::new(), characters: HashMap::new(), faction: None, applied: None, confirmed: None,
+            respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
             inventory: Inventory::default(), abilities: Abilities::new(refill), talents: Talents::default(), outfits }
     }
 
@@ -463,6 +465,7 @@ impl Player {
     fn resolve(&self, build: &Build, loadout: LoadoutId) -> Option<content::Loadout> {
         Some(match loadout {
             LoadoutId::Preset(id) => content::get().loadout(id)?.clone(),
+            LoadoutId::Admin => self.admin_loadout.clone()?,
             LoadoutId::Custom(index) => {
                 if index >= build.custom_loadouts.count { return None; }
                 self.custom_loadouts.get(&index).cloned()
@@ -493,6 +496,25 @@ impl Player {
 
     pub fn admin_heal(&mut self, build: &Build, ids: &IdTable, server_clock: u64) -> anyhow::Result<Vec<u8>> {
         self.admin_health(build, max_health(build, self.applied.map(|applied| applied.faction)), ids, server_clock)
+    }
+
+    /// Chooses a faction, ability and optionally a loadout without the menu; the caller respawns the
+    /// player, which grants them. The newest sequence keeps later client requests from replacing it.
+    pub fn admin_kit(&mut self, faction: i32, ability: Id, loadout: Option<content::Loadout>) -> anyhow::Result<()> {
+        self.playing()?;
+        let data = content::get().faction(faction).with_context(|| format!("unknown faction {faction}"))?;
+        anyhow::ensure!(data.abilities.contains(&ability), "faction {faction} does not offer ability {}", ability.to_guid());
+        if let Some(loadout) = loadout {
+            self.admin_loadout = Some(loadout);
+            self.respawn_loadout = Some(LoadoutId::Admin);
+        }
+        self.faction = Some((faction, ability, u32::MAX));
+        if !self.characters.contains_key(&faction) {
+            let character = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
+                .map(|(&id, _)| id).min_by_key(|id| (id.high, id.low));
+            if let Some(character) = character { self.characters.insert(faction, (character, u32::MAX)); }
+        }
+        Ok(())
     }
 
     pub fn admin_refill(&mut self, build: &Build, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
