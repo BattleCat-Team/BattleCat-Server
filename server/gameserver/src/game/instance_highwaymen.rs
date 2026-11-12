@@ -334,6 +334,8 @@ impl Instance {
             let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
             let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
             let damage = match spares_crouched { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
+            // The mine's damage group gives nothing to a soldier whose raised shield faces it.
+            let damage = if mine.is_some() && player.abilities.shield_part().is_some() && faces(player.position.angle, feet, origin) { 0. } else { damage };
             (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
                 .then_some((index, impact, damage))
         }).collect();
@@ -357,6 +359,11 @@ impl Instance {
             self.show(owner);
         }
     }
+}
+
+/// Whether a soldier with `heading` at `feet` faces `point` (the mine graph's forward · direction >= 0).
+fn faces(heading: f32, feet: [f32; 3], point: [f32; 3]) -> bool {
+    heading.sin() * (point[0] - feet[0]) + heading.cos() * (point[2] - feet[2]) >= 0.
 }
 
 /// The distance from `point` to the segment `from`..`to`.
