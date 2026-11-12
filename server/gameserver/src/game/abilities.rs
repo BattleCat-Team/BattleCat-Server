@@ -655,6 +655,25 @@ impl Abilities {
         active.grenade.mine_message(MineEvent::Triggered, LOCAL_PLAYER, instance, ids, build)
     }
 
+    /// The owner's client completed the pickup interaction of a placed mine at `position`. Its graph has added the
+    /// mine back and waits for the server; the server returns the ammunition, answers that wait and the removal
+    /// wait, and sets `PickedUp`, which leads the other views to the same removal. None refuses the report.
+    pub fn pick_up_mine(&mut self, build: &Build, inventory: &mut Inventory, interaction: &skills::Interaction,
+        position: [f32; 3], ids: &IdTable) -> Option<Vec<u8>> {
+        if interaction.state != skills::Interaction::INTERACTED || interaction.agent != LOCAL_PLAYER { return None; }
+        let index = self.grenades.iter().position(|active| active.impact == Some(interaction.instance))?;
+        let grenade = self.grenades[index].grenade;
+        let content::GrenadeEffect::Mine(mine) = grenade.effect else { return None };
+        if mine.pickup.interaction_node != interaction.node || !grenade.waiting_mine()
+            || skills::ballistic::distance(grenade.position(), position) > mine.pickup.range { return None; }
+        let mut frames = inventory.return_gadget(build, LOCAL_PLAYER, grenade.weapon(), ids)?;
+        frames.extend(crate::game::events::wait_for_source(build, LOCAL_PLAYER, interaction.instance, mine.pickup.ammo_node, ids));
+        frames.extend(grenade.mine_message(MineEvent::PickedUp, LOCAL_PLAYER, interaction.instance, ids, build));
+        self.shown.push(Shown::Mine { grenade, instance: interaction.instance, event: MineEvent::PickedUp });
+        frames.extend(self.remove_grenade(build, index, ids));
+        Some(frames)
+    }
+
     pub fn take_emp_pulses(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.emp_pulses) }
 
     pub fn take_flashes(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.flashes) }

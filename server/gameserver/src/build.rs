@@ -47,6 +47,8 @@ pub struct Events {
     pub pulse_state: Option<u16>,
     pub metadata_sync: Option<u16>,
     pub skill_node_finished: Option<u16>,
+    /// An owned graph's `InteractionNode` reports an agent's interaction (S3 352); not reconstructed for Season 2.
+    pub skill_interaction: Option<u16>,
     pub id_table: u16,
     pub world_info: u16,
     pub client_player_ready: u16,

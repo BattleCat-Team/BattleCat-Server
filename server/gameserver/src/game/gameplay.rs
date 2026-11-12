@@ -146,7 +146,7 @@ impl Gameplay {
     }
 
     /// S2's Hijack graph reports its candidates itself; the world takes the valid ones as S3's answer does.
-    /// A flashbang look-at script's camera report: blinds a hostile victim for the duration its graph computes.
+    /// A flashbang look-at script's camera report: blinds the thrower or a hostile victim for the duration its graph computes.
     /// Returns None when the outputs belong to no waiting look-at script.
     pub fn on_flash_camera(&mut self, build: &Build, outputs: &super::skills::NodeOutputs, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
         self.flash_looks.retain(|look| now < look.until);

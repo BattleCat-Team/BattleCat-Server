@@ -237,7 +237,8 @@ impl Instance {
 
     /// Starts the flashbang's look-at script on every soldier it may blind: everyone alive in range with a line of
     /// sight, teammates and the thrower included (hearing loss, shake). The victim's client reports its camera, and
-    /// the server blinds hostile victims from that (`Gameplay::on_flash_camera`).
+    /// the server blinds the thrower and hostile victims from that (`Gameplay::on_flash_camera`): the `Blind` rule
+    /// keeps its owner (`myOwner` default TRUE) and filters out friendlies.
     pub(super) fn flash_victims(&mut self) {
         use super::super::skills::{Argument, StartRequest};
         let flashes: Vec<(usize, super::super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
@@ -254,7 +255,7 @@ impl Instance {
             for (victim, seat) in self.members.iter_mut().enumerate() {
                 let member = &mut seat.member;
                 let (build, now) = (member.build, member.server_clock());
-                let blinds = victim != source && team.is_some() && member.team.is_some() && member.team != team;
+                let blinds = victim == source || team.is_some() && member.team.is_some() && member.team != team;
                 let source_agent = if victim == source { Some(LOCAL_PLAYER) } else {
                     member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
                 };

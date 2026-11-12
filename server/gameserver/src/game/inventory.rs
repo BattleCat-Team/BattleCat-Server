@@ -362,6 +362,16 @@ impl Inventory {
         self.gadget.is_some_and(|gadget| gadget.instance == item && gadget.item_type == content::C4_DETONATOR)
     }
 
+    /// A picked-up gadget of `item_type` returns one charge to the equipped gadget, up to its authored capacity.
+    /// None when the gadget slot holds another item.
+    pub fn return_gadget(&mut self, build: &Build, agent: Id, item_type: Id, ids: &IdTable) -> Option<Vec<u8>> {
+        let item = self.gadget.filter(|item| item.item_type == item_type)?;
+        let full = content::get().ammo(item_type)?;
+        let ammo = self.gadget_ammo.as_mut()?;
+        if ammo.clip < full.clip { ammo.clip += 1; } else if ammo.reserve < full.reserve { ammo.reserve += 1; }
+        Some(ammo_snapshot(build, agent, &[(item.instance, *ammo)], ids))
+    }
+
     pub fn replenish_gadget(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
         if let Some((item, ammo)) = &mut self.stowed_c4 {
             *ammo = content::get().ammo(item.item_type);

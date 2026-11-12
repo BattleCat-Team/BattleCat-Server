@@ -151,6 +151,32 @@ impl NodeFinished {
     }
 }
 
+/// An `InteractionNode` of an owned graph reports an agent's interaction (S3 352, payload `2781a20`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interaction {
+    pub instance: Id,
+    pub node: i32,
+    pub agent: Id,
+    /// The node's raw interaction state: 0 fires its interacted output (pin 101), 1 and 2 end the interaction.
+    pub state: u8,
+}
+
+impl Interaction {
+    pub const INTERACTED: u8 = 0;
+
+    pub fn parse(body: &[u8], actor: Id) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        ensure!(r.int()? == 1, "unsupported interaction actor count");
+        ensure!(r.raw_id()? == actor, "interaction targets another player");
+        let (instance, node) = (r.raw_id()?, r.int()?);
+        r.boolean()?;
+        let agent = r.raw_id()?;
+        let state = r.byte()?;
+        r.finish()?;
+        Ok(Self { instance, node, agent, state })
+    }
+}
+
 /// The values the owner's graph produced at one node (`bool`, `RShared:Entity`, `float3`, ... as text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeOutputs {
@@ -337,6 +363,15 @@ mod tests {
     use crate::build::season3;
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn a_captured_mine_pickup_names_the_interaction_node_and_its_state() {
+        let body = fixture!("season3-mine-pickup-interaction-raw");
+        let interaction = Interaction::parse(&body, LOCAL_PLAYER).unwrap();
+        assert_eq!((interaction.node, interaction.agent, interaction.state), (9192, LOCAL_PLAYER, Interaction::INTERACTED));
+        for length in 0..body.len() { assert!(Interaction::parse(&body[..length], LOCAL_PLAYER).is_err()); }
+        assert!(Interaction::parse(&body, Id::NULL).is_err());
+    }
 
     #[test]
     fn node_completion_includes_the_full_native_network_wrapper() {

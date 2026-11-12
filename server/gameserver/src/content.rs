@@ -170,6 +170,23 @@ pub struct Mine {
     pub crouched_damage: f32,
     /// The owner's instance manager keeps this many mines and despawns the oldest.
     pub limit: usize,
+    pub pickup: MinePickup,
+}
+
+/// The owner picks a placed mine up through the graph's `InteractionNode`. Its client reports the completed
+/// interaction, adds the mine back and waits for the server; the server sets the networked `PickedUp` variable,
+/// whose listener cleans the mine up in the other views.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinePickup {
+    /// The graph's `InteractionNode`.
+    pub interaction_node: i32,
+    /// The `WaitForSource` node after the owner's `AgentAddAmmo`.
+    pub ammo_node: i32,
+    /// The networked `PickedUp` variable (`myNetSyncVarIndex`).
+    pub variable: i32,
+    /// How far from the mine the server accepts a pickup (server policy).
+    pub range: f32,
 }
 
 /// A flashbang's look-at script (`player_weapon_gadget_flashbang_lookat_logic`) reports the victim's camera from

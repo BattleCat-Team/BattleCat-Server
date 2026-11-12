@@ -15,6 +15,8 @@ pub enum MineEvent {
     Triggered,
     /// The graph removes the mine of a dead owner.
     OwnerDied,
+    /// The owner picked the mine up: the networked `PickedUp` leads the other views to the same removal wait.
+    PickedUp,
 }
 
 /// A sticky grenade that hit a soldier in flight (the thrower's impact input). Its graph attaches to the soldier
@@ -149,6 +151,11 @@ impl Grenade {
                 frames
             }
             MineEvent::OwnerDied => wait_for_source(build, actor, instance, mine.owner_death_node, ids),
+            MineEvent::PickedUp => {
+                let mut frames = super::sync_bool(build, actor, instance, mine.pickup.variable, true, ids);
+                frames.extend(wait_for_source(build, actor, instance, mine.owner_death_node, ids));
+                frames
+            }
         }
     }
 
