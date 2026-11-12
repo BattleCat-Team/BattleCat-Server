@@ -30,6 +30,8 @@ pub enum Shown {
     /// A grenade starts its explosion graph; `server_clock` is the owner's.
     Grenade { grenade: Grenade, instance: Id, server_clock: u64 },
     GrenadeObject(WorldSkillObject),
+    /// The server's part of a mine graph.
+    Mine { grenade: Grenade, instance: Id, event: super::skills::MineEvent },
     GrenadeRemoved { instance: Id },
     /// A deployed ability entered a new phase.
     Deployment(Deployment),
@@ -189,6 +191,8 @@ impl Remote {
                 grenade.object = Some(object);
                 frames
             }
+            Shown::Mine { grenade, instance, event } => self.grenades.get(instance)
+                .map_or_else(Vec::new, |view| grenade.mine_message(*event, self.entity, view.instance, ids, build)),
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
             Shown::GrenadeRemoved { instance } => {

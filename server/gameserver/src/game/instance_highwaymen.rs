@@ -120,20 +120,223 @@ impl Instance {
             let frames = flight.impact_start(member.build, &mut member.ids, LOCAL_PLAYER, instance);
             self.members[source].send(("projectile-impact", frames), &self.log);
         }
+        self.explode(source, flight.weapon, flight.position, blast, direct, None, collision);
+    }
+
+    /// Ground grenades whose fuse ended explode at their landing point.
+    /// Accepts a sticky grenade's reported hit when it names a living soldier, as the thrower sees them, within
+    /// `STICK_DISTANCE` of the hit; otherwise the grenade lands where its client predicted.
+    pub(super) fn stuck_grenades(&mut self) {
+        const STICK_DISTANCE: f32 = 2.;
+        for thrower in 0..self.members.len() {
+            let Some(hits) = self.members[thrower].member.gameplay.as_ref().map(|gameplay| gameplay.player.abilities.pending_hits()) else { continue };
+            for (index, stuck) in hits {
+                let member = &self.members[thrower].member;
+                let victim = member.remotes.iter().find(|(_, remote)| remote.as_ref().is_some_and(|remote| remote.entity == stuck.entity)).map(|(&conn, _)| conn)
+                    .and_then(|conn| self.members.iter().position(|seat| seat.member.conn() == conn))
+                    .and_then(|victim| {
+                        let player = &self.members[victim].member.gameplay.as_ref()?.player;
+                        let feet = player.position.position;
+                        let nearest = [feet[0], stuck.position[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
+                        (player.alive() && distance(stuck.position, nearest) <= STICK_DISTANCE).then_some((self.members[victim].member.conn(), feet))
+                    });
+                let now = self.members[thrower].member.server_clock();
+                let gameplay = self.members[thrower].member.gameplay.as_mut().expect("checked above");
+                gameplay.player.abilities.resolve_hit(index, victim, now);
+                self.log.event("sticky-hit", json!({"instance": self.id, "thrower": thrower, "victim": victim.map(|(victim, _)| victim)}));
+            }
+        }
+    }
+
+    pub(super) fn grenade_blasts(&mut self) {
+        for source in 0..self.members.len() {
+            let member = &mut self.members[source].member;
+            let build = member.build;
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            for grenade in gameplay.player.abilities.take_detonated() {
+                let weapon = grenade.weapon();
+                // A shot mine's blast belongs to its shooter.
+                let source = grenade.shot_by.and_then(|by| self.members.iter().position(|seat| seat.member.conn() == by)).unwrap_or(source);
+                // A stuck grenade explodes on its victim, wherever they went.
+                let origin = grenade.stuck.and_then(|stuck| stuck.victim)
+                    .and_then(|(victim, _)| self.members.iter().find(|seat| seat.member.conn() == victim))
+                    .and_then(|seat| seat.member.gameplay.as_ref().map(|gameplay| above(gameplay.player.position.position, BODY_HEIGHT)))
+                    .unwrap_or(grenade.blast_origin());
+                self.explode(source, weapon, origin, build.blasts[&weapon], None, Some(grenade), collision);
+            }
+        }
+    }
+
+    /// An armed mine goes off when a living hostile soldier is within its trigger radius and in its sight.
+    pub(super) fn mine_triggers(&mut self) {
+        for owner in 0..self.members.len() {
+            let member = &self.members[owner].member;
+            let now = member.server_clock();
+            let team = member.team;
+            let Some(gameplay) = member.gameplay.as_ref() else { continue; };
+            let mines = gameplay.player.abilities.armed_mines(now);
+            if mines.is_empty() || team.is_none() { continue; }
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let triggered: Vec<Id> = mines.into_iter().filter(|&(_, position, radius)| {
+                let origin = above(position, 0.1);
+                self.members.iter().any(|seat| {
+                    let Some(player) = seat.member.gameplay.as_ref().map(|gameplay| &gameplay.player) else { return false };
+                    let body = above(player.position.position, BODY_HEIGHT);
+                    seat.member.team.is_some_and(|other| Some(other) != team) && player.alive()
+                        && distance(origin, body) <= radius && collision.is_none_or(|map| !map.blocked(origin, body, Query::Sight))
+                })
+            }).map(|(instance, _, _)| instance).collect();
+            if triggered.is_empty() { continue; }
+            let member = &mut self.members[owner].member;
+            let build = member.build;
+            let gameplay = member.gameplay.as_mut().expect("checked above");
+            let mut frames = Vec::new();
+            for instance in triggered { frames.extend(gameplay.player.abilities.trigger_mine(build, instance, &member.ids, now)); }
+            self.members[owner].send(("mine-triggered", frames), &self.log);
+            self.show(owner);
+        }
+    }
+
+    /// A hostile bullet that passes a placed mine destroys it. Clients neither stop bullets at mines nor report
+    /// them as hit entities, so the server tests each bullet's path, from its origin to its first contact,
+    /// against the mine.
+    pub(super) fn shoot_mines(&mut self, shooter: usize, shot: &super::super::gameplay::AcceptedShot) {
+        /// How close a bullet path must pass the mine's centre, a little above where it landed.
+        const MINE_HIT_RADIUS: f32 = 0.3;
+        const MINE_CENTRE_HEIGHT: f32 = 0.05;
+        let (shooter_conn, team) = (self.members[shooter].member.conn(), self.members[shooter].member.team);
+        if team.is_none() { return; }
+        let paths: Vec<([f32; 3], [f32; 3])> = shot.action.rays.iter().filter(|ray| ray.shot.is_some())
+            .filter_map(|ray| Some((ray.origin?, ray.hits.first().map_or(ray.end, |hit| hit.impact)))).collect();
+        for owner in 0..self.members.len() {
+            let member = &self.members[owner].member;
+            if member.team.is_none() || member.team == team { continue; }
+            let Some(gameplay) = member.gameplay.as_ref() else { continue };
+            let hit: Vec<Id> = gameplay.player.abilities.placed_mines().into_iter()
+                .filter(|&(_, at)| paths.iter().any(|&(from, to)| segment_distance(above(at, MINE_CENTRE_HEIGHT), from, to) <= MINE_HIT_RADIUS))
+                .map(|(instance, _)| instance).collect();
+            if hit.is_empty() { continue; }
+            let member = &mut self.members[owner].member;
+            let (build, now) = (member.build, member.server_clock());
+            let gameplay = member.gameplay.as_mut().expect("checked above");
+            let mut frames = Vec::new();
+            for instance in hit {
+                frames.extend(gameplay.player.abilities.shoot_mine(build, instance, shooter_conn, &member.ids, now));
+            }
+            self.log.event("mine-shot", json!({"instance": self.id, "owner": member.conn(), "shooter": shooter_conn}));
+            self.members[owner].send(("mine-shot", frames), &self.log);
+            self.show(owner);
+        }
+    }
+
+    /// Starts the flashbang's look-at script on every soldier it may blind: everyone alive in range with a line of
+    /// sight, teammates and the thrower included (hearing loss, shake). The victim's client reports its camera, and
+    /// the server blinds hostile victims from that (`Gameplay::on_flash_camera`).
+    pub(super) fn flash_victims(&mut self) {
+        use super::super::skills::{Argument, StartRequest};
+        let flashes: Vec<(usize, super::super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
+            let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flashes());
+            flashes.into_iter().map(move |grenade| (index, grenade))
+        }).collect();
+        for (source, grenade) in flashes {
+            let crate::content::GrenadeEffect::Flash(flash) = grenade.effect else { continue };
+            let member = &self.members[source].member;
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let position = grenade.position();
+            let origin = above(position, 0.5);
+            let (thrower, team) = (member.conn(), member.team);
+            for (victim, seat) in self.members.iter_mut().enumerate() {
+                let member = &mut seat.member;
+                let (build, now) = (member.build, member.server_clock());
+                let blinds = victim != source && team.is_some() && member.team.is_some() && member.team != team;
+                let source_agent = if victim == source { Some(LOCAL_PLAYER) } else {
+                    member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
+                };
+                let Some(source_agent) = source_agent else { continue };
+                let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { continue };
+                let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
+                if distance(origin, eyes) > flash.radius || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                let instance = gameplay.player.inventory.instance();
+                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position, blinds, until: now + 5000 });
+                let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
+                frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
+                    arguments: vec![
+                        Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", position[0], position[1], position[2]) },
+                        Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", source_agent.to_guid()) },
+                        Argument { type_name: "SkillScriptDeployInfoIdDataType".to_owned(),
+                            text: format!("{{ ThrowId = {}, Type = \"Ballistic\", }}", grenade.throw_id()) },
+                    ], flags: 0, reused_instance: false }.message(&member.ids, build));
+                seat.send(("flash-look", frames), &self.log);
+            }
+        }
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (build, now) = (member.build, member.server_clock());
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let frames = super::super::talents::Blind::tick(&mut gameplay.blind, build, &mut gameplay.player.inventory, &mut member.ids, now);
+            if !frames.is_empty() { seat.send(("flash-blind", frames), &self.log); }
+        }
+    }
+
+    /// Renews the smoke status on every living soldier inside a cloud, as its `AreaOfEffect` does each 0.1 s.
+    pub(super) fn smoke_clouds(&mut self) {
+        use super::super::events::{self, TalentRuleState};
+        let clouds: Vec<([f32; 3], crate::content::Smoke)> = self.members.iter_mut().flat_map(|seat| {
+            let now = seat.member.server_clock();
+            seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now))
+        }).collect();
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (build, now) = (member.build, member.server_clock());
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let feet = gameplay.player.position.position;
+            let inside = gameplay.player.alive().then(|| clouds.iter().find(|(at, smoke)|
+                (feet[0] - at[0]).hypot(feet[2] - at[2]) <= smoke.radius && feet[1] <= at[1] + smoke.height && feet[1] + SOLDIER_HEIGHT >= at[1])).flatten();
+            let mut frames = Vec::new();
+            match (inside, gameplay.smoked) {
+                // Renew halfway, so the status never lapses between ticks.
+                (Some((_, smoke)), Some((instance, until))) if until <= now + smoke.status_ms / 2 => {
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,
+                        TalentRuleState::Refresh { remaining_ms: smoke.status_ms }, &member.ids));
+                    gameplay.smoked = Some((instance, now + smoke.status_ms));
+                }
+                (Some((_, smoke)), None) => {
+                    let instance = gameplay.player.inventory.instance();
+                    frames.extend(events::announce(build, &mut member.ids, &[smoke.status_action, instance]));
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,
+                        TalentRuleState::Activate { remaining_ms: smoke.status_ms }, &member.ids));
+                    gameplay.smoked = Some((instance, now + smoke.status_ms));
+                }
+                (None, Some((_, until))) if now >= until => gameplay.smoked = None,
+                _ => {}
+            }
+            if !frames.is_empty() { seat.send(("smoke-status", frames), &self.log); }
+        }
+    }
+
+    /// Damages hostile soldiers and devices around `origin` unless a wall is between; `direct` was already hit.
+    /// A grenade's own thrower is hurt too, except by a mine: its graph damages only the soldiers the server lists
+    /// and spares crouched ones.
+    fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
+        direct: Option<usize>, grenade: Option<super::super::skills::Grenade>, collision: Option<&Collision>) {
+        let mine = grenade.and_then(|grenade| match grenade.effect { crate::content::GrenadeEffect::Mine(mine) => Some(mine), _ => None });
+        let hurts_source = grenade.is_some() && mine.is_none();
         let team = self.members[source].member.team;
-        let origin = flight.position;
         let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
-            if index == source || direct == Some(index) || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
+            if index == source && !hurts_source || direct == Some(index) || team.is_none() || seat.member.team.is_none()
+                || index != source && seat.member.team == team { return None; }
             let player = &seat.member.gameplay.as_ref()?.player;
             let impact = above(player.position.position, BODY_HEIGHT);
             let feet = player.position.position;
             let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
             let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
+            let damage = match mine { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
             (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
                 .then_some((index, impact, damage))
         }).collect();
         for (victim, impact, amount) in victims {
-            self.damage_player(source, victim, flight.weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false });
+            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false });
         }
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
@@ -151,5 +354,26 @@ impl Instance {
             if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);
         }
+    }
+}
+
+/// The distance from `point` to the segment `from`..`to`.
+fn segment_distance(point: [f32; 3], from: [f32; 3], to: [f32; 3]) -> f32 {
+    let along = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let length = along.iter().map(|v| v * v).sum::<f32>();
+    let t = if length > 0. { ((0..3).map(|i| (point[i] - from[i]) * along[i]).sum::<f32>() / length).clamp(0., 1.) } else { 0. };
+    distance(point, std::array::from_fn(|i| from[i] + t * along[i]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_distance;
+
+    #[test]
+    fn a_bullet_path_passes_a_point_at_its_closest_approach() {
+        assert_eq!(segment_distance([5., 0.2, 0.], [0., 0., 0.], [10., 0., 0.]), 0.2);
+        // Beyond either end the nearest point is that end.
+        assert_eq!(segment_distance([12., 0., 0.], [0., 0., 0.], [10., 0., 0.]), 2.);
+        assert_eq!(segment_distance([1., 1., 1.], [1., 1., 1.], [1., 1., 1.]), 0.);
     }
 }

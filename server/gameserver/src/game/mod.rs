@@ -384,6 +384,14 @@ impl Member {
 
     /// Shows another member's use on their soldier in this player's view.
     fn render_shown(&mut self, conn: usize, shown: &Shown) -> anyhow::Result<Vec<u8>> {
+        // A stuck grenade's graph names its victim as this client's world does.
+        let mut shown = shown.clone();
+        if let Shown::Grenade { grenade, .. } = &mut shown && let Some(stuck) = grenade.stuck.as_mut() && let Some((victim, _)) = stuck.victim {
+            stuck.entity = if victim == self.conn { world::LOCAL_PLAYER } else {
+                self.remotes.get(&victim).and_then(|remote| remote.as_ref()).map_or(Id::NULL, |remote| remote.entity)
+            };
+        }
+        let shown = &shown;
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
         let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let clock = self.gameplay.as_ref().context("only gameplay worlds show other players")?.player.snapshot_clock(self.build, server_clock);
@@ -513,7 +521,11 @@ impl Member {
                     }
                 }
                 Ok(outputs) => {
-                    self.gameplay.as_mut()?.player.abilities.on_graph_outputs(&outputs);
+                    let gameplay = self.gameplay.as_mut()?;
+                    if let Some(frames) = gameplay.on_flash_camera(self.build, &outputs, &mut self.ids, server_clock) {
+                        return (!frames.is_empty()).then_some(("flash-blind", frames));
+                    }
+                    gameplay.player.abilities.on_graph_outputs(&outputs);
                     None
                 }
                 Err(error) => self.rejected(event, error),

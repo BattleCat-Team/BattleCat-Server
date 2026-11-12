@@ -116,13 +116,133 @@ pub struct Hijack {
 }
 
 /// A grenade whose native impact graph keeps it on the ground and explodes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThrownImpact {
     pub impact_script: Id,
     pub variant: u8,
     pub max_fuse_ms: i64,
+    #[serde(default)]
+    pub detonation: Detonation,
+    #[serde(default)]
+    pub effect: GrenadeEffect,
     pub ground_object: PredictedObject,
+}
+
+/// When a thrown grenade goes off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Detonation {
+    /// The thrown fuse, in milliseconds from the throw.
+    #[default]
+    Fuse,
+    /// On landing; the client sends no fuse (-1).
+    Impact,
+    /// The thrown fuse counts from landing.
+    FuseAfterImpact,
+    /// Stays on the ground until its effect triggers it; the client sends no fuse (-1).
+    Triggered,
+}
+
+/// A proximity mine's impact graph waits for the server to report a hostile soldier nearby.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mine {
+    /// The graph starts its proximity check this long after it spawned the mine.
+    pub arm_ms: u64,
+    pub trigger_radius: f32,
+    /// The mine hops up by `hop_height` over `hop_ms` before it explodes there.
+    pub hop_ms: u64,
+    pub hop_height: f32,
+    /// The networked `DetonationTrigger` variable (`myNetSyncVarIndex`).
+    pub trigger_variable: i32,
+    /// The graph's `WaitForSource` nodes (source Server) between the trigger and the despawn.
+    pub server_nodes: [i32; 4],
+    /// The `WaitForSource` node of the graph's fallback timer, which waits every `poll_ms`.
+    pub poll_node: i32,
+    pub poll_ms: u64,
+    /// The `WaitForSource` node after which the graph removes the mine of a dead owner.
+    pub owner_death_node: i32,
+    /// The blast damage to a crouched or sliding soldier.
+    pub crouched_damage: f32,
+    /// The owner's instance manager keeps this many mines and despawns the oldest.
+    pub limit: usize,
+}
+
+/// A flashbang's look-at script (`player_weapon_gadget_flashbang_lookat_logic`) reports the victim's camera from
+/// its `WaitForSource` node (source LocalClient); the server then applies the `Blind` status for
+/// `max(distance_curve(distance) × angle_curve(degrees) × duration_ms, min_duration_ms)`, where degrees maps the
+/// dot product of the view and flash directions linearly from 1..-1 to 0..180. No blind when the angle curve is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flash {
+    pub radius: f32,
+    pub look_at_script: Id,
+    pub camera_node: i32,
+    /// `GadgetDuration_Flashbang`.
+    pub duration_ms: u64,
+    pub min_duration_ms: u64,
+    /// The graph's float curves, as their (x, y) keys; linear between keys.
+    pub distance_curve: [[f32; 2]; 3],
+    pub angle_curve: [[f32; 2]; 6],
+    /// The `Blind` status: its talent action and status graph.
+    pub status_action: Id,
+    pub status_script: Id,
+}
+
+impl Flash {
+    /// The blind duration for a soldier at `distance` from the flash, looking from `camera` along `view`.
+    pub fn blind_ms(&self, flash: [f32; 3], distance: f32, camera: [f32; 3], view: [f32; 3]) -> Option<u64> {
+        let normalize = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); if l > 0. { v.map(|c| c / l) } else { v } };
+        let (view, to_flash) = (normalize(view), normalize([flash[0] - camera[0], flash[1] - camera[1], flash[2] - camera[2]]));
+        let dot = (view[0] * to_flash[0] + view[1] * to_flash[1] + view[2] * to_flash[2]).clamp(-1., 1.);
+        let angle = curve(&self.angle_curve, (1. - dot) * 90.);
+        if angle <= 0. { return None; }
+        let seconds = curve(&self.distance_curve, distance) * angle * self.duration_ms as f32 / 1000.;
+        Some(((seconds * 1000.) as u64).max(self.min_duration_ms))
+    }
+}
+
+/// A float curve's value at `x`, holding its end values outside the keys.
+fn curve(keys: &[[f32; 2]], x: f32) -> f32 {
+    let first = keys[0];
+    if x <= first[0] { return first[1]; }
+    for pair in keys.windows(2) {
+        let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
+        if x <= x1 { return y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
+    }
+    keys[keys.len() - 1][1]
+}
+
+/// The smoke impact graph's `AreaOfEffect`: a cylinder above the landing point that renews a short status on
+/// every soldier inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Smoke {
+    pub radius: f32,
+    pub height: f32,
+    pub duration_ms: u64,
+    pub status_ms: u64,
+    pub status_action: Id,
+}
+
+/// What a detonation does besides playing the impact graph.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum GrenadeEffect {
+    /// Blast damage from the build profile's `blasts`.
+    #[default]
+    Blast,
+    /// Disrupts hostile players and damages hostile devices in the radius (`GrenadeDamageEMPFinal`, flat over
+    /// the whole radius).
+    #[serde(rename_all = "camelCase")]
+    Emp { radius: f32, disrupt_ms: u64, status_action: Id, status_script: Id, device_damage: f32 },
+    /// The cloud's status (`Gadget008`) on every soldier inside it while it lasts.
+    Smoke(Smoke),
+    /// Starts the look-at script on soldiers in range; hostile ones who report their camera get blinded.
+    Flash(Flash),
+    /// Blast damage from `blasts` once a hostile soldier triggered it (detonation `triggered`).
+    Mine(Mine),
 }
 
 /// An ability the client reports as a throw without flight or fuse, such as a canister used on
@@ -263,6 +383,9 @@ pub struct HealthBonus {
 pub struct PredictedObject {
     pub type_id: u32,
     pub spawn_node: i32,
+    /// The maximum health of a spawn definition with a health component; the client reads one in any case.
+    #[serde(default)]
+    pub health: Option<u16>,
 }
 
 /// The score event the device's graph awards its destroyer (`AddScoreToPlayer`).
@@ -901,6 +1024,7 @@ static CONTENT: OnceLock<Content> = OnceLock::new();
 pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
     for &item in &build.ability_mechanics {
         let explodes = match get().ability(item).and_then(|ability| ability.mechanic) {
+            Some(Mechanic::ThrownImpact(grenade)) => matches!(grenade.effect, GrenadeEffect::Blast | GrenadeEffect::Mine(_)),
             Some(Mechanic::ThrownScript(thrown)) => thrown.firebomb.is_some(),
             Some(Mechanic::DeployedNpc(npc)) => npc.incinerator.is_some(),
             _ => false,
@@ -983,6 +1107,9 @@ mod tests {
         let damage = [1., 1.2, 1.48, 2.6, 4.].map(|distance| m79.damage(distance).round());
         assert_eq!(damage, [120., 120., 90., 66., 60.]);
         assert_eq!(m79.damage(4.1), 0.);
+        // The Frag's CommonExplosion: 140 within 0.75 m, a quarter of that at its 6 m edge, nothing beyond.
+        let frag = crate::build::season3().blasts[&items::FRAG];
+        assert_eq!([0.5, 6., 6.1].map(|distance| frag.damage(distance)), [140., 35., 0.]);
     }
 
     #[test]
@@ -1078,5 +1205,33 @@ mod tests {
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
         assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 20);
+    }
+}
+
+#[cfg(test)]
+mod flash_tests {
+    use super::{GrenadeEffect, Mechanic};
+    use crate::wire::Id;
+
+    fn flash() -> super::Flash {
+        let item = Id::from_guid("5C421F5C5FCDF5BA0002D89095A8DA37").unwrap();
+        let Some(Mechanic::ThrownImpact(grenade)) = super::get().ability(item).unwrap().mechanic else { panic!("Flashbang mechanic") };
+        let GrenadeEffect::Flash(flash) = grenade.effect else { panic!("flash effect") };
+        flash
+    }
+
+    #[test]
+    fn the_blind_lasts_by_distance_and_view_angle() {
+        let flash = flash();
+        let at = [10., 0., 0.];
+        // Looking straight at it within 5 m: the full 4.5 s.
+        assert_eq!(flash.blind_ms(at, 4., [6., 0., 0.], [1., 0., 0.]), Some(4500));
+        // 12.5 m away halves it. The graph remaps the dot product, not the angle: 30° off-centre counts as 12°.
+        assert_eq!(flash.blind_ms(at, 12.5, [6., 0., 0.], [1., 0., 0.]), Some(2250));
+        let off = [30f32.to_radians().cos(), 30f32.to_radians().sin(), 0.];
+        assert!(flash.blind_ms(at, 4., [6., 0., 0.], off).is_some_and(|ms| (3850..=3950).contains(&ms)));
+        // Facing away blinds nobody; a glance at the edge still lasts the minimum.
+        assert_eq!(flash.blind_ms(at, 4., [6., 0., 0.], [-1., 0., 0.]), None);
+        assert_eq!(flash.blind_ms(at, 19.9, [6., 0., 0.], [1., 0., 0.]), Some(500));
     }
 }

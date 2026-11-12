@@ -138,7 +138,7 @@ impl Deployment {
     pub fn remote_jump_object(&self, build: &Build, object: Id, owner: Id, ids: &mut IdTable) -> Vec<u8> {
         let hunter = self.hunter.expect("a hunting Spiderbot");
         let world = crate::game::object_state::WorldSkillObject { object, owner, source: self.head_collision(),
-            kind: crate::content::PredictedObject { type_id: hunter.jump_object_type, spawn_node: hunter.jump_object_node },
+            kind: crate::content::PredictedObject { type_id: hunter.jump_object_type, spawn_node: hunter.jump_object_node, health: None },
             position: self.pos, rotation: [0., 0., 1.] };
         let mut frames = events::announce(build, ids, &[world.object, world.source]);
         frames.extend(world.message(build, ids));
@@ -151,7 +151,7 @@ impl Deployment {
         if request.bound || request.type_id != hunter.jump_object_type || request.node != hunter.jump_object_node
             || request.source != self.head_collision() || ids.index(request.object).is_some() { return None; }
         let object = crate::game::object_state::WorldSkillObject { object: request.object, owner, source: request.source,
-            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node },
+            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node, health: None },
             position: request.position, rotation: request.rotation };
         let mut frames = events::announce(build, ids, &[object.object, object.source]);
         frames.extend(object.message(build, ids));

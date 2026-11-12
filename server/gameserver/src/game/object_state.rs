@@ -20,11 +20,13 @@ impl WorldSkillObject {
         let mut w = Writer::with_ids(ids);
         w.uint(0); w.uint(0x2000); w.uint(1);
         w.id(self.object);
-        w.byte(7); // Definition, parameters and world transform; no health resource.
+        // Definition, parameters and world transform, and the health of an object that has one.
+        w.byte(if self.kind.health.is_some() { 15 } else { 7 });
         w.uint(self.kind.type_id); w.id(self.owner); w.id(self.source); w.int(self.kind.spawn_node);
         w.empties(4);
         w.boolean(false);
         for value in self.position.into_iter().chain(self.rotation) { w.float(value); }
+        if let Some(health) = self.kind.health { w.float(f32::from(health)); }
         w.boolean(false);
         w.into_message(build.events.object_state)
     }

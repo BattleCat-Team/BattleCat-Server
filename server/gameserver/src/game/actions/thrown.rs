@@ -3,7 +3,7 @@
 
 use super::{Echo, Field, Recorder};
 use crate::build::{Build, Codec};
-use crate::content::ThrownImpact;
+use crate::content::{Detonation, ThrownImpact};
 use crate::wire::{Id, IdTable, Reader};
 use anyhow::ensure;
 
@@ -78,7 +78,8 @@ impl ThrowRequest {
 
     /// The original handler derives the projectile configuration from the owned weapon.
     pub fn matches_grenade(&self, grenade: &ThrownImpact) -> bool {
-        self.object_ids[0] != Id::NULL && self.variant == grenade.variant && (0..=grenade.max_fuse_ms).contains(&self.fuse_ms)
+        let fuse = match grenade.detonation { Detonation::Impact | Detonation::Triggered => self.fuse_ms == -1, _ => (0..=grenade.max_fuse_ms).contains(&self.fuse_ms) };
+        self.object_ids[0] != Id::NULL && self.variant == grenade.variant && fuse
     }
 
     /// Remote-agent projectile replication. The local owner skips its handler, so this

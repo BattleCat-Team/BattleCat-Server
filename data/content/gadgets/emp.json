@@ -1,0 +1,23 @@
+{
+  "name": "EMP Grenade",
+  "item": "5C421F5C5FCDF5060002D8869C565466",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "5C421F5C5FCA02FC00030FD06B3F3F69",
+    "variant": 0,
+    "maxFuseMs": 0,
+    "detonation": "impact",
+    "effect": {
+      "kind": "emp",
+      "radius": 10,
+      "disruptMs": 7500,
+      "statusAction": "886631C55AB4FCCA0005AF64FC8C3ACB",
+      "statusScript": "777869BC5457CE6900001FDECB5B8DA0",
+      "deviceDamage": 600
+    },
+    "groundObject": {
+      "spawnNode": 7770,
+      "typeId": 2471704738
+    }
+  }
+}

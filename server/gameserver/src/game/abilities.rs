@@ -7,6 +7,7 @@ use crate::game::events;
 use crate::game::inventory::{self, Inventory};
 use crate::game::remote_player::Shown;
 use crate::game::skills::{self, Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest, UserStatus};
+use crate::game::skills::MineEvent;
 use crate::game::world::LOCAL_PLAYER;
 use crate::wire::{Id, IdTable};
 
@@ -54,6 +55,8 @@ pub(super) struct ActiveGrenade {
     /// When the next sonar pulse is created.
     next_pulse: u64,
     next_fire: u64,
+    /// When a mine's graph next waits for the server.
+    next_poll: u64,
 }
 
 /// How long after a use the server makes an ability, ultimate or gadget available again.
@@ -105,6 +108,14 @@ pub struct Abilities {
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
     pub(super) grenades: Vec<ActiveGrenade>,
+    /// Ground grenades whose fuse ended, for the world to resolve their blast.
+    detonated: Vec<Grenade>,
+    /// EMP grenades that went off, for the world's next disruption pass.
+    emp_pulses: Vec<Grenade>,
+    /// Flashbangs that went off, for the world to start the look-at script on those they may blind.
+    flashes: Vec<Grenade>,
+    /// Smoke clouds this player's grenades left, until they clear.
+    smoke_clouds: Vec<(Grenade, u64)>,
     pub(super) projectiles: Vec<skills::ballistic::Flight>,
     /// The Rev Meter's signature-weapon rate-of-fire bonus when the last skill request arrived.
     pub(super) rev_rpm: f32,
@@ -147,7 +158,7 @@ impl Abilities {
     }
 
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
+        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
@@ -196,7 +207,7 @@ impl Abilities {
     pub fn start_impact(&mut self, grenade: Grenade) {
         let request = crate::game::input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-biovida-throw-input")).unwrap().body,
             LOCAL_PLAYER, None).unwrap().throws.remove(0);
-        self.grenades.push(ActiveGrenade { grenade, request, clock: 0, impact: Some(LOCAL_PLAYER), object: None, next_pulse: 0, next_fire: 0 });
+        self.grenades.push(ActiveGrenade { grenade, request, clock: 0, impact: Some(LOCAL_PLAYER), object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
     }
 
     /// Active healing areas, including simultaneous ability and ultimate uses.
@@ -546,6 +557,69 @@ impl Abilities {
         Some((flame, direction))
     }
 
+    pub fn take_detonated(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.detonated) }
+
+    /// Mines on the ground that react to hostile soldiers: impact instance, position and trigger radius.
+    pub fn armed_mines(&self, now: u64) -> Vec<(Id, [f32; 3], f32)> {
+        self.grenades.iter().filter_map(|active| {
+            let mine = active.grenade.armed_mine(now)?;
+            Some((active.impact?, active.grenade.position(), mine.trigger_radius))
+        }).collect()
+    }
+
+    /// The graphs of a dead owner's mines wait for the server before they remove them.
+    pub fn clear_mines(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames = Vec::new();
+        while let Some(index) = self.grenades.iter().position(|active| active.grenade.waiting_mine()) {
+            if let Some(instance) = self.grenades[index].impact {
+                let grenade = self.grenades[index].grenade;
+                frames.extend(grenade.mine_message(MineEvent::OwnerDied, LOCAL_PLAYER, instance, ids, build));
+                self.shown.push(Shown::Mine { grenade, instance, event: MineEvent::OwnerDied });
+            }
+            frames.extend(self.remove_grenade(build, index, ids));
+        }
+        frames
+    }
+
+    fn remove_grenade(&mut self, build: &Build, index: usize, ids: &IdTable) -> Vec<u8> {
+        let active = self.grenades.remove(index);
+        let Some(instance) = active.impact else { return Vec::new() };
+        self.shown.push(Shown::GrenadeRemoved { instance });
+        active.object.map_or_else(Vec::new, |object| crate::game::object_state::remove_skill_object(build, object.object, ids))
+    }
+
+    pub fn trigger_mine(&mut self, build: &Build, instance: Id, ids: &IdTable, now: u64) -> Vec<u8> {
+        let active = self.grenades.iter_mut().find(|active| active.impact == Some(instance)).expect("an armed mine");
+        active.grenade.trigger(now);
+        self.shown.push(Shown::Mine { grenade: active.grenade, instance, event: MineEvent::Triggered });
+        active.grenade.mine_message(MineEvent::Triggered, LOCAL_PLAYER, instance, ids, build)
+    }
+
+    /// Mines on the ground, armed or not, by impact instance and position.
+    pub fn placed_mines(&self) -> Vec<(Id, [f32; 3])> {
+        self.grenades.iter().filter(|active| active.grenade.waiting_mine())
+            .filter_map(|active| Some((active.impact?, active.grenade.position()))).collect()
+    }
+
+    /// A hostile shot destroyed a placed mine: it goes off as its trigger sets it off, as `by`'s.
+    pub fn shoot_mine(&mut self, build: &Build, instance: Id, by: usize, ids: &IdTable, now: u64) -> Vec<u8> {
+        let active = self.grenades.iter_mut().find(|active| active.impact == Some(instance)).expect("a placed mine");
+        active.grenade.shoot(by, now);
+        self.shown.push(Shown::Mine { grenade: active.grenade, instance, event: MineEvent::Triggered });
+        active.grenade.mine_message(MineEvent::Triggered, LOCAL_PLAYER, instance, ids, build)
+    }
+
+    pub fn take_emp_pulses(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.emp_pulses) }
+
+    pub fn take_flashes(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.flashes) }
+
+    /// The smoke clouds that have not cleared yet.
+    pub fn smoke_clouds(&mut self, now: u64) -> Vec<([f32; 3], content::Smoke)> {
+        self.smoke_clouds.retain(|&(_, until)| now < until);
+        self.smoke_clouds.iter().filter_map(|(grenade, _)| match grenade.effect {
+            content::GrenadeEffect::Smoke(smoke) => Some((grenade.position(), smoke)), _ => None }).collect()
+    }
+
     pub fn take_firebombs(&mut self, now: u64) -> Vec<(Grenade, bool)> {
         self.grenades.iter_mut().filter_map(|active| {
             let fire = active.grenade.firebomb?;
@@ -850,6 +924,11 @@ impl Abilities {
                         frames.extend(skills::pulse_created(build, LOCAL_PLAYER, instance, pulse.node, self.pulses, ids));
                         self.shown.push(Shown::Pulse { instance, kind: pulse, pulse: self.pulses });
                     }
+                    if let content::GrenadeEffect::Mine(mine) = grenade.effect && server_clock >= active.next_poll {
+                        active.next_poll = server_clock + mine.poll_ms;
+                        frames.extend(grenade.mine_message(MineEvent::Poll, LOCAL_PLAYER, instance, ids, build));
+                        self.shown.push(Shown::Mine { grenade: *grenade, instance, event: MineEvent::Poll });
+                    }
                     return true;
                 }
                 if grenade.pulse.is_some() {
@@ -859,10 +938,11 @@ impl Abilities {
                 if let Some(object) = active.object {
                     frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
                 }
+                if grenade.object_kind.is_some() { detonate(&mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
                 self.shown.push(Shown::GrenadeRemoved { instance });
                 return false;
             }
-            if server_clock < grenade.handover_at { return true; }
+            if server_clock < grenade.handover_at || grenade.hit_pending() { return true; }
             let instance = inventory.instance();
             frames.extend(events::announce(build, ids, &[grenade.script, grenade.equip, instance]));
             frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
@@ -877,7 +957,10 @@ impl Abilities {
                 self.shown.push(Shown::Status(status));
                 self.status = Some(status);
             }
-            if server_clock >= grenade.explode_at { self.shown.push(Shown::GrenadeRemoved { instance }); }
+            if server_clock >= grenade.explode_at {
+                if grenade.object_kind.is_some() { detonate(&mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
+                self.shown.push(Shown::GrenadeRemoved { instance });
+            }
             server_clock < grenade.explode_at
         });
         if self.gadget_refill_at.is_some_and(|at| server_clock >= at) {
@@ -893,6 +976,31 @@ impl Abilities {
             frames.extend(self.finish_ultimate(build, ids, now, true, sequence));
         }
         frames
+    }
+
+    /// A thrower's client reports its sticky grenade hitting an entity in flight; the world checks that it names
+    /// a soldier near the hit before the grenade attaches (`stuck_grenades`, `stick`).
+    pub fn on_impacts(&mut self, impacts: &[crate::game::actions::ImpactRequest]) {
+        for impact in impacts.iter().filter(|impact| impact.object != Id::NULL) {
+            let Some(active) = self.grenades.iter_mut().rev()
+                .find(|active| active.impact.is_none() && active.grenade.sticks && active.grenade.stuck.is_none()) else { continue };
+            active.grenade.stuck = Some(skills::Stuck { entity: impact.object, body_part: impact.other,
+                position: impact.position, victim: None });
+        }
+    }
+
+    /// Reported hits the world has yet to accept, by grenade index.
+    pub fn pending_hits(&self) -> Vec<(usize, skills::Stuck)> {
+        self.grenades.iter().enumerate().filter_map(|(index, active)| active.grenade.stuck.filter(|_| active.grenade.hit_pending()).map(|stuck| (index, stuck))).collect()
+    }
+
+    /// Attaches a grenade to its victim, or lets it land where its client predicted.
+    pub fn resolve_hit(&mut self, index: usize, victim: Option<(usize, [f32; 3])>, now: u64) {
+        let grenade = &mut self.grenades[index].grenade;
+        match victim {
+            Some((victim, position)) => grenade.stick(victim, position, now),
+            None => grenade.stuck = None,
+        }
     }
 
     /// Accepts each new throw of an owned deployable ability or grenade and confirms it.
@@ -939,13 +1047,18 @@ impl Abilities {
                 let grenade = Grenade::ability(&authoritative, thrown, weapon, clock as i64, server_clock);
                 let delay = self.refill.map_or(thrown.cooldown_ms, |refill| refill.ability_ms);
                 self.deployment_refill = Some((request.item, grenade.explode_at + delay));
-                self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0 });
+                self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)
             {
+                if let content::GrenadeEffect::Mine(mine) = grenade.effect {
+                    // The owner's instance manager despawns the oldest mine beyond its limit.
+                    let placed: Vec<usize> = (0..self.grenades.len()).filter(|&index| self.grenades[index].grenade.waiting_mine()).collect();
+                    if placed.len() >= mine.limit { frames.extend(self.remove_grenade(build, placed[0], ids)); }
+                }
                 self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, clock as i64, server_clock),
-                    request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0 });
+                    request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms);
             } else {
                 continue;
@@ -956,6 +1069,16 @@ impl Abilities {
             self.thrown = Some(request.echo.sequence);
         }
         frames
+    }
+}
+
+/// Files a ground grenade under the pass of the world that resolves its effect.
+fn detonate(blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
+    match grenade.effect {
+        content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) => blasts.push(grenade),
+        content::GrenadeEffect::Emp { .. } => emps.push(grenade),
+        content::GrenadeEffect::Flash { .. } => flashes.push(grenade),
+        content::GrenadeEffect::Smoke(smoke) => smokes.push((grenade, now + smoke.duration_ms)),
     }
 }
 
