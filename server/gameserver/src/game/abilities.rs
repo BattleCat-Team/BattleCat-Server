@@ -607,6 +607,19 @@ impl Abilities {
         frames
     }
 
+    /// The living owner's equipment is replaced (a respawn without a death, an immediate loadout change): its placed
+    /// mines and charges go. A mine's graph removes itself only after its owner's death, so the server stops it.
+    pub fn discard_placed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut frames = Vec::new();
+        while let Some(index) = self.grenades.iter().position(|active| active.grenade.waiting_mine() || active.grenade.waiting_c4()) {
+            if let Some(instance) = self.grenades[index].impact.filter(|_| self.grenades[index].grenade.waiting_mine()) {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
+            }
+            frames.extend(self.remove_grenade(build, index, ids));
+        }
+        frames
+    }
+
     fn remove_grenade(&mut self, build: &Build, index: usize, ids: &IdTable) -> Vec<u8> {
         let active = self.grenades.remove(index);
         let Some(instance) = active.impact else { return Vec::new() };

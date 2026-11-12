@@ -836,6 +836,47 @@ mod tests {
     }
 
     #[test]
+    fn a_placed_mine_is_picked_up_by_its_owner_or_stopped_when_equipment_is_replaced() {
+        const MINE: Id = Id { low: 0x5C42_1F5C_5FCD_F9AD, high: 0x0002_D8B4_7065_9181 };
+        let build = season3();
+        let mut inventory = Inventory::default();
+        let mut ids = table();
+        let mut loadout = preset(ASSAULT).clone();
+        loadout.gadget = Some(MINE);
+        inventory.grant(build, LOCAL_PLAYER, &loadout, &mut ids).unwrap();
+        let full = content::get().ammo(MINE).unwrap();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.item = inventory.gadget.unwrap().instance;
+        let mut abilities = crate::game::abilities::Abilities::new(None);
+        let throw = |abilities: &mut crate::game::abilities::Abilities, inventory: &mut Inventory, ids: &mut IdTable, at: u64| {
+            let mut request = request.clone();
+            request.echo.sequence += at as u32;
+            request.object_ids = [instance(at), instance(at + 1)];
+            assert!(!abilities.on_throws(build, inventory, &[request.clone()], ids, at, request.input_clock as u64, request.origin).is_empty());
+            abilities.tick(build, inventory, ids, at + 4000, at + 4000);
+            abilities.placed_mines()[0]
+        };
+        let (placed, position) = throw(&mut abilities, &mut inventory, &mut ids, 1000);
+        assert_eq!(inventory.gadget_ammo.unwrap().clip + inventory.gadget_ammo.unwrap().reserve, full.clip + full.reserve - 1);
+        let pickup = |state| crate::game::skills::Interaction { instance: placed, node: 9192, agent: LOCAL_PLAYER, state };
+        let far = [position[0] + 4., position[1], position[2]];
+        assert!(abilities.pick_up_mine(build, &mut inventory, &pickup(0), far, &ids).is_none(), "out of reach");
+        assert!(abilities.pick_up_mine(build, &mut inventory, &pickup(2), position, &ids).is_none(), "an ended interaction");
+        let frames = abilities.pick_up_mine(build, &mut inventory, &pickup(0), position, &ids).unwrap();
+        assert!(abilities.placed_mines().is_empty());
+        assert_eq!(inventory.gadget_ammo, Some(full));
+        let ammo_answer = events::wait_for_source(build, LOCAL_PLAYER, placed, 9900, &ids);
+        assert!(frames.windows(ammo_answer.len()).any(|frame| frame == ammo_answer));
+
+        let (placed, _) = throw(&mut abilities, &mut inventory, &mut ids, 20_000);
+        let frames = abilities.discard_placed(build, &ids);
+        let stop = crate::game::skills::stop(build, LOCAL_PLAYER, placed, &ids);
+        assert!(frames.windows(stop.len()).any(|frame| frame == stop), "a living owner's mine graph does not remove itself");
+        assert!(abilities.placed_mines().is_empty());
+    }
+
+    #[test]
     fn repeated_remote_loadout_changes_cannot_reuse_another_soldiers_items() {
         let mut first = Inventory::for_agent(instance(0x30000));
         let mut second = Inventory::for_agent(instance(0x30001));

@@ -480,6 +480,7 @@ impl Player {
         let granted = self.inventory.grant(build, LOCAL_PLAYER, loadout, ids)?;
         self.loadout_contents = Some(loadout.clone());
         let mut frames = self.abilities.stop_ultimate(build, ids);
+        frames.extend(self.abilities.discard_placed(build, ids));
         frames.extend(granted);
         self.abilities.end_gadget_refill();
         Ok(frames)

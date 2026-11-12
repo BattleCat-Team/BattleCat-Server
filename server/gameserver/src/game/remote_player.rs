@@ -116,7 +116,8 @@ struct GroundGrenade {
     instance: Id,
     kind: crate::content::PredictedObject,
     object: Option<WorldSkillObject>,
-    c4: bool,
+    /// A mine or charge removed without going off has its graph stopped; one that goes off finishes by itself.
+    stop_on_removal: bool,
 }
 
 impl Remote {
@@ -177,7 +178,7 @@ impl Remote {
                 frames.extend(grenade.message(self.entity, local, *server_clock, ids, build));
                 if let Some(kind) = grenade.object_kind {
                     self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None,
-                        c4: matches!(grenade.effect, content::GrenadeEffect::C4(_)) });
+                        stop_on_removal: matches!(grenade.effect, content::GrenadeEffect::C4(_) | content::GrenadeEffect::Mine(_)) });
                 }
                 if grenade.pulse.is_some() { self.pulses.insert(*instance, local); }
                 frames
@@ -193,14 +194,17 @@ impl Remote {
                 grenade.object = Some(object);
                 frames
             }
-            Shown::Mine { grenade, instance, event } => self.grenades.get(instance)
-                .map_or_else(Vec::new, |view| grenade.mine_message(*event, self.entity, view.instance, ids, build)),
+            Shown::Mine { grenade, instance, event } => {
+                let Some(view) = self.grenades.get_mut(instance) else { return Ok(Vec::new()); };
+                if *event == super::skills::MineEvent::Triggered { view.stop_on_removal = false; }
+                grenade.mine_message(*event, self.entity, view.instance, ids, build)
+            }
             Shown::C4Poll { instance, node } => self.grenades.get(instance)
                 .map_or_else(Vec::new, |view| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
             Shown::C4Detonated { instance, variable, node } => {
                 let Some(view) = self.grenades.get_mut(instance) else { return Ok(Vec::new()); };
                 // The detonating graph finishes itself; a stop cancels its queued VFX.
-                view.c4 = false;
+                view.stop_on_removal = false;
                 let mut frames = super::skills::sync_bool(build, self.entity, view.instance, *variable, true, ids);
                 frames.extend(events::wait_for_source(build, self.entity, view.instance, *node, ids));
                 frames
@@ -213,7 +217,7 @@ impl Remote {
                 }
                 let Some(grenade) = self.grenades.remove(instance) else { return Ok(Vec::new()); };
                 let mut frames = grenade.object.map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids));
-                if grenade.c4 { frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids)); }
+                if grenade.stop_on_removal { frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids)); }
                 frames
             }
             Shown::Deployment(deployment) => {
