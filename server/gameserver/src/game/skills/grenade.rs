@@ -115,6 +115,10 @@ impl Grenade {
         matches!(self.effect, GrenadeEffect::Mine(_)) && self.explode_at == u64::MAX
     }
 
+    pub fn waiting_c4(self) -> bool {
+        matches!(self.effect, GrenadeEffect::C4(_)) && self.explode_at == u64::MAX
+    }
+
     /// A mine on the ground whose graph checks for hostile soldiers and that has not gone off.
     pub fn armed_mine(self, now: u64) -> Option<Mine> {
         let GrenadeEffect::Mine(mine) = self.effect else { return None };
@@ -185,6 +189,10 @@ impl Grenade {
         let mut frames = StartRequest { actor, scripts: [self.script, self.equip, self.equip], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
             flags: 0, reused_instance: false }.message(ids, build);
+        if let GrenadeEffect::C4(c4) = self.effect {
+            frames.extend(crate::game::events::source_result(build, actor, instance, c4.start_node,
+                Some(self.explode_at != u64::MAX), ids));
+        }
         if let Some(pulse) = self.pulse {
             let variables = pulse.variables;
             frames.extend(super::sync_floats(build, actor, instance, &[

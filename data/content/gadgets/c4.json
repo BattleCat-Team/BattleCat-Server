@@ -1,0 +1,28 @@
+{
+  "name": "C4",
+  "item": "5C421F5C5FCDF8210002D8A8C18B3586",
+  "mechanic": {
+    "type": "thrown-impact",
+    "impactScript": "5C421F5C5FD0EC7D000FAA4F65804705",
+    "variant": 0,
+    "maxFuseMs": 0,
+    "detonation": "triggered",
+    "effect": {
+      "kind": "c4",
+      "triggerNode": 9077,
+      "quickTriggerNode": 8633,
+      "startNode": 9012,
+      "pollNode": 9831,
+      "pollMs": 1000,
+      "explosionNode": 9826,
+      "limit": 3,
+      "triggerVariable": 1,
+      "activationScript": "D81756B16143E2FD00031D71C63DE8DC"
+    },
+    "groundObject": {
+      "spawnNode": 9893,
+      "typeId": 1425559608,
+      "health": 1
+    }
+  }
+}

@@ -213,18 +213,23 @@ impl Instance {
             let member = &self.members[owner].member;
             if member.team.is_none() || member.team == team { continue; }
             let Some(gameplay) = member.gameplay.as_ref() else { continue };
-            let hit: Vec<Id> = gameplay.player.abilities.placed_mines().into_iter()
+            let struck = |placed: Vec<(Id, [f32; 3])>| -> Vec<Id> { placed.into_iter()
                 .filter(|&(_, at)| paths.iter().any(|&(from, to)| segment_distance(above(at, MINE_CENTRE_HEIGHT), from, to) <= MINE_HIT_RADIUS))
-                .map(|(instance, _)| instance).collect();
-            if hit.is_empty() { continue; }
+                .map(|(instance, _)| instance).collect() };
+            let (mines, charges) = (struck(gameplay.player.abilities.placed_mines()), struck(gameplay.player.abilities.placed_c4()));
+            if mines.is_empty() && charges.is_empty() { continue; }
             let member = &mut self.members[owner].member;
             let (build, now) = (member.build, member.server_clock());
             let gameplay = member.gameplay.as_mut().expect("checked above");
             let mut frames = Vec::new();
-            for instance in hit {
+            for &instance in &mines {
                 frames.extend(gameplay.player.abilities.shoot_mine(build, instance, shooter_conn, &member.ids, now));
             }
-            self.log.event("mine-shot", json!({"instance": self.id, "owner": member.conn(), "shooter": shooter_conn}));
+            for &instance in &charges {
+                frames.extend(gameplay.player.abilities.shoot_c4(build, instance, shooter_conn, &member.ids, now));
+            }
+            self.log.event("mine-shot", json!({"instance": self.id, "owner": member.conn(), "shooter": shooter_conn,
+                "mines": mines.len(), "c4": charges.len()}));
             self.members[owner].send(("mine-shot", frames), &self.log);
             self.show(owner);
         }

@@ -533,6 +533,7 @@ impl Member {
             match skills::NodeFinished::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(request) => {
                     let player = &mut self.gameplay.as_mut()?.player;
+                    if player.phase != player::Phase::Playing || player.health <= 0. { return None; }
                     let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock);
                     (!frames.is_empty()).then_some(("skill-node-finished", frames))
                 }

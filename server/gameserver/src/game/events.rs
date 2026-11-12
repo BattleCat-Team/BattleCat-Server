@@ -255,6 +255,10 @@ pub fn metadata_sync(build: &Build, entity: Id, values: &[(i32, MetaValue)], ids
 /// actor count, actor, graph instance, node, a false flag and the value list). `season2-wait-for-source-raw.hex`
 /// passes S2's native decoder and validator.
 pub fn wait_for_source(build: &Build, actor: Id, instance: Id, node: i32, ids: &IdTable) -> Vec<u8> {
+    source_result(build, actor, instance, node, None, ids)
+}
+
+pub fn source_result(build: &Build, actor: Id, instance: Id, node: i32, value: Option<bool>, ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.graph_outputs else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.int(1);
@@ -262,7 +266,11 @@ pub fn wait_for_source(build: &Build, actor: Id, instance: Id, node: i32, ids: &
     w.id(instance);
     w.int(node);
     w.boolean(false);
-    w.uint(0);
+    w.uint(u32::from(value.is_some()));
+    if let Some(value) = value {
+        w.string("bool");
+        w.string(if value { "true" } else { "false" });
+    }
     w.into_message(event)
 }
 

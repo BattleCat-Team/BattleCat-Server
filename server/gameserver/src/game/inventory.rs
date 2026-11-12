@@ -86,6 +86,8 @@ pub struct Inventory {
     pub(super) selected_weapon: usize,
     gadget: Option<Item>,
     gadget_ammo: Option<Ammo>,
+    /// The C4 (with its ammunition) while its detonator holds the gadget slot.
+    stowed_c4: Option<(Item, Option<Ammo>)>,
     skills: Option<[Item; 2]>,
     ability_weapon: Option<Weapon>,
     skill_modules: [Option<Modifier>; 2],
@@ -96,7 +98,7 @@ pub struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
-        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], signature: None, selected_weapon: 0, gadget: None, gadget_ammo: None,
+        Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], signature: None, selected_weapon: 0, gadget: None, gadget_ammo: None, stowed_c4: None,
             skills: None, ability_weapon: None, skill_modules: [None; 2], outfit: None }
     }
 }
@@ -189,6 +191,9 @@ impl Inventory {
             }
         }
         if let Some(old) = std::mem::replace(&mut self.gadget, gadget) {
+            frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
+        }
+        if let Some((old, _)) = self.stowed_c4.take() {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
         }
         self.gadget_ammo = gadget.and_then(|item| content::get().ammo(item.item_type));
@@ -304,6 +309,7 @@ impl Inventory {
         }
         items.extend(self.gadget.iter().chain(self.skills.iter().flatten()).chain(&self.outfit).map(|item| (item.instance, item.item_type)));
         items.extend(self.skill_modules.iter().flatten().map(|modifier| (modifier.instance, modifier.item_type)));
+        items.extend(self.stowed_c4.map(|(item, _)| (item.instance, item.item_type)));
         items
     }
 
@@ -318,7 +324,49 @@ impl Inventory {
         Some((item.item_type, grenade))
     }
 
+    /// The client's swap of a deployed C4 with its detonator in the gadget slot, and back. The detonator is a new
+    /// item the server adds and equips like a granted gadget; the C4 returns by being equipped again. Returns the
+    /// inventory frames when the swap applies.
+    pub fn swap_c4(&mut self, build: &Build, agent: Id, request: &EquipRequest, ids: &mut IdTable) -> Option<Vec<u8>> {
+        let (c4, detonator) = (content::C4, content::C4_DETONATOR);
+        if !request.c4_swap || request.slot != GADGET_SLOT { return None; }
+        let (add, equip, destroy) = (build.events.inventory_add, build.events.inventory_equip, build.events.inventory_destroy);
+        let route = |delimiter| Route { codec: build.codec, delimiter, agent };
+        if request.item_type == detonator && self.gadget.is_some_and(|item| item.item_type == c4) {
+            let instance = self.instance();
+            let item = Item { instance, item_type: detonator, slot: GADGET_SLOT };
+            let ammo = content::get().ammo(detonator)?;
+            let mut frames = events::announce(build, ids, &[detonator, item.instance]);
+            frames.extend(add_item(route(add), self.sequence(), &item, &[], u16::try_from(GADGET_SLOT).expect("gadget slot"), ids));
+            frames.extend(equip_item(route(equip), self.sequence(), &item, &[], EQUIP_STOWED, ids));
+            frames.extend(ammo_snapshot(build, agent, &[(item.instance, ammo)], ids));
+            self.stowed_c4 = Some((self.gadget.expect("a C4"), self.gadget_ammo));
+            self.gadget = Some(item);
+            self.gadget_ammo = Some(ammo);
+            Some(frames)
+        } else if request.item_type == c4 && self.gadget.is_some_and(|item| item.item_type == detonator)
+            && let Some((item, ammo)) = self.stowed_c4.take() {
+            let detonator_item = self.gadget.expect("a detonator");
+            let mut frames = equip_item(route(equip), self.sequence(), &item, &[], EQUIP_STOWED, ids);
+            frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), detonator_item.instance, ids));
+            if let Some(ammo) = ammo { frames.extend(ammo_snapshot(build, agent, &[(item.instance, ammo)], ids)); }
+            self.gadget = Some(item);
+            self.gadget_ammo = ammo;
+            Some(frames)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_c4_detonator(&self, item: Id) -> bool {
+        self.gadget.is_some_and(|gadget| gadget.instance == item && gadget.item_type == content::C4_DETONATOR)
+    }
+
     pub fn replenish_gadget(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        if let Some((item, ammo)) = &mut self.stowed_c4 {
+            *ammo = content::get().ammo(item.item_type);
+            return ammo_snapshot(build, agent, &[(item.instance, ammo.expect("C4 ammunition"))], ids);
+        }
         let Some(item) = self.gadget else { return Vec::new() };
         let Some(ammo) = content::get().ammo(item.item_type) else { return Vec::new() };
         self.gadget_ammo = Some(ammo);
@@ -611,6 +659,170 @@ mod tests {
 
     fn instance(low: u64) -> Id {
         Id { low, high: 0x1_0000_0000 }
+    }
+
+    #[test]
+    fn c4_swaps_preserve_spent_ammo_and_only_the_owned_detonator_can_trigger() {
+        let build = season3();
+        let mut inventory = Inventory::default();
+        let mut ids = table();
+        let mut loadout = preset(ASSAULT).clone();
+        loadout.gadget = Some(content::C4);
+        inventory.grant(build, LOCAL_PLAYER, &loadout, &mut ids).unwrap();
+        let c4 = inventory.gadget.unwrap();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.item = c4.instance;
+        assert!(inventory.consume_throw(&request).is_some());
+        let remaining = inventory.gadget_ammo;
+        let frame = Message::parse(&fixture!("season3-c4-swap-input")).unwrap();
+        let batch = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap();
+        let swap = batch.equip_requests.iter().find(|request| request.c4_swap).unwrap();
+        assert!(inventory.swap_c4(build, LOCAL_PLAYER, swap, &mut ids).is_some());
+        let detonator = inventory.gadget.unwrap();
+        assert_ne!(detonator.instance, swap.item);
+        assert!(inventory.is_c4_detonator(detonator.instance));
+        assert!(!inventory.is_c4_detonator(swap.item));
+        assert!(inventory.swap_c4(build, LOCAL_PLAYER, swap, &mut ids).is_none());
+        let frame = Message::parse(&fixture!("season3-c4-swap-back-input")).unwrap();
+        let batch = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap();
+        let swap = batch.equip_requests.iter().find(|request| request.c4_swap).unwrap();
+        assert!(inventory.swap_c4(build, LOCAL_PLAYER, swap, &mut ids).is_some());
+        assert_eq!(inventory.gadget, Some(c4));
+        assert_eq!(inventory.gadget_ammo, remaining);
+        assert!(!inventory.is_c4_detonator(detonator.instance));
+    }
+
+    #[test]
+    fn c4_quick_detonation_uses_an_owned_listener_and_preserves_the_spare_charge() {
+        use crate::game::{remote_player::Shown, skills::NodeFinished};
+        let build = season3();
+        let mut inventory = Inventory::default();
+        let mut ids = table();
+        let mut loadout = preset(ASSAULT).clone();
+        loadout.gadget = Some(content::C4);
+        inventory.grant(build, LOCAL_PLAYER, &loadout, &mut ids).unwrap();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.item = inventory.gadget.unwrap().instance;
+        let mut abilities = crate::game::abilities::Abilities::new(None);
+        abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1000,
+            request.input_clock as u64, request.origin);
+        abilities.tick(build, &mut inventory, &mut ids, 5000, 5000);
+        let impact = abilities.take_shown().into_iter().find_map(|shown| match shown {
+            Shown::Grenade { instance, .. } => Some(instance), _ => None,
+        }).unwrap();
+        let spare = inventory.gadget_ammo.unwrap();
+        assert_eq!(spare.clip + spare.reserve, 1);
+        let captured = Message::parse(&fixture!("season3-c4-quick-trigger-input")).unwrap();
+        assert_eq!(captured.opcode, build.events.skill_node_finished.unwrap());
+        let captured = NodeFinished::parse(&captured.body, LOCAL_PLAYER).unwrap();
+        assert_eq!(captured.node, 8633);
+        assert!(abilities.on_node_finished(build, captured, &ids, 6000).is_empty(), "another graph cannot trigger our charges");
+        let quick = NodeFinished { instance: impact, ..captured };
+        assert!(abilities.on_node_finished(build, NodeFinished { node: 8632, ..quick }, &ids, 6000).is_empty(),
+            "only the verified quick-trigger listener authorizes detonation");
+        assert!(!abilities.on_node_finished(build, quick, &ids, 6000).is_empty());
+        assert!(abilities.on_node_finished(build, quick, &ids, 6001).is_empty(), "retransmissions cannot repeat a blast");
+        assert_eq!(inventory.gadget_ammo, Some(spare));
+        assert_eq!(inventory.gadget.unwrap().item_type, content::C4, "no detonator swap spends the spare charge");
+        abilities.tick(build, &mut inventory, &mut ids, 6100, 6100);
+        assert_eq!(abilities.take_detonated().len(), 1);
+        request.echo.sequence += 1;
+        for object in &mut request.object_ids { object.low += 100; }
+        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 7000,
+            request.input_clock as u64, request.origin).is_empty(), "the spare charge is still throwable");
+        assert!(abilities.on_node_finished(build, quick, &ids, 7001).is_empty(), "an old listener cannot detonate a later throw");
+        assert!(abilities.take_detonated().is_empty());
+    }
+
+    #[test]
+    fn a_shot_c4_explodes_alone_as_the_shooters_and_leaves_the_other_charges_down() {
+        use crate::game::remote_player::Shown;
+        let build = season3();
+        let mut inventory = Inventory::default();
+        let mut ids = table();
+        let mut loadout = preset(ASSAULT).clone();
+        loadout.gadget = Some(content::C4);
+        inventory.grant(build, LOCAL_PLAYER, &loadout, &mut ids).unwrap();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.item = inventory.gadget.unwrap().instance;
+        let mut abilities = crate::game::abilities::Abilities::new(None);
+        abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1000, request.input_clock as u64, request.origin);
+        abilities.tick(build, &mut inventory, &mut ids, 5000, 5000);
+        request.echo.sequence += 1;
+        for object in &mut request.object_ids { object.low += 100; }
+        abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 6000, request.input_clock as u64, request.origin);
+        abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
+        abilities.take_shown();
+        let placed = abilities.placed_c4();
+        assert_eq!(placed.len(), 2);
+        let (shot, kept) = (placed[0].0, placed[1].0);
+        let frames = abilities.shoot_c4(build, shot, 7, &ids, 11_000);
+        let mut expected = crate::game::skills::sync_bool(build, LOCAL_PLAYER, shot, 1, true, &ids);
+        expected.extend(crate::game::events::wait_for_source(build, LOCAL_PLAYER, shot, 9826, &ids));
+        assert_eq!(frames, expected, "no trajectory answer: the owner's HasDetonated would set off every charge");
+        assert!(matches!(abilities.take_shown().as_slice(), [Shown::C4Detonated { instance, variable: 1, node: 9826 }] if *instance == shot));
+        assert!(abilities.shoot_c4(build, shot, 7, &ids, 11_001).is_empty(), "a detonating charge cannot be shot again");
+        abilities.tick(build, &mut inventory, &mut ids, 11_100, 11_100);
+        let blasts = abilities.take_detonated();
+        assert_eq!(blasts.len(), 1);
+        assert_eq!(blasts[0].shot_by, Some(7));
+        assert_eq!(abilities.placed_c4().into_iter().map(|(instance, _)| instance).collect::<Vec<_>>(), vec![kept]);
+    }
+
+    #[test]
+    fn c4_blast_falls_off_as_its_impact_graph_scales_it() {
+        let blast = season3().blasts[&content::C4];
+        assert_eq!(blast.damage(1.), 150.);
+        assert!((blast.damage(7.) - 45.).abs() < 1e-3, "0.3 x GadgetDamageC4 at GadgetRadiusC4");
+        assert!(blast.damage(5.) < 100., "a thrower at the throw's usual landing distance survives");
+        assert_eq!(blast.damage(7.1), 0.);
+    }
+
+    #[test]
+    fn c4_waits_for_manual_detonation_and_clears_on_owner_death() {
+        let build = season3();
+        let mut inventory = Inventory::default();
+        let mut ids = table();
+        let mut loadout = preset(ASSAULT).clone();
+        loadout.gadget = Some(content::C4);
+        inventory.grant(build, LOCAL_PLAYER, &loadout, &mut ids).unwrap();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.item = inventory.gadget.unwrap().instance;
+        let mut abilities = crate::game::abilities::Abilities::new(None);
+        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1000,
+            request.input_clock as u64, request.origin).is_empty());
+        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1001,
+            request.input_clock as u64, request.origin).is_empty());
+        abilities.tick(build, &mut inventory, &mut ids, 5000, 5000);
+        assert!(abilities.armed_mines(86_400_000).is_empty());
+        assert!(abilities.take_detonated().is_empty());
+        let mut dead_owner = abilities.clone();
+        let cleanup = dead_owner.clear_mines(build, &ids);
+        assert!(!cleanup.is_empty());
+        let impact = abilities.take_shown().into_iter().find_map(|shown| match shown {
+            crate::game::remote_player::Shown::Grenade { instance, .. } => Some(instance), _ => None,
+        }).unwrap();
+        let explosion = events::wait_for_source(build, LOCAL_PLAYER, impact, 9826, &ids);
+        assert!(!cleanup.windows(explosion.len()).any(|frame| frame == explosion),
+            "owner death must not authorize the explosion gate");
+        dead_owner.tick(build, &mut inventory, &mut ids, 6000, 6000);
+        assert!(dead_owner.grenades.is_empty() && dead_owner.take_detonated().is_empty());
+        let trigger = abilities.detonate_c4(build, &mut inventory, &mut ids, 6000);
+        assert!(trigger.windows(explosion.len()).any(|frame| frame == explosion),
+            "detonation must answer the impact graph before removing its charge");
+        abilities.tick(build, &mut inventory, &mut ids, 6099, 6099);
+        assert!(abilities.take_detonated().is_empty());
+        abilities.tick(build, &mut inventory, &mut ids, 6100, 6100);
+        let blasts = abilities.take_detonated();
+        assert_eq!(blasts.len(), 1);
+        assert_eq!(blasts[0].weapon(), content::C4);
+        assert!(abilities.grenades.is_empty());
+        assert!(abilities.detonate_c4(build, &mut inventory, &mut ids, 6001).is_empty());
+        assert!(abilities.take_detonated().is_empty());
     }
 
     #[test]

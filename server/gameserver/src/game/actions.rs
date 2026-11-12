@@ -373,8 +373,10 @@ fn write_field(w: &mut Writer, field: Field) {
 /// The item is the client's current description, including modifier socket indices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EquipRequest {
-    /// 0 draws a weapon or equips armor. 3 follows a thrown Mag Barrier with the thrown item.
+    /// 0 draws a weapon or equips armor; 3 puts a thrown item away.
+    /// C4 swaps leave this field uninitialized; `c4_swap` identifies those requests.
     pub action: i32,
+    pub c4_swap: bool,
     pub item: Id,
     pub item_type: Id,
     pub slot: i32,
@@ -389,9 +391,10 @@ impl EquipRequest {
         let sequence = f.base(player)?;
         ensure!(f.int()? == 1, "unsupported S2 inventory action kind");
         let action = f.int()?;
-        ensure!(matches!(action, 0 | 3), "unsupported equip action type {action}");
         ensure!(f.id()? == player, "equip action targets a different player");
         let (item, item_type) = read_item_base(&mut f)?;
+        // The native C4 swap constructor leaves the action field uninitialized.
+        ensure!(matches!(action, 0 | 3) || matches!(item_type, crate::content::C4 | crate::content::C4_DETONATOR), "unsupported equip action type {action}");
         f.int()?; // Item category flags, computed by the client's inventory.
         let slot = f.int()?;
         read_modifiers(&mut f, 0)?;
@@ -400,10 +403,12 @@ impl EquipRequest {
             read_customization(&mut f)?;
         }
         let flags_field = f.fields.len();
-        ensure!(f.uint()? == 1, "unsupported S2 equip request flags");
+        let flags = f.uint()?;
+        let c4_swap = flags == 2 && slot == 5 && matches!(item_type, crate::content::C4 | crate::content::C4_DETONATOR);
+        ensure!(c4_swap || flags == 1 && matches!(action, 0 | 3), "unsupported equip request flags or action");
         f.ids()?;
         let counter = f.byte()?;
-        Ok(Self { action, item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
+        Ok(Self { action, c4_swap, item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
     }
 
     /// Server confirmation uses flags 2 and preserves the counter. The native receiver

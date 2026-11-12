@@ -18,6 +18,8 @@ const OBJECT_REMOVAL_DELAY_MS: u64 = 1000;
 const FIRST_PULSE_DELAY_MS: u64 = 500;
 /// A pulsing graph starts its own cooldown when its duration ends; a stop any earlier prevents that.
 const PULSE_GRAPH_GRACE_MS: u64 = 1000;
+/// Let the observer's variable listener run while its charge entity still exists.
+const C4_TRIGGER_DELAY_MS: u64 = 100;
 
 // How the Spiderbot follows its controller (server policy).
 /// A controller position older than this restarts the velocity estimate.
@@ -196,6 +198,10 @@ impl Abilities {
     }
 
     pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64) -> Vec<u8> {
+        let quick_trigger = self.grenades.iter().any(|active| active.grenade.waiting_c4()
+            && active.impact == Some(request.instance)
+            && matches!(active.grenade.effect, content::GrenadeEffect::C4(c4) if request.node == c4.quick_trigger_node));
+        if quick_trigger { return self.trigger_c4(build, ids, now); }
         let Some(field) = self.field.as_mut().filter(|field|
             field.instance == request.instance && field.deploy_node() == Some(request.node)) else { return Vec::new(); };
         if !field.deploy(now) { return Vec::new(); }
@@ -550,6 +556,33 @@ impl Abilities {
         Some((flame, direction))
     }
 
+    /// The native detonator action only sets off charges accepted from this inventory.
+    pub fn detonate_c4(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        let Some(content::GrenadeEffect::C4(c4)) = self.grenades.iter().find(|active| active.grenade.waiting_c4()).map(|active| active.grenade.effect) else { return frames; };
+        let activation = inventory.instance();
+        frames.extend(events::announce(build, ids, &[c4.activation_script, activation]));
+        frames.extend(skills::start(build, LOCAL_PLAYER, c4.activation_script, activation, ids));
+        frames.extend(self.trigger_c4(build, ids, now));
+        frames
+    }
+
+    fn trigger_c4(&mut self, build: &Build, ids: &IdTable, now: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        for active in self.grenades.iter_mut().filter(|active| active.grenade.waiting_c4()) {
+            let content::GrenadeEffect::C4(c4) = active.grenade.effect else { unreachable!() };
+            // The throw's first predicted object is its trajectory graph instance.
+            frames.extend(events::wait_for_source(build, LOCAL_PLAYER, active.request.object_ids[0], c4.trigger_node, ids));
+            frames.extend(set_off_c4(build, &mut active.grenade, active.impact, &mut self.shown, ids, now));
+        }
+        frames
+    }
+
+    /// Whether a charge of this player waits on the ground or in flight for its trigger.
+    pub fn has_waiting_c4(&self) -> bool {
+        self.grenades.iter().any(|active| active.grenade.waiting_c4())
+    }
+
     pub fn take_detonated(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.detonated) }
 
     /// Mines on the ground that react to hostile soldiers: impact instance, position and trigger radius.
@@ -563,7 +596,7 @@ impl Abilities {
     /// The graphs of a dead owner's mines wait for the server before they remove them.
     pub fn clear_mines(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames = Vec::new();
-        while let Some(index) = self.grenades.iter().position(|active| active.grenade.waiting_mine()) {
+        while let Some(index) = self.grenades.iter().position(|active| active.grenade.waiting_mine() || active.grenade.waiting_c4()) {
             if let Some(instance) = self.grenades[index].impact {
                 let grenade = self.grenades[index].grenade;
                 frames.extend(grenade.mine_message(MineEvent::OwnerDied, LOCAL_PLAYER, instance, ids, build));
@@ -578,7 +611,11 @@ impl Abilities {
         let active = self.grenades.remove(index);
         let Some(instance) = active.impact else { return Vec::new() };
         self.shown.push(Shown::GrenadeRemoved { instance });
-        active.object.map_or_else(Vec::new, |object| crate::game::object_state::remove_skill_object(build, object.object, ids))
+        let mut frames = active.object.map_or_else(Vec::new, |object| crate::game::object_state::remove_skill_object(build, object.object, ids));
+        if matches!(active.grenade.effect, content::GrenadeEffect::C4(_)) {
+            frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
+        }
+        frames
     }
 
     pub fn trigger_mine(&mut self, build: &Build, instance: Id, ids: &IdTable, now: u64) -> Vec<u8> {
@@ -592,6 +629,22 @@ impl Abilities {
     pub fn placed_mines(&self) -> Vec<(Id, [f32; 3])> {
         self.grenades.iter().filter(|active| active.grenade.waiting_mine())
             .filter_map(|active| Some((active.impact?, active.grenade.position()))).collect()
+    }
+
+    /// Charges on the ground that wait for their owner's trigger, by impact instance and position.
+    pub fn placed_c4(&self) -> Vec<(Id, [f32; 3])> {
+        self.grenades.iter().filter(|active| active.grenade.waiting_c4())
+            .filter_map(|active| Some((active.impact?, active.grenade.position()))).collect()
+    }
+
+    /// A hostile shot destroyed one placed charge. The graph's damage listener explodes only that charge, as the
+    /// shooter's (`ShotDestroy` selects the attacker as `ExplosionOwner`); the owner's `HasDetonated` stays unset,
+    /// so their other charges stay down. Every view gets the networked `ManualDetonation` and the explosion gate.
+    pub fn shoot_c4(&mut self, build: &Build, instance: Id, by: usize, ids: &IdTable, now: u64) -> Vec<u8> {
+        let Some(active) = self.grenades.iter_mut().find(|active| active.impact == Some(instance) && active.grenade.waiting_c4())
+            else { return Vec::new() };
+        active.grenade.shot_by = Some(by);
+        set_off_c4(build, &mut active.grenade, Some(instance), &mut self.shown, ids, now)
     }
 
     /// A hostile shot destroyed a placed mine: it goes off as its trigger sets it off, as `by`'s.
@@ -922,6 +975,11 @@ impl Abilities {
                         frames.extend(grenade.mine_message(MineEvent::Poll, LOCAL_PLAYER, instance, ids, build));
                         self.shown.push(Shown::Mine { grenade: *grenade, instance, event: MineEvent::Poll });
                     }
+                    if let content::GrenadeEffect::C4(c4) = grenade.effect && server_clock >= active.next_poll {
+                        active.next_poll = server_clock + c4.poll_ms;
+                        frames.extend(events::wait_for_source(build, LOCAL_PLAYER, instance, c4.poll_node, ids));
+                        self.shown.push(Shown::C4Poll { instance, node: c4.poll_node });
+                    }
                     return true;
                 }
                 if grenade.pulse.is_some() {
@@ -1045,10 +1103,15 @@ impl Abilities {
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)
             {
-                if let content::GrenadeEffect::Mine(mine) = grenade.effect {
-                    // The owner's instance manager despawns the oldest mine beyond its limit.
-                    let placed: Vec<usize> = (0..self.grenades.len()).filter(|&index| self.grenades[index].grenade.waiting_mine()).collect();
-                    if placed.len() >= mine.limit { frames.extend(self.remove_grenade(build, placed[0], ids)); }
+                let limit = match grenade.effect {
+                    content::GrenadeEffect::Mine(mine) => Some(mine.limit),
+                    content::GrenadeEffect::C4(c4) => Some(c4.limit),
+                    _ => None,
+                };
+                if let Some(limit) = limit {
+                    let placed: Vec<usize> = (0..self.grenades.len()).filter(|&index| self.grenades[index].grenade.effect == grenade.effect
+                        && self.grenades[index].grenade.explode_at == u64::MAX).collect();
+                    if placed.len() >= limit { frames.extend(self.remove_grenade(build, placed[0], ids)); }
                 }
                 self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, clock as i64, server_clock),
                     request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
@@ -1065,10 +1128,23 @@ impl Abilities {
     }
 }
 
+/// Sets off one charge: it explodes after `C4_TRIGGER_DELAY_MS`, and its graph (owner's and observers') gets
+/// `ManualDetonation` and the explosion gate. The quick trigger's listener sets `ManualDetonation` only behind the
+/// server's NetContext branch, so the owner needs it too; `ImpulseOnce` keeps the detonator path single.
+fn set_off_c4(build: &Build, grenade: &mut Grenade, impact: Option<Id>, shown: &mut Vec<Shown>, ids: &IdTable, now: u64) -> Vec<u8> {
+    let content::GrenadeEffect::C4(c4) = grenade.effect else { panic!("only a C4 is set off") };
+    grenade.explode_at = now + C4_TRIGGER_DELAY_MS;
+    let Some(instance) = impact else { return Vec::new() };
+    shown.push(Shown::C4Detonated { instance, variable: c4.trigger_variable, node: c4.explosion_node });
+    let mut frames = skills::sync_bool(build, LOCAL_PLAYER, instance, c4.trigger_variable, true, ids);
+    frames.extend(events::wait_for_source(build, LOCAL_PLAYER, instance, c4.explosion_node, ids));
+    frames
+}
+
 /// Files a ground grenade under the pass of the world that resolves its effect.
 fn detonate(blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
     match grenade.effect {
-        content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) => blasts.push(grenade),
+        content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) | content::GrenadeEffect::C4(_) => blasts.push(grenade),
         content::GrenadeEffect::Emp { .. } => emps.push(grenade),
         content::GrenadeEffect::Flash { .. } => flashes.push(grenade),
         content::GrenadeEffect::Smoke(smoke) => smokes.push((grenade, now + smoke.duration_ms)),
