@@ -2122,12 +2122,16 @@ impl Instance {
         }
         self.sync_match_roster(false);
         let loaded = self.members.iter().filter(|seat| seat.member.ready).count();
-        let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(Instant::now(), loaded));
+        let now = Instant::now();
+        // The flow repeats its current state every few seconds; only an entered state starts its scene.
+        let mut previous = self.match_flow.as_ref().map(|flow| flow.current(now).state);
+        let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(now, loaded));
         for snapshot in snapshots {
+            let entered = previous.replace(snapshot.state) != Some(snapshot.state);
             match snapshot.state {
-                super::match_info::GameModeState::PostRoundLogic => self.send_results(),
-                super::match_info::GameModeState::PostGamePlayerPresentation => self.show_mvp(),
-                super::match_info::GameModeState::PostGameResults => self.hide_mvp(),
+                super::match_info::GameModeState::PostRoundLogic if entered => self.send_results(),
+                super::match_info::GameModeState::PostGamePlayerPresentation if entered => self.show_mvp(),
+                super::match_info::GameModeState::PostGameResults if entered => self.hide_mvp(),
                 _ => {}
             }
             for seat in &mut self.members {
