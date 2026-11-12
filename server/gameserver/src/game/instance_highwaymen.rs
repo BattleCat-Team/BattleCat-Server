@@ -321,6 +321,8 @@ impl Instance {
     fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
         direct: Option<usize>, grenade: Option<super::super::skills::Grenade>, collision: Option<&Collision>) {
         let mine = grenade.and_then(|grenade| match grenade.effect { crate::content::GrenadeEffect::Mine(mine) => Some(mine), _ => None });
+        // A shot mine's graph (`MineDestroyed`) deals its full damage, crouched or not.
+        let spares_crouched = mine.filter(|_| grenade.is_some_and(|grenade| grenade.shot_by.is_none()));
         let hurts_source = grenade.is_some() && mine.is_none();
         let team = self.members[source].member.team;
         let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
@@ -331,7 +333,7 @@ impl Instance {
             let feet = player.position.position;
             let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
             let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
-            let damage = match mine { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
+            let damage = match spares_crouched { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
             (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
                 .then_some((index, impact, damage))
         }).collect();
