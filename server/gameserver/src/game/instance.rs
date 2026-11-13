@@ -613,7 +613,7 @@ impl Instance {
                 match member.remotes.get(&mvp_conn) { Some(Some(remote)) => remote.entity, _ => continue }
             };
             let Ok(npc) = member.remote_npcs.allocate() else { continue };
-            member.mvp_npc = Some(npc);
+            member.mvp_npc = Some((npc, super::mvp::cutscene_for(&scene, female)));
             let frames = super::mvp::show(member.build, &scene, stage, female, agent, npc, &mut member.ids);
             seat.send(("mvp-scene", frames), &self.log);
         }
@@ -622,8 +622,8 @@ impl Instance {
     fn hide_mvp(&mut self) {
         for seat in &mut self.members {
             let member = &mut seat.member;
-            let (Some(npc), Some(scene)) = (member.mvp_npc.take(), member.build.mvp_scene) else { continue };
-            let frames = super::mvp::hide(member.build, &scene, npc, &member.ids);
+            let Some((npc, cutscene)) = member.mvp_npc.take() else { continue };
+            let frames = super::mvp::hide(member.build, cutscene, npc, &member.ids);
             seat.send(("mvp-scene-end", frames), &self.log);
         }
     }

@@ -339,11 +339,15 @@ pub struct Build {
 }
 
 /// The post-game MVP scene: the presentation NPC (`bc_mvp_npc`, `bc_mvp_female_npc`), dressed by `bc_mvp_oufit` in the
-/// MVP outfit of the player's outfit (or `fallback_outfit`), plays `cutscene` (the fallback pose's `.mcutscene`).
+/// MVP outfit of the player's outfit (or `fallback_outfit`), made visible by `visibility_script`
+/// (`bc_debug_SetAgentVisibility`; the NPC spawns invisible), plays the male or female `.mcutscene` of the client's
+/// fallback MVP animation (`bc_ui_get_mvp_cutscene_uid`: BottleShoot, 9 s like the presentation state).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MvpScene {
-    pub cutscene: Id,
+    pub male_cutscene: Id,
+    pub female_cutscene: Id,
+    pub visibility_script: Id,
     pub male_npc: Id,
     pub female_npc: Id,
     pub outfit_script: Id,

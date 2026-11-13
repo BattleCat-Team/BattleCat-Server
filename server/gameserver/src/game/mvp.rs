@@ -11,33 +11,44 @@ const STOP: u8 = 3;
 /// Queues the cutscene: the client plays the nearest sequence entity using it once its timeline is loaded.
 const PLAY: u8 = 4;
 
-/// The outfit script's instance under the NPC.
+/// The outfit and visibility scripts' instances under the NPC.
 const OUTFIT_CHILD: u32 = 1;
+const VISIBILITY_CHILD: u32 = 2;
 
-/// Shows `npc` on the stage dressed as the MVP (`mvp`, as this client names them) and plays the scene with it.
+/// Shows `npc` on the stage dressed as the MVP (`mvp`, as this client names them) and plays `cutscene` with it.
 pub fn show(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, mvp: Id, npc: Id, ids: &mut IdTable) -> Vec<u8> {
     let template = if female { scene.female_npc } else { scene.male_npc };
+    let cutscene = cutscene_for(scene, female);
     let instance = skills::nth_child(npc, OUTFIT_CHILD);
-    let mut frames = events::announce(build, ids, &[npc, template, scene.outfit_script, instance, scene.fallback_outfit, scene.cutscene]);
+    let visibility = skills::nth_child(npc, VISIBILITY_CHILD);
+    let mut frames = events::announce(build, ids,
+        &[npc, template, scene.outfit_script, instance, scene.fallback_outfit, cutscene, scene.visibility_script, visibility]);
     frames.extend(Npc { entity: npc, template, spawn: stage, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
     frames.extend(skills::StartRequest { actor: npc, scripts: [scene.outfit_script, Id::NULL, Id::NULL], instance,
         arguments: vec![
             skills::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", mvp.to_guid()) },
             skills::Argument { type_name: "RShared:ItemType".to_owned(), text: format!("#{}", scene.fallback_outfit.to_guid()) }],
         flags: 0, reused_instance: false }.message(ids, build));
-    frames.extend(cutscene(build, ids, scene.cutscene, AVAILABLE, None));
-    frames.extend(cutscene(build, ids, scene.cutscene, PLAY, Some(npc)));
+    frames.extend(skills::StartRequest { actor: npc, scripts: [scene.visibility_script, Id::NULL, Id::NULL], instance: visibility,
+        arguments: vec![skills::Argument { type_name: "bool".to_owned(), text: "true".to_owned() }],
+        flags: 0, reused_instance: false }.message(ids, build));
+    frames.extend(change(build, ids, cutscene, AVAILABLE, None));
+    frames.extend(change(build, ids, cutscene, PLAY, Some(npc)));
     frames
 }
 
+pub fn cutscene_for(scene: &MvpScene, female: bool) -> Id {
+    if female { scene.female_cutscene } else { scene.male_cutscene }
+}
+
 /// Ends the scene and removes its NPC.
-pub fn hide(build: &Build, scene: &MvpScene, npc: Id, ids: &IdTable) -> Vec<u8> {
-    let mut frames = cutscene(build, ids, scene.cutscene, STOP, None);
+pub fn hide(build: &Build, cutscene: Id, npc: Id, ids: &IdTable) -> Vec<u8> {
+    let mut frames = change(build, ids, cutscene, STOP, None);
     frames.extend(events::remove_entity(build, npc, ids));
     frames
 }
 
-fn cutscene(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option<Id>) -> Vec<u8> {
+fn change(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option<Id>) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.id(cutscene);
     w.byte(command);
@@ -71,7 +82,8 @@ mod tests {
         while let Some(frame) = reader.next_frame().unwrap() { messages.push(Message::parse(&frame).unwrap()); }
         let index = |id: Id| ids.index(id).unwrap() as u8;
         let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
-        assert_eq!(cutscenes, [vec![index(scene.cutscene), AVAILABLE, 0], vec![index(scene.cutscene), PLAY, 1, 0, 1, index(npc)]]);
+        let cutscene = scene.male_cutscene;
+        assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(npc)]]);
         let opcodes: Vec<_> = messages.iter().map(|m| m.opcode).collect();
         let created = opcodes.iter().position(|&op| op == build.events.create_npc).unwrap();
         let dressed = opcodes.iter().position(|&op| op == build.events.skill_start).unwrap();

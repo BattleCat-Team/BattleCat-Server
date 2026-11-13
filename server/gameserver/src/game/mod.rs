@@ -157,8 +157,8 @@ pub struct Member {
     sensor: Sensor,
     /// One pool for all other players' deployed NPCs in this client's world.
     remote_npcs: npc::Handles,
-    /// The MVP's presentation NPC while the post-game MVP scene plays.
-    mvp_npc: Option<Id>,
+    /// The MVP's presentation NPC and its cutscene while the post-game MVP scene plays.
+    mvp_npc: Option<(Id, Id)>,
     /// The agent state bits this player reported: which are known, and their values.
     state: AgentState,
     state_incarnation: u64,
