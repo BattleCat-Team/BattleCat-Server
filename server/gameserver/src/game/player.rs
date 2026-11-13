@@ -231,7 +231,10 @@ impl Player {
         let minimum = self.abilities.minimum_health(self.maximum_health(build), server_clock);
         let applied = amount.min((self.health - minimum).max(0.));
         self.health -= applied;
-        if self.health == 0. { self.revved_kills = 0; }
+        if self.health == 0. {
+            self.revved_kills = 0;
+            self.inventory.clear_sidearm();
+        }
         if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
         (applied, before - self.shown_health())
@@ -327,6 +330,7 @@ impl Player {
             None => Vec::new(),
         };
         frames.extend(self.abilities.stop_ultimate(build, ids));
+        self.inventory.clear_sidearm();
         frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));
         frames.extend(self.apply_faction(build, ids, server_clock));
@@ -480,6 +484,7 @@ impl Player {
         let granted = self.inventory.grant(build, LOCAL_PLAYER, loadout, ids)?;
         self.loadout_contents = Some(loadout.clone());
         let mut frames = self.abilities.stop_ultimate(build, ids);
+        self.inventory.clear_sidearm();
         frames.extend(granted);
         self.abilities.end_gadget_refill();
         Ok(frames)
@@ -545,5 +550,27 @@ mod debug_tests {
         assert_eq!(player.shown_health(), health);
         player.godmode = false;
         assert!(player.take_damage(crate::build::season3(), 10., 200).0 > 0.);
+    }
+
+    #[test]
+    fn hard_hat_ignores_headshot_multiplier_for_gsk_only() {
+        let mut gsk = Player::new(None, HashMap::new());
+        assert!(!gsk.ignores_headshot_multiplier());
+        gsk.applied = Some(super::Applied {
+            faction: 11,
+            ability: Id::NULL,
+            character: None,
+        });
+        assert!(gsk.has_talent(super::super::talents::HARD_HEADED));
+        assert!(gsk.ignores_headshot_multiplier());
+
+        let mut other = Player::new(None, HashMap::new());
+        other.applied = Some(super::Applied {
+            faction: 0,
+            ability: Id::NULL,
+            character: None,
+        });
+        assert!(!other.has_talent(super::super::talents::HARD_HEADED));
+        assert!(!other.ignores_headshot_multiplier());
     }
 }

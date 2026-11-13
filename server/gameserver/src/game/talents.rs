@@ -11,6 +11,7 @@ use super::world::LOCAL_PLAYER;
 
 /// Hard Headed (Trait008): its script sets PreventHeadshotMultiplierRefCount.
 pub const HARD_HEADED: Id = Id { low: 0x93D3_0865_621F_80F4, high: 0x0002_FD4E_3DF9_3C1D };
+pub const HARD_HEADED_SCRIPT: Id = Id { low: 0x93D3_0865_621F_8124, high: 0x0002_FD51_9382_36B0 };
 /// Proximity Heal (factionAttribute_AOEpassiveHeal).
 pub const PROXIMITY_HEAL: Id = Id { low: 0x2716_47AA_607E_2581, high: 0x0003_2876_0F6B_D705 };
 
@@ -136,5 +137,53 @@ impl Talents {
             self.running.push(instance);
         }
         frames
+    }
+}
+
+#[cfg(test)]
+mod trait008_tests {
+    use super::*;
+    use crate::build::all;
+    use crate::content;
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::{FrameReader, IdTable, Message};
+
+    #[test]
+    fn hard_hat_script_starts_on_gsk_selection_and_stops_on_faction_change() {
+        let gsk = content::get().faction(11).expect("GSK faction 11");
+        assert!(gsk.talents.iter().any(|t| t.id == HARD_HEADED && t.script == Some(HARD_HEADED_SCRIPT)));
+        let other = content::get().faction(0).expect("faction 0");
+
+        for build in all() {
+            let mut talents = Talents::default();
+            let mut inventory = Inventory::default();
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, HARD_HEADED_SCRIPT]);
+
+            let first = talents.apply(build, gsk, &mut inventory, &mut ids);
+            let mut reader = FrameReader::default();
+            reader.push(&first);
+            let opcodes: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap().opcode)
+                .collect();
+            assert!(opcodes.contains(&build.events.skill_start));
+
+            let reapplied = talents.apply(build, gsk, &mut inventory, &mut ids);
+            let mut reader = FrameReader::default();
+            reader.push(&reapplied);
+            let reapplied_opcodes: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap().opcode)
+                .collect();
+            assert!(reapplied_opcodes.contains(&build.events.skill_stop));
+            assert!(reapplied_opcodes.contains(&build.events.skill_start));
+
+            let switched = talents.apply(build, other, &mut inventory, &mut ids);
+            let mut reader = FrameReader::default();
+            reader.push(&switched);
+            let opcodes: Vec<_> = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| Message::parse(&frame).unwrap().opcode)
+                .collect();
+            assert!(opcodes.contains(&build.events.skill_stop));
+        }
     }
 }

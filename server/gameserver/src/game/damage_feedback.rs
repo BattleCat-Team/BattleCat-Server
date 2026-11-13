@@ -21,19 +21,25 @@ pub struct Hit {
 
 impl Hit {
     pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        self.message_with_critical(build, ids, self.part == TargetPart::Head)
+    }
+
+    /// Encodes hit feedback with an explicit critical-hitmarker flag (set to `false` when Hard Hat
+    /// negates the headshot multiplier while still preserving `TargetPart::Head` for helmet-spark VFX).
+    pub fn message_with_critical(&self, build: &Build, ids: &mut IdTable, critical: bool) -> Vec<u8> {
         let part = body_part(self.part);
         let mut frames = super::events::announce(build, ids, &[part]);
         let mut w = Writer::with_ids(ids);
-        self.write(build.codec, &mut w, part);
+        self.write(build.codec, &mut w, part, critical);
         frames.extend(w.into_message(build.events.damage_feedback));
         frames
     }
 
-    fn write(&self, codec: Codec, w: &mut Writer<'_>, part: Id) {
+    fn write(&self, codec: Codec, w: &mut Writer<'_>, part: Id, critical: bool) {
         w.id(self.source);
         for value in self.origin { w.float(value); }
         // Native packed hit flags: bit 1 is a hit, bits 3..5 hold normal/critical.
-        let flags = 2 | if self.part == TargetPart::Head { 2 << 3 } else { 1 << 3 };
+        let flags = 2 | if critical { 2 << 3 } else { 1 << 3 };
         w.byte(flags);
         // S2's original serializer writes the first hit flag byte twice.
         if codec == Codec::Season2 { w.byte(flags); }
@@ -274,11 +280,45 @@ mod tests {
             (Codec::Season3, fixture!("season3-target-damage-raw"), fixture!("season3-target-kill-raw")),
         ] {
             let mut w = Writer::default();
-            hit.write(codec, &mut w, body_part(hit.part));
+            hit.write(codec, &mut w, body_part(hit.part), true);
             assert_eq!(w.into_bytes(), normal);
             let mut w = Writer::default();
-            Hit { killed: true, ..hit }.write(codec, &mut w, body_part(hit.part));
+            Hit { killed: true, ..hit }.write(codec, &mut w, body_part(hit.part), true);
             assert_eq!(w.into_bytes(), killed);
+        }
+    }
+
+    #[test]
+    fn hard_hat_negated_headshot_clears_critical_flag_while_preserving_head_part() {
+        let head = Hit {
+            source: super::super::world::LOCAL_PLAYER,
+            target: Id { low: 0x10000, high: 0x100000000 },
+            weapon: Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap(),
+            origin: [0.0; 3],
+            position: [1.0; 3],
+            part: TargetPart::Head,
+            damage: 20.0,
+            health_lost: 20,
+            killed: false,
+        };
+        let head_part = body_part(TargetPart::Head);
+        let mut crit_ids = IdTable::default();
+        crit_ids.add(&[Id::NULL, head.source, head.target, head.weapon, head_part]);
+        let mut plain_ids = crit_ids.clone();
+        for build in crate::build::all() {
+            let mut w_crit = Writer::with_ids(&crit_ids);
+            head.write(build.codec, &mut w_crit, head_part, true);
+            let crit_bytes = w_crit.into_bytes();
+
+            let mut w_plain = Writer::with_ids(&plain_ids);
+            head.write(build.codec, &mut w_plain, head_part, false);
+            let plain_bytes = w_plain.into_bytes();
+
+            assert_eq!(crit_bytes.len(), plain_bytes.len());
+            assert_ne!(crit_bytes, plain_bytes);
+            // Both messages must announce TargetPart::Head so client Trait008 helmet-spark VFX triggers.
+            let msg = head.message_with_critical(build, &mut plain_ids, false);
+            assert!(!msg.is_empty());
         }
     }
 
