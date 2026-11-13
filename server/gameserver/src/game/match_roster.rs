@@ -66,6 +66,14 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     w.into_message(build.events.match_player)
 }
 
+/// The scoreboard's score for one player; the client assigns it.
+pub fn score(build: &Build, entity: Id, score: i32, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.int(score);
+    w.into_message(build.events.pvp_score)
+}
+
 /// Sends changed entries, or all of them with `resend`.
 pub fn sync(build: &Build, entries: Vec<Entry>, previous: &mut Vec<Entry>, resend: bool, ids: &mut IdTable) -> Vec<u8> {
     let mut frames = Vec::new();
@@ -73,9 +81,13 @@ pub fn sync(build: &Build, entries: Vec<Entry>, previous: &mut Vec<Entry>, resen
         frames.extend(message(build, departed, true, ids));
     }
     for entry in &entries {
-        if !resend && previous.contains(entry) { continue; }
+        let old = previous.iter().find(|old| old.entity == entry.entity);
+        if !resend && old == Some(entry) { continue; }
         frames.extend(events::announce(build, ids, &[LITERAL_NAME, entry.entity]));
         frames.extend(message(build, entry, false, ids));
+        if entry.stats.score != old.map_or(0, |old| old.stats.score) || resend && entry.stats.score != 0 {
+            frames.extend(score(build, entry.entity, entry.stats.score, ids));
+        }
     }
     *previous = entries;
     frames
@@ -109,6 +121,27 @@ mod tests {
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, expected) in [(season2(), fixture!("season2-match-player-assists")), (season3(), fixture!("season3-match-player-assists"))] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, expected);
+        }
+    }
+
+    #[test]
+    fn a_changed_score_follows_the_entry_in_both_builds() {
+        let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true };
+        let scored = Entry { stats: Stats { score: 1234, ..Stats::default() }, ..entry.clone() };
+        for build in [season2(), season3()] {
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
+            let opcodes = |frames: Vec<u8>| {
+                let mut reader = crate::wire::FrameReader::default();
+                reader.push(&frames);
+                std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap().opcode).collect::<Vec<_>>()
+            };
+            let mut previous = Vec::new();
+            assert!(!opcodes(sync(build, vec![entry.clone()], &mut previous, false, &mut ids)).contains(&build.events.pvp_score));
+            assert!(opcodes(sync(build, vec![scored.clone()], &mut previous, false, &mut ids)).contains(&build.events.pvp_score));
+            // Agent, then the zigzag-encoded score: 1234 is 2468.
+            let body = Message::parse(&score(build, LOCAL_PLAYER, 1234, &ids)).unwrap().body;
+            assert!(body.ends_with(&[0xa4, 0x13]));
         }
     }
 

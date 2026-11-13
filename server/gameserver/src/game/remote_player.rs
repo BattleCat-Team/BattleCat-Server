@@ -407,6 +407,8 @@ pub struct RemotePlayer {
     /// The menu pose and player card other players see, for example on their death screen.
     pub pose: Id,
     pub card: Id,
+    /// The scoreboard's match score (PvPScore); creation replaces the client's value.
+    pub score: i32,
 }
 
 impl RemotePlayer {
@@ -429,7 +431,7 @@ impl RemotePlayer {
         for _ in 0..4 {
             w.id(Id::NULL); // +3592, +3608, +3624, +3640
         }
-        w.int(0); // +3984
+        w.int(self.score); // +3984
         w.empty(); // +3992: 48-byte records
         w.string(""); // +3684 would replace the base's agent name with a generated text UID (627bf0).
         w.string(""); // +3752
@@ -467,7 +469,7 @@ pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
     let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}"), team: None,
-        pose: Id::NULL, card: Id::NULL };
+        pose: Id::NULL, card: Id::NULL, score: 0 };
     let (frames, inventory) = show(build, &player, &appearance, ids, server_clock)?;
     Ok((entity, frames, inventory))
 }
@@ -853,7 +855,7 @@ mod tests {
         // Native encoder, decoder and validator: health at creation.
         let mut player = RemotePlayer { entity: Id { low: 0x2_0001, high: 0x1_0000_0000 }, role: 1,
             spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100, input_sequence: -1,
-            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL };
+            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL, score: 0 };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity, super::super::match_roster::LITERAL_NAME]);
         for (build, none, alpha, bravo) in [

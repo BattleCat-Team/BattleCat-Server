@@ -108,6 +108,7 @@ pub struct Shared {
     name: String,
     pose: Id,
     card: Id,
+    score: i32,
 }
 
 /// What a session's connection task handles, in arrival order.
@@ -296,7 +297,7 @@ impl Member {
     fn show_remote(&mut self, other: &Shared, entity: Id) -> anyhow::Result<(Vec<u8>, Inventory)> {
         let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: other.spawn,
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
-            name: other.name.clone(), team: other.team, pose: other.pose, card: other.card };
+            name: other.name.clone(), team: other.team, pose: other.pose, card: other.card, score: other.score };
         let server_clock = self.server_clock();
         let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, &mut self.ids, server_clock)?;
         if other.selected_weapon != inventory.selected_weapon {

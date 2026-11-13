@@ -56,6 +56,8 @@ pub struct Events {
     pub client_spawn_state: u16,
     pub stream_tags: u16,
     pub match_player: u16,
+    /// A player's scoreboard score (PvPScoreManager, S3 13): agent, then the signed score.
+    pub pvp_score: u16,
     pub exit_afterlife: u16,
     pub leave_match: u16,
     pub matchmaking_token: u16,

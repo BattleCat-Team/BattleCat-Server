@@ -82,7 +82,8 @@
     "matchWinners": 274,
     "matchResults": null,
     "streamTags": 400,
-    "matchPlayer": 32
+    "matchPlayer": 32,
+    "pvpScore": 10
   },
   "actions": {
     "navigation": 0,

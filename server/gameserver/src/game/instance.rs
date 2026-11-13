@@ -597,11 +597,12 @@ impl Instance {
         }
     }
 
-    /// Plays the MVP scene in every client: the best player, as the results rank them, once they killed.
+    /// Plays the MVP scene in every client: the best player, as the results rank them. Without it the
+    /// presentation state shows a black screen.
     fn show_mvp(&mut self) {
         let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene) else { return };
         let Some(mvp) = self.members.iter().filter(|seat| seat.member.team.is_some())
-            .min_by_key(|seat| super::match_info::rank(&seat.member.stats)).filter(|seat| seat.member.stats.kills > 0) else { return };
+            .min_by_key(|seat| super::match_info::rank(&seat.member.stats)) else { return };
         let mvp_conn = mvp.member.conn();
         let female = mvp.member.appearance().and_then(|appearance| appearance.character)
             .and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
@@ -750,6 +751,7 @@ impl Instance {
             frames.extend(gameplay.destroyed_popup.add(member.build, record, now, &member.ids));
         }
         self.members[shooter].send(("device-destroyed", frames), &self.log);
+        self.sync_match_roster(false);
     }
 
     /// Each pellet damages the first hostile soldier it reports hitting. Its reported body part
@@ -1098,6 +1100,7 @@ impl Instance {
         if score == 0 { return; }
         member.stats.score += score;
         seat.send(("support-score", frames), &self.log);
+        self.sync_match_roster(false);
     }
 
     fn score_kill(&mut self, shooter: usize) {
@@ -1267,7 +1270,8 @@ impl Instance {
                 selected_weapon: player.inventory.selected_weapon, team: member.team, state: member.state, ongoing: member.ongoing(),
                 profile: member.admission.player.profile.clone(), name: member.admission.player.name.clone(),
                 pose: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::Pose),
-                card: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::PlayerCard) });
+                card: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::PlayerCard),
+                score: member.stats.score });
         }
         let mut changed = false;
         let log = &self.log;
