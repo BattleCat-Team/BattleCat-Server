@@ -182,6 +182,9 @@ pub struct Abilities {
     locked_until: u64,
     /// Hijack answers no request before this server clock.
     hijack_ready_at: u64,
+    pub(super) flash_shield: Option<skills::FlashShield>,
+    flash_shield_position: [f32; 3],
+    flash_shield_flashes: Vec<skills::flash_shield::FlashPulse>,
     pub(super) shock_wire: skills::ShockWireState,
     pub(super) shock_victim: Option<ShockVictim>,
     last_clock: TransientClock,
@@ -201,7 +204,9 @@ impl Abilities {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
+            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0,
+            flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
+            shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -236,6 +241,13 @@ impl Abilities {
     }
 
     pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64) -> Vec<u8> {
+        if let Some(shield) = self.flash_shield.as_mut().filter(|s| s.matches_flash_node(request.instance, request.node)) {
+            if let Some(frames) = shield.trigger_flash(build, LOCAL_PLAYER, ids, now) {
+                self.flash_shield_flashes.push(shield.config.flash);
+                return frames;
+            }
+            return Vec::new();
+        }
         let Some(field) = self.field.as_mut().filter(|field|
             field.instance == request.instance && field.deploy_node() == Some(request.node)) else { return Vec::new(); };
         if !field.deploy(now) { return Vec::new(); }
@@ -271,6 +283,30 @@ impl Abilities {
     /// The body part that names the shield this player holds, if any.
     pub fn shield_part(&self) -> Option<Id> {
         self.ability_field.and_then(Field::shield_part)
+            .or_else(|| self.flash_shield.and_then(|s| s.shield_part(self.last_clock.0)))
+    }
+
+    pub fn flash_shield_active(&self, now: u64) -> bool {
+        self.flash_shield.is_some_and(|s| !s.expired(now))
+    }
+
+    pub fn can_fire_sidearm(&self, aiming: bool, now: u64) -> bool {
+        self.flash_shield.is_some_and(|s| s.can_fire_sidearm(aiming, now))
+    }
+
+    /// Melee damage and weapon item type credited to the held shield, if any.
+    pub fn shield_melee(&self, base_damage: f32, ability_item_type: Option<Id>) -> (f32, Id) {
+        if let Some(shield) = self.flash_shield.filter(|s| s.shield_part(self.last_clock.0).is_some()) {
+            return shield.melee_credit(base_damage);
+        }
+        if self.ability_field.and_then(Field::shield_part).is_some() {
+            return (base_damage, ability_item_type.unwrap_or(Id::NULL));
+        }
+        (base_damage, Id::NULL)
+    }
+
+    pub fn take_flash_shield_flashes(&mut self) -> Vec<skills::flash_shield::FlashPulse> {
+        std::mem::take(&mut self.flash_shield_flashes)
     }
 
     pub(super) fn last_clock(&self) -> u64 { self.last_clock.0 }
@@ -476,6 +512,9 @@ impl Abilities {
             shown.push(Shown::Deployment(deployment));
         }
         shown.extend([self.field, self.ability_field].into_iter().flatten().filter(|field| !field.expired(now)).map(Shown::Field));
+        if let Some(shield) = self.flash_shield.filter(|s| !s.expired(now)) {
+            shown.push(Shown::FlashShield(shield, self.flash_shield_position));
+        }
         if let Some(status) = self.status {
             shown.push(Shown::Status(UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
         }
@@ -490,6 +529,35 @@ impl Abilities {
             return None;
         }
         let skills = inventory.skill_items()?;
+        let (_, ultimate_type) = skills[0];
+        if let Some(Mechanic::FlashShield(config)) = content::get().ability(ultimate_type).and_then(|a| a.mechanic)
+            && config.matches_start(request)
+            && build.ability_mechanics.contains(&ultimate_type)
+        {
+            self.last_clock = TransientClock(now);
+            let mut frames = events::announce(build, ids, &[config.deploy_script, config.equip_script, config.module, ultimate_type, request.instance]);
+            let busy = self.locked(now)
+                || self.flash_shield.is_some()
+                || self.equipped.is_some()
+                || self.field.is_some()
+                || (self.refill.is_none() && self.ultimate_charge < config.charge)
+                || self.ultra_refill.is_some_and(|refill| now < refill.at);
+            if busy {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
+                return Some(frames);
+            }
+            frames.extend(request.message(ids, build));
+            let shield = skills::FlashShield::start(config, ultimate_type, request.instance, now);
+            frames.extend(shield.shield_raised(LOCAL_PLAYER, ids, build));
+            inventory.activate_sidearm(build, config.sidearm.item, config.sidearm.ammo());
+            self.ultra_refill = None;
+            self.ultimate_charge = config.charge;
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, config.charge, ids));
+            self.flash_shield = Some(shield);
+            self.flash_shield_position = position;
+            self.shown.push(Shown::FlashShield(shield, position));
+            return Some(frames);
+        }
         if let Some((item, item_type, deployed)) = Field::matches(request, skills)
             && build.ability_mechanics.contains(&item_type) {
             let field = Field::accepted(item_type, deployed, request.instance, position, now);
@@ -801,6 +869,12 @@ impl Abilities {
             frames.extend(field.stop(LOCAL_PLAYER, ids, build));
             self.shown.push(Shown::FieldStopped { instance: field.instance });
         }
+        if let Some(mut shield) = self.flash_shield.take() {
+            frames.extend(skills::flash_shield::local_teardown(&mut shield, ids, build));
+            self.shown.push(Shown::FieldStopped { instance: shield.instance });
+            self.ultimate_charge = 0;
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+        }
         if let Some(skill) = skill {
             self.ultimate_charge = self.ultimate_charge.max(skill.unspent_charge());
             frames.extend(self.remove_skill_object(skill, build, ids));
@@ -869,11 +943,31 @@ impl Abilities {
         frames
     }
 
+    fn end_flash_shield(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: Option<u64>) -> Vec<u8> {
+        let Some(mut shield) = self.flash_shield.take() else { return Vec::new() };
+        inventory.clear_sidearm();
+        let mut frames = skills::flash_shield::local_teardown(&mut shield, ids, build);
+        self.shown.push(Shown::FieldStopped { instance: shield.instance });
+        self.ultimate_charge = 0;
+        if let (Some(now), Some(refill), Some([(item, item_type), _])) = (now, self.refill, inventory.skill_items())
+            && item_type == shield.item
+        {
+            self.ultra_refill = Some(UltraRefill { item, charge: shield.config.charge, at: now + refill.ultimate_ms });
+        }
+        frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
+        frames
+    }
+
+    pub fn stop_flash_shield(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        self.end_flash_shield(build, inventory, ids, Some(now))
+    }
+
     /// A disruption stops what this player has running, as the native status does, but every use
     /// still goes on cooldown or spends its charge. Devices are separate entities and stay.
     pub fn disrupt(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         let mut frames = Vec::new();
         if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
+        if self.flash_shield.is_some() { frames.extend(self.end_flash_shield(build, inventory, ids, Some(now))); }
         if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
         if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence())); }
         frames.extend(self.end_status(build, ids, now));
@@ -916,6 +1010,7 @@ impl Abilities {
 
     pub fn end_skill_uses(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         self.projectiles.clear();
+        self.flash_shield_flashes.clear();
         let mut frames = self.stop_ultimate(build, ids);
         if let Some(field) = self.ability_field.take() {
             frames.extend(self.stop_ability_field(field, build, ids));
@@ -1011,6 +1106,14 @@ impl Abilities {
         }
         if self.ability_field.is_some_and(|field| field.expired(server_clock)) {
             frames.extend(self.end_ability_field(build, inventory, ids, server_clock));
+        }
+        if self.flash_shield.is_some_and(|shield| shield.expired(server_clock)) {
+            frames.extend(self.end_flash_shield(build, inventory, ids, Some(server_clock)));
+        } else if let Some(shield) = self.flash_shield.as_mut()
+            && let Some(charge) = shield.update(server_clock)
+        {
+            self.ultimate_charge = charge;
+            frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));
         }
         if self.status.is_some_and(|status| server_clock >= status.until) {
             frames.extend(self.end_status(build, ids, server_clock));
@@ -1128,10 +1231,13 @@ impl Abilities {
         frames
     }
 
-    pub fn on_equip(&mut self, build: &Build, item: Id, ids: &IdTable, now: u64, sequence: u32) -> Vec<u8> {
+    pub fn on_equip(&mut self, build: &Build, item: Id, item_type: Id, inventory: &mut Inventory, ids: &IdTable, now: u64, sequence: u32) -> Vec<u8> {
         let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {
             frames.extend(self.finish_ultimate(build, ids, now, true, sequence));
+        }
+        if self.flash_shield.is_some_and(|shield| !shield.allows_equip(item_type)) {
+            frames.extend(self.end_flash_shield(build, inventory, ids, Some(now)));
         }
         frames
     }
@@ -1260,6 +1366,7 @@ fn maximum_charge(item: Id) -> Option<i32> {
             content::FieldEffect::Healing { charge, .. } | content::FieldEffect::Lockout { charge, .. } => Some(charge),
             content::FieldEffect::Shield { .. } | content::FieldEffect::Timed { .. } => None,
         },
+        Mechanic::FlashShield(shield) => Some(shield.charge),
         _ => None,
     }
 }
@@ -1760,6 +1867,85 @@ mod tests {
             assert!(practice.player.abilities.grenades.is_empty());
             assert!(!practice.player.abilities.ongoing(active.grenade.explode_at).iter().any(|shown| matches!(shown, Shown::Thrown { .. } | Shown::Grenade { .. })));
             assert!(practice.player.abilities.on_object(build, &request, &mut ids).is_err());
+        }
+    }
+
+    #[test]
+    fn flash_shield_lifecycle_drains_charge_triggers_flash_cooldown_and_tears_down_on_swap_or_disrupt() {
+        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM, SHIELD_BODY_PART, SIDEARM_ITEM};
+        let gsk = content::get().faction(11).unwrap();
+        assert_eq!(gsk.ultimate, ITEM);
+        for build in [season2(), season3()] {
+            let mut inventory = Inventory::starting_at(0x7000);
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let loadout = &content::get().loadouts[0];
+            inventory.grant(build, LOCAL_PLAYER, loadout, &mut ids).unwrap();
+            inventory.grant_skills(build, LOCAL_PLAYER, gsk.abilities[0], gsk.ultimate, &mut ids);
+
+            let mut abilities = Abilities::new(None);
+            abilities.select_ultimate(build, gsk.ultimate, true, &ids);
+            let _ = abilities.admin_charge(build, &inventory, 2000, &ids).unwrap();
+
+            let req = StartRequest {
+                actor: LOCAL_PLAYER,
+                scripts: [DEPLOY_SCRIPT, EQUIP_SCRIPT, EQUIP_SCRIPT],
+                instance: Id { low: 0x8001, high: 1 },
+                arguments: Vec::new(),
+                flags: 12,
+                reused_instance: false,
+            };
+            let started = abilities.on_skill_start(build, &mut inventory, &req, &mut ids, 1_000, [1., 0., 2.]).unwrap();
+            assert!(opcodes(&started).contains(&build.events.skill_start));
+            if let Some(shield_evt) = build.events.shield_state {
+                assert!(opcodes(&started).contains(&shield_evt));
+            }
+            assert_eq!(abilities.shield_part(), Some(SHIELD_BODY_PART));
+            assert_eq!(abilities.shield_melee(50.0, None), (70.0, ITEM));
+            assert!(inventory.has_sidearm());
+            assert!(abilities.ongoing(1_000).iter().any(|s| matches!(s, Shown::FlashShield(..))));
+
+            // 40s linear drain publishes snapshots and ends on expiry.
+            let mid = abilities.tick(build, &mut inventory, &mut ids, 21_000, 21_000);
+            assert!(opcodes(&mid).contains(&build.events.health_snapshot));
+            assert_eq!(abilities.flash_shield.unwrap().charge_at(21_000), 1000);
+
+            // Flash node trigger obeys 5 s cooldown.
+            let nf = skills::NodeFinished { instance: req.instance, node: FLASH_WAIT_NODE };
+            let flash1 = abilities.on_node_finished(build, nf, &ids, 21_000);
+            assert_eq!(opcodes(&flash1), [build.events.graph_outputs.unwrap()]);
+            assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
+            assert!(abilities.on_node_finished(build, nf, &ids, 25_999).is_empty());
+            assert_eq!(abilities.take_flash_shield_flashes().len(), 0);
+            assert!(!abilities.on_node_finished(build, nf, &ids, 26_000).is_empty());
+            assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
+
+            // Equipping the modified 93R keeps Flash Shield running; swapping to primary tears it down.
+            assert!(abilities.on_equip(build, Id { low: 0x8100, high: 1 }, SIDEARM_ITEM, &mut inventory, &ids, 26_100, 1).is_empty());
+            assert!(abilities.flash_shield_active(26_100));
+            let primary_id = inventory.ammunition().into_iter().map(|(id, _)| id).find(|&id| !inventory.is_skill_weapon(id)).unwrap();
+            let swapped = abilities.on_equip(build, primary_id, loadout.primary.item_type, &mut inventory, &ids, 26_200, 2);
+            assert!(opcodes(&swapped).contains(&build.events.skill_stop));
+            assert!(!abilities.flash_shield_active(26_200));
+            assert!(!inventory.has_sidearm());
+            assert!(abilities.take_shown().iter().any(|s| matches!(s, Shown::FieldStopped { instance } if *instance == req.instance)));
+
+            // Re-activate, then test Disrupt teardown & expiry teardown.
+            let _ = abilities.admin_charge(build, &inventory, 2000, &ids).unwrap();
+            let req2 = StartRequest { instance: Id { low: 0x8002, high: 1 }, ..req.clone() };
+            let _ = abilities.on_skill_start(build, &mut inventory, &req2, &mut ids, 30_000, [0.; 3]).unwrap();
+            let disrupted = abilities.disrupt(build, &mut inventory, &ids, 35_000);
+            assert!(opcodes(&disrupted).contains(&build.events.skill_stop));
+            assert!(!abilities.flash_shield_active(35_000));
+            assert!(!inventory.has_sidearm());
+
+            let _ = abilities.admin_charge(build, &inventory, 2000, &ids).unwrap();
+            let req3 = StartRequest { instance: Id { low: 0x8003, high: 1 }, ..req };
+            let _ = abilities.on_skill_start(build, &mut inventory, &req3, &mut ids, 40_000, [0.; 3]).unwrap();
+            let expired = abilities.tick(build, &mut inventory, &mut ids, 80_000, 80_000);
+            assert!(opcodes(&expired).contains(&build.events.skill_stop));
+            assert!(!abilities.flash_shield_active(80_000));
+            assert!(!inventory.has_sidearm());
         }
     }
 }

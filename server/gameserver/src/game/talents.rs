@@ -11,6 +11,7 @@ use super::world::LOCAL_PLAYER;
 
 /// Hard Headed (Trait008): its script sets PreventHeadshotMultiplierRefCount.
 pub const HARD_HEADED: Id = Id { low: 0x93D3_0865_621F_80F4, high: 0x0002_FD4E_3DF9_3C1D };
+#[cfg(test)]
 pub const HARD_HEADED_SCRIPT: Id = Id { low: 0x93D3_0865_621F_8124, high: 0x0002_FD51_9382_36B0 };
 /// Proximity Heal (factionAttribute_AOEpassiveHeal).
 pub const PROXIMITY_HEAL: Id = Id { low: 0x2716_47AA_607E_2581, high: 0x0003_2876_0F6B_D705 };

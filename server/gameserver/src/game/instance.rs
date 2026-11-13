@@ -290,6 +290,7 @@ struct PlayerHit {
     /// Age of the victim position the first impact matched: the shooter's actual view delay.
     rewind: u64,
     melee: bool,
+    hard_headed: bool,
 }
 
 struct DeploymentView {
@@ -878,12 +879,16 @@ impl Instance {
             let rewind = matched.unwrap_or(REWIND_LIMIT_MS);
             // The shield's indestructible mod absorbs a validated hit.
             if hit_shield {
-                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false }));
+                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false, hard_headed: false }));
                 continue;
             }
-            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false });
+            let negated = part == TargetPart::Head && hard_headed;
+            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false, hard_headed: negated });
             entry.amount += amount;
-            if part == TargetPart::Head { entry.part = part; }
+            if part == TargetPart::Head {
+                entry.part = part;
+                entry.hard_headed = negated;
+            }
         }
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
         for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
@@ -968,14 +973,13 @@ impl Instance {
         let now = member.server_clock();
         let player = &mut member.gameplay.as_mut().expect("the attacker plays").player;
         if !player.take_melee(now, melee.interval_ms) { return; }
-        // A bash credits the held shield, not the stowed weapon.
-        let shield = player.abilities.shield_part().and(player.inventory.ability()).map(|(_, item_type)| item_type);
-        let weapon = shield.unwrap_or(Id::NULL);
+        // A bash credits the held shield (`70` dmg for Flash Shield `ultra005`, base melee for Blitz Shield), not the stowed weapon.
+        let (bash_damage, weapon) = player.abilities.shield_melee(melee.damage, player.inventory.ability().map(|(_, item_type)| item_type));
         let frames = player.abilities.end_status(member.build, &member.ids, now);
         if !frames.is_empty() { self.members[index].send(("melee-end-status", frames), &self.log); }
         match hit {
             MeleeTarget::Soldier(victim, impact) => {
-                self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: melee.damage, rewind: 0, melee: true });
+                self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: bash_damage, rewind: 0, melee: true, hard_headed: false });
             }
             MeleeTarget::Deployment(owner, _) => self.damage_deployment(index, owner, melee.damage),
             MeleeTarget::ShockWire(owner, object, _) => self.damage_shock_wire_by(index, owner, object, melee.damage),
@@ -1062,13 +1066,14 @@ impl Instance {
         let mut frames = player.health_snapshot(member.build, &member.ids, now);
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
+            frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
         if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
-            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
+            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed));
         }
         self.members[victim].send(("player-damage", frames), &self.log);
         if own {
@@ -1101,7 +1106,7 @@ impl Instance {
         let now = member.server_clock();
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
-        let mut frames = feedback(LOCAL_PLAYER, target).message(member.build, &mut member.ids);
+        let mut frames = feedback(LOCAL_PLAYER, target).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed);
         if killed {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let sources = &member.build.event_sources;
@@ -1709,7 +1714,7 @@ impl Instance {
             }).collect();
             for (victim, impact, amount) in victims {
                 self.damage_player(source, victim, deployment.weapon(), PlayerHit { origin, impact,
-                    part: TargetPart::Body, amount, rewind: 0, melee: false });
+                    part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -1785,7 +1790,7 @@ impl Instance {
             }).collect();
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
-                    amount: area.damage, rewind: 0, melee: false });
+                    amount: area.damage, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -1822,7 +1827,7 @@ impl Instance {
             }).collect();
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
-                    amount: flame.damage as f32, rewind: 0, melee: false });
+                    amount: flame.damage as f32, rewind: 0, melee: false, hard_headed: false });
                 let member = &mut self.members[victim].member;
                 let now = member.server_clock();
                 let gameplay = member.gameplay.as_mut().expect("a flame victim plays");
@@ -1863,7 +1868,7 @@ impl Instance {
                 for (victim, impact, amount, burning) in victims {
                     if amount > 0. {
                         self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
-                            part: TargetPart::Body, amount, rewind: 0, melee: false });
+                            part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
                     }
                     if burning {
                         let member = &mut self.members[victim].member;
@@ -1929,7 +1934,7 @@ impl Instance {
                 let mitigation = member.gameplay.as_ref().filter(|_| !burn.incendiary).and_then(|gameplay| gameplay.player.applied)
                     .and_then(|applied| member.build.faction_burn_mitigation.get(&applied.faction)).copied().unwrap_or(0.);
                 self.damage_player(source, victim, burn.weapon, PlayerHit { origin: burn.origin, impact,
-                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false });
+                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -2113,7 +2118,7 @@ impl Instance {
             let (Some(source), Some(victim)) = (index(source), index(victim)) else { continue };
             let at = self.members[victim].member.gameplay.as_ref().expect("a shocked player").player.position.position;
             self.damage_player(source, victim, weapon, PlayerHit { origin: at, impact: above(at, BODY_HEIGHT),
-                part: TargetPart::Body, amount, rewind: 0, melee: false });
+                part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
         }
     }
 
@@ -2243,7 +2248,7 @@ impl Instance {
             if !frames.is_empty() { seat.send(("shock-wire-status", frames), &self.log); }
         }
         for (source, victim, weapon, origin, impact, amount) in shocks {
-            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false });
+            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
         }
     }
 
@@ -3049,7 +3054,7 @@ mod tests {
         teammate.gameplay.as_mut().unwrap().player.attackers.push(Attacker { conn: 4, damage: 25, at: now });
         let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
         let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
-        instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false });
+        instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false, hard_headed: false });
         for (index, amount) in [(0, 100), (1, 50), (2, 50), (3, 0)] {
             let expected = Message::parse(&super::super::events::ultimate_snapshot(build, LOCAL_PLAYER, amount, &instance.members[index].member.ids)).unwrap();
             let mut frames = crate::wire::FrameReader::default();
@@ -4487,6 +4492,7 @@ mod tests {
             let now = instance.members[0].member.server_clock();
             {
                 let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
                 let g0 = m0.gameplay.as_mut().unwrap();
                 g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
             }
@@ -4503,6 +4509,7 @@ mod tests {
             let now = instance.members[0].member.server_clock();
             {
                 let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
                 let g0 = m0.gameplay.as_mut().unwrap();
                 g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
             }
@@ -4532,6 +4539,7 @@ mod tests {
             let now = instance.members[0].member.server_clock();
             {
                 let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
                 let g0 = m0.gameplay.as_mut().unwrap();
                 g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
             }
@@ -4777,6 +4785,164 @@ mod tests {
             instance.damage_deployments(1, &shot);
             assert_ne!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(ads2),
                 "ADS 0.5x0.5x0.5 hitbox is shootable by bullets");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_shield_cone_flashes_hostile_while_excluding_owner_and_bash_credits_ultra005() {
+        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM};
+        use super::super::team::Team::{Alpha, Bravo};
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log(&format!("flash-shield-{}", build.name));
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            for (idx, team, pos, angle) in [(1usize, Alpha, [0., 0., 0.], 0.0f32), (2, Bravo, [0., 0., 2.], std::f32::consts::PI)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                m.gameplay.as_mut().unwrap().player.position = crate::content::Spawn { position: pos, angle };
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            instance.share();
+
+            // Place GSK shield owner at origin facing +Z (angle = 0); hostile Bravo 6m directly ahead (+Z).
+            {
+                let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
+                let g0 = m0.gameplay.as_mut().unwrap();
+                let gsk = crate::content::get().faction(11).unwrap();
+                g0.player.applied = Some(super::super::player::Applied { faction: 11, ability: gsk.abilities[0], character: None });
+                g0.player.inventory.grant_skills(build, LOCAL_PLAYER, gsk.abilities[0], gsk.ultimate, &mut m0.ids);
+                g0.player.abilities.select_ultimate(build, gsk.ultimate, true, &m0.ids);
+                let _ = g0.player.abilities.admin_charge(build, &g0.player.inventory, 2000, &m0.ids);
+                let req = super::super::skills::StartRequest {
+                    actor: LOCAL_PLAYER,
+                    scripts: [DEPLOY_SCRIPT, EQUIP_SCRIPT, EQUIP_SCRIPT],
+                    instance: Id { low: 0x9001, high: 1 },
+                    arguments: Vec::new(),
+                    flags: 12,
+                    reused_instance: false,
+                };
+                g0.player.abilities.on_skill_start(build, &mut g0.player.inventory, &req, &mut m0.ids, now, [0., 0., 0.]).unwrap();
+                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_WAIT_NODE }, &m0.ids, now + 1);
+            }
+            for q in &mut queues { opcodes(q); }
+
+            instance.flash_victims();
+            // Owner is excluded from FlashLook; hostile Bravo receives look_at_script StartRequest + FlashLook.
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().flash_looks.is_empty());
+            assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().flash_looks.len(), 1);
+            assert!(opcodes(&mut queues[1]).contains(&build.events.skill_start));
+
+            // Shield bash deals 70 damage crediting Flash Shield (`ITEM`).
+            let bravo_remote = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+            let mut melee_writer = crate::wire::Writer::default();
+            melee_writer.raw_id(bravo_remote);
+            for v in [0.0f32, 0., 1.] { melee_writer.float(v); }
+            let melee_body = melee_writer.into_bytes();
+
+            let before_hp = instance.members[1].member.gameplay.as_ref().unwrap().player.health;
+            instance.melee(0, &melee_body);
+            let after_hp = instance.members[1].member.gameplay.as_ref().unwrap().player.health;
+            assert_eq!(before_hp - after_hp, 70.0);
+
+            // Second lethal melee (70 + 70 >= 100) kills Bravo and verifies `ultra005` is the death weapon.
+            instance.members[0].member.started -= Duration::from_millis(build.combat.melee.unwrap().interval_ms + 10);
+            instance.melee(0, &melee_body);
+            assert!(!instance.members[1].member.gameplay.as_ref().unwrap().player.alive());
+            let mut death_frames = crate::wire::FrameReader::default();
+            while let Ok((_, bytes)) = queues[0].try_recv() { death_frames.push(&bytes); }
+            let deaths: Vec<_> = std::iter::from_fn(|| death_frames.next_frame().unwrap())
+                .map(|f| crate::wire::Message::parse(&f).unwrap())
+                .filter(|m| m.opcode == build.events.death_info)
+                .collect();
+            assert!(!deaths.is_empty());
+            let mut r = crate::wire::Reader::new(&deaths[0].body);
+            let _record = r.uint().unwrap();
+            for _ in 0..2 {
+                assert_eq!(r.byte().unwrap(), 2);
+                r.string(63).unwrap();
+            }
+            r.finite_vec3().unwrap();
+            let _ = r.int().unwrap(); let _ = r.int().unwrap();
+            let _attacker = r.uint().unwrap(); let _victim = r.uint().unwrap(); let _skill = r.uint().unwrap();
+            let weapon_idx = r.uint().unwrap();
+            assert_eq!(weapon_idx, instance.members[0].member.ids.index(ITEM).unwrap(), "shield bash death credits Flash Shield item");
+
+            // Killing the shield owner tears down their active Flash Shield and sidearm.
+            instance.damage_player(1, 0, Id::NULL, PlayerHit {
+                origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 200., rewind: 0, melee: false, hard_headed: false,
+            });
+            let g0 = instance.members[0].member.gameplay.as_ref().unwrap();
+            assert!(!g0.player.alive());
+            assert!(g0.player.abilities.flash_shield.is_none());
+            assert!(!g0.player.inventory.has_sidearm());
+        }
+    }
+
+    #[tokio::test]
+    async fn hard_hat_negates_headshot_multiplier_and_sends_non_critical_hitmarker() {
+        use super::super::team::Team::{Alpha, Bravo};
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log(&format!("hard-hat-{}", build.name));
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            for (idx, team) in [(1usize, Alpha), (2, Bravo), (3, Bravo)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            {
+                let g1 = instance.members[1].member.gameplay.as_mut().unwrap();
+                let gsk = crate::content::get().faction(11).unwrap();
+                g1.player.applied = Some(super::super::player::Applied { faction: 11, ability: gsk.abilities[0], character: None });
+            }
+            {
+                let g2 = instance.members[2].member.gameplay.as_mut().unwrap();
+                let libertard = crate::content::get().faction(1).unwrap();
+                g2.player.applied = Some(super::super::player::Applied { faction: 1, ability: libertard.abilities[0], character: None });
+            }
+            instance.share();
+            for q in &mut queues { opcodes(q); }
+            let weapon = crate::content::get().loadouts[0].primary.item_type;
+
+            let hit_flag_nibble = |queue: &mut tokio::sync::mpsc::Receiver<(&'static str, Vec<u8>)>| {
+                let mut reader = crate::wire::FrameReader::default();
+                while let Ok((_, bytes)) = queue.try_recv() { reader.push(&bytes); }
+                let msg = std::iter::from_fn(|| reader.next_frame().unwrap())
+                    .map(|f| crate::wire::Message::parse(&f).unwrap())
+                    .find(|m| m.opcode == build.events.damage_feedback)
+                    .expect("damage feedback sent to shooter");
+                let mut r = crate::wire::Reader::new(&msg.body);
+                let _source = r.uint().unwrap();
+                let _origin = r.finite_vec3().unwrap();
+                r.byte().unwrap()
+            };
+
+            instance.damage_player(0, 1, weapon, PlayerHit {
+                origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 20., rewind: 0, melee: false, hard_headed: true,
+            });
+            let gsk_flag = hit_flag_nibble(&mut queues[0]);
+            assert_eq!((gsk_flag >> 3) & 0x3, 1, "Hard Hat headshot sends non-critical 1 << 3 hitmarker");
+
+            instance.damage_player(0, 2, weapon, PlayerHit {
+                origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 28., rewind: 0, melee: false, hard_headed: false,
+            });
+            let normal_flag = hit_flag_nibble(&mut queues[0]);
+            assert_eq!((normal_flag >> 3) & 0x3, 2, "normal headshot sends critical 2 << 3 hitmarker");
         }
     }
 }

@@ -417,6 +417,7 @@ impl Inventory {
         self.sidearm.take().map(|weapon| weapon.item.instance).filter(|&id| id != Id::NULL)
     }
 
+    #[cfg(test)]
     pub fn has_sidearm(&self) -> bool {
         self.sidearm.is_some()
     }

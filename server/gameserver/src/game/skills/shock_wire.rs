@@ -92,8 +92,10 @@ pub struct ShockWireState {
 impl ShockWireState {
     pub fn active_wires(&self) -> &[WireObject] { &self.wires }
 
+    #[cfg(test)]
     pub fn spools(&self) -> u32 { self.spools }
 
+    #[cfg(test)]
     pub fn config(&self) -> Option<(Id, ShockWire)> { self.config }
 
     pub fn cooldown_remaining_ms(&self, now: u64) -> u64 {
@@ -104,6 +106,7 @@ impl ShockWireState {
         self.config.is_some_and(|(_, cfg)| script == cfg.equip_script || script == cfg.deploy_script)
     }
 
+    #[cfg(test)]
     pub fn effective_cooldown_ms(&self, refill: Option<Refill>) -> Option<u64> {
         self.config.map(|(_, cfg)| refill.map_or(cfg.cooldown_ms, |r| r.ability_ms))
     }

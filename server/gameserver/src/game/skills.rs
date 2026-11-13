@@ -17,7 +17,7 @@ pub mod shock_wire;
 mod status;
 pub mod turret;
 pub use deployment::Deployment;
-pub use equipped::{EquippedSkill, Field};
+pub use equipped::{flash_shield, EquippedSkill, Field, FlashShield, FlashShieldConfig};
 pub use grenade::{Stuck, Grenade, MineEvent};
 pub use hijack::Targets;
 pub use shock_wire::{ShockWireState, WireObject};

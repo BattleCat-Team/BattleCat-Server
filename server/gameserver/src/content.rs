@@ -101,6 +101,7 @@ pub enum Mechanic {
     DeployedField(DeployedField),
     ShockWire(ShockWire),
     Hijack(Hijack),
+    FlashShield(crate::game::skills::FlashShieldConfig),
 }
 
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
@@ -1242,7 +1243,10 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 22);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 23);
+        let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();
+        assert!(matches!(flash_shield.mechanic, Some(Mechanic::FlashShield(shield))
+            if shield.bash_damage == 70.0 && shield.charge == 2000 && shield.duration_ms == 40_000));
         let shock_wire = get().ability(guid("93D30865621F74B10002FA441E95E62A")).unwrap();
         assert!(matches!(shock_wire.mechanic, Some(Mechanic::ShockWire(wire))
             if wire.max_active == 3 && wire.max_spools == 3 && wire.cooldown_ms == 3000 && wire.object.type_id == 1559365224));

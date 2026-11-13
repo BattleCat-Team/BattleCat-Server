@@ -14,6 +14,7 @@ use super::super::{shield_lowered, stop};
 use super::{encode_shield_raised, StartRequest};
 
 pub const ITEM: Id = Id { low: 0x93D3_0865_621F_8C6A, high: 0x0002_FA3C_7E00_33A4 };
+#[cfg(test)]
 pub const WEAPON: Id = Id { low: 0x93D3_0865_621F_8DA2, high: 0x0002_FA42_CE3B_8E73 };
 pub const MODULE: Id = Id { low: 0x93D3_0865_621F_8F81, high: 0x0002_FA61_9F53_F6A0 };
 pub const EQUIP_SCRIPT: Id = Id { low: 0x93D3_0865_621F_903D, high: 0x0002_FA64_7A62_F400 };
@@ -97,6 +98,7 @@ impl FlashShieldSidearm {
         !self.must_aim || aiming
     }
 
+    #[cfg(test)]
     pub fn allows_reload(self) -> bool {
         self.reserve > 0
     }
@@ -163,6 +165,7 @@ impl FlashPulse {
     }
 
     /// Evaluates the look-at blind duration (`max(dist * angle * max_ms, min_ms)`).
+    #[cfg(test)]
     pub fn blind_ms(&self, flash: [f32; 3], distance: f32, camera: [f32; 3], view: [f32; 3]) -> u64 {
         let normalize = |v: [f32; 3]| {
             let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -199,6 +202,7 @@ impl FlashPulse {
     }
 
     /// Filters victim indices inside the flash cone while excluding the shield owner (`owner`).
+    #[cfg(test)]
     pub fn cone_victims<'a>(
         &self,
         owner: usize,
@@ -267,6 +271,7 @@ impl FlashShieldConfig {
 }
 
 /// Whether `item_type` belongs to the default Flash Shield loadout items (shield or 93R sidearm).
+#[cfg(test)]
 pub fn default_allows_equip(item_type: Id) -> bool {
     item_type == ITEM || item_type == SIDEARM_ITEM
 }
@@ -281,6 +286,7 @@ pub struct FlashShield {
     pub until: u64,
     pub next_flash_at: u64,
     pub shield_up: bool,
+    last_charge: i32,
 }
 
 impl FlashShield {
@@ -293,6 +299,7 @@ impl FlashShield {
             until: now.saturating_add(config.duration_ms),
             next_flash_at: now,
             shield_up: true,
+            last_charge: config.charge,
         }
     }
 
@@ -314,14 +321,62 @@ impl FlashShield {
         (scaled as i32).clamp(0, self.config.charge)
     }
 
+    /// Publishes each 1% drain step so the HUD ultimate meter drains smoothly without flooding.
+    pub fn update(&mut self, now: u64) -> Option<i32> {
+        let charge = if self.config.duration_ms == 0 || self.expired(now) {
+            0
+        } else if self.config.charge >= 100 {
+            let pct = (self.remaining_ms(now) as u128 * 100 / self.config.duration_ms as u128) as i32;
+            pct * (self.config.charge / 100)
+        } else {
+            self.charge_at(now)
+        };
+        if charge == self.last_charge {
+            return None;
+        }
+        self.last_charge = charge;
+        Some(charge)
+    }
+
+    pub fn resources(&self) -> [Id; 2] {
+        [self.config.deploy_script, self.config.equip_script]
+    }
+
+    pub fn start_remote(&self, actor: Id, instance: Id, position: [f32; 3], ids: &IdTable, build: &Build) -> Vec<u8> {
+        let [x, y, z] = position;
+        let text = format!(
+            "{{ BodyPartUID = #00000000000000000000000000000000, HitEntity = #00000000000000000000000000000000, \
+            HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, HitSurfaceNormal = 0 0 0, ThrowId = 0, \
+            TimeLeftMS = 0, TrajectoryDirectionOnEnd = 0 0 0, \
+            Transform = {{ 1 0 0 {x}, 0 1 0 {y}, 0 0 1 {z}, 0 0 0 1, }}, Type = \"Quick\", \
+            WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
+            myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}",
+            self.item.to_guid()
+        );
+        let equip = self.config.equip_script;
+        StartRequest {
+            actor,
+            scripts: [self.config.deploy_script, equip, equip],
+            instance,
+            arguments: vec![super::Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
+            flags: self.config.flags,
+            reused_instance: false,
+        }
+        .message(ids, build)
+    }
+
     pub fn shield_part(&self, now: u64) -> Option<Id> {
         (self.shield_up && !self.expired(now)).then_some(self.config.shield.body_part)
     }
 
     pub fn shield_raised(&self, actor: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
+        self.shield_raised_for(actor, self.instance, ids, build)
+    }
+
+    pub fn shield_raised_for(&self, actor: Id, instance: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
         encode_shield_raised(
             actor,
-            self.instance,
+            instance,
             self.config.module,
             self.item,
             self.config.shield.health,
@@ -377,6 +432,7 @@ impl FlashShield {
 }
 
 /// Evaluates `keys` at `x`, holding endpoint values outside the domain.
+#[cfg(test)]
 fn sample_curve(keys: &[[f32; 2]], x: f32) -> f32 {
     let first = keys[0];
     if x <= first[0] {

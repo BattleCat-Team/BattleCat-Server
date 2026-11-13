@@ -28,7 +28,7 @@ impl Hit {
     /// negates the headshot multiplier while still preserving `TargetPart::Head` for helmet-spark VFX).
     pub fn message_with_critical(&self, build: &Build, ids: &mut IdTable, critical: bool) -> Vec<u8> {
         let part = body_part(self.part);
-        let mut frames = super::events::announce(build, ids, &[part]);
+        let mut frames = super::events::announce(build, ids, &[self.weapon, part]);
         let mut w = Writer::with_ids(ids);
         self.write(build.codec, &mut w, part, critical);
         frames.extend(w.into_message(build.events.damage_feedback));

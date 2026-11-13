@@ -52,6 +52,8 @@ pub enum Shown {
     DeploymentJumpObject(Deployment),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
+    /// An active Flash Shield ultimate held by the owner at `position`.
+    FlashShield(super::skills::FlashShield, [f32; 3]),
     FieldStopped { instance: Id },
     /// A status on the player. Its graph follows the rule by a tick, in each client.
     /// The server created a sonar pulse in a graph.
@@ -319,6 +321,16 @@ impl Remote {
                 frames.extend(field.start(self.entity, instance, ids, build));
                 frames.extend(field.shield_raised(self.entity, instance, ids, build));
                 self.fields.insert(field.instance, (instance, field.holds_shield()));
+                frames
+            }
+            Shown::FlashShield(shield, position) => {
+                if self.fields.contains_key(&shield.instance) { return Ok(Vec::new()); }
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &shield.resources());
+                frames.extend(events::announce(build, ids, &[instance]));
+                frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
+                frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
+                self.fields.insert(shield.instance, (instance, true));
                 frames
             }
             Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield)| {

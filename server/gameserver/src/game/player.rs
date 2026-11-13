@@ -60,6 +60,7 @@ pub struct Player {
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
     pub(super) godmode: bool,
+    pub(super) aiming: bool,
     pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
     health_bonus: i32,
@@ -134,7 +135,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -330,6 +331,7 @@ impl Player {
             None => Vec::new(),
         };
         frames.extend(self.abilities.stop_ultimate(build, ids));
+        self.aiming = false;
         self.inventory.clear_sidearm();
         frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));

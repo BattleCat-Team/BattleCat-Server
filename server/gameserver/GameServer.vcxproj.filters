@@ -275,6 +275,9 @@
     <None Include="src\game\skills.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\skills\ads.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\ballistic.rs">
       <Filter>src\game\skills</Filter>
     </None>
@@ -287,10 +290,16 @@
     <None Include="src\game\skills\fire.rs">
       <Filter>src\game\skills</Filter>
     </None>
+    <None Include="src\game\skills\flash_shield.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\grenade.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\hijack.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\shock_wire.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\status.rs">

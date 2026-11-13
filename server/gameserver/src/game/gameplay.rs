@@ -398,14 +398,14 @@ impl Gameplay {
             let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
             weapons.sort_by_key(|action| action.echo.sequence);
             for action in weapons {
-                // Flash Shield modified 93R sidearm (`player_weapon_ultra005_sidearm_item`): Phase 2 swaps to `super::skills::flash_shield::SIDEARM_ITEM`.
-                const ULTRA005_SIDEARM_ITEM: Id = Id { low: 0x5C42_1F5C_6229_DCDF, high: 0x0002_D194_4C45_6948 };
-                if action.item_type == ULTRA005_SIDEARM_ITEM {
+                if action.item_type == super::skills::flash_shield::SIDEARM_ITEM
+                    && player.abilities.flash_shield_active(server_clock)
+                {
                     player.inventory.bind_sidearm(action.item, action.item_type);
                 }
                 if player.inventory.is_skill_weapon(action.item)
                     && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock))
-                    && !player.inventory.is_sidearm(action.item) {
+                    && !(player.inventory.is_sidearm(action.item) && player.abilities.flash_shield_active(server_clock)) {
                     continue;
                 }
                 if player.weapon.is_none_or(|newest| action.echo.sequence > newest)
@@ -421,7 +421,9 @@ impl Gameplay {
                     // Rounds a dying client still fired before it learned of its death hit nothing.
                     if rounds > 0 && action.reload_state == 0 && player.alive() {
                         let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
-                        if player.inventory.is_skill_weapon(action.item)
+                        if player.inventory.is_sidearm(action.item) {
+                            if !player.abilities.can_fire_sidearm(player.aiming, server_clock) { continue; }
+                        } else if player.inventory.is_skill_weapon(action.item)
                             && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved)) { continue; }
                         bonus.rpm += revved;
                         // Nor do rounds beyond the weapon's cadence or right after implausible movement.
@@ -459,17 +461,13 @@ impl Gameplay {
 
             // Only drawing is confirmed; put-away actions are relayed to observers.
             for request in &batch.equip_requests {
-                if request.action == 0 && player.inventory.has_sidearm() {
-                    const ULTRA005_ITEM: Id = Id { low: 0x93D3_0865_621F_8C6A, high: 0x0002_FA3C_7E00_33A4 };
-                    const ULTRA005_SIDEARM_ITEM: Id = Id { low: 0x5C42_1F5C_6229_DCDF, high: 0x0002_D194_4C45_6948 };
-                    player.inventory.bind_sidearm(request.item, request.item_type);
-                    if request.item_type != ULTRA005_ITEM && request.item_type != ULTRA005_SIDEARM_ITEM {
-                        player.inventory.clear_sidearm();
-                    }
-                }
                 if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
+                    if player.abilities.flash_shield_active(server_clock) {
+                        player.inventory.bind_sidearm(request.item, request.item_type);
+                    }
                     player.inventory.select_weapon(request);
-                    echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock, player.inventory.sequence()));
+                    let sequence = player.inventory.sequence();
+                    echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock, sequence));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
