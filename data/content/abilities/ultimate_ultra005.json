@@ -1,0 +1,45 @@
+{
+  "name": "Flash Shield",
+  "item": "93D30865621F8C6A0002FA3C7E0033A4",
+  "itemName": "player_weapon_ultimate_ultra005",
+  "module": {
+    "id": "93D30865621F8F810002FA619F53F6A0",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "flash-shield",
+    "equipScript": "93D30865621F903D0002FA647A62F400",
+    "deployScript": "93D30865621F90A20002FB224A35A513",
+    "flags": 12,
+    "durationMs": 40000,
+    "charge": 2000,
+    "bashDamage": 70,
+    "shield": {
+      "bodyPart": "84B8EF74508E9B980000014069DCC9AF",
+      "health": 350000.0
+    },
+    "sidearm": {
+      "item": "5C421F5C6229DCDF0002D1944C456948",
+      "weapon": "5C421F5C6229DD1E0002D1A4C4BD3D66",
+      "clipSize": 30,
+      "reserve": 0,
+      "mustAim": true
+    },
+    "flash": {
+      "kind": "flash",
+      "waitNode": 45690,
+      "cooldownMs": 5000,
+      "radius": 15,
+      "coneDegrees": 80,
+      "lookAtScript": "5C421F5C62260E310002FB2DBE87A4B9",
+      "cameraNode": 738,
+      "durationMs": 6000,
+      "minDurationMs": 500,
+      "distanceCurve": [[0, 1], [2.5, 1], [15, 0]],
+      "angleCurve": [[0, 1], [19.848358, 0.8], [40, 0.6], [70, 0.4], [90, 0.2]],
+      "statusAction": "886631C55AB4D8DC00028184F79EB475",
+      "statusScript": "777869BC553923340000569483DCEB1E",
+      "statusEffect": "3253697565515FA90003061912B43FFE"
+    }
+  }
+}
