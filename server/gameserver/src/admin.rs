@@ -50,6 +50,7 @@ const HELP: &[&str] = &[
     "bot <session|all> <agent kind> [x y z [heading]]: show a stand-in for another player (Season 3), beside the Practice entry by default",
     "mirror <session|all> [x y z]: show a stand-in that replays the player's own input this far from them, 3 0 0 by default (Season 3)",
     "redress <session|all>: give the other players' soldiers in this player's view their loadout again",
+    "mvp <session|all> <0-3>: show the MVP presentation NPC 3 m ahead; steps 1 outfit, 2 visible (Season 3)",
     "kick <session|all> [reason]",
     "close <session|all> <code>: close the connection with this QUIC application error code",
 ];

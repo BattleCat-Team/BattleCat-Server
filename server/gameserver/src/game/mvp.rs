@@ -17,23 +17,39 @@ const VISIBILITY_CHILD: u32 = 2;
 
 /// Shows `npc` on the stage dressed as the MVP (`mvp`, as this client names them) and plays `cutscene` with it.
 pub fn show(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, mvp: Id, npc: Id, ids: &mut IdTable) -> Vec<u8> {
-    let template = if female { scene.female_npc } else { scene.male_npc };
     let cutscene = cutscene_for(scene, female);
+    let mut frames = events::announce(build, ids, &[cutscene]);
+    frames.extend(presenter(build, scene, stage, female, mvp, npc, Steps { outfit: true, visible: true }, ids));
+    frames.extend(change(build, ids, cutscene, AVAILABLE, None));
+    frames.extend(change(build, ids, cutscene, PLAY, Some(npc)));
+    frames
+}
+
+/// Which of the presentation NPC's scripts run; the admin preview leaves some out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Steps {
+    pub outfit: bool,
+    pub visible: bool,
+}
+
+/// The presentation NPC at `spawn`, dressed and made visible as `steps` say.
+pub fn presenter(build: &Build, scene: &MvpScene, spawn: Spawn, female: bool, mvp: Id, npc: Id, steps: Steps, ids: &mut IdTable) -> Vec<u8> {
+    let template = if female { scene.female_npc } else { scene.male_npc };
     let instance = skills::nth_child(npc, OUTFIT_CHILD);
     let visibility = skills::nth_child(npc, VISIBILITY_CHILD);
     let mut frames = events::announce(build, ids,
-        &[npc, template, scene.outfit_script, instance, scene.fallback_outfit, cutscene, scene.visibility_script, visibility]);
-    frames.extend(Npc { entity: npc, template, spawn: stage, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
-    frames.extend(skills::StartRequest { actor: npc, scripts: [scene.outfit_script, Id::NULL, Id::NULL], instance,
+        &[npc, template, scene.outfit_script, instance, scene.fallback_outfit, scene.visibility_script, visibility]);
+    frames.extend(Npc { entity: npc, template, spawn, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
+    if steps.outfit { frames.extend(skills::StartRequest { actor: npc, scripts: [scene.outfit_script, Id::NULL, Id::NULL], instance,
         arguments: vec![
             skills::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", mvp.to_guid()) },
             skills::Argument { type_name: "RShared:ItemType".to_owned(), text: format!("#{}", scene.fallback_outfit.to_guid()) }],
-        flags: 0, reused_instance: false }.message(ids, build));
-    frames.extend(skills::StartRequest { actor: npc, scripts: [scene.visibility_script, Id::NULL, Id::NULL], instance: visibility,
-        arguments: vec![skills::Argument { type_name: "bool".to_owned(), text: "true".to_owned() }],
-        flags: 0, reused_instance: false }.message(ids, build));
-    frames.extend(change(build, ids, cutscene, AVAILABLE, None));
-    frames.extend(change(build, ids, cutscene, PLAY, Some(npc)));
+        flags: 0, reused_instance: false }.message(ids, build)); }
+    if steps.visible {
+        frames.extend(skills::StartRequest { actor: npc, scripts: [scene.visibility_script, Id::NULL, Id::NULL], instance: visibility,
+            arguments: vec![skills::Argument { type_name: "bool".to_owned(), text: "true".to_owned() }],
+            flags: 0, reused_instance: false }.message(ids, build));
+    }
     frames
 }
 
