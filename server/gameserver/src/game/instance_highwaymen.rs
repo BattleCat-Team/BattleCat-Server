@@ -76,6 +76,10 @@ impl Instance {
                     let to = flight.advance(now);
                     let wall = collision.and_then(|map| map.contact(from, to));
                     let end = wall.map_or(to, |(point, _)| point);
+                    if blast && self.ads_catch_segment(source, from, end, collision) {
+                        finished = true;
+                        break;
+                    }
                     let length = distance(from, end);
                     let mut contacts: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                         if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
@@ -318,7 +322,7 @@ impl Instance {
     /// Damages hostile soldiers and devices around `origin` unless a wall is between; `direct` was already hit.
     /// A grenade's own thrower is hurt too, except by a mine: its graph damages only the soldiers the server lists
     /// and spares crouched ones.
-    fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
+    pub(super) fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
         direct: Option<usize>, grenade: Option<super::super::skills::Grenade>, collision: Option<&Collision>) {
         let mine = grenade.and_then(|grenade| match grenade.effect { crate::content::GrenadeEffect::Mine(mine) => Some(mine), _ => None });
         // A shot mine's graph (`MineDestroyed`) deals its full damage, crouched or not.
@@ -357,6 +361,21 @@ impl Instance {
             self.members[owner].send(("projectile-device-damage", frames), &self.log);
             if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);
+        }
+        for owner in 0..self.members.len() {
+            let member = &self.members[owner].member;
+            if !member.team.is_some_and(|t| Some(t) != team) { continue; }
+            let Some(gameplay) = &member.gameplay else { continue; };
+            let wires: Vec<_> = gameplay.player.abilities.active_shock_wires().iter()
+                .map(|wire| (wire.object, wire.position, wire.hit_distance(origin)))
+                .collect();
+            for (object, pos, dist) in wires {
+                let amount = blast.damage(dist);
+                if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, above(pos, 0.25), Query::Shot)) {
+                    continue;
+                }
+                self.damage_shock_wire_by(source, owner, object, amount);
+            }
         }
     }
 }

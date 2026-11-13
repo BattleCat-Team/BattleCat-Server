@@ -59,6 +59,26 @@ pub(super) struct ActiveGrenade {
     next_poll: u64,
 }
 
+impl ActiveGrenade {
+    pub(super) fn is_catchable(&self, now: u64) -> bool {
+        self.grenade.self_status.is_none() && (self.impact.is_none() || now < self.grenade.explode_at)
+    }
+
+    pub(super) fn flight_segment(&self, prev_now: u64, now: u64) -> ([f32; 3], [f32; 3]) {
+        if self.impact.is_some() {
+            let pos = self.grenade.position();
+            return (pos, pos);
+        }
+        let flight = self.request.end.elapsed_ms.max(0) as u64;
+        let start = self.grenade.handover_at.saturating_sub(flight);
+        skills::ads::flight_segment(self.request.origin, self.request.end.position, start, self.grenade.handover_at, prev_now, now)
+    }
+
+    pub(super) fn is_skill_device(&self) -> bool {
+        self.grenade.firebomb.is_some() || self.grenade.area_heal.is_some()
+    }
+}
+
 /// How long after a use the server makes an ability, ultimate or gadget available again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refill {
@@ -98,6 +118,23 @@ struct BotRoute {
     seen: [f32; 3],
     seen_at: u64,
     velocity: [f32; 2],
+}
+
+/// Victim-side active Shock Wire status rule (`Skill016`), independent of Lockout/EMP disruption.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ShockVictim {
+    pub instance: Id,
+    pub status_action: Id,
+    pub status_script: Id,
+    pub graph: Option<Id>,
+    pub next_damage_at: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct TransientClock(u64);
+
+impl PartialEq for TransientClock {
+    fn eq(&self, _: &Self) -> bool { true }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +182,9 @@ pub struct Abilities {
     locked_until: u64,
     /// Hijack answers no request before this server clock.
     hijack_ready_at: u64,
+    pub(super) shock_wire: skills::ShockWireState,
+    pub(super) shock_victim: Option<ShockVictim>,
+    last_clock: TransientClock,
     /// What other players have yet to see of these uses.
     shown: Vec<Shown>,
 }
@@ -161,7 +201,7 @@ impl Abilities {
         Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shown: Vec::new() }
+            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
     }
 
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
@@ -231,6 +271,79 @@ impl Abilities {
     /// The body part that names the shield this player holds, if any.
     pub fn shield_part(&self) -> Option<Id> {
         self.ability_field.and_then(Field::shield_part)
+    }
+
+    pub(super) fn last_clock(&self) -> u64 { self.last_clock.0 }
+
+    pub fn active_shock_wires(&self) -> &[skills::WireObject] {
+        self.shock_wire.active_wires()
+    }
+
+    pub fn resolve_shock_wires(&mut self, build: &Build, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {
+        self.shock_wire.resolve_raycasts(build, collision, ids)
+    }
+
+    pub fn damage_shock_wire(&mut self, build: &Build, object: Id, amount: f32, ids: &IdTable, now: u64) -> (bool, Vec<u8>) {
+        let (destroyed, frames, shown) = self.shock_wire.damage_wire(build, object, amount, ids, self.refill, now);
+        self.shown.extend(shown);
+        (destroyed, frames)
+    }
+
+    pub fn take_shock_wire(&mut self, build: &Build, object: Id, ids: &IdTable, now: u64) -> Option<(skills::WireObject, Vec<u8>)> {
+        let (wire, frames, shown) = self.shock_wire.take_wire(build, object, ids, self.refill, now)?;
+        self.shown.extend(shown);
+        Some((wire, frames))
+    }
+
+    pub fn insert_hijacked_shock_wire(&mut self, build: &Build, wire: skills::WireObject, new_object: Id, new_source: Id, ids: &mut IdTable) -> Vec<u8> {
+        let (frames, shown) = self.shock_wire.insert_hijacked(build, wire, new_object, new_source, ids);
+        self.shown.extend(shown);
+        frames
+    }
+
+    pub(super) fn intercept_grenade(&mut self, build: &Build, index: usize, ids: &IdTable) -> Vec<u8> {
+        if self.grenades[index].impact.is_some() {
+            self.remove_grenade(build, index, ids)
+        } else {
+            self.grenades.remove(index);
+            Vec::new()
+        }
+    }
+
+    pub(super) fn intercept_flying_deployment(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let Some(mut deployment) = self.deployment.take().filter(Deployment::flying) else {
+            return Vec::new();
+        };
+        deployment.cancel(now);
+        let delay = deployment.refill_delay(self.refill);
+        if let Some((_, at)) = &mut self.deployment_refill { *at = now + delay; }
+        let mut frames = skills::stop(build, LOCAL_PLAYER, deployment.instance, ids);
+        if let Some(script) = deployment.cooldown_script()
+            && inventory.ability().is_some()
+        {
+            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, delay as f32 / 1000., ids).unwrap_or_default());
+        }
+        self.shown.push(Shown::DeploymentRemoved(deployment));
+        frames
+    }
+
+    pub(super) fn cancel_hijacked_ads(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
+        let mut deployment = self.deployment.filter(|d| d.kill_on_hijack())?;
+        self.deployment = None;
+        deployment.cancel(now);
+        let mut frames = deployment.remove(build, LOCAL_PLAYER, ids);
+        let cooldown = self.refill.map_or_else(
+            || deployment.cancelled_cooldown_ms().unwrap_or(deployment.refill_delay(None)),
+            |r| r.ability_ms,
+        );
+        if let Some((item, _)) = inventory.ability() {
+            self.deployment_refill = Some((item, now + cooldown));
+        }
+        if let Some(script) = deployment.cooldown_script() {
+            frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown as f32 / 1000., ids).unwrap_or_default());
+        }
+        self.shown.push(Shown::DeploymentRemoved(deployment));
+        Some(frames)
     }
 
     pub fn take_shown(&mut self) -> Vec<Shown> {
@@ -366,6 +479,7 @@ impl Abilities {
         if let Some(status) = self.status {
             shown.push(Shown::Status(UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
         }
+        shown.extend(self.shock_wire.active_wires().iter().map(|wire| Shown::ShockWire(wire.world(LOCAL_PLAYER))));
         shown
     }
 
@@ -406,6 +520,30 @@ impl Abilities {
                     self.ultimate_charge = 0;
                     frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids));
                 }
+            }
+            return Some(frames);
+        }
+        self.last_clock = TransientClock(now);
+        if let Some((weapon, Mechanic::ShockWire(wire))) = granted_item(build, inventory)
+            && (request.scripts[0] == wire.deploy_script || request.scripts[0] == wire.object.script)
+        {
+            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
+            if self.locked(now) {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
+                return Some(frames);
+            }
+            let Ok(cooldown) = self.shock_wire.on_skill_start(weapon, wire, self.refill, request, position, now) else {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
+                return Some(frames);
+            };
+            frames.extend(request.message(ids, build));
+            if let Some((script, cooldown_ms)) = cooldown {
+                if let Some((item, _)) = inventory.ability() {
+                    self.deployment_refill = Some((item, now + cooldown_ms));
+                    frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 0, reserve: 0 })], ids));
+                }
+                frames.extend(events::announce(build, ids, &[script]));
+                frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown_ms as f32 / 1000., ids).unwrap_or_default());
             }
             return Some(frames);
         }
@@ -476,6 +614,10 @@ impl Abilities {
         }
         if let Some(deployment) = self.deployment && let Some(frames) = deployment.jump_object(build, request, LOCAL_PLAYER, ids) {
             self.shown.push(Shown::DeploymentJumpObject(deployment));
+            return Ok(Some(frames));
+        }
+        if let Some((frames, shown)) = self.shock_wire.on_object(build, request, ids, self.refill, self.last_clock.0)? {
+            self.shown.extend(shown);
             return Ok(Some(frames));
         }
         let skill = self.equipped.as_mut().context("no active ultimate for the skill object")?;
@@ -696,6 +838,13 @@ impl Abilities {
             let sequence = inventory.sequence();
             frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, sequence, cooldown.script, (at - now) as f32 / 1000., ids).unwrap_or_default());
         }
+        for cooldown in cooldowns.iter().filter(|cooldown| self.shock_wire.is_cooldown_script(cooldown.script)) {
+            let remaining = self.shock_wire.cooldown_remaining_ms(now) as f32 / 1000.;
+            if (cooldown.seconds - remaining).abs() > 0.05 {
+                frames.extend(events::announce(build, ids, &[cooldown.script]));
+                frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), cooldown.script, remaining, ids).unwrap_or_default());
+            }
+        }
         frames
     }
 
@@ -779,6 +928,9 @@ impl Abilities {
             frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
             self.shown.push(Shown::DeploymentRemoved(deployment));
         }
+        let (wire_frames, wire_shown) = self.shock_wire.clear(build, ids);
+        frames.extend(wire_frames);
+        self.shown.extend(wire_shown);
         self.deployment_refill = None;
         frames
     }
@@ -843,6 +995,8 @@ impl Abilities {
 
     /// Advances timed uses and refills; runs before the batch's own actions.
     pub fn tick(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, server_clock: u64, clock: u64) -> Vec<u8> {
+        self.last_clock = TransientClock(server_clock);
+        let wire_ready = self.shock_wire.tick(server_clock, self.refill);
         let mut frames = Vec::new();
         if self.object_removal.is_some_and(|(_, at)| server_clock >= at) {
             frames.extend(self.remove_object(build, ids));
@@ -913,6 +1067,10 @@ impl Abilities {
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, ammo)], ids));
             }
             self.deployment_refill = None;
+        } else if wire_ready && let Some((item, _)) = inventory.ability() {
+            inventory.refill_ability_weapon();
+            let ammo = inventory.weapon(item).map_or(Ammo { clip: 1, reserve: 0 }, |(ammo, _)| ammo);
+            frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, ammo)], ids));
         }
         self.grenades.retain_mut(|active| {
             let grenade = &active.grenade;
@@ -1034,6 +1192,18 @@ impl Abilities {
                 self.deployment = Some(deployment);
                 self.bot_route = BotRoute::default();
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+            } else if let Some((weapon, Mechanic::ShockWire(wire))) = ability {
+                if request.fuse_ms != -1 || request.variant != 0 { continue; }
+                self.thrown = Some(request.echo.sequence);
+                if self.locked(server_clock) || !self.shock_wire.begin_deploy(weapon, wire, self.refill, position, server_clock) {
+                    frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+                    continue;
+                }
+                let cooldown = self.refill.map_or(wire.cooldown_ms, |r| r.ability_ms);
+                self.deployment_refill = Some((request.item, server_clock + cooldown));
+                frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
+                frames.extend(events::announce(build, ids, &[wire.equip_script]));
+                frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), wire.equip_script, cooldown as f32 / 1000., ids).unwrap_or_default());
             } else if let Some((weapon, Mechanic::ThrownScript(thrown))) = ability {
                 if !Grenade::matches_ability(request, &thrown) { continue; }
                 self.thrown = Some(request.echo.sequence);

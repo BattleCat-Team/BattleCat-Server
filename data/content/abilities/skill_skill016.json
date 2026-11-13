@@ -1,0 +1,35 @@
+{
+  "name": "Shock Wire",
+  "item": "93D30865621F74B10002FA441E95E62A",
+  "itemName": "player_weapon_skill_skill016",
+  "module": {
+    "id": "93D30865621F74CD0002FA4EB20FB30D",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "shock-wire",
+    "equipScript": "93D30865621F75E00002FBD38FAF6CDA",
+    "deployScript": "93D30865621F76EE0002FD62DB1B55AC",
+    "effectScript": "93D30865621F7E040002FA9D62CA6FCE",
+    "statusAction": "93D308656228885A000C50DD90E96626",
+    "statusScript": "93D3086562288A95000C51764D75A3B4",
+    "spawnInfo": "93D30865621F7BA20002FA3563393858",
+    "waitNode": 47076,
+    "object": {
+      "script": "93D30865621F772F0002FE2AFDECBF5B",
+      "spawnNode": 47252,
+      "typeId": 1559365224,
+      "health": 1
+    },
+    "maxActive": 3,
+    "maxSpools": 3,
+    "cooldownMs": 3000,
+    "radius": 2.5,
+    "height": 2.3,
+    "tickMs": 500,
+    "tickDamage": 12,
+    "statusMs": 600,
+    "destroyedScore": "SkillDestroyed",
+    "affectsAllies": false
+  }
+}

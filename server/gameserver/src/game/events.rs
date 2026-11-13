@@ -266,6 +266,39 @@ pub fn wait_for_source(build: &Build, actor: Id, instance: Id, node: i32, ids: &
     w.into_message(event)
 }
 
+/// Server answer to a `WaitForSource` node carrying one `float3` position (Shock Wire ground raycast).
+pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.graph_outputs else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.uint(1);
+    w.string("float3");
+    w.string(&format!("{} {} {}", value[0], value[1], value[2]));
+    w.into_message(event)
+}
+
+/// `BCShared_SkillScriptSkillAndGadgetCatcherVolumeModifierNetworkEvent` (S3 389): triggers ADS
+/// interception zap VFX from `instance` on `actor` toward `position`.
+#[allow(clippy::too_many_arguments)]
+pub fn catcher_volume(build: &Build, actor: Id, instance: Id, node: i32, target_owner: Id, position: [f32; 3], slot: u8, is_skill: bool, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.catcher else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.id(target_owner);
+    for coordinate in position { w.float(coordinate); }
+    w.byte(slot);
+    w.boolean(is_skill);
+    w.into_message(event)
+}
+
 /// What a talent-rule record does to its rule instance on the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TalentRuleState {
