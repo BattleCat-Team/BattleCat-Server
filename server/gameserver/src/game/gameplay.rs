@@ -333,7 +333,11 @@ impl Gameplay {
                 player.position.position, player.alive());
             frames.extend(tick.frames);
             let maximum = player.maximum_health(build);
-            if tick.bites.len() as f32 * super::practice_horde::MELEE_DAMAGE >= player.health {
+            if !player.alive() {
+                // A player killed by something else respawns through the client's own request; healing them here
+                // would leave the client dead with a living server player.
+                if horde_running { frames.extend(horde.stop(build, ids)); }
+            } else if tick.bites.len() as f32 * super::practice_horde::MELEE_DAMAGE >= player.health {
                 // The original's death listener ends the horde ("GAME OVER"). Practice has no death flow to return
                 // from, so the player recovers instead of dying.
                 frames.extend(horde.stop(build, ids));
@@ -933,6 +937,18 @@ mod tests {
         assert!(!game.dead(), "before the first spawn");
         game.initial_spawn = InitialSpawn::Completed;
         assert!(game.dead());
+    }
+
+    #[test]
+    fn an_idle_horde_leaves_a_dead_practice_player_dead() {
+        let build = crate::build::season3();
+        let mut game = started(Gameplay::practice(Default::default(), HashMap::new()));
+        game.enable_horde(build.practice.horde.as_ref().expect("S3 horde"), false);
+        game.player.take_damage(build, 10_000., 0);
+        let mut table = IdTable::default();
+        table.add(&[Id::NULL, LOCAL_PLAYER]);
+        game.tick(build, &mut table, 100);
+        assert!(!game.player.alive(), "the client's respawn request brings the player back");
     }
 
     fn playing() -> Gameplay {
