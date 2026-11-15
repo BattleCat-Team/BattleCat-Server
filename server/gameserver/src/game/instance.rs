@@ -597,34 +597,45 @@ impl Instance {
         }
     }
 
-    /// Plays the MVP scene in every client: the best player, as the results rank them. Without it the
-    /// presentation state shows a black screen.
-    fn show_mvp(&mut self) {
-        let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene) else { return };
-        let Some(mvp) = self.members.iter().filter(|seat| seat.member.team.is_some())
+    /// Creates the MVP's stand-in in every client when the victory screen starts, so it stands with its weapon drawn
+    /// before the presentation's cutscene binds it: the best player, as the results rank them.
+    fn prepare_mvp(&mut self) {
+        let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene.as_ref()) else { return };
+        let Some(best) = self.members.iter().filter(|seat| seat.member.team.is_some())
             .min_by_key(|seat| super::match_info::rank(&seat.member.stats)) else { return };
-        let Some(appearance) = mvp.member.appearance() else { return };
+        let Some(appearance) = best.member.appearance() else { return };
+        let pose = super::equipped_cosmetic(best.member.build, &best.member.player.cosmetics, super::Slot::Pose);
         let female = appearance.character.and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
-        for (index, seat) in self.members.iter_mut().enumerate() {
+        let cutscene = scene.cutscene(pose, female);
+        for seat in &mut self.members {
             let member = &mut seat.member;
             let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { continue };
             let Ok(stand_in) = member.remote_npcs.allocate() else { continue };
-            member.mvp_npc = Some((stand_in, super::mvp::cutscene_for(&scene, female)));
-            // Live test: the clients alternate between the two soldier roles.
-            let role = if index % 2 == 0 { super::npc::PLAYER_ROLE } else { super::npc::CHARACTER_ROLE };
-            self.log.event("mvp-scene", json!({"instance": self.id, "conn": member.conn(), "role": role}));
-            match super::mvp::show(member.build, &scene, stage, female, &appearance, stand_in, role, member.server_clock(), &mut member.ids) {
-                Ok(frames) => { seat.send(("mvp-scene", frames), &self.log); }
+            match super::mvp::stand_in(member.build, stage, &appearance, stand_in, member.server_clock(), &mut member.ids) {
+                Ok(frames) => {
+                    member.mvp_stand_in = Some((stand_in, cutscene));
+                    seat.send(("mvp-stand-in", frames), &self.log);
+                }
                 Err(error) => self.log.event("mvp-scene-failed", json!({"instance": self.id, "conn": member.conn(), "error": format!("{error:#}")})),
             }
+        }
+    }
+
+    /// Plays the MVP scene in every client with its stand-in. Without it the presentation state shows a black screen.
+    fn show_mvp(&mut self) {
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let Some((stand_in, cutscene)) = member.mvp_stand_in else { continue };
+            let frames = super::mvp::play(member.build, cutscene, stand_in, &mut member.ids);
+            seat.send(("mvp-scene", frames), &self.log);
         }
     }
 
     fn hide_mvp(&mut self) {
         for seat in &mut self.members {
             let member = &mut seat.member;
-            let Some((npc, cutscene)) = member.mvp_npc.take() else { continue };
-            let frames = super::mvp::hide(member.build, cutscene, npc, &member.ids);
+            let Some((stand_in, cutscene)) = member.mvp_stand_in.take() else { continue };
+            let frames = super::mvp::hide(member.build, cutscene, stand_in, &member.ids);
             seat.send(("mvp-scene-end", frames), &self.log);
         }
     }
@@ -2135,6 +2146,7 @@ impl Instance {
             let entered = previous.replace(snapshot.state) != Some(snapshot.state);
             match snapshot.state {
                 super::match_info::GameModeState::PostRoundLogic if entered => self.send_results(),
+                super::match_info::GameModeState::PostGameVictory if entered => self.prepare_mvp(),
                 super::match_info::GameModeState::PostGamePlayerPresentation if entered => self.show_mvp(),
                 super::match_info::GameModeState::PostGameResults if entered => self.hide_mvp(),
                 _ => {}

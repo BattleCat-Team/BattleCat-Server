@@ -340,20 +340,29 @@ pub struct Build {
     pub matchmaking: MatchCatalog,
 }
 
-/// The post-game MVP scene: the presentation NPC (`bc_mvp_npc`, `bc_mvp_female_npc`), dressed by `bc_mvp_oufit` in the
-/// MVP outfit of the player's outfit (or `fallback_outfit`), made visible by `visibility_script`
-/// (`bc_debug_SetAgentVisibility`; the NPC spawns invisible), plays the male or female `.mcutscene` of the client's
-/// fallback MVP animation (`bc_ui_get_mvp_cutscene_uid`: BottleShoot, 9 s like the presentation state).
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// The post-game MVP scene: the male and female `.mcutscene` of each MVP animation cosmetic (`myMVPAnimation`, mapped by
+/// `bc_ui_get_mvp_cutscene_uid`), all baked in the map's MVP stage, and the client's fallback (BottleShoot).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MvpScene {
     pub male_cutscene: Id,
     pub female_cutscene: Id,
-    pub visibility_script: Id,
-    pub male_npc: Id,
-    pub female_npc: Id,
-    pub outfit_script: Id,
-    pub fallback_outfit: Id,
+    pub poses: HashMap<Id, MvpCutscenes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct MvpCutscenes {
+    pub male: Id,
+    pub female: Id,
+}
+
+impl MvpScene {
+    /// The cutscene of the player's MVP animation (the menu "pose" cosmetic).
+    pub fn cutscene(&self, pose: Id, female: bool) -> Id {
+        let fallback = MvpCutscenes { male: self.male_cutscene, female: self.female_cutscene };
+        let cutscenes = self.poses.get(&pose).copied().unwrap_or(fallback);
+        if female { cutscenes.female } else { cutscenes.male }
+    }
 }
 
 /// The v1 Spiderbot (`npc_skill020`, `bhv_skill_skill020`): it stays with its controller until it sees a hostile

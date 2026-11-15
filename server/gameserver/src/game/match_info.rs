@@ -325,7 +325,8 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
     let mut ranked = results.rows.iter().collect::<Vec<_>>();
     ranked.sort_by_key(|row| rank(&row.stats));
     let highlights = highlights(&ranked);
-    let mvp = ranked.first().filter(|row| row.stats.kills > 0).map(|row| row.team);
+    // The post-game MVP scene shows the best player even without kills; its name and card come from this team.
+    let mvp = ranked.first().map(|row| row.team);
     let local = results.local.map_or(0, |team| results.scores[team as usize]);
     let other = results.local.map_or(0, |team| results.scores[1 - team as usize]);
     let mut w = Writer::with_ids(ids);

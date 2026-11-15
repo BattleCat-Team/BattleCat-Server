@@ -67,12 +67,6 @@ pub enum Command {
     Mirror([f32; 3]),
     /// Grants the other players' soldiers in this player's view their loadout again.
     Redress,
-    /// Shows the MVP presentation NPC 3 m in front of the player, dressed as them and made visible as the steps say.
-    Mvp(super::mvp::Steps, Option<Id>),
-    /// Runs the MVP presentation scripts again on the NPC the last `mvp` showed, or on another agent.
-    MvpRun(super::mvp::Steps, Option<Id>),
-    /// Stands the running MVP scene's soldier stand-in up on the stage with a relayed input record.
-    MvpStand,
 }
 
 impl Command {
@@ -128,11 +122,6 @@ impl Command {
             ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
             ("mirror", [x, y, z]) => Self::Mirror([finite(x)?, finite(y)?, finite(z)?]),
             ("redress", []) => Self::Redress,
-            ("mvp", ["stand"]) => Self::MvpStand,
-            ("mvp", [steps]) => Self::Mvp(mvp_steps(steps)?, None),
-            ("mvp", ["run", steps]) => Self::MvpRun(mvp_steps(steps)?, None),
-            ("mvp", [steps, template]) => Self::Mvp(mvp_steps(steps)?, Some(Id::from_guid(template).context("the NPC template is a 32-digit GUID")?)),
-            ("mvp", ["run", steps, agent]) => Self::MvpRun(mvp_steps(steps)?, Some(Id::from_guid(agent).context("the agent is a 32-digit GUID")?)),
             ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
@@ -147,7 +136,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress" | "mvp", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -243,9 +232,7 @@ impl Member {
             self.playlists.clone_from(definitions);
             return Ok((json!({"playlists": lists.len()}), frames));
         }
-        let mvp_stage = self.match_plan().and_then(|plan| plan.map.loading.as_ref()?.mvp_stage);
-        let Member { build, ids, gameplay: practice, in_game_since, session_ends_at, bots, mirror, remotes, team, ready, remote_npcs,
-            mvp_preview, mvp_npc, .. } = self;
+        let Member { build, ids, gameplay: practice, in_game_since, session_ends_at, bots, mirror, remotes, team, ready, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(), "team": team, "ready": ready,
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -333,41 +320,10 @@ impl Member {
                 }
                 frames
             }
-            Command::Mvp(steps, template) => {
-                let scene = build.mvp_scene.context("this build has no MVP scene")?;
-                let player = practice.player.position;
-                let (sin, cos) = player.angle.sin_cos();
-                let spawn = Spawn { position: [player.position[0] + 3.0 * sin, player.position[1], player.position[2] + 3.0 * cos],
-                    angle: player.angle + std::f32::consts::PI };
-                let npc = remote_npcs.allocate()?;
-                *mvp_preview = Some(npc);
-                let scene = crate::build::MvpScene { male_npc: template.unwrap_or(scene.male_npc), ..scene };
-                super::mvp::presenter(build, &scene, spawn, false, super::world::LOCAL_PLAYER, npc, *steps, server_clock as i64, ids)
-            }
-            Command::MvpRun(steps, agent) => {
-                let scene = build.mvp_scene.context("this build has no MVP scene")?;
-                let npc = agent.or(*mvp_preview).context("no MVP preview NPC yet")?;
-                let mut frames = events::announce(build, ids, &[npc, super::skills::nth_child(npc, 1), super::skills::nth_child(npc, 2),
-                    scene.outfit_script, scene.visibility_script, scene.fallback_outfit]);
-                frames.extend(super::mvp::scripts(build, &scene, super::world::LOCAL_PLAYER, npc, *steps, ids));
-                frames
-            }
-            Command::MvpStand => {
-                let (stand_in, _) = mvp_npc.context("no MVP scene is running")?;
-                let stage = mvp_stage.context("this map has no MVP stage")?;
-                super::remote_player::standing(build, stand_in, stage, 100, server_clock, ids)?
-            }
             Command::State | Command::Event { .. } | Command::Playlists(_) => unreachable!("answered above"),
         };
         Ok((json!({"bytes": frames.len()}), frames))
     }
-}
-
-fn mvp_steps(steps: &str) -> anyhow::Result<super::mvp::Steps> {
-    let steps = steps.parse::<u16>().ok().filter(|steps| *steps <= 511).context("mvp steps are 0 to 511: 1 outfit script, 2 visible,         4 hidden, 8 outfit item, 16 appearance, 32 faction, 64 soldier dress, 128 outfit update, 256 character update")?;
-    Ok(super::mvp::Steps { outfit: steps & 1 != 0, visible: steps & 2 != 0, hide: steps & 4 != 0, item_outfit: steps & 8 != 0,
-        appearance: steps & 16 != 0, faction: steps & 32 != 0, soldier: steps & 64 != 0, outfit_update: steps & 128 != 0,
-        character_update: steps & 256 != 0 })
 }
 
 #[cfg(test)]

@@ -50,8 +50,6 @@ const HELP: &[&str] = &[
     "bot <session|all> <agent kind> [x y z [heading]]: show a stand-in for another player (Season 3), beside the Practice entry by default",
     "mirror <session|all> [x y z]: show a stand-in that replays the player's own input this far from them, 3 0 0 by default (Season 3)",
     "redress <session|all>: give the other players' soldiers in this player's view their loadout again",
-    "mvp <session|all> stand: stand the running MVP scene's soldier up on the stage (Season 3)",
-    "mvp <session|all> [run] <0-511> [agent GUID|template GUID]: show the MVP presentation NPC 3 m ahead, or run its steps again (on another agent); 1 outfit script, 2 visible, 4 hidden, 8 outfit item, 16 appearance, 32 faction, 64 soldier dress, 128 outfit update, 256 character update (Season 3)",
     "kick <session|all> [reason]",
     "close <session|all> <code>: close the connection with this QUIC application error code",
 ];
