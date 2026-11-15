@@ -301,7 +301,7 @@ impl Member {
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
             name: other.name.clone(), team: other.team, pose: other.pose, card: other.card, score: other.score };
         let server_clock = self.server_clock();
-        let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, &mut self.ids, server_clock)?;
+        let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, true, &mut self.ids, server_clock)?;
         if other.selected_weapon != inventory.selected_weapon {
             inventory.selected_weapon = other.selected_weapon;
             frames.extend(inventory.draw_weapons(self.build, entity, &self.ids));
@@ -329,14 +329,14 @@ impl Member {
     fn update_remote(&mut self, conn: usize, appearance: &player::Appearance) -> anyhow::Result<Vec<u8>> {
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
         let frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
-            &mut self.ids);
+            true, &mut self.ids);
         remote.appearance = appearance.clone();
         frames
     }
 
     fn respawn_remote(&mut self, other: &Shared) -> anyhow::Result<Vec<u8>> {
         let remote = self.remotes.get_mut(&other.conn).and_then(Option::as_mut).context("the member is not shown to this player")?;
-        let mut frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, None, &other.appearance, &mut self.ids)?;
+        let mut frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, None, &other.appearance, true, &mut self.ids)?;
         frames.extend(ExitAfterlife { health: other.appearance.health, kind: 1,
             ..ExitAfterlife::spawn(remote.entity, other.spawn) }.message(self.build, &self.ids));
         remote.appearance = other.appearance.clone();

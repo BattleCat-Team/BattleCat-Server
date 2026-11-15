@@ -616,24 +616,38 @@ impl Instance {
 
     /// Plays the MVP scene in every client: the best player, as the results rank them. Without it the
     /// presentation state shows a black screen.
+    // Live test: even seats see a stand-in, odd seats play the scene with their own local player.
     fn show_mvp(&mut self) {
+        for index in 0..self.members.len() {
+            self.show_mvp_in(index);
+        }
+    }
+
+    fn show_mvp_in(&mut self, index: usize) {
         let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene) else { return };
         let Some(mvp) = self.members.iter().filter(|seat| seat.member.team.is_some())
             .min_by_key(|seat| super::match_info::rank(&seat.member.stats)) else { return };
         let Some(appearance) = mvp.member.appearance() else { return };
-        let female = appearance.character.and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
-        for (index, seat) in self.members.iter_mut().enumerate() {
-            let member = &mut seat.member;
-            let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { continue };
-            let Ok(stand_in) = member.remote_npcs.allocate() else { continue };
-            member.mvp_npc = Some((stand_in, super::mvp::cutscene_for(&scene, female)));
-            // Live test: the clients alternate between the two soldier roles.
-            let role = if index % 2 == 0 { super::npc::PLAYER_ROLE } else { super::npc::CHARACTER_ROLE };
-            self.log.event("mvp-scene", json!({"instance": self.id, "conn": member.conn(), "role": role}));
-            match super::mvp::show(member.build, &scene, stage, female, &appearance, stand_in, role, member.server_clock(), &mut member.ids) {
-                Ok(frames) => { seat.send(("mvp-scene", frames), &self.log); }
-                Err(error) => self.log.event("mvp-scene-failed", json!({"instance": self.id, "conn": member.conn(), "error": format!("{error:#}")})),
-            }
+        let local = index % 2 == 1;
+        let seat = &mut self.members[index];
+        let member = &mut seat.member;
+        let shown = if local { member.appearance() } else { Some(appearance.clone()) };
+        let Some(shown) = shown else { return };
+        let female = shown.character.and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
+        let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { return };
+        let cutscene = super::mvp::cutscene_for(&scene, female);
+        self.log.event("mvp-scene", json!({"instance": self.id, "conn": member.conn(), "local": local}));
+        let frames = if local {
+            member.mvp_npc = Some((super::world::LOCAL_PLAYER, cutscene));
+            Ok(super::mvp::show_local(member.build, &scene, stage, female, &mut member.ids))
+        } else {
+            let Ok(stand_in) = member.remote_npcs.allocate() else { return };
+            member.mvp_npc = Some((stand_in, cutscene));
+            super::mvp::show(member.build, &scene, stage, female, &shown, stand_in, member.server_clock(), &mut member.ids)
+        };
+        match frames {
+            Ok(frames) => { seat.send(("mvp-scene", frames), &self.log); }
+            Err(error) => self.log.event("mvp-scene-failed", json!({"instance": self.id, "conn": member.conn(), "error": format!("{error:#}")})),
         }
     }
 
@@ -2608,7 +2622,6 @@ impl Instance {
             let entered = previous.replace(snapshot.state) != Some(snapshot.state);
             match snapshot.state {
                 super::match_info::GameModeState::PostRoundLogic if entered => self.send_results(),
-                super::match_info::GameModeState::PostGamePlayerPresentation if entered => self.show_mvp(),
                 super::match_info::GameModeState::PostGameResults if entered => self.hide_mvp(),
                 _ => {}
             }
@@ -2617,6 +2630,8 @@ impl Instance {
                 let frames = seat.member.match_state(&snapshot);
                 seat.send(frames, &self.log);
             }
+            // The stage streams in with the presentation state, so the stand-in follows it.
+            if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
         }
         self.force_respawns();
         self.lockout();

@@ -574,19 +574,19 @@ pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i
     profile[15] = index as u8;
     let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}"), team: None,
         pose: Id::NULL, card: Id::NULL, score: 0 };
-    let (frames, inventory) = show(build, &player, &appearance, ids, server_clock)?;
+    let (frames, inventory) = show(build, &player, &appearance, true, ids, server_clock)?;
     Ok((entity, frames, inventory))
 }
 
 /// Another player's soldier for one client: creation, its appearance, health and spawn.
-pub fn show(build: &Build, player: &RemotePlayer, appearance: &Appearance, ids: &mut IdTable, server_clock: u64)
+pub fn show(build: &Build, player: &RemotePlayer, appearance: &Appearance, armed: bool, ids: &mut IdTable, server_clock: u64)
     -> anyhow::Result<(Vec<u8>, Inventory)> {
     let delimiter = build.events.create_player.context("player creation is not reconstructed for this build")?;
     let entity = player.entity;
     let mut frames = events::announce(build, ids, &[entity, player.pose, player.card, super::match_roster::LITERAL_NAME]);
     frames.extend(player.create(build, delimiter, ids));
     let mut inventory = Inventory::for_agent(entity);
-    frames.extend(dress(build, entity, &mut inventory, None, appearance, ids)?);
+    frames.extend(dress(build, entity, &mut inventory, None, appearance, armed, ids)?);
     frames.extend(events::health_snapshot(build, entity, server_clock as i64, player.health, ids));
     frames.extend(ExitAfterlife { health: player.health, kind: 1, ..ExitAfterlife::spawn(entity, player.spawn) }.message(build, ids));
     Ok((frames, inventory))
@@ -594,9 +594,9 @@ pub fn show(build: &Build, player: &RemotePlayer, appearance: &Appearance, ids: 
 
 /// Equipment, skills, faction, character and outfit of a soldier, in the order the local player
 /// receives them. With the `previous` appearance only the changed parts are sent; a new loadout
-/// replaces the old items.
+/// replaces the old items. An unarmed soldier gets no loadout.
 pub fn dress(build: &Build, entity: Id, inventory: &mut Inventory, previous: Option<&Appearance>, appearance: &Appearance,
-    ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+    armed: bool, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
     let faction = content::get().faction(appearance.faction).context("unknown faction")?;
     let mut frames = Vec::new();
     if previous.is_none_or(|previous| (previous.faction, previous.ability) != (appearance.faction, appearance.ability)) {
@@ -619,14 +619,14 @@ pub fn dress(build: &Build, entity: Id, inventory: &mut Inventory, previous: Opt
     if let Some(outfit) = outfit {
         frames.extend(inventory.grant_outfit(build, entity, outfit, ids));
     }
-    let changed_loadout = previous.is_none_or(|previous| previous.loadout != appearance.loadout);
+    let changed_loadout = armed && previous.is_none_or(|previous| previous.loadout != appearance.loadout);
     if changed_loadout {
         frames.extend(inventory.grant(build, entity, &appearance.loadout, ids)?);
     }
     if changed_character {
         // The native rebuild rebinds equipped items; they must exist before it runs.
         frames.extend(events::appearance_snapshot(build, entity, ids));
-        if !changed_loadout {
+        if armed && !changed_loadout {
             frames.extend(inventory.draw_weapons(build, entity, ids));
         }
     }
@@ -764,7 +764,7 @@ mod tests {
             let entity = Id { low: 0x30001, ..LOCAL_PLAYER };
             let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
             let mut inventory = Inventory::for_agent(entity);
-            let frames = dress(build, entity, &mut inventory, None, &appearance, &mut ids).unwrap();
+            let frames = dress(build, entity, &mut inventory, None, &appearance, true, &mut ids).unwrap();
             let init = events::appearance_snapshot(build, entity, &ids);
             assert_eq!(Message::parse(&init).unwrap().body, fixture!("agent-appearance-init-raw"));
             let at = frames.windows(init.len()).position(|bytes| bytes == init).unwrap();

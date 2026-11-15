@@ -2,7 +2,7 @@
 //! stage's cutscene through each client's cutscene component (event 115).
 
 use crate::{build::{Build, MvpScene}, content::Spawn, wire::{Id, IdTable, Writer}};
-use super::{events, npc::Npc, player::Appearance, remote_player::{self, RemotePlayer}, skills};
+use super::{events, npc::Npc, player::Appearance, remote_player::{self, RemotePlayer}, skills, world::LOCAL_PLAYER};
 
 /// Cutscene commands (Xbox `142148ed0`, S3 `142e2c0`); other values set the cutscene's state. The component starts
 /// every registered cutscene at state 0 and plays one only from states 1 and 2.
@@ -25,18 +25,32 @@ const STAND_IN_PROFILE: [u8; 16] = [0x4d, 0x56, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 /// Shows a soldier stand-in dressed as the MVP on the stage and plays the cutscene with it. The MVP NPC templates
 /// cannot carry an outfit: a client NPC takes its gear only from its template's visual generation, which for
 /// `bc_mvp_npc` is a bare skeleton, while soldiers rebuild their character from the equipped outfit.
-pub fn show(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, appearance: &Appearance, stand_in: Id, role: i32,
-    clock: u64, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+pub fn show(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, appearance: &Appearance, stand_in: Id, clock: u64,
+    ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
     let cutscene = cutscene_for(scene, female);
     let mut frames = events::announce(build, ids, &[cutscene]);
     let [x, y, z] = stage.position;
     let spawn = Spawn { position: [x, y + STAGE_CLEARANCE, z], ..stage };
-    let soldier = RemotePlayer { entity: stand_in, role, spawn, health: appearance.health, team: None, input_sequence: -1,
+    let soldier = RemotePlayer { entity: stand_in, role: super::npc::PLAYER_ROLE, spawn, health: appearance.health, team: None, input_sequence: -1,
         profile: STAND_IN_PROFILE, name: "MVP".to_owned(), pose: Id::NULL, card: Id::NULL, score: 0 };
-    frames.extend(remote_player::show(build, &soldier, appearance, ids, clock)?.0);
+    // The sequence brings its own revolver; the original presentation NPC carries no weapon.
+    frames.extend(remote_player::show(build, &soldier, appearance, false, ids, clock)?.0);
     frames.extend(change(build, ids, cutscene, AVAILABLE, None));
     frames.extend(change(build, ids, cutscene, PLAY, Some(stand_in)));
     Ok(frames)
+}
+
+/// Moves the viewer's own player onto the stage and plays the cutscene with it: unlike a remote soldier, the local
+/// player has the agent state the cinematic controller drives.
+pub fn show_local(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, ids: &mut IdTable) -> Vec<u8> {
+    let cutscene = cutscene_for(scene, female);
+    let mut frames = events::announce(build, ids, &[cutscene]);
+    let [x, y, z] = stage.position;
+    let spawn = Spawn { position: [x, y + STAGE_CLEARANCE, z], ..stage };
+    frames.extend(events::ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
+    frames.extend(change(build, ids, cutscene, AVAILABLE, None));
+    frames.extend(change(build, ids, cutscene, PLAY, Some(LOCAL_PLAYER)));
+    frames
 }
 
 /// Which of the presentation NPC's scripts run; the admin preview leaves some out.
@@ -98,7 +112,7 @@ pub fn scripts(build: &Build, scene: &MvpScene, mvp: Id, npc: Id, steps: Steps, 
     if steps.soldier {
         let appearance = super::remote_player::bot_appearance().expect("bot appearance");
         let mut inventory = super::inventory::Inventory::for_agent(npc);
-        frames.extend(super::remote_player::dress(build, npc, &mut inventory, None, &appearance, ids).expect("bot dress"));
+        frames.extend(super::remote_player::dress(build, npc, &mut inventory, None, &appearance, true, ids).expect("bot dress"));
     }
     if steps.outfit_update || steps.character_update {
         let appearance = super::remote_player::bot_appearance().expect("bot appearance");
@@ -130,7 +144,7 @@ pub fn cutscene_for(scene: &MvpScene, female: bool) -> Id {
 /// Ends the scene and removes its stand-in.
 pub fn hide(build: &Build, cutscene: Id, npc: Id, ids: &IdTable) -> Vec<u8> {
     let mut frames = change(build, ids, cutscene, STOP, None);
-    frames.extend(events::remove_entity(build, npc, ids));
+    if npc != LOCAL_PLAYER { frames.extend(events::remove_entity(build, npc, ids)); }
     frames
 }
 
@@ -162,7 +176,7 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         let appearance = remote_player::bot_appearance().unwrap();
-        let frames = show(build, &scene, Spawn { position: [0.; 3], angle: 0. }, false, &appearance, stand_in, crate::game::npc::CHARACTER_ROLE, 0, &mut ids).unwrap();
+        let frames = show(build, &scene, Spawn { position: [0.; 3], angle: 0. }, false, &appearance, stand_in, 0, &mut ids).unwrap();
         let mut reader = FrameReader::default();
         reader.push(&frames);
         let mut messages = Vec::new();
