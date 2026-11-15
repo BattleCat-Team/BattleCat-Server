@@ -932,10 +932,10 @@ impl Abilities {
     pub fn take_flashes(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.flashes) }
 
     /// The smoke clouds that have not cleared yet.
-    pub fn smoke_clouds(&mut self, now: u64) -> Vec<([f32; 3], content::Smoke)> {
+    pub fn smoke_clouds(&mut self, now: u64) -> Vec<([f32; 3], Id, content::Smoke)> {
         self.smoke_clouds.retain(|&(_, until)| now < until);
         self.smoke_clouds.iter().filter_map(|(grenade, _)| match grenade.effect {
-            content::GrenadeEffect::Smoke(smoke) => Some((grenade.position(), smoke)), _ => None }).collect()
+            content::GrenadeEffect::Smoke(smoke) => Some((grenade.position(), grenade.weapon(), smoke)), _ => None }).collect()
     }
 
     pub fn take_firebombs(&mut self, now: u64) -> Vec<(Grenade, bool)> {
@@ -1346,7 +1346,7 @@ impl Abilities {
                 if let Some(object) = active.object {
                     frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
                 }
-                if grenade.object_kind.is_some() { detonate(&mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
+                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
                 self.shown.push(Shown::GrenadeRemoved { instance });
                 return false;
             }
@@ -1366,7 +1366,7 @@ impl Abilities {
                 self.status = Some(status);
             }
             if server_clock >= grenade.explode_at {
-                if grenade.object_kind.is_some() { detonate(&mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
+                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
                 self.shown.push(Shown::GrenadeRemoved { instance });
             }
             server_clock < grenade.explode_at
@@ -1521,12 +1521,12 @@ fn set_off_c4(build: &Build, grenade: &mut Grenade, impact: Option<Id>, shown: &
 }
 
 /// Files a ground grenade under the pass of the world that resolves its effect.
-fn detonate(blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
+fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
     match grenade.effect {
         content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) | content::GrenadeEffect::C4(_) => blasts.push(grenade),
         content::GrenadeEffect::Emp { .. } => emps.push(grenade),
         content::GrenadeEffect::Flash { .. } => flashes.push(grenade),
-        content::GrenadeEffect::Smoke(smoke) => smokes.push((grenade, now + smoke.duration_ms)),
+        content::GrenadeEffect::Smoke(_) => smokes.push((grenade, now + build.smoke_clouds[&grenade.weapon()].duration_ms)),
     }
 }
 

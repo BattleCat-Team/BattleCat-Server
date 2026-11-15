@@ -328,7 +328,7 @@ impl Instance {
     /// Renews the smoke status on every living soldier inside a cloud, as its `AreaOfEffect` does each 0.1 s.
     pub(super) fn smoke_clouds(&mut self) {
         use super::super::events::{self, TalentRuleState};
-        let clouds: Vec<([f32; 3], crate::content::Smoke)> = self.members.iter_mut().flat_map(|seat| {
+        let clouds: Vec<([f32; 3], Id, crate::content::Smoke)> = self.members.iter_mut().flat_map(|seat| {
             let now = seat.member.server_clock();
             seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now))
         }).collect();
@@ -337,17 +337,17 @@ impl Instance {
             let (build, now) = (member.build, member.server_clock());
             let Some(gameplay) = member.gameplay.as_mut() else { continue };
             let feet = gameplay.player.position.position;
-            let inside = gameplay.player.alive().then(|| clouds.iter().find(|(at, smoke)|
-                (feet[0] - at[0]).hypot(feet[2] - at[2]) <= smoke.radius && feet[1] <= at[1] + smoke.height && feet[1] + SOLDIER_HEIGHT >= at[1])).flatten();
+            let inside = gameplay.player.alive().then(|| clouds.iter().find(|(at, item, _)|
+                build.smoke_clouds[item].contains(*at, feet, SOLDIER_HEIGHT)).map(|&(_, _, smoke)| smoke)).flatten();
             let mut frames = Vec::new();
             match (inside, gameplay.smoked) {
                 // Renew halfway, so the status never lapses between ticks.
-                (Some((_, smoke)), Some((instance, until))) if until <= now + smoke.status_ms / 2 => {
+                (Some(smoke), Some((instance, until))) if until <= now + smoke.status_ms / 2 => {
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,
                         TalentRuleState::Refresh { remaining_ms: smoke.status_ms }, &member.ids));
                     gameplay.smoked = Some((instance, now + smoke.status_ms));
                 }
-                (Some((_, smoke)), None) => {
+                (Some(smoke), None) => {
                     let instance = gameplay.player.inventory.instance();
                     frames.extend(events::announce(build, &mut member.ids, &[smoke.status_action, instance]));
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,

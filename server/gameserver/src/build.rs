@@ -308,6 +308,8 @@ pub struct Build {
     /// Explosions of abilities by item: S3 graphs read them from `bc_skill_dictionary` attributes, S2 graphs hold
     /// their own constants.
     pub blasts: HashMap<Id, crate::content::Blast>,
+    /// Smoke clouds of gadgets by item; the builds' impact graphs shape them differently.
+    pub smoke_clouds: HashMap<Id, crate::content::SmokeCloud>,
     /// Server-flown rounds of ability weapons by item; an entry in `blasts` makes the round explode.
     #[serde(default)]
     pub projectile_weapons: HashMap<Id, crate::content::ProjectileWeapon>,

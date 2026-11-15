@@ -127,6 +127,8 @@
     }
   },
   "blasts": {
+    "5C421F5C5FCDF9F80002D8BA5BA75C52": { "minDamage": 35, "maxDamage": 140, "minRadius": 0.75, "maxRadius": 6 },
+    "5C421F5C5FCDF9AD0002D8B470659181": { "minDamage": 140, "maxDamage": 140, "minRadius": 0, "maxRadius": 4 },
     "5C421F5C5FCDF4600002D876115C6466": { "minDamage": 35, "maxDamage": 140, "minRadius": 0.75, "maxRadius": 6 },
     "D67852696024474E0002D00AF381C1B0": { "minDamage": 60, "maxDamage": 120, "minRadius": 1.2, "maxRadius": 4,
       "falloff": [[0.016037733, 0.55914825], [0.6666667, 0.5]] },
@@ -150,6 +152,9 @@
     "shockMs": 3000,
     "shockDamage": 40,
     "shockTickMs": 300
+  },
+  "smokeClouds": {
+    "5C421F5C5FCDF94F0002D8AE59999EB6": { "radius": 4.5, "bottom": -3.25, "height": 6.5, "durationMs": 11000 }
   },
   "areaWeapons": {
     "D68B02A45F6B22DD0002F702AE7FDD86": { "damage": 640, "radius": 4, "intervalMs": 1000 }
@@ -177,6 +182,11 @@
     "D67852696024474E0002D00AF381C1B0",
     "D68B02A460181F030002CF215D01EDB2",
     "5C421F5C5FCDF4600002D876115C6466",
+    "5C421F5C5FCDF9F80002D8BA5BA75C52",
+    "5C421F5C5FCDF5060002D8869C565466",
+    "5C421F5C5FCDF94F0002D8AE59999EB6",
+    "5C421F5C5FCDF5BA0002D89095A8DA37",
+    "5C421F5C5FCDF9AD0002D8B470659181",
     "2736EF8C5E72F0C50003224BF99271FD",
     "D68B02A45F6B22DD0002F702AE7FDD86",
     "2736EF8C5DA4EE3000032CABA2AE0648",

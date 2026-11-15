@@ -237,16 +237,32 @@ fn curve(keys: &[[f32; 2]], x: f32) -> f32 {
     keys[keys.len() - 1][1]
 }
 
-/// The smoke impact graph's `AreaOfEffect`: a cylinder above the landing point that renews a short status on
-/// every soldier inside it.
+/// The short status the smoke impact graph renews on every soldier inside its cloud (the build's `smokeClouds`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Smoke {
-    pub radius: f32,
-    pub height: f32,
-    pub duration_ms: u64,
     pub status_ms: u64,
     pub status_action: Id,
+}
+
+/// A smoke cloud's cylinder around the landing point and its lifetime. S3's `AreaOfEffect` rises 3 m above the
+/// point for 10 s; S2's `VolumeCylinderSpawner` (6.5 m) sits half its height lower, for 11 s.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmokeCloud {
+    pub radius: f32,
+    /// The cylinder's base relative to the landing point.
+    pub bottom: f32,
+    pub height: f32,
+    pub duration_ms: u64,
+}
+
+impl SmokeCloud {
+    /// Whether a soldier standing at `feet` overlaps the cloud of a grenade that landed at `at`.
+    pub fn contains(self, at: [f32; 3], feet: [f32; 3], soldier_height: f32) -> bool {
+        let base = at[1] + self.bottom;
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= self.radius && feet[1] <= base + self.height && feet[1] + soldier_height >= base
+    }
 }
 
 /// What a detonation does besides playing the impact graph.
@@ -1108,6 +1124,9 @@ pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
             _ => false,
         };
         anyhow::ensure!(!explodes || build.blasts.contains_key(&item), "build {} has no blast for ability {}", build.name, item.to_guid());
+        let smokes = matches!(get().ability(item).and_then(|ability| ability.mechanic),
+            Some(Mechanic::ThrownImpact(grenade)) if matches!(grenade.effect, GrenadeEffect::Smoke(_)));
+        anyhow::ensure!(!smokes || build.smoke_clouds.contains_key(&item), "build {} has no smoke cloud for ability {}", build.name, item.to_guid());
     }
     for &item in &build.ability_mechanics {
         let turret = matches!(get().ability(item).and_then(|ability| ability.mechanic), Some(Mechanic::DeployedNpc(npc)) if npc.turret.is_some());
@@ -1188,6 +1207,19 @@ mod tests {
         // The Frag's CommonExplosion: 140 within 0.75 m, a quarter of that at its 6 m edge, nothing beyond.
         let frag = crate::build::season3().blasts[&items::FRAG];
         assert_eq!([0.5, 6., 6.1].map(|distance| frag.damage(distance)), [140., 35., 0.]);
+    }
+
+    #[test]
+    fn smoke_clouds_follow_each_builds_impact_graph() {
+        let smoke = guid("5C421F5C5FCDF94F0002D8AE59999EB6");
+        let at = [10., 5., 10.];
+        let (s2, s3) = (crate::build::season2().smoke_clouds[&smoke], crate::build::season3().smoke_clouds[&smoke]);
+        // A soldier on a floor 4 m below the landing point is inside S2's centred cylinder, not S3's rising one.
+        assert!(s2.contains(at, [10., 1., 10.], 1.8));
+        assert!(!s3.contains(at, [10., 1., 10.], 1.8));
+        assert!(s3.contains(at, [13., 7., 10.], 1.8));
+        assert!(!s3.contains(at, [15., 5., 10.], 1.8));
+        assert_eq!((s2.duration_ms, s3.duration_ms), (11_000, 10_000));
     }
 
     #[test]

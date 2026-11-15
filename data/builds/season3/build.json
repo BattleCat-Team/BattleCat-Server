@@ -146,6 +146,9 @@
     "2736EF8C61FC79A20002BA8DDD6A19EA": { "minDamage": 33, "maxDamage": 100, "minRadius": 1, "maxRadius": 7 },
     "2736EF8C5DA75D6200032CAD1A5EE460": { "minDamage": 60, "maxDamage": 90, "minRadius": 1, "maxRadius": 6 }
   },
+  "smokeClouds": {
+    "5C421F5C5FCDF94F0002D8AE59999EB6": { "radius": 4.5, "bottom": 0, "height": 3, "durationMs": 10000 }
+  },
   "areaWeapons": {
     "D68B02A45F6B22DD0002F702AE7FDD86": { "damage": 4000, "radius": 4, "intervalMs": 1000 }
   },
