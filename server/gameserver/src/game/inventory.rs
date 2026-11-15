@@ -149,6 +149,25 @@ impl Inventory {
         frames
     }
 
+    /// Removes every item but the primary weapon, its attachments and the outfit. Each weapon-type item gets an
+    /// animation layer; in a cutscene every layer needs the item's weapon state, which the client loads only for
+    /// the drawn weapon.
+    pub fn keep_primary_only(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let mut items = Vec::new();
+        if let Some(weapon) = self.weapons[1].take() { items.extend(weapon.attachments().chain([weapon.item.instance])); }
+        items.extend(self.skill_modules.iter_mut().filter_map(Option::take).map(|module| module.instance));
+        items.extend(self.skills.take().into_iter().flatten().map(|item| item.instance));
+        items.extend(self.gadget.take().map(|item| item.instance));
+        self.ability_weapon = None;
+        self.signature = None;
+        self.selected_weapon = 0;
+        let mut frames = Vec::new();
+        for item in items {
+            frames.extend(destroy_item(build.codec, build.events.inventory_destroy, agent, self.sequence(), item, ids));
+        }
+        frames
+    }
+
     pub fn select_weapon(&mut self, request: &EquipRequest) {
         if let Some(index) = self.weapons.iter().position(|weapon| weapon.as_ref().is_some_and(|weapon| weapon.item.instance == request.item)) {
             self.selected_weapon = index;

@@ -67,8 +67,6 @@ pub enum Command {
     Mirror([f32; 3]),
     /// Grants the other players' soldiers in this player's view their loadout again.
     Redress,
-    /// Shows the MVP presentation NPC 3 m in front of the player, dressed as them and made visible as the steps say.
-    Mvp(super::mvp::Steps),
 }
 
 impl Command {
@@ -124,10 +122,6 @@ impl Command {
             ("mirror", []) => Self::Mirror([3.0, 0.0, 0.0]),
             ("mirror", [x, y, z]) => Self::Mirror([finite(x)?, finite(y)?, finite(z)?]),
             ("redress", []) => Self::Redress,
-            ("mvp", [steps]) => {
-                let steps = steps.parse::<u8>().ok().filter(|steps| *steps <= 3).context("mvp steps are 0 to 3: 1 outfit, 2 visible")?;
-                Self::Mvp(super::mvp::Steps { outfit: steps & 1 != 0, visible: steps & 2 != 0 })
-            }
             ("bot", [role, place @ ..]) if matches!(place.len(), 0 | 3 | 4) => {
                 let role = role.parse::<i32>().ok().filter(|role| (0..=7).contains(role)).context("the agent kind is a number from 0 to 7")?;
                 Self::Bot(role, match place { [x, y, z, heading @ ..] => Some(position(x, y, z, heading)?), _ => None })
@@ -142,7 +136,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress" | "mvp", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -238,7 +232,7 @@ impl Member {
             self.playlists.clone_from(definitions);
             return Ok((json!({"playlists": lists.len()}), frames));
         }
-        let Member { build, ids, gameplay: practice, in_game_since, session_ends_at, bots, mirror, remotes, team, ready, remote_npcs, .. } = self;
+        let Member { build, ids, gameplay: practice, in_game_since, session_ends_at, bots, mirror, remotes, team, ready, .. } = self;
         if let Command::State = command {
             return Ok((json!({"build": build.name, "idTableSize": ids.next_index(), "team": team, "ready": ready,
                 "practice": practice.as_ref().map(|practice| practice.admin_state())}), Vec::new()));
@@ -325,15 +319,6 @@ impl Member {
                     frames.extend(remote.redress(build, ids)?);
                 }
                 frames
-            }
-            Command::Mvp(steps) => {
-                let scene = build.mvp_scene.context("this build has no MVP scene")?;
-                let player = practice.player.position;
-                let (sin, cos) = player.angle.sin_cos();
-                let spawn = Spawn { position: [player.position[0] + 3.0 * sin, player.position[1], player.position[2] + 3.0 * cos],
-                    angle: player.angle + std::f32::consts::PI };
-                let npc = remote_npcs.allocate()?;
-                super::mvp::presenter(build, &scene, spawn, false, super::world::LOCAL_PLAYER, npc, *steps, ids)
             }
             Command::State | Command::Event { .. } | Command::Playlists(_) => unreachable!("answered above"),
         };
