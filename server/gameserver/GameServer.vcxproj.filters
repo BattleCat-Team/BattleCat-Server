@@ -84,6 +84,12 @@
     <None Include="..\..\data\content\abilities\skill_skill015.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill_skill016.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_skill017.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_skill020.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -111,6 +117,9 @@
     <None Include="..\..\data\content\abilities\ultimate_ultra002_v3.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra005.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\ultimate_ultra007.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -120,7 +129,25 @@
     <None Include="..\..\data\content\factions.json">
       <Filter>data\content</Filter>
     </None>
+    <None Include="..\..\data\content\gadgets\c4.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\emp.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\flashbang.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
     <None Include="..\..\data\content\gadgets\frag.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\proximity_mine.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\smoke.json">
+      <Filter>data\content\gadgets</Filter>
+    </None>
+    <None Include="..\..\data\content\gadgets\sticky.json">
       <Filter>data\content\gadgets</Filter>
     </None>
     <None Include="..\..\data\content\maps.json">
@@ -275,6 +302,9 @@
     <None Include="src\game\skills.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\skills\ads.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\ballistic.rs">
       <Filter>src\game\skills</Filter>
     </None>
@@ -287,10 +317,16 @@
     <None Include="src\game\skills\fire.rs">
       <Filter>src\game\skills</Filter>
     </None>
+    <None Include="src\game\skills\flash_shield.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\grenade.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\hijack.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
+    <None Include="src\game\skills\shock_wire.rs">
       <Filter>src\game\skills</Filter>
     </None>
     <None Include="src\game\skills\status.rs">
@@ -800,6 +836,18 @@
     <None Include="test\fixtures\season3-biovida-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-c4-quick-trigger-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-c4-swap-back-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-c4-swap-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-c4-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-equip-player-card.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -960,6 +1008,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-menu-outfit-request.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-mine-pickup-interaction-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">

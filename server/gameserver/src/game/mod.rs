@@ -36,7 +36,7 @@ mod practice_targets;
 mod remote_player;
 mod talents;
 mod team;
-mod skills;
+pub(crate) mod skills;
 pub mod world;
 mod world_info;
 mod world_layers;
@@ -406,6 +406,9 @@ impl Member {
         match agent_state::report(&event.message.body, world::LOCAL_PLAYER) {
             Ok(Some(state)) => {
                 self.state.merge(state);
+                if let Some(gameplay) = self.gameplay.as_mut() {
+                    gameplay.player.aiming = self.state.is_aiming();
+                }
                 self.shown.push(Shown::State(state));
             }
             Ok(None) => {}

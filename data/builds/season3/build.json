@@ -72,6 +72,7 @@
     "pulseState": 259,
     "metadataSync": 25,
     "skillObjectRequest": 367,
+    "catcher": 389,
     "dataStorage": 518,
     "spawnResult": 39,
     "createNpc": 27,
@@ -116,6 +117,7 @@
   "factionBurnMitigation": { "0": 0.3 },
   "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
   "turretAcquireMetadata": 78,
+  "adsDestroyedGadgetMetadata": 66,
   "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.125, 0.25, 0.375] } },
   "burnStatus": {
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
@@ -184,7 +186,10 @@
     "08F4C1EE61D65F310002D0A725C42BFD",
     "93D3086562A757CD0005BD94011DEAC6",
     "5C421F5C60B5E59B0005501B5E3FE613",
-    "93D3086562B5BA440011B9FB1942B98B"
+    "93D3086562B5BA440011B9FB1942B98B",
+    "93D30865621F74B10002FA441E95E62A",
+    "93D30865621F870E0002BAC0D7BDD89E",
+    "93D30865621F8C6A0002FA3C7E0033A4"
   ],
   "factionAnnouncers": {
     "0": "D45163A662BA178E0002E449A0E3E540",
