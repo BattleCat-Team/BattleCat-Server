@@ -193,11 +193,14 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         }
         let heading = if flags & 2 != 0 {
             let at = r.position();
-            r.bytes(2)?;
-            let heading = f32::from(r.i16()?) * std::f32::consts::PI / 32767.;
+            // Yaw: raw little-endian u16 in 2π/65536 steps, the spawn heading's convention. The
+            // ZigZag int after it follows vertical look (pitch), not the facing.
+            let yaw = r.bytes(2)?;
+            let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
+            r.i16()?;
             r.u16()?;
             state.parts[1] = Some(body[at..r.position()].to_vec());
-            Some(heading)
+            Some(if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw })
         } else { None };
         let position = if flags & 4 != 0 {
             let at = r.position(); let position = r.finite_vec3()?;

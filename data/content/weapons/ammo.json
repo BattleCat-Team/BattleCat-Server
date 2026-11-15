@@ -1,5 +1,5 @@
 {
-  "comment": "Base clip size and starting reserve without attachments. maxReserve is informational where measured. Only measured items are listed.",
+  "comment": "Base clip size and starting reserve without attachments. Released gadgets receive one use per life. maxReserve is informational where measured.",
   "weapons": {
     "6ACD23B05EDFC6A500033109DC46488C": {
       "name": "player_weapon_bc_assaultrifle_m4a1_02",
@@ -46,7 +46,7 @@
     "5C421F5C5FCDF4600002D876115C6466": {
       "name": "player_weapon_gadget_frag_grenade",
       "clipSize": 1,
-      "reserve": 1,
+      "reserve": 0,
       "maxReserve": 2
     },
     "F0F399BA62BCC8700002BDDE3A3F63E5": {
@@ -207,17 +207,17 @@
     "5C421F5C5FCDF5060002D8869C565466": {
       "name": "player_weapon_gadget_emp_grenade",
       "clipSize": 1,
-      "reserve": 1
+      "reserve": 0
     },
     "5C421F5C5FCDF5BA0002D89095A8DA37": {
       "name": "player_weapon_gadget_flashbang_grenade",
       "clipSize": 1,
-      "reserve": 1
+      "reserve": 0
     },
     "5C421F5C5FCDF9AD0002D8B470659181": {
       "name": "player_weapon_gadget_proximity_mine",
       "clipSize": 1,
-      "reserve": 1
+      "reserve": 0
     },
     "5C421F5C6009992D0002D57F52953835": {
       "name": "player_weapon_ultimate_globalpulse",
@@ -227,12 +227,12 @@
     "5C421F5C5FCDF94F0002D8AE59999EB6": {
       "name": "player_weapon_gadget_smoke_grenade",
       "clipSize": 1,
-      "reserve": 1
+      "reserve": 0
     },
     "5C421F5C5FCDF9F80002D8BA5BA75C52": {
       "name": "player_weapon_gadget_sticky_grenade",
       "clipSize": 1,
-      "reserve": 1
+      "reserve": 0
     },
     "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
       "name": "player_weapon_bc_pistol_05_item",
@@ -243,6 +243,11 @@
       "name": "player_weapon_bc_sniper_004_item",
       "clipSize": 5,
       "reserve": 20
+    },
+    "5C421F5C6229DCDF0002D1944C456948": {
+      "name": "player_weapon_ultra005_sidearm_item",
+      "clipSize": 30,
+      "reserve": 0
     }
   }
 }

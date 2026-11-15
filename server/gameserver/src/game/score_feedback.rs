@@ -27,6 +27,7 @@ pub enum Kind {
     DamageAssist,
     Heal,
     Blocking,
+    GrenadeDefuse,
     Destroyed(crate::content::DestroyedScore),
 }
 
@@ -38,6 +39,7 @@ impl Kind {
             Kind::DamageAssist => 2,
             Kind::Heal => 26,
             Kind::Blocking => 28,
+            Kind::GrenadeDefuse => 17,
             Kind::Destroyed(DestroyedScore::TurretDestroyed) => 18,
             Kind::Destroyed(DestroyedScore::ShieldDestroyed) => 19,
             Kind::Destroyed(DestroyedScore::DroneDestroyed) => 20,
@@ -52,6 +54,7 @@ impl Kind {
             Kind::DamageAssist => 50,
             Kind::Heal => build.heal_score,
             Kind::Blocking => 10,
+            Kind::GrenadeDefuse => 50,
             Kind::Destroyed(_) => 50,
         }
     }
@@ -59,7 +62,7 @@ impl Kind {
     /// `ScoreData.myInterval`: the health healed or damage blocked that one event takes.
     fn interval(self) -> f32 {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::Destroyed(_) => 1.,
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -68,7 +71,7 @@ impl Kind {
     /// This type's Savior bonus and its score.
     pub fn savior(self) -> (i32, i32) {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::Destroyed(_) => (SAVIOR, 50),
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }

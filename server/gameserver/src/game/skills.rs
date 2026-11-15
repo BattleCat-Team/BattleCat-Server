@@ -6,18 +6,21 @@ use anyhow::ensure;
 use crate::build::{Build, Codec};
 use crate::wire::{Id, IdTable, Reader, Writer};
 
+pub mod ads;
 mod deployment;
 pub mod ballistic;
 mod equipped;
 pub mod fire;
 mod grenade;
 mod hijack;
+pub mod shock_wire;
 mod status;
 pub mod turret;
 pub use deployment::Deployment;
-pub use equipped::{EquippedSkill, Field};
+pub use equipped::{flash_shield, EquippedSkill, Field, FlashShield, FlashShieldConfig};
 pub use grenade::{Stuck, Grenade, MineEvent};
 pub use hijack::Targets;
+pub use shock_wire::{ShockWireState, WireObject};
 pub use status::UserStatus;
 
 /// The instance of a graph's first native child. Native contexts seed their child counter with

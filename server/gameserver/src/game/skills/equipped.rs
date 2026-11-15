@@ -11,6 +11,11 @@ use crate::wire::{Id, IdTable, Writer};
 
 use super::{Argument, ObjectRequest, StartRequest};
 
+#[path = "flash_shield.rs"]
+pub mod flash_shield;
+#[allow(unused_imports)]
+pub use flash_shield::{FlashPulse, FlashShield, FlashShieldConfig, FlashShieldProtection, FlashShieldSidearm};
+
 /// A running skill of the mechanic "deployed-field". The client's own start runs its graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Field {
@@ -108,25 +113,8 @@ impl Field {
     /// agent and, on the owner, cancels the timer that otherwise lowers its local prediction
     /// after about 6 s.
     pub fn shield_raised(self, actor: Id, instance: Id, ids: &mut IdTable, build: &Build) -> Vec<u8> {
-        let (FieldEffect::Shield { shield, .. }, Some(event)) = (self.field.effect, build.events.shield_state) else { return Vec::new() };
-        let mut frames = crate::game::events::announce(build, ids, &[shield.module, self.item_type, instance, self.field.equip_script]);
-        let mut w = Writer::with_ids(ids);
-        w.id(actor);
-        w.boolean(true);
-        w.boolean(false);
-        w.int(0);
-        w.int(0);
-        w.id(shield.module);
-        w.id(instance);
-        w.id(self.item_type);
-        w.float(shield.health);
-        w.byte(0);
-        w.id(self.field.equip_script);
-        w.byte(0);
-        w.float(shield.health);
-        w.boolean(false);
-        frames.extend(w.into_message(event));
-        frames
+        let FieldEffect::Shield { shield, .. } = self.field.effect else { return Vec::new() };
+        encode_shield_raised(actor, instance, shield.module, self.item_type, shield.health, self.field.equip_script, ids, build)
     }
     pub fn cooldown_ms(self) -> Option<u64> {
         let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms }) = self.field.effect else { return None; };
@@ -148,6 +136,37 @@ impl Field {
         let elapsed = now.checked_sub(self.until - self.field.duration_ms + lockout.delay_ms)?;
         Some((lockout, lockout.radius * (elapsed as f32 / lockout.sweep_ms as f32).min(1.)))
     }
+}
+
+pub(super) fn encode_shield_raised(
+    actor: Id,
+    instance: Id,
+    module: Id,
+    item_type: Id,
+    health: f32,
+    equip_script: Id,
+    ids: &mut IdTable,
+    build: &Build,
+) -> Vec<u8> {
+    let Some(event) = build.events.shield_state else { return Vec::new() };
+    let mut frames = crate::game::events::announce(build, ids, &[module, item_type, instance, equip_script]);
+    let mut w = Writer::with_ids(ids);
+    w.id(actor);
+    w.boolean(true);
+    w.boolean(false);
+    w.int(0);
+    w.int(0);
+    w.id(module);
+    w.id(instance);
+    w.id(item_type);
+    w.float(health);
+    w.byte(0);
+    w.id(equip_script);
+    w.byte(0);
+    w.float(health);
+    w.boolean(false);
+    frames.extend(w.into_message(event));
+    frames
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
