@@ -67,7 +67,7 @@ fn change(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build::season3, game::world::LOCAL_PLAYER, wire::{FrameReader, Message}};
+    use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::{FrameReader, Message}};
 
     fn messages(frames: &[u8]) -> Vec<Message> {
         let mut reader = FrameReader::default();
@@ -104,15 +104,16 @@ mod tests {
 
     #[test]
     fn the_cutscene_is_made_available_and_played_with_the_stand_in() {
-        let build = season3();
-        let scene = build.mvp_scene.as_ref().expect("S3 MVP scene");
-        let stand_in = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
-        let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER, stand_in]);
-        let cutscene = scene.cutscene(Id::NULL, false);
-        let messages = messages(&play(build, cutscene, stand_in, &mut ids));
-        let index = |id: Id| ids.index(id).unwrap() as u8;
-        let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
-        assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(stand_in)]]);
+        for build in [season2(), season3()] {
+            let scene = build.mvp_scene.as_ref().expect("MVP scene");
+            let stand_in = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, stand_in]);
+            let cutscene = scene.cutscene(Id::NULL, false);
+            let messages = messages(&play(build, cutscene, stand_in, &mut ids));
+            let index = |id: Id| ids.index(id).unwrap() as u8;
+            let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
+            assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(stand_in)]]);
+        }
     }
 }

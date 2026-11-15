@@ -310,7 +310,7 @@ pub struct Build {
     pub hijack_outputs_node: Option<i32>,
     /// S2's Spiderbot (v1): a hunter instead of S3's escort, with its own template and graph waits.
     pub spiderbot_hunter: Option<SpiderbotHunter>,
-    /// The post-game MVP scene (`scr_bc_lt_mvp`); not reconstructed for Season 2.
+    /// The post-game MVP scene (`scr_bc_lt_mvp`).
     pub mvp_scene: Option<MvpScene>,
     /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
     #[serde(default)]
