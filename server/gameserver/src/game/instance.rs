@@ -4824,7 +4824,7 @@ mod tests {
                 assert!(sent_remote.contains(&catcher_opcode), "Season 3 emits Catcher opcode 389 to remotes");
             }
 
-            // Hijacking ADS kills/cancels it immediately (kill_on_hijack: true) and applies 3s cancelledCooldownMs!
+            // Hijacking ADS cancels it (kill_on_hijack) and starts the normal cooldown; Practice shortens it.
             let ads_remote = instance.members[1].member.remotes[&1].as_ref().unwrap().deployment_entity(ads.instance).unwrap();
             let hijack_cfg = hijack_data();
             let targets = super::super::skills::Targets {
@@ -4843,7 +4843,7 @@ mod tests {
             assert!(refill_at >= hijack_at + 225 && refill_at <= hijack_at + 250,
                 "Practice mode hijack-cancelled ADS refill_at={refill_at}, hijack_at={hijack_at}");
 
-            // Re-spawn ADS after 3s cancelledCooldownMs and verify 0.5x0.5x0.5 hitbox IS shootable by bullets!
+            // Re-spawn ADS after the refill and verify 0.5x0.5x0.5 hitbox IS shootable by bullets!
             instance.members[0].member.started -= Duration::from_millis(3100);
             let now2 = instance.members[0].member.server_clock();
             ads_req.object_ids = [Id { low: 0x801, ..LOCAL_PLAYER }, Id { low: 0x802, ..LOCAL_PLAYER }];

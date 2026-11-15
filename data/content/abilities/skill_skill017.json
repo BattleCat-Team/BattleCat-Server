@@ -29,7 +29,6 @@
     "catcher": {
       "radius": 7.0,
       "maxCatches": 9999,
-      "cancelledCooldownMs": 3000,
       "killOnHijack": true
     }
   }

@@ -372,15 +372,16 @@ impl Abilities {
         frames
     }
 
+    /// The ADS graph's owner listener ("Listen for owner change when hijacked") cancels the skill and starts the
+    /// normal cooldown (`Skill017_Cooldown`). Only the original server sees the owner change, so the server ends the
+    /// deploy graph, removes the device and starts the owner's cooldown itself.
     pub(super) fn cancel_hijacked_ads(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
         let mut deployment = self.deployment.filter(|d| d.kill_on_hijack())?;
         self.deployment = None;
         deployment.cancel(now);
-        let mut frames = deployment.remove(build, LOCAL_PLAYER, ids);
-        let cooldown = self.refill.map_or_else(
-            || deployment.cancelled_cooldown_ms().unwrap_or(deployment.refill_delay(None)),
-            |r| r.ability_ms,
-        );
+        let mut frames = skills::stop(build, LOCAL_PLAYER, deployment.instance, ids);
+        frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
+        let cooldown = deployment.refill_delay(self.refill);
         if let Some((item, _)) = inventory.ability() {
             self.deployment_refill = Some((item, now + cooldown));
         }

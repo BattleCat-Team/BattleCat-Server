@@ -357,10 +357,6 @@ impl Deployment {
         self.npc.catcher.is_some_and(|c| c.kill_on_hijack)
     }
 
-    pub fn cancelled_cooldown_ms(&self) -> Option<u64> {
-        self.npc.catcher.map(|c| c.cancelled_cooldown_ms)
-    }
-
     /// Cancels a flying or hijacked deployment immediately.
     pub fn cancel(&mut self, now: u64) {
         self.health = 0.;

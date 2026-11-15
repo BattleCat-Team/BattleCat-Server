@@ -480,7 +480,6 @@ pub struct DeployedNpc {
 pub struct Catcher {
     pub radius: f32,
     pub max_catches: u32,
-    pub cancelled_cooldown_ms: u64,
     #[serde(default)]
     pub kill_on_hijack: bool,
 }
@@ -1289,7 +1288,7 @@ mod tests {
             if wire.max_active == 3 && wire.max_spools == 3 && wire.cooldown_ms == 3000 && wire.object.type_id == 1559365224));
         let ads = get().ability(guid("93D30865621F870E0002BAC0D7BDD89E")).unwrap();
         assert!(matches!(ads.mechanic, Some(Mechanic::DeployedNpc(npc))
-            if npc.catcher.is_some_and(|c| c.radius == 7.0 && c.max_catches == 9999 && c.cancelled_cooldown_ms == 3000)));
+            if npc.catcher.is_some_and(|c| c.radius == 7.0 && c.max_catches == 9999 && c.kill_on_hijack)));
     }
 }
 
