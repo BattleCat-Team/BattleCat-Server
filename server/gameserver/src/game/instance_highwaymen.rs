@@ -53,7 +53,7 @@ impl Instance {
                 (Some((index, fraction, distance)), hit) if hit.is_none_or(|(.., soldier_fraction)| fraction < soldier_fraction) =>
                     self.damage_deployment(source, index, turret.damage_at(distance)),
                 (_, Some((victim, impact, range, _))) => self.damage_player(source, victim, weapon, PlayerHit {
-                    origin, impact, part: TargetPart::Body, amount: turret.damage_at(range), rewind: 0, melee: false }),
+                    origin, impact, part: TargetPart::Body, amount: turret.damage_at(range), rewind: 0, melee: false, hard_headed: false }),
                 _ => {}
             }
         }
@@ -76,6 +76,10 @@ impl Instance {
                     let to = flight.advance(now);
                     let wall = collision.and_then(|map| map.contact(from, to));
                     let end = wall.map_or(to, |(point, _)| point);
+                    if blast && self.ads_catch_segment(source, from, end, collision) {
+                        finished = true;
+                        break;
+                    }
                     let length = distance(from, end);
                     let mut contacts: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                         if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
@@ -90,7 +94,7 @@ impl Instance {
                         flight.position = impact;
                         flight.hit.push((conn, life));
                         self.damage_player(source, victim, flight.weapon, PlayerHit { origin: flight.origin, impact,
-                            part: TargetPart::Body, amount: flight.damage(), rewind: 0, melee: false });
+                            part: TargetPart::Body, amount: flight.damage(), rewind: 0, melee: false, hard_headed: false });
                         if blast {
                             if flight.armed() { self.projectile_blast(source, &flight, Some(victim), collision); }
                             finished = true;
@@ -276,6 +280,42 @@ impl Instance {
                 seat.send(("flash-look", frames), &self.log);
             }
         }
+        let shield_flashes: Vec<(usize, super::super::skills::flash_shield::FlashPulse)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
+            let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flash_shield_flashes());
+            flashes.into_iter().map(move |pulse| (index, pulse))
+        }).collect();
+        for (source, pulse) in shield_flashes {
+            let member = &self.members[source].member;
+            let Some(gameplay) = member.gameplay.as_ref() else { continue };
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let pos = gameplay.player.position.position;
+            let heading = gameplay.player.position.angle;
+            let origin = above(pos, BODY_HEIGHT);
+            let flash = pulse.as_content_flash();
+            let (thrower, team) = (member.conn(), member.team);
+            for (victim, seat) in self.members.iter_mut().enumerate() {
+                if victim == source { continue; }
+                let member = &mut seat.member;
+                if team.is_none() || member.team.is_none() || member.team == team { continue; }
+                let (build, now) = (member.build, member.server_clock());
+                let Some(source_agent) = member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity) else { continue };
+                let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { continue };
+                let victim_pos = gameplay.player.position.position;
+                let eyes = above(victim_pos, BODY_HEIGHT);
+                if !pulse.in_cone(pos, heading, victim_pos) || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                let instance = gameplay.player.inventory.instance();
+                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, until: now + 5000 });
+                let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
+                frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
+                    arguments: vec![
+                        Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", origin[0], origin[1], origin[2]) },
+                        Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", source_agent.to_guid()) },
+                        Argument { type_name: "SkillScriptDeployInfoIdDataType".to_owned(),
+                            text: "{ ThrowId = 0, Type = \"Quick\", }".to_owned() },
+                    ], flags: 0, reused_instance: false }.message(&member.ids, build));
+                seat.send(("flash-look", frames), &self.log);
+            }
+        }
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (build, now) = (member.build, member.server_clock());
@@ -324,7 +364,7 @@ impl Instance {
     /// Damages hostile soldiers and devices around `origin` unless a wall is between; `direct` was already hit.
     /// A grenade's own thrower is hurt too, except by a mine: its graph damages only the soldiers the server lists
     /// and spares crouched ones.
-    fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
+    pub(super) fn explode(&mut self, source: usize, weapon: Id, origin: [f32; 3], blast: crate::content::Blast,
         direct: Option<usize>, grenade: Option<super::super::skills::Grenade>, collision: Option<&Collision>) {
         let mine = grenade.and_then(|grenade| match grenade.effect { crate::content::GrenadeEffect::Mine(mine) => Some(mine), _ => None });
         // A shot mine's graph (`MineDestroyed`) deals its full damage, crouched or not.
@@ -346,7 +386,7 @@ impl Instance {
                 .then_some((index, impact, damage))
         }).collect();
         for (victim, impact, amount) in victims {
-            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false });
+            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
         }
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
@@ -363,6 +403,21 @@ impl Instance {
             self.members[owner].send(("projectile-device-damage", frames), &self.log);
             if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);
+        }
+        for owner in 0..self.members.len() {
+            let member = &self.members[owner].member;
+            if !member.team.is_some_and(|t| Some(t) != team) { continue; }
+            let Some(gameplay) = &member.gameplay else { continue; };
+            let wires: Vec<_> = gameplay.player.abilities.active_shock_wires().iter()
+                .map(|wire| (wire.object, wire.position, wire.hit_distance(origin)))
+                .collect();
+            for (object, pos, dist) in wires {
+                let amount = blast.damage(dist);
+                if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, above(pos, 0.25), Query::Shot)) {
+                    continue;
+                }
+                self.damage_shock_wire_by(source, owner, object, amount);
+            }
         }
     }
 }

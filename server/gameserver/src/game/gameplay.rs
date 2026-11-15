@@ -404,8 +404,14 @@ impl Gameplay {
             let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
             weapons.sort_by_key(|action| action.echo.sequence);
             for action in weapons {
+                if action.item_type == super::skills::flash_shield::SIDEARM_ITEM
+                    && player.abilities.flash_shield_active(server_clock)
+                {
+                    player.inventory.bind_sidearm(action.item, action.item_type);
+                }
                 if player.inventory.is_skill_weapon(action.item)
-                    && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock)) {
+                    && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock))
+                    && !(player.inventory.is_sidearm(action.item) && player.abilities.flash_shield_active(server_clock)) {
                     continue;
                 }
                 if player.weapon.is_none_or(|newest| action.echo.sequence > newest)
@@ -421,7 +427,9 @@ impl Gameplay {
                     // Rounds a dying client still fired before it learned of its death hit nothing.
                     if rounds > 0 && action.reload_state == 0 && player.alive() {
                         let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
-                        if player.inventory.is_skill_weapon(action.item)
+                        if player.inventory.is_sidearm(action.item) {
+                            if !player.abilities.can_fire_sidearm(player.aiming, server_clock) { continue; }
+                        } else if player.inventory.is_skill_weapon(action.item)
                             && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved)) { continue; }
                         bonus.rpm += revved;
                         // Nor do rounds beyond the weapon's cadence or right after implausible movement.
@@ -460,11 +468,15 @@ impl Gameplay {
             // Only drawing is confirmed; put-away actions are relayed to observers.
             for request in &batch.equip_requests {
                 if !request.c4_swap && request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
+                    if player.abilities.flash_shield_active(server_clock) {
+                        player.inventory.bind_sidearm(request.item, request.item_type);
+                    }
                     player.inventory.select_weapon(request);
                     if player.inventory.is_c4_detonator(request.item) {
                         echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
                     }
-                    echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock, player.inventory.sequence()));
+                    let sequence = player.inventory.sequence();
+                    echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock, sequence));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
@@ -1251,6 +1263,7 @@ mod tests {
         practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
         let captures = [fixture!("season3-frag-throw-counter-1"), fixture!("season3-frag-throw-counter-3")];
         for (index, capture) in captures.iter().enumerate() {
+            if index != 0 { practice.player.inventory.replenish_gadget(season3(), LOCAL_PLAYER, &table); }
             let frame = Message::parse(capture).unwrap();
             let reply = step(&mut practice, season3(), &frame.body, &mut table, 100 + index as u64).unwrap().unwrap();
             let expected = if index == 0 { [[17; TARGETS].as_slice(), &[4, 36, 26, 547]].concat() } else { vec![4, 36, 26, 547] };

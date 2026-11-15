@@ -539,6 +539,37 @@
       "rpm": 350,
       "burstRpm": 0
     },
+    "5C421F5C6229DCDF0002D1944C456948": {
+      "name": "player_weapon_ultra005_sidearm_item",
+      "damage": [
+        17.0,
+        15.0,
+        13.0
+      ],
+      "ranges": [
+        10.0,
+        20.0,
+        100.0
+      ],
+      "multipliers": [
+        1.7999999523162842,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1,
+      "rpm": 350,
+      "burstRpm": 950
+    },
     "DD5C99645E55AAE500030890C04AA62F": {
       "name": "player_weapon_bc_pistol_d50_item",
       "damage": [
