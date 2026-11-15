@@ -316,7 +316,7 @@ pub(super) fn rank(stats: &super::match_roster::Stats) -> impl Ord + use<> {
     (std::cmp::Reverse(stats.kills), std::cmp::Reverse(stats.damage), stats.deaths)
 }
 
-/// The match result the post-game screens list (S3 285, retained by `115a570`). The top-level personal bests and the
+/// The match result the post-game screens list (S3 285, retained by `115a570`; S2 281). The top-level personal bests and the
 /// XP block stay zero: there is no progression yet. Teams list their players best first, and the MVP team is the
 /// team whose first player is the best (`264e9e0` takes that team's first player).
 pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>) -> Vec<u8> {
@@ -346,7 +346,7 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
         w.uint(members.len() as u32);
         for row in members {
             let highlight = highlights[ranked.iter().position(|other| std::ptr::eq(*other, *row)).expect("a ranked row")];
-            write_result_row(&mut w, row, highlight);
+            write_result_row(&mut w, build, row, highlight);
         }
         w.int(results.scores.get(slot).copied().unwrap_or(0));
         w.int(-1);
@@ -354,14 +354,13 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
     for _ in 0..3 { w.boolean(false); }
     write_definition(&mut w, build.codec, &played(results.mode, Some(results.map), results.teams, results.score_limit, Id::NULL));
     w.uint(0);
-    for _ in 0..43 { w.int(0); }
-    w.uint(0);
-    w.uint(0);
+    for _ in 0..build.layout.result_trailer_ints { w.int(0); }
+    for _ in 0..build.layout.result_trailer_lists { w.uint(0); }
     w.boolean(false);
     w.into_message(delimiter)
 }
 
-fn write_result_row(w: &mut Writer, row: &ResultRow<'_>, highlight: Highlight) {
+fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highlight: Highlight) {
     w.id(row.entity);
     w.byte(2); // Native account identity represented as text.
     w.string(row.profile);
@@ -391,7 +390,7 @@ fn write_result_row(w: &mut Writer, row: &ResultRow<'_>, highlight: Highlight) {
     }
     for value in stats { w.float(value); }
     w.int(1); // Level (record +372); without progression every player is level 1, the client's own default.
-    for _ in 0..34 { w.int(-1); }
+    for _ in 0..build.layout.result_row_ints { w.int(-1); }
     w.boolean(false);
 }
 
@@ -462,7 +461,9 @@ mod tests {
         let message = Message::parse(&match_results(build, &ids, &results)).unwrap();
         assert_eq!(message.opcode, 285);
         assert_eq!(message.body, fixture!("season3-match-results"));
-        assert!(match_results(season2(), &ids, &results).is_empty());
+        // The S2 reader (281, `1b21790`) consumes the same result completely: shorter row and trailer int arrays.
+        let message = Message::parse(&match_results(season2(), &ids, &results)).unwrap();
+        assert_eq!((message.opcode, message.body), (281, fixture!("season2-match-results")));
     }
 
     #[test]

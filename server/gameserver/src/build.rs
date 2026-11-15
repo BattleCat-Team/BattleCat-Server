@@ -185,6 +185,12 @@ pub struct Layout {
     pub faction_none: i32,
     /// A talent-rule record's int after the optional byte (S3 record +172); S2 records (176 bytes) have none.
     pub talent_rule_int: bool,
+    /// The ints after a match result row's level (S3 285 34, S2 281 20).
+    pub result_row_ints: usize,
+    /// The match result's trailing record (S3 result +57328 `266d9a0`, S2 +53280 `1b22430`): its ints after the
+    /// leading list and the lists after them.
+    pub result_trailer_ints: usize,
+    pub result_trailer_lists: usize,
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.

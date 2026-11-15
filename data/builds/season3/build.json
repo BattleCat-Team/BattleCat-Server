@@ -109,7 +109,10 @@
   "layout": {
     "npcStateCounters": 35,
     "factionNone": 31,
-    "talentRuleInt": true
+    "talentRuleInt": true,
+    "resultRowInts": 34,
+    "resultTrailerInts": 43,
+    "resultTrailerLists": 2
   },
   "factionMaxHealth": {
     "8": 115

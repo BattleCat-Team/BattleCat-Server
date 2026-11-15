@@ -80,7 +80,7 @@
     "teamScores": 30,
     "agentVisibility": 5,
     "matchWinners": 274,
-    "matchResults": null,
+    "matchResults": 281,
     "cutsceneChange": 111,
     "streamTags": 400,
     "matchPlayer": 32,
@@ -99,7 +99,10 @@
   "layout": {
     "npcStateCounters": 21,
     "factionNone": 18,
-    "talentRuleInt": false
+    "talentRuleInt": false,
+    "resultRowInts": 20,
+    "resultTrailerInts": 29,
+    "resultTrailerLists": 1
   },
   "factionMaxHealth": {
     "8": 120
