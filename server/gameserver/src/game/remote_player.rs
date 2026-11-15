@@ -32,6 +32,8 @@ pub enum Shown {
     GrenadeObject(WorldSkillObject),
     /// The server's part of a mine graph.
     Mine { grenade: Grenade, instance: Id, event: super::skills::MineEvent },
+    C4Poll { instance: Id, node: i32 },
+    C4Detonated { instance: Id, variable: i32, node: i32 },
     GrenadeRemoved { instance: Id },
     /// A deployed ability entered a new phase.
     Deployment(Deployment),
@@ -116,6 +118,8 @@ struct GroundGrenade {
     instance: Id,
     kind: crate::content::PredictedObject,
     object: Option<WorldSkillObject>,
+    /// A mine or charge removed without going off has its graph stopped; one that goes off finishes by itself.
+    stop_on_removal: bool,
 }
 
 impl Remote {
@@ -175,7 +179,8 @@ impl Remote {
                 let mut frames = events::announce(build, ids, &[grenade.script, grenade.equip, local]);
                 frames.extend(grenade.message(self.entity, local, *server_clock, ids, build));
                 if let Some(kind) = grenade.object_kind {
-                    self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None });
+                    self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None,
+                        stop_on_removal: matches!(grenade.effect, content::GrenadeEffect::C4(_) | content::GrenadeEffect::Mine(_)) });
                 }
                 if grenade.pulse.is_some() { self.pulses.insert(*instance, local); }
                 frames
@@ -191,16 +196,31 @@ impl Remote {
                 grenade.object = Some(object);
                 frames
             }
-            Shown::Mine { grenade, instance, event } => self.grenades.get(instance)
-                .map_or_else(Vec::new, |view| grenade.mine_message(*event, self.entity, view.instance, ids, build)),
+            Shown::Mine { grenade, instance, event } => {
+                let Some(view) = self.grenades.get_mut(instance) else { return Ok(Vec::new()); };
+                if *event == super::skills::MineEvent::Triggered { view.stop_on_removal = false; }
+                grenade.mine_message(*event, self.entity, view.instance, ids, build)
+            }
+            Shown::C4Poll { instance, node } => self.grenades.get(instance)
+                .map_or_else(Vec::new, |view| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
+            Shown::C4Detonated { instance, variable, node } => {
+                let Some(view) = self.grenades.get_mut(instance) else { return Ok(Vec::new()); };
+                // The detonating graph finishes itself; a stop cancels its queued VFX.
+                view.stop_on_removal = false;
+                let mut frames = super::skills::sync_bool(build, self.entity, view.instance, *variable, true, ids);
+                frames.extend(events::wait_for_source(build, self.entity, view.instance, *node, ids));
+                frames
+            }
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
             Shown::GrenadeRemoved { instance } => {
                 if let Some(local) = self.pulses.remove(instance) {
                     return Ok(super::skills::stop(build, self.entity, local, ids));
                 }
-                self.grenades.remove(instance).and_then(|grenade| grenade.object)
-                    .map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids))
+                let Some(grenade) = self.grenades.remove(instance) else { return Ok(Vec::new()); };
+                let mut frames = grenade.object.map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids));
+                if grenade.stop_on_removal { frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids)); }
+                frames
             }
             Shown::Deployment(deployment) => {
                 let mut frames = Vec::new();
@@ -573,6 +593,35 @@ mod tests {
     use super::*;
     use crate::build::season3;
     use crate::wire::Message;
+
+    #[test]
+    fn c4_detonation_answers_the_observers_explosion_gate_without_stopping_its_graph() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-c4-throw-input")).unwrap();
+        let request = super::super::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let Some(content::Mechanic::ThrownImpact(thrown)) = content::get().ability(content::C4).unwrap().mechanic
+            else { panic!("C4") };
+        let grenade = Grenade::accepted(&request, thrown, content::C4, request.input_clock, 0);
+        let owner = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let source = Id { low: 0x201, ..LOCAL_PLAYER };
+        let appearance = Appearance { faction: 5, ability: Id::NULL, character: None, outfit: None,
+            loadout: content::get().loadouts[0].clone(), health: 100 };
+        let mut remote = Remote::new(owner, Inventory::for_agent(owner), appearance, 0);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, owner]);
+        let mut handles = npc::Handles::default();
+        remote.render(build, &Shown::Grenade { grenade, instance: source, server_clock: 5000 }, &mut ids, &mut handles, 5000).unwrap();
+        let local = remote.grenades[&source].instance;
+        assert_ne!(local, source);
+        let trigger = remote.render(build, &Shown::C4Detonated { instance: source, variable: 1, node: 9826 },
+            &mut ids, &mut handles, 6000).unwrap();
+        let mut expected = super::super::skills::sync_bool(build, owner, local, 1, true, &ids);
+        expected.extend(events::wait_for_source(build, owner, local, 9826, &ids));
+        assert_eq!(trigger, expected);
+        let removed = remote.render(build, &Shown::GrenadeRemoved { instance: source }, &mut ids, &mut handles, 6100).unwrap();
+        assert!(!opcodes(&removed).contains(&build.events.skill_stop), "the explosion graph finishes its own VFX");
+        assert!(remote.render(build, &Shown::C4Detonated { instance: source, variable: 1, node: 9826 },
+            &mut ids, &mut handles, 6200).unwrap().is_empty(), "removed charges cannot be triggered again");
+    }
 
     #[test]
     fn character_rebuild_rebinds_the_equipped_loadout_without_a_delayed_regrant() {

@@ -537,8 +537,22 @@ impl Member {
             match skills::NodeFinished::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(request) => {
                     let player = &mut self.gameplay.as_mut()?.player;
+                    if player.phase != player::Phase::Playing || player.health <= 0. { return None; }
                     let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock);
                     (!frames.is_empty()).then_some(("skill-node-finished", frames))
+                }
+                Err(error) => self.rejected(event, error),
+            }
+        } else if Some(opcode) == events.skill_interaction && self.gameplay.is_some() {
+            match skills::Interaction::parse(&event.message.body, world::LOCAL_PLAYER) {
+                Ok(interaction) => {
+                    let player = &mut self.gameplay.as_mut()?.player;
+                    if !player.alive() { return None; }
+                    let position = player.position.position;
+                    let frames = player.abilities.pick_up_mine(self.build, &mut player.inventory, &interaction, position, &self.ids);
+                    self.log.event(if frames.is_some() { "mine-picked-up" } else { "interaction-ignored" }, json!({"conn": self.conn,
+                        "instance": interaction.instance.to_guid(), "node": interaction.node, "state": interaction.state}));
+                    frames.map(|frames| ("mine-picked-up", frames))
                 }
                 Err(error) => self.rejected(event, error),
             }

@@ -19,7 +19,13 @@
       "pollMs": 1000,
       "ownerDeathNode": 9982,
       "crouchedDamage": 25,
-      "limit": 2
+      "limit": 2,
+      "pickup": {
+        "interactionNode": 9192,
+        "ammoNode": 9900,
+        "variable": 2,
+        "range": 3
+      }
     },
     "groundObject": {
       "spawnNode": 10007,

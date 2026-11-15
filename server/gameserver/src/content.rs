@@ -144,6 +144,10 @@ pub enum Detonation {
     Triggered,
 }
 
+/// The C4 gadget and its detonator, which the client swaps in the gadget slot.
+pub const C4: Id = Id { low: 0x5C42_1F5C_5FCD_F821, high: 0x0002_D8A8_C18B_3586 };
+pub const C4_DETONATOR: Id = Id { low: 0xD817_56B1_6129_5B4A, high: 0x0002_E35C_7511_A98F };
+
 /// A proximity mine's impact graph waits for the server to report a hostile soldier nearby.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +171,23 @@ pub struct Mine {
     pub crouched_damage: f32,
     /// The owner's instance manager keeps this many mines and despawns the oldest.
     pub limit: usize,
+    pub pickup: MinePickup,
+}
+
+/// The owner picks a placed mine up through the graph's `InteractionNode`. Its client reports the completed
+/// interaction, adds the mine back and waits for the server; the server sets the networked `PickedUp` variable,
+/// whose listener cleans the mine up in the other views.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinePickup {
+    /// The graph's `InteractionNode`.
+    pub interaction_node: i32,
+    /// The `WaitForSource` node after the owner's `AgentAddAmmo`.
+    pub ammo_node: i32,
+    /// The networked `PickedUp` variable (`myNetSyncVarIndex`).
+    pub variable: i32,
+    /// How far from the mine the server accepts a pickup (server policy).
+    pub range: f32,
 }
 
 /// A flashbang's look-at script (`player_weapon_gadget_flashbang_lookat_logic`) reports the victim's camera from
@@ -243,6 +264,22 @@ pub enum GrenadeEffect {
     Flash(Flash),
     /// Blast damage from `blasts` once a hostile soldier triggered it (detonation `triggered`).
     Mine(Mine),
+    C4(C4),
+}
+
+/// Server waits in the C4 trajectory and impact graphs.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct C4 {
+    pub activation_script: Id,
+    pub trigger_node: i32,
+    pub quick_trigger_node: i32,
+    pub trigger_variable: i32,
+    pub start_node: i32,
+    pub poll_node: i32,
+    pub poll_ms: u64,
+    pub explosion_node: i32,
+    pub limit: usize,
 }
 
 /// An ability the client reports as a throw without flight or fuse, such as a canister used on
@@ -1024,7 +1061,7 @@ static CONTENT: OnceLock<Content> = OnceLock::new();
 pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
     for &item in &build.ability_mechanics {
         let explodes = match get().ability(item).and_then(|ability| ability.mechanic) {
-            Some(Mechanic::ThrownImpact(grenade)) => matches!(grenade.effect, GrenadeEffect::Blast | GrenadeEffect::Mine(_)),
+            Some(Mechanic::ThrownImpact(grenade)) => matches!(grenade.effect, GrenadeEffect::Blast | GrenadeEffect::Mine(_) | GrenadeEffect::C4(_)),
             Some(Mechanic::ThrownScript(thrown)) => thrown.firebomb.is_some(),
             Some(Mechanic::DeployedNpc(npc)) => npc.incinerator.is_some(),
             _ => false,

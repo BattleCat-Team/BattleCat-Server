@@ -213,18 +213,23 @@ impl Instance {
             let member = &self.members[owner].member;
             if member.team.is_none() || member.team == team { continue; }
             let Some(gameplay) = member.gameplay.as_ref() else { continue };
-            let hit: Vec<Id> = gameplay.player.abilities.placed_mines().into_iter()
+            let struck = |placed: Vec<(Id, [f32; 3])>| -> Vec<Id> { placed.into_iter()
                 .filter(|&(_, at)| paths.iter().any(|&(from, to)| segment_distance(above(at, MINE_CENTRE_HEIGHT), from, to) <= MINE_HIT_RADIUS))
-                .map(|(instance, _)| instance).collect();
-            if hit.is_empty() { continue; }
+                .map(|(instance, _)| instance).collect() };
+            let (mines, charges) = (struck(gameplay.player.abilities.placed_mines()), struck(gameplay.player.abilities.placed_c4()));
+            if mines.is_empty() && charges.is_empty() { continue; }
             let member = &mut self.members[owner].member;
             let (build, now) = (member.build, member.server_clock());
             let gameplay = member.gameplay.as_mut().expect("checked above");
             let mut frames = Vec::new();
-            for instance in hit {
+            for &instance in &mines {
                 frames.extend(gameplay.player.abilities.shoot_mine(build, instance, shooter_conn, &member.ids, now));
             }
-            self.log.event("mine-shot", json!({"instance": self.id, "owner": member.conn(), "shooter": shooter_conn}));
+            for &instance in &charges {
+                frames.extend(gameplay.player.abilities.shoot_c4(build, instance, shooter_conn, &member.ids, now));
+            }
+            self.log.event("mine-shot", json!({"instance": self.id, "owner": member.conn(), "shooter": shooter_conn,
+                "mines": mines.len(), "c4": charges.len()}));
             self.members[owner].send(("mine-shot", frames), &self.log);
             self.show(owner);
         }
@@ -232,7 +237,8 @@ impl Instance {
 
     /// Starts the flashbang's look-at script on every soldier it may blind: everyone alive in range with a line of
     /// sight, teammates and the thrower included (hearing loss, shake). The victim's client reports its camera, and
-    /// the server blinds hostile victims from that (`Gameplay::on_flash_camera`).
+    /// the server blinds the thrower and hostile victims from that (`Gameplay::on_flash_camera`): the `Blind` rule
+    /// keeps its owner (`myOwner` default TRUE) and filters out friendlies.
     pub(super) fn flash_victims(&mut self) {
         use super::super::skills::{Argument, StartRequest};
         let flashes: Vec<(usize, super::super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
@@ -249,7 +255,7 @@ impl Instance {
             for (victim, seat) in self.members.iter_mut().enumerate() {
                 let member = &mut seat.member;
                 let (build, now) = (member.build, member.server_clock());
-                let blinds = victim != source && team.is_some() && member.team.is_some() && member.team != team;
+                let blinds = victim == source || team.is_some() && member.team.is_some() && member.team != team;
                 let source_agent = if victim == source { Some(LOCAL_PLAYER) } else {
                     member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
                 };

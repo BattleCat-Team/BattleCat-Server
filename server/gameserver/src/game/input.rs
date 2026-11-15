@@ -425,6 +425,7 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: 
 /// request queues a second draw; keep the later action 3 so the soldier can put it away.
 /// Unsupported abilities stay out because their equip animation cannot finish without a use.
 fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
+    if request.c4_swap { return false; }
     match content::get().ability(request.item_type) {
         Some(ability) => build.ability_mechanics.contains(&request.item_type) && ability.mechanic.is_some()
             && !(request.action == 0 && matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_)))),
@@ -660,6 +661,18 @@ mod tests {
     use crate::build::{season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+
+    #[test]
+    fn c4_swaps_are_identified_by_flags_and_never_relay_uninitialized_fields() {
+        for (capture, item_type) in [(fixture!("season3-c4-swap-input"), crate::content::C4_DETONATOR),
+            (fixture!("season3-c4-swap-back-input"), crate::content::C4)] {
+            let raw = Message::parse(&capture).unwrap();
+            let batch = decode(season3(), &raw.body, LOCAL_PLAYER, None).unwrap();
+            let request = batch.equip_requests.iter().find(|request| request.c4_swap).unwrap();
+            assert_eq!((request.item_type, request.slot), (item_type, 5));
+            assert!(!relayable_equip(season3(), request));
+        }
+    }
 
     #[test]
     fn biovida_uses_the_weapon_action_to_draw_once_and_still_relays_put_away() {

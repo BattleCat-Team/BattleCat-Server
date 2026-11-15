@@ -146,7 +146,7 @@ impl Gameplay {
     }
 
     /// S2's Hijack graph reports its candidates itself; the world takes the valid ones as S3's answer does.
-    /// A flashbang look-at script's camera report: blinds a hostile victim for the duration its graph computes.
+    /// A flashbang look-at script's camera report: blinds the thrower or a hostile victim for the duration its graph computes.
     /// Returns None when the outputs belong to no waiting look-at script.
     pub fn on_flash_camera(&mut self, build: &Build, outputs: &super::skills::NodeOutputs, ids: &mut IdTable, now: u64) -> Option<Vec<u8>> {
         self.flash_looks.retain(|look| now < look.until);
@@ -383,6 +383,8 @@ impl Gameplay {
         player.on_faction_requests(&batch.faction_requests);
         let mut echoes = Vec::new();
         let mut confirmed = Vec::new();
+        // C4 swaps use canonical inventory frames; their request payload is uninitialized.
+        let mut swapped = Vec::new();
         let mut confirm_ammo = false;
         if player.phase == Phase::Playing {
             // Records arrive on streams 3 and 4 and are retransmitted; echo each action once.
@@ -457,18 +459,30 @@ impl Gameplay {
 
             // Only drawing is confirmed; put-away actions are relayed to observers.
             for request in &batch.equip_requests {
-                if request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
+                if !request.c4_swap && request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
                     player.inventory.select_weapon(request);
+                    if player.inventory.is_c4_detonator(request.item) {
+                        echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
+                    }
                     echoes.extend(player.abilities.on_equip(build, request.item, ids, server_clock, player.inventory.sequence()));
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
             echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
+            for request in &batch.equip_requests {
+                if request.c4_swap
+                    && (request.item_type != crate::content::C4_DETONATOR || player.abilities.has_waiting_c4())
+                    && newer(&mut player.equip, request.echo.sequence)
+                    && let Some(frames) = player.inventory.swap_c4(build, LOCAL_PLAYER, request, ids) {
+                    swapped.extend(frames);
+                }
+            }
             player.abilities.on_impacts(&batch.impacts);
             echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(confirm(build, ids, confirmed));
+        echoes.extend(swapped);
         if confirm_ammo {
             if stations.is_some() { player.inventory.replenish_reserves(); }
             echoes.extend(player.inventory.snapshot(build, LOCAL_PLAYER, ids));
