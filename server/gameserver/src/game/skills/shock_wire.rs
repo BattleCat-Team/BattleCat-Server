@@ -70,6 +70,14 @@ impl WireObject {
         cylinder_surface_distance(origin, self.position, HIT_RADIUS, self.config.height)
     }
 
+    /// Stops the wire's instance graph, then destroys its object: the client keeps an object whose
+    /// source graph still runs.
+    pub fn removal(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
+        let mut frames = super::stop(build, actor, self.source, ids);
+        frames.extend(object_state::remove_skill_object(build, self.object, ids));
+        frames
+    }
+
     pub fn damage(&mut self, amount: f32) -> bool {
         self.health = (self.health - amount).max(0.);
         self.health == 0.
@@ -121,6 +129,14 @@ impl ShockWireState {
         self.pending_deploy = None;
     }
 
+    pub fn replenish(&mut self) {
+        if let Some((_, cfg)) = self.config {
+            self.spools = cfg.max_spools;
+        }
+        self.next_deploy_at = 0;
+        self.next_spool_at = None;
+    }
+
     pub fn can_deploy(&self, now: u64) -> bool {
         self.spools > 0 && now >= self.next_deploy_at
     }
@@ -141,6 +157,42 @@ impl ShockWireState {
         self.schedule_regen(now, config.max_spools, cooldown);
         self.pending_deploy = Some((weapon, position, now + 2000));
         true
+    }
+
+    /// Queues the ground raycast for a `QuickDeploy` throw whose `deploy_script` (`skill_player_skill016_instance`
+    /// at `child_instance`) was started directly by the server.
+    pub fn queue_throw_deploy(&mut self, weapon: Id, config: ShockWire, position: [f32; 3], child_instance: Id) {
+        self.pending_deploy = None;
+        self.pending_raycast.push((child_instance, config, weapon, position));
+    }
+
+    /// Server-initiated `StartRequest` for `skill_player_skill016_deploy`, which launches `skill_player_skill016_instance`
+    /// as its `first_child` (`StartIndependentlyOnServerAndClient`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn deploy_start_message(build: &Build, actor: Id, deploy_script: Id, equip_script: Id, instance: Id,
+        weapon: Id, counter: u8, position: [f32; 3], direction: [f32; 3], normal: [f32; 3], ids: &IdTable) -> Vec<u8>
+    {
+        let [x, y, z] = position;
+        let [dx, dy, dz] = direction;
+        let [nx, ny, nz] = normal;
+        let text = format!(
+            "{{ BodyPartUID = #{null}, HitEntity = #{null}, \
+            HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, \
+            HitSurfaceNormal = {nx} {ny} {nz}, ThrowId = {counter}, TimeLeftMS = 0, \
+            TrajectoryDirectionOnEnd = {dx} {dy} {dz}, \
+            Transform = {{ 1 0 0 {x}, 0 1 0 {y}, 0 0 1 {z}, 0 0 0 1, }}, Type = \"Quick\", \
+            WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, \
+            myFireEventIndex = 0, myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}",
+            weapon.to_guid(), null = Id::NULL.to_guid(),
+        );
+        StartRequest {
+            actor,
+            scripts: [deploy_script, equip_script, equip_script],
+            instance,
+            arguments: vec![super::Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
+            flags: 0,
+            reused_instance: false,
+        }.message(ids, build)
     }
 
     /// Accepts `deploy_script` or `instance_script` (`WaitForSource` raycast) skill starts for Shock Wire.
@@ -213,12 +265,12 @@ impl ShockWireState {
         };
         let mut frames = events::announce(build, ids, &[wire.object, wire.source]);
         frames.extend(wire.world(LOCAL_PLAYER).message(build, ids));
-        let mut shown = vec![Shown::ShockWire(wire.world(LOCAL_PLAYER))];
+        let mut shown = vec![Shown::ShockWire { wire, owner: LOCAL_PLAYER }];
         self.wires.push(wire);
         let cooldown = refill.map_or(config.cooldown_ms, |r| r.ability_ms);
         while self.wires.len() > config.max_active {
             let evicted = self.wires.remove(0);
-            frames.extend(object_state::remove_skill_object(build, evicted.object, ids));
+            frames.extend(evicted.removal(build, LOCAL_PLAYER, ids));
             shown.push(Shown::ShockWireRemoved { object: evicted.object });
             self.schedule_regen(now, config.max_spools, cooldown);
         }
@@ -250,7 +302,7 @@ impl ShockWireState {
             return (false, Vec::new(), Vec::new());
         }
         let destroyed = self.wires.remove(index);
-        let frames = object_state::remove_skill_object(build, destroyed.object, ids);
+        let frames = destroyed.removal(build, LOCAL_PLAYER, ids);
         let shown = vec![Shown::ShockWireRemoved { object: destroyed.object }];
         let cooldown = refill.map_or(destroyed.config.cooldown_ms, |r| r.ability_ms);
         self.schedule_regen(now, destroyed.config.max_spools, cooldown);
@@ -263,7 +315,7 @@ impl ShockWireState {
     {
         let index = self.wires.iter().position(|w| w.object == object)?;
         let wire = self.wires.remove(index);
-        let frames = object_state::remove_skill_object(build, wire.object, ids);
+        let frames = wire.removal(build, LOCAL_PLAYER, ids);
         let shown = vec![Shown::ShockWireRemoved { object: wire.object }];
         let cooldown = refill.map_or(wire.config.cooldown_ms, |r| r.ability_ms);
         self.schedule_regen(now, wire.config.max_spools, cooldown);
@@ -280,11 +332,11 @@ impl ShockWireState {
         wire.order = self.next_order;
         let mut frames = events::announce(build, ids, &[wire.object, wire.source]);
         frames.extend(wire.world(LOCAL_PLAYER).message(build, ids));
-        let mut shown = vec![Shown::ShockWire(wire.world(LOCAL_PLAYER))];
+        let mut shown = vec![Shown::ShockWire { wire, owner: LOCAL_PLAYER }];
         self.wires.push(wire);
         while self.wires.len() > wire.config.max_active {
             let evicted = self.wires.remove(0);
-            frames.extend(object_state::remove_skill_object(build, evicted.object, ids));
+            frames.extend(evicted.removal(build, LOCAL_PLAYER, ids));
             shown.push(Shown::ShockWireRemoved { object: evicted.object });
         }
         (frames, shown)
@@ -294,7 +346,7 @@ impl ShockWireState {
         let mut frames = Vec::new();
         let mut shown = Vec::new();
         for wire in self.wires.drain(..) {
-            frames.extend(object_state::remove_skill_object(build, wire.object, ids));
+            frames.extend(wire.removal(build, LOCAL_PLAYER, ids));
             shown.push(Shown::ShockWireRemoved { object: wire.object });
         }
         self.pending_deploy = None;

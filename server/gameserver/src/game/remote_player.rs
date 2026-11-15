@@ -71,7 +71,7 @@ pub enum Shown {
     SkillObject(EquippedSkill),
     SkillStopped(EquippedSkill),
     SkillObjectRemoved(EquippedSkill),
-    ShockWire(WorldSkillObject),
+    ShockWire { wire: super::skills::shock_wire::WireObject, owner: Id },
     ShockWireRemoved { object: Id },
 }
 
@@ -113,11 +113,28 @@ pub struct Remote {
     /// Its statuses by the owner's rule instance, under this client's IDs.
     statuses: HashMap<Id, UserStatus>,
     /// Active Shock Wire objects by owner's object ID.
-    shock_wires: HashMap<Id, WorldSkillObject>,
+    shock_wires: HashMap<Id, RemoteShockWire>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
     /// Uses this client receives with the next tick, in order.
     pending: Vec<Shown>,
+}
+
+struct RemoteShockWire {
+    deploy: Id,
+    object: WorldSkillObject,
+    ready: bool,
+}
+
+impl RemoteShockWire {
+    /// Stops the wire's instance graph (the object's source) and its deploy graph, then destroys the
+    /// object: the client keeps an object whose source graph still runs.
+    fn removal(&self, build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
+        let mut frames = super::skills::stop(build, entity, self.object.source, ids);
+        frames.extend(super::skills::stop(build, entity, self.deploy, ids));
+        frames.extend(object_state::remove_skill_object(build, self.object.object, ids));
+        frames
+    }
 }
 
 struct GroundGrenade {
@@ -138,7 +155,7 @@ impl Remote {
     }
 
     pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
-        self.shock_wires.get(&owner_object).map(|view| view.object)
+        self.shock_wires.get(&owner_object).map(|view| view.object.object)
     }
     pub fn requested_object(&self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(frames) = self.deployments.values().find_map(|view| view.jump_object(build, request, self.entity, ids)) {
@@ -148,6 +165,11 @@ impl Remote {
             anyhow::ensure!(!request.bound && request.node == grenade.kind.spawn_node
                 && request.type_id == grenade.kind.type_id, "skill object does not match the remote grenade");
             return Ok(grenade.object.map(|object| object.message(build, ids)));
+        }
+        if let Some(wire) = self.shock_wires.values().find(|wire| wire.object.source == request.source) {
+            anyhow::ensure!(!request.bound && request.node == wire.object.kind.spawn_node
+                && request.type_id == wire.object.kind.type_id, "skill object does not match the remote Shock Wire");
+            return Ok(Some(wire.object.message(build, ids)));
         }
         let skill = self.skills.values().find(|(skill, stopped)| !stopped && skill.child() == request.source)
             .context("no active remote graph for the skill object")?;
@@ -409,22 +431,37 @@ impl Remote {
                 }
                 frames
             }
-            Shown::ShockWire(object) => {
-                if self.shock_wires.contains_key(&object.object) { return Ok(Vec::new()); }
+            Shown::ShockWire { wire, .. } => {
+                if let Some(entry) = self.shock_wires.get_mut(&wire.object) {
+                    if entry.ready { return Ok(Vec::new()); }
+                    entry.ready = true;
+                    let mut frames = events::wait_for_source_vec3(
+                        build, self.entity, entry.object.source, wire.config.wait_node, wire.position, ids,
+                    );
+                    frames.extend(entry.object.message(build, ids));
+                    return Ok(frames);
+                }
+                let deploy = self.inventory.instance();
+                let child = super::skills::first_child(deploy);
+                let obj_id = self.inventory.instance();
                 let remote_object = WorldSkillObject {
-                    object: self.inventory.instance(),
+                    object: obj_id,
                     owner: self.entity,
-                    source: self.inventory.instance(),
-                    ..*object
+                    source: child,
+                    ..wire.world(self.entity)
                 };
-                let mut frames = events::announce(build, ids, &[remote_object.object, remote_object.source]);
-                frames.extend(remote_object.message(build, ids));
-                self.shock_wires.insert(object.object, remote_object);
+                let mut frames = events::announce(build, ids, &[wire.config.deploy_script, wire.config.equip_script, deploy, child, obj_id]);
+                frames.extend(super::skills::shock_wire::ShockWireState::deploy_start_message(
+                    build, self.entity, wire.config.deploy_script, wire.config.equip_script,
+                    deploy, wire.weapon, 0, wire.position, [0., 0., 1.], [0., 1., 0.], ids,
+                ));
+                self.shock_wires.insert(wire.object, RemoteShockWire { deploy, object: remote_object, ready: false });
+                self.pending.push(shown.clone());
                 frames
             }
             Shown::ShockWireRemoved { object } => {
-                self.shock_wires.remove(object)
-                    .map_or_else(Vec::new, |view| object_state::remove_skill_object(build, view.object, ids))
+                self.pending.retain(|item| !matches!(item, Shown::ShockWire { wire, .. } if wire.object == *object));
+                self.shock_wires.remove(object).map_or_else(Vec::new, |view| view.removal(build, self.entity, ids))
             }
         })
     }
@@ -448,8 +485,7 @@ impl Remote {
         frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
             .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
-        frames.extend(self.shock_wires.values()
-            .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
+        frames.extend(self.shock_wires.values().flat_map(|view| view.removal(build, self.entity, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
         frames
     }

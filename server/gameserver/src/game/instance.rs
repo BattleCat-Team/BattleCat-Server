@@ -55,6 +55,10 @@ const ORIGIN_CLEARANCE: f32 = 0.1;
 /// a crouching head or chest, or its hips are in sight, ten times a second.
 const EYE_HEIGHT: f32 = 1.55;
 const SIGHT_POINTS: [f32; 3] = [1.55, 1.1, 0.6];
+/// Heights above a device's base that a hijacker must see one of (the ADS and turret hit boxes centre near 0.25 m).
+const DEVICE_SIGHT_POINTS: [f32; 3] = [0.25, 0.6, 1.1];
+/// How far before a device its sight segment ends, as hits end before hitboxes that reach past a wall.
+const DEVICE_SIGHT_MARGIN: f32 = 0.5;
 const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
@@ -223,7 +227,18 @@ const AIM_ALLOWANCE: f32 = 2.;
 /// Why a hijacker standing at `hijacker` cannot have aimed at a device standing at `device` (feet positions).
 fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32; 3], range: f32) -> Result<(), &'static str> {
     if distance(hijacker, device) > range + AIM_ALLOWANCE { return Err("out-of-range"); }
-    if collision.is_some_and(|collision| !in_sight(collision, hijacker, device)) { return Err("out-of-sight"); }
+    let eye = above(hijacker, EYE_HEIGHT);
+    // A device is small and rests against coarse map shapes (Arena's bleacher steps), so a soldier's sight points
+    // above it can be hidden while the device is in view: test low points and stop short of the device.
+    let seen = |collision: &Collision, height: f32| {
+        let target = above(device, height);
+        let gap = distance(eye, target);
+        let end = std::array::from_fn(|axis| target[axis] + (eye[axis] - target[axis]) * (DEVICE_SIGHT_MARGIN / gap).min(1.));
+        !collision.blocked(eye, end, Query::Sight)
+    };
+    if collision.is_some_and(|collision| !DEVICE_SIGHT_POINTS.iter().any(|&height| seen(collision, height))) {
+        return Err("out-of-sight");
+    }
     Ok(())
 }
 
@@ -670,7 +685,8 @@ impl Instance {
                     None
                 })?;
                 if let Err(reason) = hijack_reach(collision, player.position.position, device, hijack.range) {
-                    self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason}));
+                    self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason,
+                        "hijacker": player.position.position, "device": device, "reported": position}));
                     return None;
                 }
                 Some((owner, kind, (entity, position)))
@@ -952,7 +968,16 @@ impl Instance {
                 }
             }
             None
-        }) else { return };
+        }) else {
+            let wires: Vec<String> = self.members.iter().filter_map(|seat| {
+                let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
+                let gameplay = seat.member.gameplay.as_ref()?;
+                Some(gameplay.player.abilities.active_shock_wires().iter()
+                    .map(|wire| format!("{:?}", remote.shock_wire_entity(wire.object))).collect::<Vec<_>>())
+            }).flatten().collect();
+            self.log.event("melee-unmatched", json!({"conn": sender.conn(), "target": format!("{target:?}"), "wires": wires}));
+            return;
+        };
         let impact = match hit {
             MeleeTarget::Soldier(_, at) | MeleeTarget::Deployment(_, at) | MeleeTarget::ShockWire(_, _, at) => at,
         };
@@ -2186,62 +2211,117 @@ impl Instance {
             let player = &mut gameplay.player;
             let pos = player.position.position;
             let hit_wire = if !player.alive() { None } else {
-                wires.iter().find(|entry| {
-                    let hostile = entry.wire.config.affects_allies || (team.is_some() && entry.team.is_some() && entry.team != team);
-                    hostile && entry.wire.covers(pos)
+                let in_range = |entry: &&ActiveWire| {
+                    entry.owner != victim && entry.wire.covers(pos)
                         && collision.is_none_or(|map| !map.blocked(above(entry.wire.position, 0.25), above(pos, BODY_HEIGHT), Query::Sight))
-                })
+                };
+                let is_hostile = |entry: &&ActiveWire| {
+                    entry.wire.config.affects_allies || (team.is_some() && entry.team.is_some() && entry.team != team)
+                };
+                let is_friendly = |entry: &&ActiveWire| {
+                    !is_hostile(entry) && team.is_some() && entry.team == team
+                };
+                wires.iter().find(|entry| in_range(entry) && is_hostile(entry)).map(|e| (e, true))
+                    .or_else(|| wires.iter().find(|entry| in_range(entry) && is_friendly(entry)).map(|e| (e, false)))
+            };
+            let shock_effect_args = |shocked: bool| vec![
+                super::skills::Argument { type_name: "bool".to_owned(), text: "false".to_owned() },
+                super::skills::Argument { type_name: "bool".to_owned(), text: if shocked { "true" } else { "false" }.to_owned() },
+                super::skills::Argument { type_name: "bool".to_owned(), text: if shocked { "true" } else { "false" }.to_owned() },
+            ];
+            let start_shock_effect = |build: &crate::build::Build, inventory: &mut super::inventory::Inventory, ids: &mut crate::wire::IdTable, effect_script: Id, shocked: bool, frames: &mut Vec<u8>| -> Option<Id> {
+                if effect_script == Id::NULL { return None; }
+                let graph = inventory.instance();
+                frames.extend(events::announce(build, ids, &[effect_script, graph]));
+                frames.extend(super::skills::StartRequest {
+                    actor: LOCAL_PLAYER,
+                    scripts: [effect_script, Id::NULL, Id::NULL],
+                    instance: graph,
+                    arguments: shock_effect_args(shocked),
+                    flags: 0,
+                    reused_instance: false,
+                }.message(ids, build));
+                Some(graph)
+            };
+            let stop_shock_victim = |build: &crate::build::Build, ids: &crate::wire::IdTable, active: ShockVictim, frames: &mut Vec<u8>| {
+                if active.shocked {
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action, TalentRuleState::End, ids));
+                }
+                if let Some(graph) = active.graph {
+                    frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, ids));
+                }
+                if let Some(graph) = active.effect_graph {
+                    frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, ids));
+                }
             };
             let mut frames = Vec::new();
-            match (player.abilities.shock_victim.as_mut(), hit_wire) {
-                (Some(active), None) => {
-                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action, TalentRuleState::End, &member.ids));
-                    if let Some(graph) = active.graph {
-                        frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids));
-                    }
-                    player.abilities.shock_victim = None;
-                }
-                (Some(active), Some(entry)) => {
-                    if active.status_action != entry.wire.config.status_action {
-                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action, TalentRuleState::End, &member.ids));
-                        if let Some(graph) = active.graph {
-                            frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids));
-                        }
+            match (player.abilities.shock_victim.take(), hit_wire) {
+                (Some(active), None) => stop_shock_victim(build, &member.ids, active, &mut frames),
+                (Some(mut active), Some((entry, shocked))) => {
+                    if active.shocked != shocked || active.status_action != entry.wire.config.status_action
+                        || active.effect_script != entry.wire.config.effect_script
+                    {
+                        stop_shock_victim(build, &member.ids, active, &mut frames);
                         let instance = player.inventory.instance();
+                        if shocked {
+                            frames.extend(events::announce(build, &mut member.ids, &[entry.wire.config.status_action, instance]));
+                            frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, entry.wire.config.status_action,
+                                TalentRuleState::Activate { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                        }
+                        let effect_graph = start_shock_effect(build, &mut player.inventory, &mut member.ids,
+                            entry.wire.config.effect_script, shocked, &mut frames);
+                        active = ShockVictim {
+                            instance,
+                            status_action: entry.wire.config.status_action,
+                            status_script: entry.wire.config.status_script,
+                            effect_script: entry.wire.config.effect_script,
+                            graph: None,
+                            effect_graph,
+                            shocked,
+                            next_damage_at: now + entry.wire.config.tick_ms,
+                        };
+                        if shocked {
+                            shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
+                                above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
+                        }
+                    } else if shocked {
+                        if active.graph.is_none() && active.status_script != Id::NULL {
+                            let graph = player.inventory.instance();
+                            frames.extend(events::announce(build, &mut member.ids, &[active.status_script, graph]));
+                            frames.extend(super::skills::start_for_rule(build, LOCAL_PLAYER, active.status_script, graph, active.instance, &member.ids));
+                            active.graph = Some(graph);
+                        }
+                        if now >= active.next_damage_at {
+                            frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action,
+                                TalentRuleState::Refresh { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                            active.next_damage_at = now + entry.wire.config.tick_ms;
+                            shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
+                                above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
+                        }
+                    }
+                    player.abilities.shock_victim = Some(active);
+                }
+                (None, Some((entry, shocked))) => {
+                    let instance = player.inventory.instance();
+                    if shocked {
                         frames.extend(events::announce(build, &mut member.ids, &[entry.wire.config.status_action, instance]));
                         frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, entry.wire.config.status_action,
                             TalentRuleState::Activate { remaining_ms: entry.wire.config.status_ms }, &member.ids));
-                        *active = ShockVictim { instance, status_action: entry.wire.config.status_action,
-                            status_script: entry.wire.config.status_script, graph: None, next_damage_at: now };
-                    }
-                    if active.graph.is_none() && active.status_script != Id::NULL {
-                        let graph = player.inventory.instance();
-                        frames.extend(events::announce(build, &mut member.ids, &[active.status_script, graph]));
-                        frames.extend(super::skills::start_for_rule(build, LOCAL_PLAYER, active.status_script, graph, active.instance, &member.ids));
-                        active.graph = Some(graph);
-                    }
-                    if now >= active.next_damage_at {
-                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action,
-                            TalentRuleState::Refresh { remaining_ms: entry.wire.config.status_ms }, &member.ids));
-                        active.next_damage_at = now + entry.wire.config.tick_ms;
                         shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
                             above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
                     }
-                }
-                (None, Some(entry)) => {
-                    let instance = player.inventory.instance();
-                    frames.extend(events::announce(build, &mut member.ids, &[entry.wire.config.status_action, instance]));
-                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, entry.wire.config.status_action,
-                        TalentRuleState::Activate { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                    let effect_graph = start_shock_effect(build, &mut player.inventory, &mut member.ids,
+                        entry.wire.config.effect_script, shocked, &mut frames);
                     player.abilities.shock_victim = Some(ShockVictim {
                         instance,
                         status_action: entry.wire.config.status_action,
                         status_script: entry.wire.config.status_script,
+                        effect_script: entry.wire.config.effect_script,
                         graph: None,
+                        effect_graph,
+                        shocked,
                         next_damage_at: now + entry.wire.config.tick_ms,
                     });
-                    shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
-                        above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
                 }
                 (None, None) => {}
             }
@@ -3647,6 +3727,9 @@ mod tests {
         let wall = wall(3.);
         assert_eq!(hijack_reach(Some(&wall), [0.; 3], [10., 0., 0.], range), Err("out-of-sight"));
         assert_eq!(hijack_reach(Some(&wall), [0.; 3], [4., 0., 0.], range), Ok(()));
+        // A device resting just behind a coarse map shape (Arena's bleacher steps) stays in sight; one farther behind does not.
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [5.3, 0., 0.], range), Ok(()));
+        assert_eq!(hijack_reach(Some(&wall), [0.; 3], [6., 0., 0.], range), Err("out-of-sight"));
     }
 
     #[tokio::test]
@@ -4544,11 +4627,17 @@ mod tests {
                 g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
             }
             let wire4 = spawn_shock_wire_for(&mut instance, 0, [0.5, 0., 0.], 4, now);
-            // Put idx 2 (Alpha) inside [0.5, 0, 0] and idx 1 (Bravo) at [0.5, 0, 0] -> idx 1 starts taking Shock Wire, idx 2 is immune
+            // Put idx 2 (Alpha teammate) inside [0.5, 0, 0] and idx 1 (Bravo enemy) at [0.5, 0, 0] -> idx 1 is shocked+damaged, idx 2 is slow-only (unshocked, full HP), idx 0 (owner) unaffected!
+            instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = [0.5, 0., 0.];
             instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [0.6, 0., 0.];
+            instance.members[2].member.gameplay.as_mut().unwrap().player.position.position = [0.5, 0., 0.];
+            instance.members[2].member.gameplay.as_mut().unwrap().player.health = 100.;
             instance.shock_wires();
-            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some());
-            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none());
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none(), "owner unaffected");
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some_and(|v| v.shocked));
+            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some_and(|v| !v.shocked && v.graph.is_none()), "friendly is slow-only without shock");
+            assert_eq!(instance.members[2].member.gameplay.as_ref().unwrap().player.health, 100., "friendly takes zero damage");
+            instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = [10., 0., 0.];
 
             // Give hijacker (idx 3, Bravo) 3 existing active wires far away, then move idx 3 near [0.5, 0, 0] and hijack wire4.
             for k in 0..3u64 {
@@ -4577,9 +4666,9 @@ mod tests {
             assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().is_empty());
             assert_eq!(instance.members[3].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 3,
                 "hijacker stays capped at 3 wires");
-            // Newly Bravo wire stops hurting Bravo (idx 1) and immediately shocks Alpha (idx 2)!
-            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none());
-            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some());
+            // Newly Bravo wire flips Bravo (idx 1) to friendly slow-only and shocks Alpha (idx 2)!
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some_and(|v| !v.shocked && v.graph.is_none()));
+            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some_and(|v| v.shocked));
         }
     }
 

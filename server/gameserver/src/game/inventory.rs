@@ -34,6 +34,8 @@ const ULTIMATE_SLOT: i32 = 4;
 pub(super) const SKILL_POUCH: i32 = 5;
 /// Equipped slot for the throwable gadget.
 const GADGET_SLOT: i32 = 5;
+/// Native `SignatureWeaponSlot` (6) where Ultimate sidearms like the Flash Shield 93R live.
+const SIGNATURE_SLOT: i32 = 6;
 
 /// Whether an item in this slot is an ability, ultimate or gadget rather than a weapon.
 pub(super) fn skill_slot(slot: i32) -> bool {
@@ -92,6 +94,8 @@ pub struct Inventory {
     ability_weapon: Option<Weapon>,
     /// Temporary ability sidearm active while an ultimate shield is deployed (e.g., Flash Shield 93R).
     sidearm: Option<Weapon>,
+    /// Persistent signature-slot item granted so client ability scripts (e.g., Flash Shield) can equip it.
+    granted_sidearm: Option<Item>,
     skill_modules: [Option<Modifier>; 2],
     /// The worn character outfit, separate from its faction-selection ID.
     outfit: Option<Item>,
@@ -101,7 +105,7 @@ impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
         Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], signature: None, selected_weapon: 0, gadget: None, gadget_ammo: None, stowed_c4: None,
-            skills: None, ability_weapon: None, sidearm: None, skill_modules: [None; 2], outfit: None }
+            skills: None, ability_weapon: None, sidearm: None, granted_sidearm: None, skill_modules: [None; 2], outfit: None }
     }
 }
 
@@ -236,6 +240,27 @@ impl Inventory {
             .or_else(|| content::get().ammo(ultimate)).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
         self.ability_weapon = build.projectile_weapons.get(&ability).filter(|p| p.cooldown_ms.is_some()).map(|projectile| Weapon::new(build, skills[0], Ammo { clip: projectile.rounds as i32, reserve: 0 }, Vec::new()));
         self.sidearm = None;
+        let new_sidearm = match content::get().ability(ultimate).and_then(|entry| entry.mechanic) {
+            Some(Mechanic::FlashShield(shield)) => Some((shield.sidearm.item, shield.sidearm.ammo())),
+            _ => None,
+        };
+        let old_sidearm = self.granted_sidearm.take();
+        if let Some((item_type, ammo)) = new_sidearm {
+            let sidearm = Item { instance: self.instance(), item_type, slot: SIGNATURE_SLOT };
+            frames.extend(events::announce(build, ids, &[sidearm.item_type, sidearm.instance]));
+            frames.extend(add_item(add, self.sequence(), &sidearm, &[], u16::try_from(SIGNATURE_SLOT).expect("signature slot"), ids));
+            frames.extend(equip_item(equip, self.sequence(), &sidearm, &[], EQUIP_WEAPON, ids));
+            if self.weapons[self.selected_weapon].is_some() {
+                let sequence = self.sequence();
+                let selected = self.weapons[self.selected_weapon].as_ref().expect("checked");
+                frames.extend(equip_item(equip, sequence, &selected.item, &selected.modifiers, EQUIP_WEAPON, ids));
+            }
+            frames.extend(ammo_snapshot(build, agent, &[(sidearm.instance, ammo)], ids));
+            self.granted_sidearm = Some(sidearm);
+        }
+        if let Some(old) = old_sidearm {
+            frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
+        }
         if let Some(weapon) = &self.ability_weapon {
             frames.extend(ammo_snapshot(build, agent, &[(weapon.item.instance, weapon.ammo)], ids));
         }
@@ -312,7 +337,7 @@ impl Inventory {
             items.push((weapon.item.instance, weapon.item.item_type));
             items.extend(weapon.modifiers.iter().map(|modifier| (modifier.instance, modifier.item_type)));
         }
-        items.extend(self.gadget.iter().chain(self.skills.iter().flatten()).chain(&self.outfit).map(|item| (item.instance, item.item_type)));
+        items.extend(self.gadget.iter().chain(self.skills.iter().flatten()).chain(&self.granted_sidearm).chain(&self.outfit).map(|item| (item.instance, item.item_type)));
         items.extend(self.skill_modules.iter().flatten().map(|modifier| (modifier.instance, modifier.item_type)));
         items.extend(self.stowed_c4.map(|(item, _)| (item.instance, item.item_type)));
         items
@@ -455,9 +480,25 @@ impl Inventory {
         self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
     }
 
-    pub fn activate_sidearm(&mut self, build: &Build, item_type: Id, ammo: Ammo) {
-        let item = Item { instance: Id::NULL, item_type, slot: ULTIMATE_SLOT };
+    /// Draws the granted shield sidearm: no client graph equips it, and the shield graph cancels
+    /// itself when the held weapon is anything else.
+    pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, ids: &IdTable) -> Vec<u8> {
+        let item = self.granted_sidearm.unwrap_or(Item { instance: Id::NULL, item_type, slot: SIGNATURE_SLOT });
         self.sidearm = Some(Weapon::new(build, item, ammo, Vec::new()));
+        if item.instance == Id::NULL { return Vec::new(); }
+        let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+        let mut frames = ammo_snapshot(build, agent, &[(item.instance, ammo)], ids);
+        frames.extend(equip_item(equip, self.sequence(), &item, &[], EQUIP_WEAPON, ids));
+        frames
+    }
+
+    /// Ends the shield sidearm and draws the selected primary or secondary again.
+    pub fn holster_sidearm(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        if self.sidearm.take().is_none() { return Vec::new(); }
+        let Some(selected) = &self.weapons[self.selected_weapon] else { return Vec::new() };
+        let (item, modifiers) = (selected.item, selected.modifiers.clone());
+        let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+        equip_item(equip, self.sequence(), &item, &modifiers, EQUIP_WEAPON, ids)
     }
 
     pub fn bind_sidearm(&mut self, instance: Id, item_type: Id) -> bool {
@@ -1709,7 +1750,7 @@ mod tests {
         let sidearm_type = Id::from_guid("5C421F5C6229DCDF0002D1944C456948").unwrap();
         let sidearm_id = Id { low: 0x9999, high: 1 };
         let build = season3();
-        inventory.activate_sidearm(build, sidearm_type, Ammo { clip: 30, reserve: 0 });
+        inventory.activate_sidearm(build, LOCAL_PLAYER, sidearm_type, Ammo { clip: 30, reserve: 0 }, &IdTable::default());
         assert!(inventory.has_sidearm());
         assert!(!inventory.is_sidearm(sidearm_id));
 
