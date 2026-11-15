@@ -476,15 +476,20 @@ const FIRST_BOT: u64 = 0x2_0000;
 const BOT_CHARACTER: Id = Id { low: 0xC520_FEC0_6039_2FD7, high: 0x0005_0A04_DCC4_2BCE };
 const BOT_LOADOUT: Id = Id { low: 0xEC55_6D61_5F73_7E28, high: 0x0003_0008_DA78_AECE };
 
-/// A stand-in for another player in one client. Returns its entity and inventory.
-pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
-    -> anyhow::Result<(Id, Vec<u8>, Inventory)> {
+/// The bot stand-ins' character, outfit and loadout.
+pub fn bot_appearance() -> anyhow::Result<Appearance> {
     let content = content::get();
     let character = content.character(BOT_CHARACTER).context("bot character")?;
     let faction = content.faction(character.faction).context("bot faction")?;
-    let appearance = Appearance { faction: character.faction, ability: faction.ability(Id::NULL).context("bot ability")?,
+    Ok(Appearance { faction: character.faction, ability: faction.ability(Id::NULL).context("bot ability")?,
         character: Some(BOT_CHARACTER), outfit: character.default_outfit, loadout: content.loadout(BOT_LOADOUT).context("bot loadout")?.clone(),
-        health: 100 };
+        health: 100 })
+}
+
+/// A stand-in for another player in one client. Returns its entity and inventory.
+pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
+    -> anyhow::Result<(Id, Vec<u8>, Inventory)> {
+    let appearance = bot_appearance()?;
     let entity = Id { low: FIRST_BOT + index, ..LOCAL_PLAYER };
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
@@ -574,6 +579,36 @@ pub fn counterpart(id: Id, entity: Id, sender: &Inventory, soldier: &Inventory, 
     }
 }
 
+/// A single complete S3 input record that holds a server-driven soldier standing at `spawn` with `health`. A remote
+/// soldier takes position and health only from relayed records; with only its creation and ExitAfterlife it lies
+/// on the floor. The field layout follows a captured complete record; its first record after creation seed -1 has
+/// sequence 0 and playback byte 0x81.
+pub fn standing(build: &Build, entity: Id, spawn: Spawn, health: i32, clock: u64, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(build.codec == Codec::Season3, "standing records are reconstructed for S3 only");
+    let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.i64(i64::try_from(clock)?);
+    w.byte(1);
+    w.byte(0xff);
+    w.uint(1); // Sequence 0, absolute.
+    w.uint(0); // Complete: no delta.
+    w.int(0);
+    for _ in 0..4 { w.int(0); }
+    w.raw(&[0, 0]);
+    let heading = (spawn.angle.sin().atan2(spawn.angle.cos()) * 32767. / std::f32::consts::PI).round() as i32;
+    w.int(heading);
+    w.uint(1000);
+    for axis in spawn.position { w.float(axis); }
+    for _ in 0..3 { w.float(0.); }
+    w.int(health);
+    w.byte(0);
+    w.byte(0x7f);
+    w.byte(0); // No actions.
+    w.byte(0x81);
+    Ok(w.into_message(delimiter))
+}
+
 /// Another player's input batch, translated for this client, driving their agent.
 pub fn relayed_input(build: &Build, entity: Id, relayed: &Played, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
     let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
@@ -621,6 +656,23 @@ mod tests {
         assert!(!opcodes(&removed).contains(&build.events.skill_stop), "the explosion graph finishes its own VFX");
         assert!(remote.render(build, &Shown::C4Detonated { instance: source, variable: 1, node: 9826 },
             &mut ids, &mut handles, 6200).unwrap().is_empty(), "removed charges cannot be triggered again");
+    }
+
+    #[test]
+    fn a_standing_record_is_one_complete_record_at_the_spawn() {
+        let build = season3();
+        let entity = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let spawn = Spawn { position: [1., -3.5, 2.], angle: std::f32::consts::PI };
+        let message = Message::parse(&standing(build, entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
+        assert_eq!(Some(message.opcode), build.events.relayed_input);
+        let mut r = crate::wire::Reader::new(&message.body);
+        assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+        let batch = super::super::input::decode(build, &message.body[r.position()..], entity, None).unwrap();
+        assert_eq!(batch.positions, [(0, spawn.position)]);
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(*message.body.last().unwrap(), 0x81, "a keyframe after creation seed -1");
     }
 
     #[test]

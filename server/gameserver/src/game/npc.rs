@@ -34,6 +34,8 @@ pub struct Npc {
 /// template; 4 builds a lighter agent that crashes a gameplay world.
 pub const PLAYER_ROLE: i32 = 1;
 const NPC_ROLE: i32 = 2;
+/// Builds the same soldier body and outfit component as role 1, without the player archetype and profile.
+pub const CHARACTER_ROLE: i32 = 7;
 
 impl Npc {
     pub fn create(&self, build: &Build, ids: &IdTable) -> Vec<u8> {

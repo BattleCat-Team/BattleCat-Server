@@ -603,19 +603,20 @@ impl Instance {
         let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene) else { return };
         let Some(mvp) = self.members.iter().filter(|seat| seat.member.team.is_some())
             .min_by_key(|seat| super::match_info::rank(&seat.member.stats)) else { return };
-        let mvp_conn = mvp.member.conn();
-        let female = mvp.member.appearance().and_then(|appearance| appearance.character)
-            .and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
-        for seat in &mut self.members {
+        let Some(appearance) = mvp.member.appearance() else { return };
+        let female = appearance.character.and_then(|character| crate::content::get().character(character)).is_some_and(|character| character.female);
+        for (index, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
             let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { continue };
-            let agent = if member.conn() == mvp_conn { LOCAL_PLAYER } else {
-                match member.remotes.get(&mvp_conn) { Some(Some(remote)) => remote.entity, _ => continue }
-            };
-            let Ok(npc) = member.remote_npcs.allocate() else { continue };
-            member.mvp_npc = Some((npc, super::mvp::cutscene_for(&scene, female)));
-            let frames = super::mvp::show(member.build, &scene, stage, female, agent, npc, &mut member.ids);
-            seat.send(("mvp-scene", frames), &self.log);
+            let Ok(stand_in) = member.remote_npcs.allocate() else { continue };
+            member.mvp_npc = Some((stand_in, super::mvp::cutscene_for(&scene, female)));
+            // Live test: the clients alternate between the two soldier roles.
+            let role = if index % 2 == 0 { super::npc::PLAYER_ROLE } else { super::npc::CHARACTER_ROLE };
+            self.log.event("mvp-scene", json!({"instance": self.id, "conn": member.conn(), "role": role}));
+            match super::mvp::show(member.build, &scene, stage, female, &appearance, stand_in, role, member.server_clock(), &mut member.ids) {
+                Ok(frames) => { seat.send(("mvp-scene", frames), &self.log); }
+                Err(error) => self.log.event("mvp-scene-failed", json!({"instance": self.id, "conn": member.conn(), "error": format!("{error:#}")})),
+            }
         }
     }
 
