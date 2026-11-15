@@ -658,33 +658,54 @@ pub fn counterpart(id: Id, entity: Id, sender: &Inventory, soldier: &Inventory, 
     }
 }
 
-/// A single complete S3 input record that holds a server-driven soldier standing at `spawn` with `health`. A remote
+/// A single complete input record that holds a server-driven soldier standing at `spawn` with `health`. A remote
 /// soldier takes position and health only from relayed records; with only its creation and ExitAfterlife it lies
-/// on the floor. The field layout follows a captured complete record; its first record after creation seed -1 has
-/// sequence 0 and playback byte 0x81.
+/// on the floor. The field layout follows each build's captured first relayed record: after creation seed -1 it has
+/// sequence 0 and playback byte 0x81. S2 records carry no field 16; a bool before the position takes its place.
 pub fn standing(build: &Build, entity: Id, spawn: Spawn, health: i32, clock: u64, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(build.codec == Codec::Season3, "standing records are reconstructed for S3 only");
     let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
-    let mut w = Writer::with_ids(ids);
-    w.id(entity);
-    w.i64(i64::try_from(clock)?);
-    w.byte(1);
-    w.byte(0xff);
-    w.uint(1); // Sequence 0, absolute.
-    w.uint(0); // Complete: no delta.
-    w.int(0);
-    for _ in 0..4 { w.int(0); }
-    w.raw(&[0, 0]);
+    let clock = i64::try_from(clock)?;
     let heading = (spawn.angle.sin().atan2(spawn.angle.cos()) * 32767. / std::f32::consts::PI).round() as i32;
-    w.int(heading);
-    w.uint(1000);
+    let mut w = Writer::with_ids(ids);
+    match build.codec {
+        Codec::Season2 => {
+            w.uint(u32::try_from(entity.low).context("server agent handle")?);
+            w.byte(1);
+            w.byte(0xef);
+            w.int(0); // Sequence 0.
+            w.uint(0); // Complete: no delta.
+            w.int(0);
+            for _ in 0..4 { w.int(0); }
+            w.raw(&[0, 0]);
+            w.int(heading);
+            for _ in 0..3 { w.float(0.); }
+            w.boolean(false); // The position below is the regular one.
+        }
+        Codec::Season3 => {
+            w.id(entity);
+            w.i64(clock);
+            w.byte(1);
+            w.byte(0xff);
+            w.uint(1); // Sequence 0, absolute.
+            w.uint(0); // Complete: no delta.
+            w.int(0);
+            for _ in 0..4 { w.int(0); }
+            w.raw(&[0, 0]);
+            w.int(heading);
+            w.uint(1000);
+        }
+    }
     for axis in spawn.position { w.float(axis); }
-    for _ in 0..3 { w.float(0.); }
+    if build.codec == Codec::Season3 { for _ in 0..3 { w.float(0.); } }
     w.int(health);
     w.byte(0);
     w.byte(0x7f);
     w.byte(0); // No actions.
     w.byte(0x81);
+    if build.codec == Codec::Season2 {
+        w.i64(clock); // The batch baseline.
+        w.boolean(false); // Event 3's optional pair of control bytes is absent.
+    }
     Ok(w.into_message(delimiter))
 }
 
@@ -739,19 +760,32 @@ mod tests {
 
     #[test]
     fn a_standing_record_is_one_complete_record_at_the_spawn() {
-        let build = season3();
         let entity = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+        let spawn = Spawn { position: [1., -3.5, 2.], angle: std::f32::consts::PI };
+        for build in [crate::build::season2(), season3()] {
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+            let message = Message::parse(&standing(build, entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
+            assert_eq!(Some(message.opcode), build.events.relayed_input);
+            let mut r = crate::wire::Reader::new(&message.body);
+            let body = match build.codec {
+                // S2 relays address the soldier by handle; its batch decoder reads that place as its header.
+                Codec::Season2 => &message.body[..],
+                Codec::Season3 => {
+                    assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                    &message.body[r.position()..]
+                }
+            };
+            let batch = super::super::input::decode(build, body, entity, None).unwrap();
+            assert_eq!(batch.positions, [(0, spawn.position)]);
+            assert_eq!(batch.records.len(), 1);
+            assert_eq!(batch.records[0].sequence, 0);
+        }
+        // A keyframe after creation seed -1 ends the S3 record; S2 follows it with the batch baseline.
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
-        let spawn = Spawn { position: [1., -3.5, 2.], angle: std::f32::consts::PI };
-        let message = Message::parse(&standing(build, entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
-        assert_eq!(Some(message.opcode), build.events.relayed_input);
-        let mut r = crate::wire::Reader::new(&message.body);
-        assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
-        let batch = super::super::input::decode(build, &message.body[r.position()..], entity, None).unwrap();
-        assert_eq!(batch.positions, [(0, spawn.position)]);
-        assert_eq!(batch.records.len(), 1);
-        assert_eq!(*message.body.last().unwrap(), 0x81, "a keyframe after creation seed -1");
+        let message = Message::parse(&standing(season3(), entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
+        assert_eq!(*message.body.last().unwrap(), 0x81);
     }
 
     #[test]
