@@ -1442,12 +1442,12 @@ mod tests {
             assert_eq!(inventory, before);
         }
         assert!(inventory.consume_throw(&original).is_some());
-        assert!(inventory.consume_throw(&original).is_some());
-        assert!(inventory.consume_throw(&original).is_none(), "the initial Frag grant has two uses");
+        assert!(inventory.consume_throw(&original).is_none(), "one Frag per life");
         let mut ids = table();
         ids.add(&[original.item]);
         inventory.replenish_gadget(season3(), LOCAL_PLAYER, &ids);
         assert!(inventory.consume_throw(&original).is_some());
+        assert!(inventory.consume_throw(&original).is_none(), "refill restores exactly one Frag");
     }
 
     #[test]
@@ -1694,7 +1694,7 @@ mod tests {
         expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_004, &secondary, &secondary_mods, EQUIP_WEAPON, &ids));
         expected.extend(equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_005, &primary, &primary_mods, EQUIP_WEAPON, &ids));
         expected.extend(ammo_snapshot(season2(), LOCAL_PLAYER, &[(primary.instance, Ammo { clip: 35, reserve: 140 }),
-            (secondary.instance, Ammo { clip: 15, reserve: 60 }), (gadget.instance, Ammo { clip: 1, reserve: 1 })], &ids));
+            (secondary.instance, Ammo { clip: 15, reserve: 60 }), (gadget.instance, Ammo { clip: 1, reserve: 0 })], &ids));
         assert!(frames.ends_with(&expected));
         let before = ids.clone();
         inventory.grant(season2(), LOCAL_PLAYER, assault, &mut ids).unwrap();

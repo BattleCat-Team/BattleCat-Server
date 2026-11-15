@@ -321,6 +321,8 @@ pub struct Build {
     /// Network ID of the replicated Float `BattleCat/Skill013_AcquireTime` the Scrap Turret's alert graph reads:
     /// its index among the replicated variables of `_bc_metadata.juice`.
     pub turret_acquire_metadata: Option<i32>,
+    /// Replicated Integer `BattleCat/Skill017_DestroyedGadgetCount`, read by the blocked-gadget HUD.
+    pub ads_destroyed_gadget_metadata: Option<i32>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.

@@ -117,6 +117,7 @@
   "factionBurnMitigation": { "0": 0.3 },
   "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
   "turretAcquireMetadata": 78,
+  "adsDestroyedGadgetMetadata": 66,
   "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.125, 0.25, 0.375] } },
   "burnStatus": {
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",

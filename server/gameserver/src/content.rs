@@ -453,6 +453,9 @@ pub struct DeployedNpc {
     /// The native cooldown, which starts when the deployment ends.
     pub cooldown_ms: u64,
     pub max_flight_ms: i64,
+    /// Keep the thrown model through its authored post-impact lifetime before creating the NPC.
+    #[serde(default)]
+    pub spawn_delay_ms: u64,
     /// The deployment graph's offset of the NPC from the impact point.
     pub spawn_height: f32,
     pub max_health: u16,

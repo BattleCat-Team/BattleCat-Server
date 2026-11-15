@@ -76,9 +76,7 @@ impl ActiveGrenade {
         skills::ads::flight_segment(self.request.origin, self.request.end.position, start, self.grenade.handover_at, prev_now, now)
     }
 
-    pub(super) fn is_skill_device(&self) -> bool {
-        self.grenade.firebomb.is_some() || self.grenade.area_heal.is_some()
-    }
+    pub(super) fn flying_projectile(&self) -> bool { self.impact.is_none() && self.request.object_ids[1] != Id::NULL }
 }
 
 /// How long after a use the server makes an ability, ultimate or gadget available again.

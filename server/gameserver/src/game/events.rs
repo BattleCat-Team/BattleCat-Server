@@ -292,7 +292,7 @@ pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, v
 /// `BCShared_SkillScriptSkillAndGadgetCatcherVolumeModifierNetworkEvent` (S3 389): triggers ADS
 /// interception zap VFX from `instance` on `actor` toward `position`.
 #[allow(clippy::too_many_arguments)]
-pub fn catcher_volume(build: &Build, actor: Id, instance: Id, node: i32, target_owner: Id, position: [f32; 3], slot: u8, is_skill: bool, ids: &IdTable) -> Vec<u8> {
+pub fn catcher_volume(build: &Build, actor: Id, instance: Id, node: i32, target_owner: Id, position: [f32; 3], throw_id: u8, projectile: bool, ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.catcher else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.int(1);
@@ -302,8 +302,8 @@ pub fn catcher_volume(build: &Build, actor: Id, instance: Id, node: i32, target_
     w.boolean(false);
     w.id(target_owner);
     for coordinate in position { w.float(coordinate); }
-    w.byte(slot);
-    w.boolean(is_skill);
+    w.byte(throw_id);
+    w.boolean(projectile);
     w.into_message(event)
 }
 

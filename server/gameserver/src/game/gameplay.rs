@@ -1263,6 +1263,7 @@ mod tests {
         practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
         let captures = [fixture!("season3-frag-throw-counter-1"), fixture!("season3-frag-throw-counter-3")];
         for (index, capture) in captures.iter().enumerate() {
+            if index != 0 { practice.player.inventory.replenish_gadget(season3(), LOCAL_PLAYER, &table); }
             let frame = Message::parse(capture).unwrap();
             let reply = step(&mut practice, season3(), &frame.body, &mut table, 100 + index as u64).unwrap().unwrap();
             let expected = if index == 0 { [[17; TARGETS].as_slice(), &[4, 36, 26, 547]].concat() } else { vec![4, 36, 26, 547] };

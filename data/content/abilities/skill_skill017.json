@@ -16,6 +16,7 @@
     "lifetimeMs": 30000,
     "cooldownMs": 20000,
     "maxFlightMs": 10000,
+    "spawnDelayMs": 350,
     "spawnHeight": 0,
     "maxHealth": 200,
     "baseHealth": 100,

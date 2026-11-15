@@ -67,8 +67,8 @@ pub struct CatchEvent {
     pub ads_instance: Id,
     pub target_owner: usize,
     pub position: [f32; 3],
-    pub slot: u8,
-    pub is_skill: bool,
+    pub throw_id: u8,
+    pub projectile: bool,
 }
 
 #[cfg(test)]

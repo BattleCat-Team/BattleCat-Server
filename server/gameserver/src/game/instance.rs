@@ -817,6 +817,20 @@ impl Instance {
 
     pub(super) fn credit_grenade_defuse(&mut self, ads_owner: usize, target_owner: usize) {
         let target_conn = self.members[target_owner].member.conn();
+        let player = &mut self.members[target_owner].member.gameplay.as_mut().expect("a thrower plays").player;
+        player.ads_destroyed_gadgets += 1;
+        let count = player.ads_destroyed_gadgets;
+        for index in 0..self.members.len() {
+            let member = &self.members[index].member;
+            let Some(metadata) = member.build.ads_destroyed_gadget_metadata else { continue; };
+            let entity = if index == target_owner { LOCAL_PLAYER } else {
+                let Some(remote) = member.remotes.get(&target_conn).and_then(|remote| remote.as_ref()) else { continue; };
+                remote.entity
+            };
+            let frames = super::events::metadata_sync(member.build, entity,
+                &[(metadata, super::events::MetaValue::Int(count))], &member.ids);
+            self.members[index].send(("ads-blocked", frames), &self.log);
+        }
         let target = self.members[ads_owner].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
         self.credit_score_event(ads_owner, score_feedback::Kind::GrenadeDefuse, None, target, "ads-defuse");
     }
@@ -2356,7 +2370,7 @@ impl Instance {
                 continue;
             }
             let frames = super::events::catcher_volume(member.build, actor, ads_instance, CATCHER_NODE,
-                target_owner, catch.position, catch.slot, catch.is_skill, &member.ids);
+                target_owner, catch.position, catch.throw_id, catch.projectile, &member.ids);
             if !frames.is_empty() {
                 self.members[idx].send(("ads-catcher", frames), &self.log);
             }
@@ -2389,7 +2403,7 @@ impl Instance {
             return false;
         };
         self.emit_catcher_event(super::skills::ads::CatchEvent {
-            ads_owner, ads_instance, target_owner, position, slot: 0, is_skill: true,
+            ads_owner, ads_instance, target_owner, position, throw_id: 0, projectile: false,
         });
         self.credit_grenade_defuse(ads_owner, target_owner);
         true
@@ -2411,10 +2425,10 @@ impl Instance {
 
             let grenade_count = self.members[target_owner].member.gameplay.as_ref().map_or(0, |g| g.player.abilities.grenades.len());
             for g_idx in (0..grenade_count).rev() {
-                let ((seg_a, seg_b), is_skill) = {
+                let ((seg_a, seg_b), throw_id, projectile) = {
                     let g = &self.members[target_owner].member.gameplay.as_ref().expect("owner").player.abilities.grenades[g_idx];
                     if !g.is_catchable(now) { continue; }
-                    (g.flight_segment(prev_now, now), g.is_skill_device())
+                    (g.flight_segment(prev_now, now), g.grenade.throw_id(), g.flying_projectile())
                 };
                 if let Some((ads_owner, ads_instance, position)) = self.try_record_ads_catch(target_team, seg_a, seg_b, collision) {
                     let frames = {
@@ -2424,14 +2438,14 @@ impl Instance {
                     };
                     if !frames.is_empty() { self.members[target_owner].send(("ads-intercepted", frames), &self.log); }
                     self.show(target_owner);
-                    catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, slot: if is_skill { 0 } else { 1 }, is_skill });
+                    catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, throw_id, projectile });
                 }
             }
 
             let flying_seg = self.members[target_owner].member.gameplay.as_ref()
                 .and_then(|g| g.player.abilities.deployment.filter(|d| d.flying()))
-                .map(|d| d.flight_segment(prev_now, now));
-            if let Some((seg_a, seg_b)) = flying_seg
+                .map(|d| (d.flight_segment(prev_now, now), d.throw_id()));
+            if let Some(((seg_a, seg_b), throw_id)) = flying_seg
                 && let Some((ads_owner, ads_instance, position)) = self.try_record_ads_catch(target_team, seg_a, seg_b, collision)
             {
                 let frames = {
@@ -2441,7 +2455,7 @@ impl Instance {
                 };
                 if !frames.is_empty() { self.members[target_owner].send(("ads-intercepted", frames), &self.log); }
                 self.show(target_owner);
-                catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, slot: 0, is_skill: true });
+                catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, throw_id, projectile: true });
             }
         }
         for catch in catches {
@@ -4676,7 +4690,7 @@ mod tests {
     async fn ads_intercepts_all_gadgets_skills_and_blasts_and_handles_hitbox_emp_lockout_hijack() {
         use super::super::team::Team::{Alpha, Bravo};
         let ads_id = Id::from_guid("93D30865621F870E0002BAC0D7BDD89E").unwrap();
-        let crate::content::Mechanic::DeployedNpc(_ads_npc) = crate::content::get().ability(ads_id).unwrap().mechanic.unwrap() else {
+        let crate::content::Mechanic::DeployedNpc(ads_npc) = crate::content::get().ability(ads_id).unwrap().mechanic.unwrap() else {
             panic!("ads npc");
         };
         let base_throw = input::decode(crate::build::season3(),
@@ -4719,8 +4733,9 @@ mod tests {
                 let g0 = m0.gameplay.as_mut().unwrap();
                 ads_req.item = g0.player.inventory.ability().unwrap().0;
                 g0.player.abilities.on_throws(build, &mut g0.player.inventory, &[ads_req.clone()], &mut m0.ids, now0, 0, [0., 0., 0.]);
-                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now0 + 100, now0 + 100);
-                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now0 + 101, now0 + 101);
+                let linked_at = now0 + 100 + ads_npc.spawn_delay_ms;
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, linked_at, linked_at);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, linked_at + 1, linked_at + 1);
             }
             let ads = instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
             assert!(ads.linked());
@@ -4768,11 +4783,32 @@ mod tests {
                     other => panic!("unexpected mechanic for {guid}: {other:?}"),
                 }
                 let g1 = m1.gameplay.as_mut().unwrap();
-                g1.player.abilities.on_throws(build, &mut g1.player.inventory, &[req], &mut m1.ids, thrown_at, 0, [4., 1., 0.]);
+                g1.player.abilities.on_throws(build, &mut g1.player.inventory, std::slice::from_ref(&req), &mut m1.ids, thrown_at, 0, [4., 1., 0.]);
                 assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.grenades.len(), 1);
                 instance.ads_interceptions();
                 assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.grenades.is_empty(),
                     "ADS intercepted throwable {guid}");
+                if let Some(catcher) = build.events.catcher {
+                    for queue in &mut queues {
+                        let mut reader = crate::wire::FrameReader::default();
+                        while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
+                        let mut received = false;
+                        while let Some(frame) = reader.next_frame().unwrap() {
+                            let message = crate::wire::Message::parse(&frame).unwrap();
+                            if message.opcode != catcher { continue; }
+                            let mut body = crate::wire::Reader::new(&message.body);
+                            assert_eq!(body.int().unwrap(), 1);
+                            body.uint().unwrap(); body.uint().unwrap();
+                            assert_eq!(body.int().unwrap(), super::super::skills::ads::CATCHER_NODE);
+                            body.boolean().unwrap(); body.uint().unwrap();
+                            body.finite_vec3().unwrap();
+                            assert_eq!(body.byte().unwrap(), req.counter, "every view removes the exact throw, including later counters");
+                            assert_eq!(body.boolean().unwrap(), req.object_ids[1] != Id::NULL);
+                            received = true;
+                        }
+                        assert!(received, "the catcher result reaches every view");
+                    }
+                }
                 catches_expected += 1;
             }
 
@@ -4816,6 +4852,8 @@ mod tests {
 
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap().catches(), catches_expected);
             assert_eq!(instance.members[0].member.stats.score, catches_expected as i32 * 50, "GrenadeDefuse scores +50 per catch");
+            assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.ads_destroyed_gadgets,
+                catches_expected as i32, "each interception advances the thrower's blocked-gadget HUD counter");
 
             let sent_owner = opcodes(&mut queues[0]);
             let sent_remote = opcodes(&mut queues[1]);
@@ -4853,8 +4891,9 @@ mod tests {
                 let g0 = m0.gameplay.as_mut().unwrap();
                 g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2, now2);
                 g0.player.abilities.on_throws(build, &mut g0.player.inventory, &[ads_req.clone()], &mut m0.ids, now2, 0, [0., 0., 0.]);
-                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2 + 100, now2 + 100);
-                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2 + 101, now2 + 101);
+                let linked_at = now2 + 100 + ads_npc.spawn_delay_ms;
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, linked_at, linked_at);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, linked_at + 1, linked_at + 1);
             }
             let ads2 = instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
             assert!(ads2.linked());

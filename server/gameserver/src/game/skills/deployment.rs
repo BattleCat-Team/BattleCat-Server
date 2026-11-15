@@ -92,6 +92,7 @@ impl Deployment {
     pub fn accepted(request: &ThrowRequest, npc: DeployedNpc, weapon: Id, input_clock: i64, now: u64, instance: Id, entity: Id) -> Self {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
+        let deploy_at = now + flight + npc.spawn_delay_ms;
         let heading = request.direction[0].atan2(request.direction[2]);
         let drone = npc.incinerator.map(|drone| {
             let mut origin = request.end.position;
@@ -99,7 +100,7 @@ impl Deployment {
             DroneFlight { origin, goal: [origin[0] + heading.sin() * drone.range, origin[1], origin[2] + heading.cos() * drone.range],
                 next_patch: now + flight, plan: 0, patches: 0, reported_hit: None }
         });
-        Self { instance, entity, deploy_at: now + flight, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| now + flight + lifetime),
+        Self { instance, entity, deploy_at, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| deploy_at + lifetime),
             phase: Phase::Flying, origin: request.origin, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
@@ -186,6 +187,8 @@ impl Deployment {
     }
 
     pub fn expired(&self, now: u64) -> bool { now >= self.expires_at }
+
+    pub fn throw_id(&self) -> u8 { self.counter }
 
     /// The graph instance whose SpawnNPC node creates the device and receives its UID.
     fn spawn_instance(&self) -> Id {
@@ -335,8 +338,9 @@ impl Deployment {
     /// Segment flown by a thrown deployable between `prev_now` and `now`.
     pub fn flight_segment(&self, prev_now: u64, now: u64) -> ([f32; 3], [f32; 3]) {
         let flight = self.end.elapsed_ms.max(0) as u64;
-        let start = self.deploy_at.saturating_sub(flight);
-        super::ads::flight_segment(self.origin, self.end.position, start, self.deploy_at, prev_now, now)
+        let impact_at = self.deploy_at - self.npc.spawn_delay_ms;
+        let start = impact_at.saturating_sub(flight);
+        super::ads::flight_segment(self.origin, self.end.position, start, impact_at, prev_now, now)
     }
 
     pub fn catcher(&self, now: u64) -> Option<crate::content::Catcher> {
@@ -616,6 +620,25 @@ mod tests {
     use crate::content::items::{self, MAG_BARRIER};
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
+
+    #[test]
+    fn ads_hands_over_after_the_thrown_model_expires_without_stretching_its_flight() {
+        let weapon = Id::from_guid("93D30865621F870E0002BAC0D7BDD89E").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(weapon).unwrap().mechanic else { panic!("ADS") };
+        let frame = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.origin = [0., 1., 0.];
+        request.end.position = [4., 0., 0.];
+        request.end.elapsed_ms = 400;
+        let mut ads = Deployment::accepted(&request, npc, weapon, request.input_clock + 100, 1000,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x202, ..LOCAL_PLAYER });
+        assert_eq!(ads.deploy_at, 1650);
+        assert_eq!(ads.expires_at, 31650);
+        let (_, end) = ads.flight_segment(1200, 1300);
+        assert_eq!(end, request.end.position, "the 350 ms handoff does not slow the projectile");
+        assert!(ads.update(LOCAL_PLAYER, 1649, 0, season3(), &IdTable::default()).is_empty());
+        assert!(ads.flying());
+    }
 
     fn incinerator() -> Deployment {
         let frame = Message::parse(&fixture!("season3-incinerator-throw-input")).unwrap();
