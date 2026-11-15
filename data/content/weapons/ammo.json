@@ -243,6 +243,11 @@
       "name": "player_weapon_bc_sniper_004_item",
       "clipSize": 5,
       "reserve": 20
+    },
+    "5C421F5C6229DCDF0002D1944C456948": {
+      "name": "player_weapon_ultra005_sidearm_item",
+      "clipSize": 30,
+      "reserve": 0
     }
   }
 }

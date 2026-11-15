@@ -90,6 +90,8 @@ pub struct Inventory {
     stowed_c4: Option<(Item, Option<Ammo>)>,
     skills: Option<[Item; 2]>,
     ability_weapon: Option<Weapon>,
+    /// Temporary ability sidearm active while an ultimate shield is deployed (e.g., Flash Shield 93R).
+    sidearm: Option<Weapon>,
     skill_modules: [Option<Modifier>; 2],
     /// The worn character outfit, separate from its faction-selection ID.
     outfit: Option<Item>,
@@ -99,7 +101,7 @@ impl Default for Inventory {
     fn default() -> Self {
         // Server actions use their own sequence range, clear of the client's action counter.
         Self { next_instance: 0x100, next_sequence: 100_000, weapons: [None, None], signature: None, selected_weapon: 0, gadget: None, gadget_ammo: None, stowed_c4: None,
-            skills: None, ability_weapon: None, skill_modules: [None; 2], outfit: None }
+            skills: None, ability_weapon: None, sidearm: None, skill_modules: [None; 2], outfit: None }
     }
 }
 
@@ -233,6 +235,7 @@ impl Inventory {
         self.signature = build.ability_equipment.get(&ultimate).map(|equipment| equipment.ammo)
             .or_else(|| content::get().ammo(ultimate)).map(|ammo| Weapon::new(build, skills[1], ammo, Vec::new()));
         self.ability_weapon = build.projectile_weapons.get(&ability).filter(|p| p.cooldown_ms.is_some()).map(|projectile| Weapon::new(build, skills[0], Ammo { clip: projectile.rounds as i32, reserve: 0 }, Vec::new()));
+        self.sidearm = None;
         if let Some(weapon) = &self.ability_weapon {
             frames.extend(ammo_snapshot(build, agent, &[(weapon.item.instance, weapon.ammo)], ids));
         }
@@ -287,6 +290,8 @@ impl Inventory {
         self.weapons.iter().flatten().map(|weapon| weapon.item).chain(self.gadget)
             .chain(self.skills.into_iter().flatten()).any(|item| item.instance == request.item
                 && item.item_type == request.item_type && item.slot == request.slot)
+            || self.sidearm.as_ref().is_some_and(|weapon| weapon.item.item_type == request.item_type
+                && (weapon.item.instance == Id::NULL || weapon.item.instance == request.item))
     }
 
     /// The item in `other` that stands for `instance` here: the same item type at the same place
@@ -386,7 +391,11 @@ impl Inventory {
     /// The caller deduplicates actions. None rejects ownership/ammo violations; Some(true) requests
     /// an ammo snapshot. Every reload end needs that snapshot to release the client's firing gate.
     pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
-        let weapon = self.weapons.iter_mut().chain([&mut self.signature, &mut self.ability_weapon]).flatten().find(|weapon|
+        let is_sidearm = self.is_sidearm(action.item);
+        if is_sidearm && action.reload_state != 0 {
+            return None;
+        }
+        let weapon = self.weapons.iter_mut().chain([&mut self.signature, &mut self.ability_weapon, &mut self.sidearm]).flatten().find(|weapon|
             weapon.item.instance == action.item && weapon.item.item_type == action.item_type)?;
         let mut next = weapon.clone();
         if let Some(operations) = &action.ammo_operations {
@@ -398,6 +407,7 @@ impl Inventory {
                 if let Some(reserve) = operation.reserve { next.ammo.reserve = reserve; }
             }
             if !(0..=weapon.capacity).contains(&next.ammo.clip) || next.ammo.reserve < 0
+                || (is_sidearm && next.ammo.reserve != 0)
                 || i64::from(next.ammo.clip) + i64::from(next.ammo.reserve)
                     > i64::from(weapon.ammo.clip) + i64::from(weapon.ammo.reserve)
             {
@@ -442,7 +452,36 @@ impl Inventory {
     }
 
     pub fn ammunition(&self) -> Vec<(Id, Ammo)> {
-        self.weapons.iter().chain([&self.signature, &self.ability_weapon]).flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
+        self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten().map(|weapon| (weapon.item.instance, weapon.ammo)).collect()
+    }
+
+    pub fn activate_sidearm(&mut self, build: &Build, item_type: Id, ammo: Ammo) {
+        let item = Item { instance: Id::NULL, item_type, slot: ULTIMATE_SLOT };
+        self.sidearm = Some(Weapon::new(build, item, ammo, Vec::new()));
+    }
+
+    pub fn bind_sidearm(&mut self, instance: Id, item_type: Id) -> bool {
+        let Some(weapon) = &mut self.sidearm else { return false };
+        if weapon.item.item_type != item_type || instance == Id::NULL {
+            return false;
+        }
+        if weapon.item.instance == Id::NULL {
+            weapon.item.instance = instance;
+        }
+        weapon.item.instance == instance
+    }
+
+    pub fn clear_sidearm(&mut self) -> Option<Id> {
+        self.sidearm.take().map(|weapon| weapon.item.instance).filter(|&id| id != Id::NULL)
+    }
+
+    #[cfg(test)]
+    pub fn has_sidearm(&self) -> bool {
+        self.sidearm.is_some()
+    }
+
+    pub fn is_sidearm(&self, item: Id) -> bool {
+        self.sidearm.as_ref().is_some_and(|weapon| weapon.item.instance != Id::NULL && weapon.item.instance == item)
     }
 
     pub fn is_signature(&self, item: Id) -> bool {
@@ -450,11 +489,11 @@ impl Inventory {
     }
 
     pub fn is_skill_weapon(&self, item: Id) -> bool {
-        self.is_signature(item) || self.ability_weapon.as_ref().is_some_and(|weapon| weapon.item.instance == item)
+        self.is_signature(item) || self.ability_weapon.as_ref().is_some_and(|weapon| weapon.item.instance == item) || self.is_sidearm(item)
     }
 
     pub fn weapon(&self, item: Id) -> Option<(Ammo, CombatBonus)> {
-        self.weapons.iter().chain([&self.signature, &self.ability_weapon]).flatten().find(|weapon| weapon.item.instance == item)
+        self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten().find(|weapon| weapon.item.instance == item)
             .map(|weapon| (weapon.ammo, weapon.bonus))
     }
 
@@ -1664,4 +1703,60 @@ mod tests {
         assert_eq!(hex::encode(&equip.body), "02a18d060200020706000000000100010000220000000400000200ff");
     }
 
+    #[test]
+    fn sidearm_enforces_zero_reserve_and_rejects_reloads() {
+        let mut inventory = Inventory::default();
+        let sidearm_type = Id::from_guid("5C421F5C6229DCDF0002D1944C456948").unwrap();
+        let sidearm_id = Id { low: 0x9999, high: 1 };
+        let build = season3();
+        inventory.activate_sidearm(build, sidearm_type, Ammo { clip: 30, reserve: 0 });
+        assert!(inventory.has_sidearm());
+        assert!(!inventory.is_sidearm(sidearm_id));
+
+        assert!(inventory.bind_sidearm(sidearm_id, sidearm_type));
+        assert!(inventory.is_sidearm(sidearm_id));
+        assert!(inventory.is_skill_weapon(sidearm_id));
+        assert_eq!(inventory.weapon(sidearm_id).unwrap().0, Ammo { clip: 30, reserve: 0 });
+
+        let mut action = WeaponAction {
+            item: sidearm_id,
+            item_type: sidearm_type,
+            reload_state: 0,
+            clip_ammo: 29,
+            ammo_operations: Some(vec![super::super::actions::AmmoOperation {
+                kind: 0,
+                counter: 1,
+                clip: Some(29),
+                reserve: Some(0),
+            }]),
+            ..shot()
+        };
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapon(sidearm_id).unwrap().0, Ammo { clip: 29, reserve: 0 });
+
+        // Starting or completing a reload on the Flash Shield sidearm is rejected.
+        action.reload_state = 1;
+        assert_eq!(inventory.on_weapon(&action), None);
+        action.reload_state = 4;
+        action.ammo_operations = Some(vec![super::super::actions::AmmoOperation {
+            kind: 7,
+            counter: 2,
+            clip: Some(30),
+            reserve: Some(0),
+        }]);
+        assert_eq!(inventory.on_weapon(&action), None);
+
+        // Even with reload_state == 0, non-zero reserve is rejected.
+        action.reload_state = 0;
+        action.ammo_operations = Some(vec![super::super::actions::AmmoOperation {
+            kind: 7,
+            counter: 3,
+            clip: Some(29),
+            reserve: Some(30),
+        }]);
+        assert_eq!(inventory.on_weapon(&action), None);
+
+        assert_eq!(inventory.clear_sidearm(), Some(sidearm_id));
+        assert!(!inventory.has_sidearm());
+    }
 }

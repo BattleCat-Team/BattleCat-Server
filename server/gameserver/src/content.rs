@@ -99,7 +99,9 @@ pub enum Mechanic {
     DeployedNpc(DeployedNpc),
     EquippedTimed(EquippedTimed),
     DeployedField(DeployedField),
+    ShockWire(ShockWire),
     Hijack(Hijack),
+    FlashShield(crate::game::skills::FlashShieldConfig),
 }
 
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
@@ -469,6 +471,43 @@ pub struct DeployedNpc {
     pub blocking: bool,
     pub incinerator: Option<Incinerator>,
     pub turret: Option<Turret>,
+    pub catcher: Option<Catcher>,
+}
+
+/// Active Defense System (`skill017`) catcher parameters on a deployed NPC.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catcher {
+    pub radius: f32,
+    pub max_catches: u32,
+    pub cancelled_cooldown_ms: u64,
+    #[serde(default)]
+    pub kill_on_hijack: bool,
+}
+
+/// GS-Kommando's Shock Wire (`skill016`): ground-placed electric barrier with spool charges.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShockWire {
+    pub equip_script: Id,
+    pub deploy_script: Id,
+    pub effect_script: Id,
+    pub status_action: Id,
+    pub status_script: Id,
+    pub spawn_info: Id,
+    pub wait_node: i32,
+    pub object: SkillObject,
+    pub max_active: usize,
+    pub max_spools: u32,
+    pub cooldown_ms: u64,
+    pub radius: f32,
+    pub height: f32,
+    pub tick_ms: u64,
+    pub tick_damage: u32,
+    pub status_ms: u64,
+    pub destroyed_score: DestroyedScore,
+    #[serde(default)]
+    pub affects_allies: bool,
 }
 
 
@@ -1241,7 +1280,16 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 20);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 23);
+        let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();
+        assert!(matches!(flash_shield.mechanic, Some(Mechanic::FlashShield(shield))
+            if shield.bash_damage == 70.0 && shield.charge == 2000 && shield.duration_ms == 40_000));
+        let shock_wire = get().ability(guid("93D30865621F74B10002FA441E95E62A")).unwrap();
+        assert!(matches!(shock_wire.mechanic, Some(Mechanic::ShockWire(wire))
+            if wire.max_active == 3 && wire.max_spools == 3 && wire.cooldown_ms == 3000 && wire.object.type_id == 1559365224));
+        let ads = get().ability(guid("93D30865621F870E0002BAC0D7BDD89E")).unwrap();
+        assert!(matches!(ads.mechanic, Some(Mechanic::DeployedNpc(npc))
+            if npc.catcher.is_some_and(|c| c.radius == 7.0 && c.max_catches == 9999 && c.cancelled_cooldown_ms == 3000)));
     }
 }
 

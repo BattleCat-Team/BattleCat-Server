@@ -290,6 +290,7 @@ struct PlayerHit {
     /// Age of the victim position the first impact matched: the shooter's actual view delay.
     rewind: u64,
     melee: bool,
+    hard_headed: bool,
 }
 
 struct DeploymentView {
@@ -476,6 +477,7 @@ impl Instance {
         for (targets, hijack) in hijacks {
             self.hijack(index, &targets, &hijack);
         }
+        self.resolve_member_shock_wires(index);
         self.show(index);
         if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(false); }
     }
@@ -632,45 +634,102 @@ impl Instance {
     /// hijacker's team and healer when it lies within the aim's range and sight; a hijacker under a
     /// disruption or still on cooldown takes nothing.
     fn hijack(&mut self, index: usize, targets: &super::skills::Targets, hijack: &crate::content::Hijack) {
+        enum HijackTarget {
+            Deployment { kill: bool },
+            ShockWire(Id),
+        }
         let hijacker = &self.members[index].member;
         let (conn, team, now) = (hijacker.conn(), hijacker.team, hijacker.server_clock());
         let collision = hijacker.match_plan().and_then(|plan| collision::for_map(hijacker.build, plan.map));
         let player = &hijacker.gameplay.as_ref().expect("a hijacker plays").player;
         let able = team.is_some() && player.alive() && !player.abilities.locked(now) && player.abilities.hijack_ready(now);
-        let taken: Vec<(usize, (Id, [f32; 3]))> = if !able { Vec::new() } else {
+        let taken: Vec<(usize, HijackTarget, (Id, [f32; 3]))> = if !able { Vec::new() } else {
             targets.entities.iter().filter_map(|&(entity, position)| {
-                let (owner, device) = self.members.iter().enumerate().find_map(|(owner, seat)| {
-                    let deployment = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
-                    let viewed = if owner == index { Some(deployment.entity) } else {
-                        hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance))
-                    };
-                    let hostile = deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
-                        && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team);
-                    (viewed == Some(entity) && hostile).then_some((owner, deployment.position()))
+                let (owner, kind, device) = self.members.iter().enumerate().find_map(|(owner, seat)| {
+                    let abilities = &seat.member.gameplay.as_ref()?.player.abilities;
+                    if let Some(deployment) = abilities.deployment {
+                        let viewed = if owner == index { Some(deployment.entity) } else {
+                            hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance))
+                        };
+                        let hostile = deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
+                            && deployment.team(seat.member.team).is_some_and(|device| Some(device) != team);
+                        if viewed == Some(entity) && hostile {
+                            return Some((owner, HijackTarget::Deployment { kill: deployment.kill_on_hijack() }, deployment.position()));
+                        }
+                    }
+                    if seat.member.team.is_some_and(|wire_team| Some(wire_team) != team) {
+                        for wire in abilities.active_shock_wires() {
+                            let viewed = if owner == index { Some(wire.object) } else {
+                                hijacker.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.shock_wire_entity(wire.object))
+                            };
+                            if viewed == Some(entity) {
+                                return Some((owner, HijackTarget::ShockWire(wire.object), wire.position));
+                            }
+                        }
+                    }
+                    None
                 })?;
                 if let Err(reason) = hijack_reach(collision, player.position.position, device, hijack.range) {
                     self.log.event("hijack-refused", json!({"instance": self.id, "conn": conn, "owner": self.members[owner].member.conn(), "reason": reason}));
                     return None;
                 }
-                Some((owner, (entity, position)))
+                Some((owner, kind, (entity, position)))
             }).collect()
         };
-        for &(owner, _) in &taken {
-            let member = &mut self.members[owner].member;
-            let deployment = member.gameplay.as_mut().expect("device owner").player.abilities.take_over_deployment(conn, team);
-            let mut frames = Vec::new();
-            let now = member.server_clock();
-            let owner_conn = member.conn();
-            // The owner's client takes a device's side from its owner: it is created again under the controller.
-            if member.gameplay.as_mut().expect("device owner").player.abilities.view_change(owner_conn, conn, now) {
-                frames.extend(super::events::remove_entity(member.build, deployment.entity, &member.ids));
+        let mut sync_teams = false;
+        let mut wires_swapped = false;
+        for (owner, kind, _) in &taken {
+            let owner = *owner;
+            match kind {
+                HijackTarget::Deployment { kill: true } => {
+                    let member = &mut self.members[owner].member;
+                    let now = member.server_clock();
+                    let gameplay = member.gameplay.as_mut().expect("device owner");
+                    if let Some(frames) = gameplay.player.abilities.cancel_hijacked_ads(member.build, &mut gameplay.player.inventory, &member.ids, now) {
+                        self.members[owner].send(("hijacked-ads-cancelled", frames), &self.log);
+                        self.show(owner);
+                    }
+                }
+                HijackTarget::Deployment { kill: false } => {
+                    sync_teams = true;
+                    let member = &mut self.members[owner].member;
+                    let deployment = member.gameplay.as_mut().expect("device owner").player.abilities.take_over_deployment(conn, team);
+                    let mut frames = Vec::new();
+                    let now = member.server_clock();
+                    let owner_conn = member.conn();
+                    // The owner's client takes a device's side from its owner: it is created again under the controller.
+                    if member.gameplay.as_mut().expect("device owner").player.abilities.view_change(owner_conn, conn, now) {
+                        frames.extend(super::events::remove_entity(member.build, deployment.entity, &member.ids));
+                    }
+                    frames.extend(team::message(member.build, deployment.entity, team, &member.ids));
+                    self.members[owner].send(("hijacked-device", frames), &self.log);
+                    self.show(owner);
+                }
+                HijackTarget::ShockWire(wire_object) => {
+                    wires_swapped = true;
+                    let taken_wire = {
+                        let member = &mut self.members[owner].member;
+                        let now = member.server_clock();
+                        let gameplay = member.gameplay.as_mut().expect("wire owner");
+                        gameplay.player.abilities.take_shock_wire(member.build, *wire_object, &member.ids, now)
+                    };
+                    if let Some((wire, lost_frames)) = taken_wire {
+                        self.members[owner].send(("hijacked-wire-lost", lost_frames), &self.log);
+                        self.show(owner);
+                        let member = &mut self.members[index].member;
+                        let gameplay = member.gameplay.as_mut().expect("a hijacker plays");
+                        let new_object = gameplay.player.inventory.instance();
+                        let new_source = gameplay.player.inventory.instance();
+                        let gained_frames = gameplay.player.abilities.insert_hijacked_shock_wire(member.build, wire, new_object, new_source, &mut member.ids);
+                        self.members[index].send(("hijacked-wire-gain", gained_frames), &self.log);
+                        self.show(index);
+                    }
+                }
             }
-            frames.extend(team::message(member.build, deployment.entity, team, &member.ids));
-            self.members[owner].send(("hijacked-device", frames), &self.log);
-            self.show(owner);
         }
-        if !taken.is_empty() { self.sync_teams(); }
-        let valid: Vec<_> = taken.iter().map(|&(_, target)| target).collect();
+        if sync_teams { self.sync_teams(); }
+        if wires_swapped { self.shock_wires(); }
+        let valid: Vec<_> = taken.iter().map(|&(_, _, target)| target).collect();
         let member = &mut self.members[index].member;
         member.gameplay.as_mut().expect("a hijacker plays").player.abilities.hijack_answered(hijack, !valid.is_empty(), now);
         let Some(event) = member.build.events.validate_targets else { return };
@@ -734,23 +793,34 @@ impl Instance {
     /// The destroyer of `owner`'s device gets the device's score popup (stacking like kills) and ultimate charge.
     pub(super) fn credit_destroyed(&mut self, shooter: usize, owner: usize, deployment: super::skills::Deployment) {
         let owner_conn = self.members[owner].member.conn();
-        let member = &mut self.members[shooter].member;
-        let now = member.server_clock();
-        let kind = score_feedback::Kind::Destroyed(deployment.destroyed_score());
-        member.stats.score += kind.score(member.build);
-        // A hijacked device can be destroyed by its original owner, who sees it under its own entity.
         let target = if owner == shooter { Some(deployment.entity) }
-            else { member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance)) };
-        let gameplay = member.gameplay.as_mut().expect("a shooter plays");
-        let mut frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
-            super::abilities::ChargeEvent::SkillDestroyed, &member.ids);
+            else { self.members[shooter].member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance)) };
+        self.credit_score_event(shooter, score_feedback::Kind::Destroyed(deployment.destroyed_score()),
+            Some(super::abilities::ChargeEvent::SkillDestroyed), target, "device-destroyed");
+    }
+
+    pub(super) fn credit_grenade_defuse(&mut self, ads_owner: usize, target_owner: usize) {
+        let target_conn = self.members[target_owner].member.conn();
+        let target = self.members[ads_owner].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
+        self.credit_score_event(ads_owner, score_feedback::Kind::GrenadeDefuse, None, target, "ads-defuse");
+    }
+
+    fn credit_score_event(&mut self, receiver: usize, kind: score_feedback::Kind, charge: Option<super::abilities::ChargeEvent>,
+        target: Option<Id>, tag: &'static str) {
+        let member = &mut self.members[receiver].member;
+        let now = member.server_clock();
+        member.stats.score += kind.score(member.build);
+        let gameplay = member.gameplay.as_mut().expect("a scorer plays");
+        let mut frames = charge.map_or_else(Vec::new, |event| {
+            gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory, event, &member.ids)
+        });
         if let Some(target) = target {
             if gameplay.destroyed_popup.kind() != kind { gameplay.destroyed_popup = score_feedback::Popup::new(kind); }
             let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
                 streak: 0, kill_assist: false, savior: false };
             frames.extend(gameplay.destroyed_popup.add(member.build, record, now, &member.ids));
         }
-        self.members[shooter].send(("device-destroyed", frames), &self.log);
+        if !frames.is_empty() { self.members[receiver].send((tag, frames), &self.log); }
         self.sync_match_roster(false);
     }
 
@@ -809,12 +879,16 @@ impl Instance {
             let rewind = matched.unwrap_or(REWIND_LIMIT_MS);
             // The shield's indestructible mod absorbs a validated hit.
             if hit_shield {
-                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false }));
+                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false, hard_headed: false }));
                 continue;
             }
-            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false });
+            let negated = part == TargetPart::Head && hard_headed;
+            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false, hard_headed: negated });
             entry.amount += amount;
-            if part == TargetPart::Head { entry.part = part; }
+            if part == TargetPart::Head {
+                entry.part = part;
+                entry.hard_headed = negated;
+            }
         }
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
         for reason in refused { *gameplay.rejected_hits.entry(reason).or_default() += 1; }
@@ -851,15 +925,46 @@ impl Instance {
         if !player.alive() { return; }
         let origin = player.position.position;
         let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
-        let Some((victim, impact)) = self.members.iter().enumerate().find_map(|(other, seat)| {
+        enum MeleeTarget {
+            Soldier(usize, [f32; 3]),
+            Deployment(usize, [f32; 3]),
+            ShockWire(usize, Id, [f32; 3]),
+        }
+        let Some(hit) = self.members.iter().enumerate().find_map(|(other, seat)| {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
-            let victim = &seat.member.gameplay.as_ref()?.player;
-            (remote.entity == target && victim.alive() && seat.member.team.is_some_and(|other| other != team))
-                .then_some((other, victim.position.position))
+            let other_gameplay = seat.member.gameplay.as_ref()?;
+            let victim = &other_gameplay.player;
+            if remote.entity == target && victim.alive() && seat.member.team.is_some_and(|other| other != team) {
+                return Some(MeleeTarget::Soldier(other, victim.position.position));
+            }
+            if let Some(deployment) = other_gameplay.player.abilities.deployment
+                && deployment.linked() && deployment.alive() && !deployment.expired(seat.member.server_clock())
+                && deployment.team(seat.member.team).is_some_and(|d_team| d_team != team)
+                && remote.deployment_entity(deployment.instance) == Some(target)
+            {
+                return Some(MeleeTarget::Deployment(other, deployment.position()));
+            }
+            if seat.member.team.is_some_and(|w_team| w_team != team) {
+                for wire in other_gameplay.player.abilities.active_shock_wires() {
+                    if remote.shock_wire_entity(wire.object) == Some(target) {
+                        return Some(MeleeTarget::ShockWire(other, wire.object, wire.position));
+                    }
+                }
+            }
+            None
         }) else { return };
-        let range = distance(origin, impact);
+        let impact = match hit {
+            MeleeTarget::Soldier(_, at) | MeleeTarget::Deployment(_, at) | MeleeTarget::ShockWire(_, _, at) => at,
+        };
+        let range = match hit {
+            MeleeTarget::ShockWire(_, _, _) => {
+                let d = distance(origin, impact);
+                (d - 0.5).max(0.)
+            }
+            _ => distance(origin, impact),
+        };
         let reason = if range > melee.range + MELEE_TOLERANCE { Some("range") }
-            else if collision.is_some_and(|collision| !in_sight(collision, origin, impact)) { Some("sight") } else { None };
+            else if collision.is_some_and(|collision| !in_sight(collision, origin, above(impact, 0.25))) { Some("sight") } else { None };
         if let Some(reason) = reason {
             self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": reason, "range": range}));
             return;
@@ -868,12 +973,17 @@ impl Instance {
         let now = member.server_clock();
         let player = &mut member.gameplay.as_mut().expect("the attacker plays").player;
         if !player.take_melee(now, melee.interval_ms) { return; }
-        // A bash credits the held shield, not the stowed weapon.
-        let shield = player.abilities.shield_part().and(player.inventory.ability()).map(|(_, item_type)| item_type);
-        let weapon = shield.unwrap_or(Id::NULL);
+        // A bash credits the held shield (`70` dmg for Flash Shield `ultra005`, base melee for Blitz Shield), not the stowed weapon.
+        let (bash_damage, weapon) = player.abilities.shield_melee(melee.damage, player.inventory.ability().map(|(_, item_type)| item_type));
         let frames = player.abilities.end_status(member.build, &member.ids, now);
         if !frames.is_empty() { self.members[index].send(("melee-end-status", frames), &self.log); }
-        self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: melee.damage, rewind: 0, melee: true });
+        match hit {
+            MeleeTarget::Soldier(victim, impact) => {
+                self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: bash_damage, rewind: 0, melee: true, hard_headed: false });
+            }
+            MeleeTarget::Deployment(owner, _) => self.damage_deployment(index, owner, melee.damage),
+            MeleeTarget::ShockWire(owner, object, _) => self.damage_shock_wire_by(index, owner, object, melee.damage),
+        }
     }
 
     /// Adds a reveal to hostile players in range, or with no duration removes the group's reveal.
@@ -956,13 +1066,14 @@ impl Instance {
         let mut frames = player.health_snapshot(member.build, &member.ids, now);
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
+            frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
         if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
-            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message(member.build, &mut member.ids));
+            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed));
         }
         self.members[victim].send(("player-damage", frames), &self.log);
         if own {
@@ -995,7 +1106,7 @@ impl Instance {
         let now = member.server_clock();
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
-        let mut frames = feedback(LOCAL_PLAYER, target).message(member.build, &mut member.ids);
+        let mut frames = feedback(LOCAL_PLAYER, target).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed);
         if killed {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let sources = &member.build.event_sources;
@@ -1603,7 +1714,7 @@ impl Instance {
             }).collect();
             for (victim, impact, amount) in victims {
                 self.damage_player(source, victim, deployment.weapon(), PlayerHit { origin, impact,
-                    part: TargetPart::Body, amount, rewind: 0, melee: false });
+                    part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -1679,7 +1790,7 @@ impl Instance {
             }).collect();
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
-                    amount: area.damage, rewind: 0, melee: false });
+                    amount: area.damage, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -1716,7 +1827,7 @@ impl Instance {
             }).collect();
             for (victim, impact) in victims {
                 self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body,
-                    amount: flame.damage as f32, rewind: 0, melee: false });
+                    amount: flame.damage as f32, rewind: 0, melee: false, hard_headed: false });
                 let member = &mut self.members[victim].member;
                 let now = member.server_clock();
                 let gameplay = member.gameplay.as_mut().expect("a flame victim plays");
@@ -1757,7 +1868,7 @@ impl Instance {
                 for (victim, impact, amount, burning) in victims {
                     if amount > 0. {
                         self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
-                            part: TargetPart::Body, amount, rewind: 0, melee: false });
+                            part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
                     }
                     if burning {
                         let member = &mut self.members[victim].member;
@@ -1823,7 +1934,7 @@ impl Instance {
                 let mitigation = member.gameplay.as_ref().filter(|_| !burn.incendiary).and_then(|gameplay| gameplay.player.applied)
                     .and_then(|applied| member.build.faction_burn_mitigation.get(&applied.faction)).copied().unwrap_or(0.);
                 self.damage_player(source, victim, burn.weapon, PlayerHit { origin: burn.origin, impact,
-                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false });
+                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -1911,6 +2022,24 @@ impl Instance {
             self.members[index].send(("lockout-device", frames), &self.log);
             self.show(index);
         }
+        let damaged_wires: Vec<(usize, Id, f32)> = self.members.iter().enumerate().flat_map(|(index, seat)| {
+            let Some(gameplay) = &seat.member.gameplay else { return Vec::new(); };
+            gameplay.player.abilities.active_shock_wires().iter().filter_map(|wire| {
+                let damage = sweeps.iter().filter(|sweep| sweep.disrupts
+                    && hostile(sweep, seat.member.conn(), seat.member.team)
+                    && distance(sweep.position, wire.position) <= sweep.radius)
+                    .map(|sweep| sweep.device_damage).reduce(f32::max)?;
+                Some((index, wire.object, damage))
+            }).collect()
+        }).collect();
+        for (owner, object, damage) in damaged_wires {
+            let member = &mut self.members[owner].member;
+            let now = member.server_clock();
+            let practice = member.gameplay.as_mut().expect("wire owner");
+            let (_, frames) = practice.player.abilities.damage_shock_wire(member.build, object, damage, &member.ids, now);
+            if !frames.is_empty() { self.members[owner].send(("lockout-device", frames), &self.log); }
+            self.show(owner);
+        }
         let log = &self.log;
         let mut shocks = Vec::new();
         for seat in &mut self.members {
@@ -1989,7 +2118,256 @@ impl Instance {
             let (Some(source), Some(victim)) = (index(source), index(victim)) else { continue };
             let at = self.members[victim].member.gameplay.as_ref().expect("a shocked player").player.position.position;
             self.damage_player(source, victim, weapon, PlayerHit { origin: at, impact: above(at, BODY_HEIGHT),
-                part: TargetPart::Body, amount, rewind: 0, melee: false });
+                part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
+        }
+    }
+
+    fn resolve_member_shock_wires(&mut self, owner: usize) {
+        let member = &mut self.members[owner].member;
+        let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let frames = gameplay.player.abilities.resolve_shock_wires(member.build, collision, &member.ids);
+        if !frames.is_empty() {
+            self.members[owner].send(("shock-wire-raycast", frames), &self.log);
+        }
+    }
+
+    fn resolve_shock_wires(&mut self) {
+        for owner in 0..self.members.len() {
+            self.resolve_member_shock_wires(owner);
+        }
+    }
+
+    pub(super) fn damage_shock_wire_by(&mut self, attacker: usize, owner: usize, object: Id, amount: f32) {
+        let (destroyed, score, frames) = {
+            let member = &mut self.members[owner].member;
+            let now = member.server_clock();
+            let Some(gameplay) = member.gameplay.as_mut() else { return; };
+            let score = gameplay.player.abilities.active_shock_wires().iter()
+                .find(|w| w.object == object).map(|w| w.config.destroyed_score);
+            let (destroyed, frames) = gameplay.player.abilities.damage_shock_wire(member.build, object, amount, &member.ids, now);
+            (destroyed, score, frames)
+        };
+        if !frames.is_empty() { self.members[owner].send(("shock-wire-damaged", frames), &self.log); }
+        self.show(owner);
+        if destroyed {
+            if let Some(score) = score {
+                let owner_conn = self.members[owner].member.conn();
+                let target = if owner == attacker { Some(object) } else {
+                    self.members[attacker].member.remotes.get(&owner_conn).and_then(|r| r.as_ref()?.shock_wire_entity(object))
+                };
+                self.credit_score_event(attacker, score_feedback::Kind::Destroyed(score),
+                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, "shock-wire-destroyed");
+            }
+            self.shock_wires();
+        }
+    }
+
+    fn shock_wires(&mut self) {
+        use super::{abilities::ShockVictim, events::{self, TalentRuleState}};
+        struct ActiveWire {
+            owner: usize,
+            team: Option<team::Team>,
+            wire: super::skills::WireObject,
+        }
+        let wires: Vec<ActiveWire> = self.members.iter().enumerate().flat_map(|(owner, seat)| {
+            let Some(gameplay) = &seat.member.gameplay else { return Vec::new(); };
+            let team = seat.member.team;
+            gameplay.player.abilities.active_shock_wires().iter().copied()
+                .map(move |wire| ActiveWire { owner, team, wire })
+                .collect()
+        }).collect();
+        let mut shocks: Vec<(usize, usize, Id, [f32; 3], [f32; 3], f32)> = Vec::new();
+        for (victim, seat) in self.members.iter_mut().enumerate() {
+            let member = &mut seat.member;
+            let (team, now, build) = (member.team, member.server_clock(), member.build);
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let player = &mut gameplay.player;
+            let pos = player.position.position;
+            let hit_wire = if !player.alive() { None } else {
+                wires.iter().find(|entry| {
+                    let hostile = entry.wire.config.affects_allies || (team.is_some() && entry.team.is_some() && entry.team != team);
+                    hostile && entry.wire.covers(pos)
+                        && collision.is_none_or(|map| !map.blocked(above(entry.wire.position, 0.25), above(pos, BODY_HEIGHT), Query::Sight))
+                })
+            };
+            let mut frames = Vec::new();
+            match (player.abilities.shock_victim.as_mut(), hit_wire) {
+                (Some(active), None) => {
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action, TalentRuleState::End, &member.ids));
+                    if let Some(graph) = active.graph {
+                        frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids));
+                    }
+                    player.abilities.shock_victim = None;
+                }
+                (Some(active), Some(entry)) => {
+                    if active.status_action != entry.wire.config.status_action {
+                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action, TalentRuleState::End, &member.ids));
+                        if let Some(graph) = active.graph {
+                            frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, &member.ids));
+                        }
+                        let instance = player.inventory.instance();
+                        frames.extend(events::announce(build, &mut member.ids, &[entry.wire.config.status_action, instance]));
+                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, entry.wire.config.status_action,
+                            TalentRuleState::Activate { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                        *active = ShockVictim { instance, status_action: entry.wire.config.status_action,
+                            status_script: entry.wire.config.status_script, graph: None, next_damage_at: now };
+                    }
+                    if active.graph.is_none() && active.status_script != Id::NULL {
+                        let graph = player.inventory.instance();
+                        frames.extend(events::announce(build, &mut member.ids, &[active.status_script, graph]));
+                        frames.extend(super::skills::start_for_rule(build, LOCAL_PLAYER, active.status_script, graph, active.instance, &member.ids));
+                        active.graph = Some(graph);
+                    }
+                    if now >= active.next_damage_at {
+                        frames.extend(events::talent_rule(build, LOCAL_PLAYER, active.instance, active.status_action,
+                            TalentRuleState::Refresh { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                        active.next_damage_at = now + entry.wire.config.tick_ms;
+                        shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
+                            above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
+                    }
+                }
+                (None, Some(entry)) => {
+                    let instance = player.inventory.instance();
+                    frames.extend(events::announce(build, &mut member.ids, &[entry.wire.config.status_action, instance]));
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, entry.wire.config.status_action,
+                        TalentRuleState::Activate { remaining_ms: entry.wire.config.status_ms }, &member.ids));
+                    player.abilities.shock_victim = Some(ShockVictim {
+                        instance,
+                        status_action: entry.wire.config.status_action,
+                        status_script: entry.wire.config.status_script,
+                        graph: None,
+                        next_damage_at: now + entry.wire.config.tick_ms,
+                    });
+                    shocks.push((entry.owner, victim, entry.wire.weapon, entry.wire.position,
+                        above(pos, BODY_HEIGHT), entry.wire.config.tick_damage as f32));
+                }
+                (None, None) => {}
+            }
+            if !frames.is_empty() { seat.send(("shock-wire-status", frames), &self.log); }
+        }
+        for (source, victim, weapon, origin, impact, amount) in shocks {
+            self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
+        }
+    }
+
+    fn emit_catcher_event(&mut self, catch: super::skills::ads::CatchEvent) {
+        use super::skills::ads::CATCHER_NODE;
+        let ads_conn = self.members[catch.ads_owner].member.conn();
+        let target_conn = self.members[catch.target_owner].member.conn();
+        for idx in 0..self.members.len() {
+            let member = &mut self.members[idx].member;
+            let (actor, ads_instance, target_owner) = if idx == catch.ads_owner {
+                let Some(target) = member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity)) else { continue; };
+                (LOCAL_PLAYER, catch.ads_instance, target)
+            } else {
+                let Some(remote_ads) = member.remotes.get(&ads_conn).and_then(|r| r.as_ref()) else { continue; };
+                let Some(ads_instance) = remote_ads.deployment_instance(catch.ads_instance) else { continue; };
+                let target = if idx == catch.target_owner {
+                    LOCAL_PLAYER
+                } else {
+                    let Some(r) = member.remotes.get(&target_conn).and_then(|r| r.as_ref()) else { continue; };
+                    r.entity
+                };
+                (remote_ads.entity, ads_instance, target)
+            };
+            if member.ids.index(actor).is_none() || member.ids.index(ads_instance).is_none() || member.ids.index(target_owner).is_none() {
+                continue;
+            }
+            let frames = super::events::catcher_volume(member.build, actor, ads_instance, CATCHER_NODE,
+                target_owner, catch.position, catch.slot, catch.is_skill, &member.ids);
+            if !frames.is_empty() {
+                self.members[idx].send(("ads-catcher", frames), &self.log);
+            }
+        }
+    }
+
+    fn try_record_ads_catch(&mut self, target_team: team::Team, seg_a: [f32; 3], seg_b: [f32; 3],
+        collision: Option<&Collision>) -> Option<(usize, Id, [f32; 3])> {
+        use super::skills::ads::{ADS_EMITTER_HEIGHT, can_intercept};
+        let (ads_owner, ads_instance, ads_now, position) = self.members.iter().enumerate().find_map(|(ads_owner, seat)| {
+            let now = seat.member.server_clock();
+            let deployment = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+            let catcher = deployment.catcher(now)?;
+            if !deployment.team(seat.member.team).is_some_and(|ads_team| ads_team != target_team) {
+                return None;
+            }
+            let pos = can_intercept(above(deployment.position(), ADS_EMITTER_HEIGHT), catcher.radius, seg_a, seg_b, collision)?;
+            Some((ads_owner, deployment.instance, now, pos))
+        })?;
+        let recorded = self.members[ads_owner].member.gameplay.as_mut()
+            .and_then(|g| g.player.abilities.deployment.as_mut())
+            .is_some_and(|d| d.record_catch(ads_now));
+        recorded.then_some((ads_owner, ads_instance, position))
+    }
+
+    pub(super) fn ads_catch_segment(&mut self, target_owner: usize, seg_a: [f32; 3], seg_b: [f32; 3],
+        collision: Option<&Collision>) -> bool {
+        let Some(target_team) = self.members[target_owner].member.team else { return false; };
+        let Some((ads_owner, ads_instance, position)) = self.try_record_ads_catch(target_team, seg_a, seg_b, collision) else {
+            return false;
+        };
+        self.emit_catcher_event(super::skills::ads::CatchEvent {
+            ads_owner, ads_instance, target_owner, position, slot: 0, is_skill: true,
+        });
+        self.credit_grenade_defuse(ads_owner, target_owner);
+        true
+    }
+
+    fn ads_interceptions(&mut self) {
+        use super::skills::ads::CatchEvent;
+        let mut catches: Vec<CatchEvent> = Vec::new();
+        for target_owner in 0..self.members.len() {
+            let (target_team, now, prev_now, collision, build) = {
+                let member = &self.members[target_owner].member;
+                let Some(gameplay) = &member.gameplay else { continue; };
+                let now = member.server_clock();
+                let prev_now = gameplay.player.abilities.last_clock().min(now);
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                (member.team, now, prev_now, collision, member.build)
+            };
+            let Some(target_team) = target_team else { continue; };
+
+            let grenade_count = self.members[target_owner].member.gameplay.as_ref().map_or(0, |g| g.player.abilities.grenades.len());
+            for g_idx in (0..grenade_count).rev() {
+                let ((seg_a, seg_b), is_skill) = {
+                    let g = &self.members[target_owner].member.gameplay.as_ref().expect("owner").player.abilities.grenades[g_idx];
+                    if !g.is_catchable(now) { continue; }
+                    (g.flight_segment(prev_now, now), g.is_skill_device())
+                };
+                if let Some((ads_owner, ads_instance, position)) = self.try_record_ads_catch(target_team, seg_a, seg_b, collision) {
+                    let frames = {
+                        let member = &mut self.members[target_owner].member;
+                        let gameplay = member.gameplay.as_mut().expect("owner");
+                        gameplay.player.abilities.intercept_grenade(build, g_idx, &member.ids)
+                    };
+                    if !frames.is_empty() { self.members[target_owner].send(("ads-intercepted", frames), &self.log); }
+                    self.show(target_owner);
+                    catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, slot: if is_skill { 0 } else { 1 }, is_skill });
+                }
+            }
+
+            let flying_seg = self.members[target_owner].member.gameplay.as_ref()
+                .and_then(|g| g.player.abilities.deployment.filter(|d| d.flying()))
+                .map(|d| d.flight_segment(prev_now, now));
+            if let Some((seg_a, seg_b)) = flying_seg
+                && let Some((ads_owner, ads_instance, position)) = self.try_record_ads_catch(target_team, seg_a, seg_b, collision)
+            {
+                let frames = {
+                    let member = &mut self.members[target_owner].member;
+                    let gameplay = member.gameplay.as_mut().expect("owner");
+                    gameplay.player.abilities.intercept_flying_deployment(build, &mut gameplay.player.inventory, &member.ids, now)
+                };
+                if !frames.is_empty() { self.members[target_owner].send(("ads-intercepted", frames), &self.log); }
+                self.show(target_owner);
+                catches.push(CatchEvent { ads_owner, ads_instance, target_owner, position, slot: 0, is_skill: true });
+            }
+        }
+        for catch in catches {
+            let (ads_owner, target_owner) = (catch.ads_owner, catch.target_owner);
+            self.emit_catcher_event(catch);
+            self.credit_grenade_defuse(ads_owner, target_owner);
         }
     }
 
@@ -2109,6 +2487,7 @@ impl Instance {
 
     /// Advances every member's world state, drops members whose session ended and shows new players.
     fn on_tick(&mut self) {
+        self.ads_interceptions();
         let log = &self.log;
         let mut left = Vec::new();
         self.members.retain_mut(|seat| {
@@ -2160,6 +2539,8 @@ impl Instance {
         self.area_weapons();
         self.area_heal();
         self.proximity_heal();
+        self.resolve_shock_wires();
+        self.shock_wires();
         for index in 0..self.members.len() {
             self.show(index);
         }
@@ -2673,7 +3054,7 @@ mod tests {
         teammate.gameplay.as_mut().unwrap().player.attackers.push(Attacker { conn: 4, damage: 25, at: now });
         let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
         let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
-        instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false });
+        instance.damage_player(0, 3, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false, hard_headed: false });
         for (index, amount) in [(0, 100), (1, 50), (2, 50), (3, 0)] {
             let expected = Message::parse(&super::super::events::ultimate_snapshot(build, LOCAL_PLAYER, amount, &instance.members[index].member.ids)).unwrap();
             let mut frames = crate::wire::FrameReader::default();
@@ -3943,5 +4324,625 @@ mod tests {
         practice.tick(crate::build::season3(), &mut member.ids, handover);
         instance.show(0);
         assert_eq!(opcodes(&mut second_queue), [events.id_table, events.skill_start]);
+    }
+
+    fn playing_for(conn: usize, build: &'static crate::build::Build, log: &EventLog) -> Member {
+        let mut member = Member::new(build, World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map },
+            IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            log.clone(), conn, Settings::default(), PlayerData::default(), crate::game::playlists::defaults(build));
+        member.ready = true;
+        member.ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.phase = super::super::player::Phase::Playing;
+        let faction = crate::content::get().faction(1).unwrap();
+        player.applied = Some(super::super::player::Applied { faction: 1, ability: faction.abilities[0], character: None });
+        player.loadout_contents = Some(crate::content::get().loadouts[0].clone());
+        player.input = Some(input::Checkpoint { sequence: 896, clock: 0 });
+        member
+    }
+
+    fn equip_gsk_skill(member: &mut Member, ability: Id, seq: u32, now: u64) {
+        let ids = &mut member.ids;
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.player.faction = Some((11, ability, seq));
+        gameplay.player.apply_faction(member.build, ids, now);
+    }
+
+    fn equip_test_gadget(member: &mut Member, gadget_id: Id, template: &super::super::actions::ThrowRequest) -> Id {
+        let build = member.build;
+        let ids = &mut member.ids;
+        let gameplay = member.gameplay.as_mut().unwrap();
+        let mut loadout = crate::content::get().loadouts[0].clone();
+        loadout.gadget = Some(gadget_id);
+        gameplay.player.inventory.grant(build, LOCAL_PLAYER, &loadout, ids).unwrap();
+        let crate::content::Mechanic::ThrownImpact(impact) = crate::content::get().ability(gadget_id).unwrap().mechanic.unwrap() else {
+            panic!("expected ThrownImpact");
+        };
+        let mut probe_req = template.clone();
+        probe_req.object_ids = [Id { low: 0x9999, ..LOCAL_PLAYER }, Id { low: 0x999A, ..LOCAL_PLAYER }];
+        probe_req.fuse_ms = match impact.detonation {
+            crate::content::Detonation::Impact | crate::content::Detonation::Triggered => -1,
+            _ => 1000,
+        };
+        (0..1024u64)
+            .map(|low| Id { low, ..LOCAL_PLAYER })
+            .find(|&id| {
+                probe_req.item = id;
+                gameplay.player.inventory.clone().consume_throw(&probe_req).is_some()
+            })
+            .expect("granted gadget instance")
+    }
+
+    fn spawn_shock_wire_for(instance: &mut Instance, owner: usize, pos: [f32; 3], seq: u64, now: u64) -> Id {
+        let member = &mut instance.members[owner].member;
+        let build = member.build;
+        let item = Id::from_guid("93D30865621F74B10002FA441E95E62A").unwrap();
+        let crate::content::Mechanic::ShockWire(cfg) = crate::content::get().ability(item).unwrap().mechanic.unwrap() else {
+            panic!("shock wire mechanic");
+        };
+        let skill_instance = Id { low: 0x500 + seq + (owner as u64) * 16, high: 0x2_0000_0000 };
+        let object = Id { low: 0x600 + seq + (owner as u64) * 16, high: 0x2_0000_0000 };
+        member.ids.add(&[cfg.object.script, cfg.equip_script]);
+        let start = super::super::skills::StartRequest {
+            actor: LOCAL_PLAYER,
+            scripts: [cfg.object.script, cfg.equip_script, cfg.equip_script],
+            instance: skill_instance,
+            arguments: vec![super::super::skills::Argument { type_name: "float3".into(), text: format!("{} {} {}", pos[0], pos[1], pos[2]) }],
+            flags: 0,
+            reused_instance: false,
+        };
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.player.abilities.on_skill_start(build, &mut gameplay.player.inventory, &start, &mut member.ids, now, pos);
+        instance.resolve_member_shock_wires(owner);
+        let member = &mut instance.members[owner].member;
+        let obj_req = super::super::skills::ObjectRequest {
+            source: skill_instance,
+            node: cfg.object.spawn_node,
+            object,
+            type_id: cfg.object.type_id,
+            bound: false,
+            position: pos,
+            rotation: [0., 0., 1.],
+        };
+        member.gameplay.as_mut().unwrap().player.abilities.on_object(build, &obj_req, &mut member.ids).unwrap();
+        instance.show(owner);
+        object
+    }
+
+    #[tokio::test]
+    async fn shock_wire_dot_bullet_immunity_destruction_and_hijack_in_both_builds() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let item = Id::from_guid("93D30865621F74B10002FA441E95E62A").unwrap();
+        let base_throw = input::decode(crate::build::season3(),
+            &crate::wire::Message::parse(&fixture!("season3-frag-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log("shock-wire-world");
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            // 0: GSK Alpha owner, 1: Bravo enemy, 2: Alpha ally, 3: Bravo hijacker (with 3 wires later)
+            for (idx, team, x) in [(1usize, Alpha, 0.0f32), (2, Bravo, 1.0), (3, Alpha, 1.0), (4, Bravo, 50.0)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                m.gameplay.as_mut().unwrap().player.position.position = [x, 0., 0.];
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3, 4],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 5, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            equip_gsk_skill(&mut instance.members[0].member, item, 1, 1000);
+            equip_gsk_skill(&mut instance.members[3].member, item, 1, 1000);
+            instance.share();
+            for q in &mut queues { opcodes(q); }
+
+            let now = instance.members[0].member.server_clock();
+            let wire1 = spawn_shock_wire_for(&mut instance, 0, [0.5, 0., 0.], 1, now);
+            assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 1);
+
+            // First tick deals -12 to Bravo (idx 1), spares Alpha owner (idx 0) and Alpha ally (idx 2).
+            instance.shock_wires();
+            let health = |w: &Instance, i: usize| w.members[i].member.gameplay.as_ref().unwrap().player.shown_health();
+            assert_eq!(health(&instance, 1), 88);
+            assert_eq!(health(&instance, 0), 100, "deployer immune to own Shock Wire");
+            assert_eq!(health(&instance, 2), 100, "allies immune to friendly Shock Wire");
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some());
+
+            // Advancing enemy's clock by 500ms deals second -12 tick.
+            instance.members[1].member.started -= Duration::from_millis(500);
+            instance.shock_wires();
+            assert_eq!(health(&instance, 1), 76);
+
+            // Stepping outside 2.5m clears Skill016 status immediately.
+            instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [10., 0., 0.];
+            instance.shock_wires();
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none());
+
+            // Bullets CANNOT damage or destroy Shock Wire.
+            let action_frame = match build.codec {
+                crate::build::Codec::Season2 => fixture!("season2-m4a1-shot-input"),
+                crate::build::Codec::Season3 => fixture!("season3-m4a1-shot-input"),
+            };
+            let mut action = input::decode(build, &crate::wire::Message::parse(&action_frame).unwrap().body, LOCAL_PLAYER, None)
+                .unwrap().weapon_actions.remove(0);
+            let viewed_wire = instance.members[1].member.remotes[&1].as_ref().unwrap().shock_wire_entity(wire1).unwrap();
+            action.rays = vec![crate::game::actions::ProjectileRay {
+                origin: Some([0.5, 1., -4.]), end: [0.5, 1., 4.], agents: vec![viewed_wire], shot: Some((1, 0)), hits: Vec::new(),
+            }];
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() };
+            instance.damage_deployments(1, &shot);
+            assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 1);
+
+            // Melee destroys hostile Shock Wire and awards score.
+            instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [0.6, 0., 0.];
+            let mut w = crate::wire::Writer::with_ids(&instance.members[1].member.ids);
+            w.raw_id(viewed_wire);
+            for c in [0.5f32, 0., 0.] { w.float(c); }
+            let melee_body = w.into_bytes();
+            let before_score = instance.members[1].member.stats.score;
+            instance.melee(1, &melee_body);
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().is_empty());
+            assert!(instance.members[1].member.stats.score > before_score);
+
+            // BLAST explosion destroys hostile Shock Wire.
+            instance.members[0].member.started -= Duration::from_millis(3500);
+            let now = instance.members[0].member.server_clock();
+            {
+                let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
+                let g0 = m0.gameplay.as_mut().unwrap();
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
+            }
+            let _wire2 = spawn_shock_wire_for(&mut instance, 0, [0.5, 0., 0.], 2, now);
+            instance.members[2].member.gameplay.as_mut().unwrap().player.position.position = [20., 0., 0.];
+            let blast_weapon = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+            let blast = build.blasts[&blast_weapon];
+            instance.explode(1, blast_weapon, [0.5, 0.2, 0.], blast, None, None, None);
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().is_empty());
+            instance.members[2].member.gameplay.as_mut().unwrap().player.position.position = [1., 0., 0.];
+
+            // Lockout / EMP destroys hostile Shock Wire.
+            instance.members[0].member.started -= Duration::from_millis(3500);
+            let now = instance.members[0].member.server_clock();
+            {
+                let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
+                let g0 = m0.gameplay.as_mut().unwrap();
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
+            }
+            let _wire3 = spawn_shock_wire_for(&mut instance, 0, [0.5, 0., 0.], 3, now);
+            let emp_item = Id::from_guid("5C421F5C5FCDF5060002D8869C565466").unwrap();
+            let mut emp_req = base_throw.clone();
+            emp_req.object_ids = [Id { low: 0x650, ..LOCAL_PLAYER }, Id { low: 0x651, ..LOCAL_PLAYER }];
+            emp_req.origin = [0.6, 1., 0.];
+            emp_req.end.position = [0.6, 0., 0.];
+            emp_req.end.elapsed_ms = 0;
+            emp_req.fuse_ms = -1;
+            emp_req.echo.sequence += 1;
+            let t_emp = instance.members[1].member.server_clock();
+            {
+                let m1 = &mut instance.members[1].member;
+                emp_req.item = equip_test_gadget(m1, emp_item, &emp_req);
+                let g1 = m1.gameplay.as_mut().unwrap();
+                g1.player.abilities.on_throws(build, &mut g1.player.inventory, &[emp_req], &mut m1.ids, t_emp, 0, [0.6, 1., 0.]);
+                g1.player.abilities.tick(build, &mut g1.player.inventory, &mut m1.ids, t_emp + 100, t_emp + 100);
+            }
+            instance.lockout();
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().is_empty(),
+                "EMP destroys Shock Wire via lockout sweep");
+
+            // Hijack flips ownership, evicts hijacker's oldest (at 3 max), and swaps affected targets immediately!
+            instance.members[0].member.started -= Duration::from_millis(3500);
+            let now = instance.members[0].member.server_clock();
+            {
+                let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
+                let g0 = m0.gameplay.as_mut().unwrap();
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now, now);
+            }
+            let wire4 = spawn_shock_wire_for(&mut instance, 0, [0.5, 0., 0.], 4, now);
+            // Put idx 2 (Alpha) inside [0.5, 0, 0] and idx 1 (Bravo) at [0.5, 0, 0] -> idx 1 starts taking Shock Wire, idx 2 is immune
+            instance.members[1].member.gameplay.as_mut().unwrap().player.position.position = [0.6, 0., 0.];
+            instance.shock_wires();
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some());
+            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none());
+
+            // Give hijacker (idx 3, Bravo) 3 existing active wires far away, then move idx 3 near [0.5, 0, 0] and hijack wire4.
+            for k in 0..3u64 {
+                instance.members[3].member.started -= Duration::from_millis(4000);
+                let t = instance.members[3].member.server_clock();
+                {
+                    let m3 = &mut instance.members[3].member;
+                    let g3 = m3.gameplay.as_mut().unwrap();
+                    g3.player.abilities.tick(build, &mut g3.player.inventory, &mut m3.ids, t, t);
+                }
+                spawn_shock_wire_for(&mut instance, 3, [40. + k as f32 * 4., 0., 0.], 10 + k, t);
+            }
+            assert_eq!(instance.members[3].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 3);
+            instance.members[3].member.gameplay.as_mut().unwrap().player.position.position = [1.5, 0., 0.];
+            let hijack_cfg = hijack_data();
+            let viewed_wire4 = instance.members[3].member.remotes[&1].as_ref().unwrap().shock_wire_entity(wire4).unwrap();
+            let targets = super::super::skills::Targets {
+                actor: LOCAL_PLAYER,
+                instance: Id { low: 0x777, high: 0x1_0000_0000 },
+                node: 43563,
+                camera: [1.5, 1.5, 0.],
+                entities: vec![(viewed_wire4, [0.5, 0., 0.])],
+            };
+            instance.members[3].member.ids.add(&[targets.instance]);
+            instance.hijack(3, &targets, &hijack_cfg);
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().is_empty());
+            assert_eq!(instance.members[3].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 3,
+                "hijacker stays capped at 3 wires");
+            // Newly Bravo wire stops hurting Bravo (idx 1) and immediately shocks Alpha (idx 2)!
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_none());
+            assert!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.shock_victim.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn ads_intercepts_all_gadgets_skills_and_blasts_and_handles_hitbox_emp_lockout_hijack() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let ads_id = Id::from_guid("93D30865621F870E0002BAC0D7BDD89E").unwrap();
+        let crate::content::Mechanic::DeployedNpc(_ads_npc) = crate::content::get().ability(ads_id).unwrap().mechanic.unwrap() else {
+            panic!("ads npc");
+        };
+        let base_throw = input::decode(crate::build::season3(),
+            &crate::wire::Message::parse(&fixture!("season3-frag-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log("ads-world");
+            // 0: Alpha ADS owner at [0, 0, 0]; 1: Bravo thrower at [3, 0, 0]; 2: Alpha ally thrower at [3, 0, 0]
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            for (idx, team, x) in [(1usize, Alpha, 0.0f32), (2, Bravo, 3.0), (3, Alpha, 3.0)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                m.gameplay.as_mut().unwrap().player.position.position = [x, 0., 0.];
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            equip_gsk_skill(&mut instance.members[0].member, ads_id, 1, 1000);
+            instance.share();
+            for q in &mut queues { opcodes(q); }
+
+            // Link Alpha's ADS at [0, 0, 0] via real throw + ticks
+            let now0 = instance.members[0].member.server_clock();
+            let mut ads_req = base_throw.clone();
+            ads_req.origin = [0., 0.5, 0.];
+            ads_req.end.position = [0., 0., 0.];
+            ads_req.end.elapsed_ms = 50;
+            ads_req.object_ids = [Id { low: 0x401, ..LOCAL_PLAYER }, Id { low: 0x402, ..LOCAL_PLAYER }];
+            ads_req.fuse_ms = -1;
+            ads_req.echo.sequence = base_throw.echo.sequence + 1;
+            {
+                let m0 = &mut instance.members[0].member;
+                let g0 = m0.gameplay.as_mut().unwrap();
+                ads_req.item = g0.player.inventory.ability().unwrap().0;
+                g0.player.abilities.on_throws(build, &mut g0.player.inventory, &[ads_req.clone()], &mut m0.ids, now0, 0, [0., 0., 0.]);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now0 + 100, now0 + 100);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now0 + 101, now0 + 101);
+            }
+            let ads = instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
+            assert!(ads.linked());
+            instance.show(0);
+            for q in &mut queues { opcodes(q); }
+
+            // Intercept ALL 6 enemy gadgets + enemy Firebomb thrown skill entering 7m radius
+            let enemy_throwables = [
+                "5C421F5C5FCDF4600002D876115C6466", // Frag
+                "5C421F5C5FCDF9F80002D8BA5BA75C52", // Sticky
+                "5C421F5C5FCDF5060002D8869C565466", // EMP
+                "5C421F5C5FCDF94F0002D8AE59999EB6", // Smoke
+                "5C421F5C5FCDF5BA0002D89095A8DA37", // Flashbang
+                "5C421F5C5FCDF9AD0002D8B470659181", // Proximity Mine
+                "271647AA623A91630002DF77126361F6", // Biovida Boost (thrown skill device)
+            ];
+            let mut catches_expected = 0u32;
+            for (i, guid) in enemy_throwables.iter().enumerate() {
+                let g_id = Id::from_guid(guid).unwrap();
+                let mut req = base_throw.clone();
+                req.origin = [4., 1., 0.];
+                req.end.position = [1., 0., 0.];
+                req.end.elapsed_ms = 200;
+                req.counter = (i + 1) as u8;
+                req.echo.sequence = base_throw.echo.sequence + i as u32 + 1;
+                let thrown_at = instance.members[1].member.server_clock();
+                let m1 = &mut instance.members[1].member;
+                match crate::content::get().ability(g_id).and_then(|a| a.mechanic) {
+                    Some(crate::content::Mechanic::ThrownScript(_)) => {
+                        let g1 = m1.gameplay.as_mut().unwrap();
+                        g1.player.faction = Some((7, g_id, i as u32 + 1));
+                        g1.player.apply_faction(build, &mut m1.ids, thrown_at);
+                        req.item = g1.player.inventory.ability().unwrap().0;
+                        req.object_ids = [Id::NULL, Id::NULL];
+                        req.fuse_ms = -1;
+                    }
+                    Some(crate::content::Mechanic::ThrownImpact(impact)) => {
+                        req.item = equip_test_gadget(m1, g_id, &req);
+                        req.object_ids = [Id { low: 0x700 + i as u64 * 2, ..LOCAL_PLAYER }, Id { low: 0x701 + i as u64 * 2, ..LOCAL_PLAYER }];
+                        req.fuse_ms = match impact.detonation {
+                            crate::content::Detonation::Impact | crate::content::Detonation::Triggered => -1,
+                            _ => 1000,
+                        };
+                    }
+                    other => panic!("unexpected mechanic for {guid}: {other:?}"),
+                }
+                let g1 = m1.gameplay.as_mut().unwrap();
+                g1.player.abilities.on_throws(build, &mut g1.player.inventory, &[req], &mut m1.ids, thrown_at, 0, [4., 1., 0.]);
+                assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.grenades.len(), 1);
+                instance.ads_interceptions();
+                assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.grenades.is_empty(),
+                    "ADS intercepted throwable {guid}");
+                catches_expected += 1;
+            }
+
+            // Friendly gadget is NOT intercepted
+            let mut ally_req = base_throw.clone();
+            let frag_id = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+            ally_req.object_ids = [Id { low: 0x750, ..LOCAL_PLAYER }, Id { low: 0x751, ..LOCAL_PLAYER }];
+            ally_req.origin = [4., 1., 0.];
+            ally_req.end.position = [1., 0., 0.];
+            ally_req.fuse_ms = 1000;
+            ally_req.echo.sequence = base_throw.echo.sequence + 1;
+            let t_ally = instance.members[2].member.server_clock();
+            let m2 = &mut instance.members[2].member;
+            ally_req.item = equip_test_gadget(m2, frag_id, &ally_req);
+            let g2 = m2.gameplay.as_mut().unwrap();
+            g2.player.abilities.on_throws(build, &mut g2.player.inventory, &[ally_req], &mut m2.ids, t_ally, 0, [4., 1., 0.]);
+            instance.ads_interceptions();
+            assert_eq!(instance.members[2].member.gameplay.as_ref().unwrap().player.abilities.grenades.len(), 1);
+
+            // Hostile flying Deployment (e.g. Mag Barrier / Medkit) is intercepted in flight
+            let mut fly_req = base_throw.clone();
+            fly_req.origin = [8., 1., 0.];
+            fly_req.end.position = [1., 0., 0.];
+            fly_req.end.elapsed_ms = 200;
+            let t_fly = instance.members[1].member.server_clock();
+            let flying_dep = super::super::skills::Deployment::accepted(&fly_req, crate::content::items::deployed_npc(),
+                crate::content::items::MAG_BARRIER, fly_req.input_clock, t_fly.saturating_sub(150),
+                Id { low: 0x760, ..LOCAL_PLAYER }, Id { low: 0x761, ..LOCAL_PLAYER });
+            instance.members[1].member.ids.add(&flying_dep.npc_resources());
+            instance.members[1].member.ids.add(&[flying_dep.instance, flying_dep.entity]);
+            instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(flying_dep);
+            instance.ads_interceptions();
+            assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.deployment.is_none());
+            catches_expected += 1;
+
+            // Hostile blast projectile (M79 grenade launcher) is intercepted by ADS
+            let (&blast_weapon, _) = build.blasts.iter().find(|(_, b)| b.max_radius > 0.).unwrap();
+            assert!(instance.ads_catch_segment(1, [9., 1., 0.], [1., 1., 0.], None));
+            let _ = blast_weapon;
+            catches_expected += 1;
+
+            assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap().catches(), catches_expected);
+            assert_eq!(instance.members[0].member.stats.score, catches_expected as i32 * 50, "GrenadeDefuse scores +50 per catch");
+
+            let sent_owner = opcodes(&mut queues[0]);
+            let sent_remote = opcodes(&mut queues[1]);
+            if let Some(catcher_opcode) = build.events.catcher {
+                assert!(sent_owner.contains(&catcher_opcode), "Season 3 emits Catcher opcode 389 to owner");
+                assert!(sent_remote.contains(&catcher_opcode), "Season 3 emits Catcher opcode 389 to remotes");
+            }
+
+            // Hijacking ADS kills/cancels it immediately (kill_on_hijack: true) and applies 3s cancelledCooldownMs!
+            let ads_remote = instance.members[1].member.remotes[&1].as_ref().unwrap().deployment_entity(ads.instance).unwrap();
+            let hijack_cfg = hijack_data();
+            let targets = super::super::skills::Targets {
+                actor: LOCAL_PLAYER,
+                instance: Id { low: 0x799, high: 0x1_0000_0000 },
+                node: 43563,
+                camera: [3., 1.5, 0.],
+                entities: vec![(ads_remote, [0., 0., 0.])],
+            };
+            instance.members[1].member.ids.add(&[targets.instance]);
+            let hijack_at = instance.members[0].member.server_clock();
+            instance.hijack(1, &targets, &hijack_cfg);
+            let abilities0 = &instance.members[0].member.gameplay.as_ref().unwrap().player.abilities;
+            assert!(abilities0.deployment.is_none(), "ADS is destroyed on hijack instead of flipped");
+            let (_, refill_at) = abilities0.deployment_refill.expect("cancelled cooldown applied");
+            assert!(refill_at >= hijack_at + 225 && refill_at <= hijack_at + 250,
+                "Practice mode hijack-cancelled ADS refill_at={refill_at}, hijack_at={hijack_at}");
+
+            // Re-spawn ADS after 3s cancelledCooldownMs and verify 0.5x0.5x0.5 hitbox IS shootable by bullets!
+            instance.members[0].member.started -= Duration::from_millis(3100);
+            let now2 = instance.members[0].member.server_clock();
+            ads_req.object_ids = [Id { low: 0x801, ..LOCAL_PLAYER }, Id { low: 0x802, ..LOCAL_PLAYER }];
+            ads_req.echo.sequence += 1;
+            {
+                let m0 = &mut instance.members[0].member;
+                let g0 = m0.gameplay.as_mut().unwrap();
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2, now2);
+                g0.player.abilities.on_throws(build, &mut g0.player.inventory, &[ads_req.clone()], &mut m0.ids, now2, 0, [0., 0., 0.]);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2 + 100, now2 + 100);
+                g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, now2 + 101, now2 + 101);
+            }
+            let ads2 = instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment.unwrap();
+            assert!(ads2.linked());
+            instance.show(0);
+
+            let action_frame = match build.codec {
+                crate::build::Codec::Season2 => fixture!("season2-m4a1-shot-input"),
+                crate::build::Codec::Season3 => fixture!("season3-m4a1-shot-input"),
+            };
+            let mut action = input::decode(build, &crate::wire::Message::parse(&action_frame).unwrap().body, LOCAL_PLAYER, None)
+                .unwrap().weapon_actions.remove(0);
+            let ads2_remote = instance.members[1].member.remotes[&1].as_ref().unwrap().deployment_entity(ads2.instance).unwrap();
+            action.rays = vec![crate::game::actions::ProjectileRay {
+                origin: Some([0., 0.2, -3.]), end: [0., 0.2, 3.], agents: vec![ads2_remote], shot: Some((1, 0)), hits: Vec::new(),
+            }];
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() };
+            instance.damage_deployments(1, &shot);
+            assert_ne!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(ads2),
+                "ADS 0.5x0.5x0.5 hitbox is shootable by bullets");
+        }
+    }
+
+    #[tokio::test]
+    async fn flash_shield_cone_flashes_hostile_while_excluding_owner_and_bash_credits_ultra005() {
+        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM};
+        use super::super::team::Team::{Alpha, Bravo};
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log(&format!("flash-shield-{}", build.name));
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            for (idx, team, pos, angle) in [(1usize, Alpha, [0., 0., 0.], 0.0f32), (2, Bravo, [0., 0., 2.], std::f32::consts::PI)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                m.gameplay.as_mut().unwrap().player.position = crate::content::Spawn { position: pos, angle };
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            instance.share();
+
+            // Place GSK shield owner at origin facing +Z (angle = 0); hostile Bravo 6m directly ahead (+Z).
+            {
+                let m0 = &mut instance.members[0].member;
+                let now = m0.server_clock();
+                let g0 = m0.gameplay.as_mut().unwrap();
+                let gsk = crate::content::get().faction(11).unwrap();
+                g0.player.applied = Some(super::super::player::Applied { faction: 11, ability: gsk.abilities[0], character: None });
+                g0.player.inventory.grant_skills(build, LOCAL_PLAYER, gsk.abilities[0], gsk.ultimate, &mut m0.ids);
+                g0.player.abilities.select_ultimate(build, gsk.ultimate, true, &m0.ids);
+                let _ = g0.player.abilities.admin_charge(build, &g0.player.inventory, 2000, &m0.ids);
+                let req = super::super::skills::StartRequest {
+                    actor: LOCAL_PLAYER,
+                    scripts: [DEPLOY_SCRIPT, EQUIP_SCRIPT, EQUIP_SCRIPT],
+                    instance: Id { low: 0x9001, high: 1 },
+                    arguments: Vec::new(),
+                    flags: 12,
+                    reused_instance: false,
+                };
+                g0.player.abilities.on_skill_start(build, &mut g0.player.inventory, &req, &mut m0.ids, now, [0., 0., 0.]).unwrap();
+                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_WAIT_NODE }, &m0.ids, now + 1);
+            }
+            for q in &mut queues { opcodes(q); }
+
+            instance.flash_victims();
+            // Owner is excluded from FlashLook; hostile Bravo receives look_at_script StartRequest + FlashLook.
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().flash_looks.is_empty());
+            assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().flash_looks.len(), 1);
+            assert!(opcodes(&mut queues[1]).contains(&build.events.skill_start));
+
+            // Shield bash deals 70 damage crediting Flash Shield (`ITEM`).
+            let bravo_remote = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+            let mut melee_writer = crate::wire::Writer::default();
+            melee_writer.raw_id(bravo_remote);
+            for v in [0.0f32, 0., 1.] { melee_writer.float(v); }
+            let melee_body = melee_writer.into_bytes();
+
+            let before_hp = instance.members[1].member.gameplay.as_ref().unwrap().player.health;
+            instance.melee(0, &melee_body);
+            let after_hp = instance.members[1].member.gameplay.as_ref().unwrap().player.health;
+            assert_eq!(before_hp - after_hp, 70.0);
+
+            // Second lethal melee (70 + 70 >= 100) kills Bravo and verifies `ultra005` is the death weapon.
+            instance.members[0].member.started -= Duration::from_millis(build.combat.melee.unwrap().interval_ms + 10);
+            instance.melee(0, &melee_body);
+            assert!(!instance.members[1].member.gameplay.as_ref().unwrap().player.alive());
+            let mut death_frames = crate::wire::FrameReader::default();
+            while let Ok((_, bytes)) = queues[0].try_recv() { death_frames.push(&bytes); }
+            let deaths: Vec<_> = std::iter::from_fn(|| death_frames.next_frame().unwrap())
+                .map(|f| crate::wire::Message::parse(&f).unwrap())
+                .filter(|m| m.opcode == build.events.death_info)
+                .collect();
+            assert!(!deaths.is_empty());
+            let mut r = crate::wire::Reader::new(&deaths[0].body);
+            let _record = r.uint().unwrap();
+            for _ in 0..2 {
+                assert_eq!(r.byte().unwrap(), 2);
+                r.string(63).unwrap();
+            }
+            r.finite_vec3().unwrap();
+            let _ = r.int().unwrap(); let _ = r.int().unwrap();
+            let _attacker = r.uint().unwrap(); let _victim = r.uint().unwrap(); let _skill = r.uint().unwrap();
+            let weapon_idx = r.uint().unwrap();
+            assert_eq!(weapon_idx, instance.members[0].member.ids.index(ITEM).unwrap(), "shield bash death credits Flash Shield item");
+
+            // Killing the shield owner tears down their active Flash Shield and sidearm.
+            instance.damage_player(1, 0, Id::NULL, PlayerHit {
+                origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 200., rewind: 0, melee: false, hard_headed: false,
+            });
+            let g0 = instance.members[0].member.gameplay.as_ref().unwrap();
+            assert!(!g0.player.alive());
+            assert!(g0.player.abilities.flash_shield.is_none());
+            assert!(!g0.player.inventory.has_sidearm());
+        }
+    }
+
+    #[tokio::test]
+    async fn hard_hat_negates_headshot_multiplier_and_sends_non_critical_hitmarker() {
+        use super::super::team::Team::{Alpha, Bravo};
+        for build in [crate::build::season2(), crate::build::season3()] {
+            let log = log(&format!("hard-hat-{}", build.name));
+            let mut members = Vec::new();
+            let mut queues = Vec::new();
+            for (idx, team) in [(1usize, Alpha), (2, Bravo), (3, Bravo)] {
+                let mut m = playing_for(idx, build, &log);
+                m.team = Some(team);
+                m.started -= Duration::from_secs(60);
+                let (out, q) = channel(64);
+                queues.push(q);
+                members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+            }
+            let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3],
+                joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            {
+                let g1 = instance.members[1].member.gameplay.as_mut().unwrap();
+                let gsk = crate::content::get().faction(11).unwrap();
+                g1.player.applied = Some(super::super::player::Applied { faction: 11, ability: gsk.abilities[0], character: None });
+            }
+            {
+                let g2 = instance.members[2].member.gameplay.as_mut().unwrap();
+                let libertard = crate::content::get().faction(1).unwrap();
+                g2.player.applied = Some(super::super::player::Applied { faction: 1, ability: libertard.abilities[0], character: None });
+            }
+            instance.share();
+            for q in &mut queues { opcodes(q); }
+            let weapon = crate::content::get().loadouts[0].primary.item_type;
+
+            let hit_flag_nibble = |queue: &mut tokio::sync::mpsc::Receiver<(&'static str, Vec<u8>)>| {
+                let mut reader = crate::wire::FrameReader::default();
+                while let Ok((_, bytes)) = queue.try_recv() { reader.push(&bytes); }
+                let msg = std::iter::from_fn(|| reader.next_frame().unwrap())
+                    .map(|f| crate::wire::Message::parse(&f).unwrap())
+                    .find(|m| m.opcode == build.events.damage_feedback)
+                    .expect("damage feedback sent to shooter");
+                let mut r = crate::wire::Reader::new(&msg.body);
+                let _source = r.uint().unwrap();
+                let _origin = r.finite_vec3().unwrap();
+                r.byte().unwrap()
+            };
+
+            instance.damage_player(0, 1, weapon, PlayerHit {
+                origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 20., rewind: 0, melee: false, hard_headed: true,
+            });
+            let gsk_flag = hit_flag_nibble(&mut queues[0]);
+            assert_eq!((gsk_flag >> 3) & 0x3, 1, "Hard Hat headshot sends non-critical 1 << 3 hitmarker");
+
+            instance.damage_player(0, 2, weapon, PlayerHit {
+                origin: [0.; 3], impact: [0., 1.5, 5.], part: TargetPart::Head, amount: 28., rewind: 0, melee: false, hard_headed: false,
+            });
+            let normal_flag = hit_flag_nibble(&mut queues[0]);
+            assert_eq!((normal_flag >> 3) & 0x3, 2, "normal headshot sends critical 2 << 3 hitmarker");
+        }
     }
 }

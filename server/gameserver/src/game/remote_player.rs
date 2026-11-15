@@ -54,6 +54,8 @@ pub enum Shown {
     DeploymentJumpObject(Deployment),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
+    /// An active Flash Shield ultimate held by the owner at `position`.
+    FlashShield(super::skills::FlashShield, [f32; 3]),
     FieldStopped { instance: Id },
     /// A status on the player. Its graph follows the rule by a tick, in each client.
     /// The server created a sonar pulse in a graph.
@@ -69,6 +71,8 @@ pub enum Shown {
     SkillObject(EquippedSkill),
     SkillStopped(EquippedSkill),
     SkillObjectRemoved(EquippedSkill),
+    ShockWire(WorldSkillObject),
+    ShockWireRemoved { object: Id },
 }
 
 impl Shown {
@@ -108,6 +112,8 @@ pub struct Remote {
     pulses: HashMap<Id, Id>,
     /// Its statuses by the owner's rule instance, under this client's IDs.
     statuses: HashMap<Id, UserStatus>,
+    /// Active Shock Wire objects by owner's object ID.
+    shock_wires: HashMap<Id, WorldSkillObject>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
     /// Uses this client receives with the next tick, in order.
@@ -126,6 +132,14 @@ impl Remote {
     pub fn deployment_entity(&self, instance: Id) -> Option<Id> {
         self.deployments.get(&instance).map(|view| view.entity)
     }
+
+    pub fn deployment_instance(&self, instance: Id) -> Option<Id> {
+        self.deployments.get(&instance).map(|view| view.instance)
+    }
+
+    pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
+        self.shock_wires.get(&owner_object).map(|view| view.object)
+    }
     pub fn requested_object(&self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(frames) = self.deployments.values().find_map(|view| view.jump_object(build, request, self.entity, ids)) {
             return Ok(Some(frames));
@@ -141,7 +155,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -329,6 +343,16 @@ impl Remote {
                 self.fields.insert(field.instance, (instance, field.holds_shield()));
                 frames
             }
+            Shown::FlashShield(shield, position) => {
+                if self.fields.contains_key(&shield.instance) { return Ok(Vec::new()); }
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &shield.resources());
+                frames.extend(events::announce(build, ids, &[instance]));
+                frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
+                frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
+                self.fields.insert(shield.instance, (instance, true));
+                frames
+            }
             Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield)| {
                 let mut frames = super::skills::stop(build, self.entity, local, ids);
                 if shield { frames.extend(super::skills::shield_lowered(build, self.entity, ids)); }
@@ -385,6 +409,23 @@ impl Remote {
                 }
                 frames
             }
+            Shown::ShockWire(object) => {
+                if self.shock_wires.contains_key(&object.object) { return Ok(Vec::new()); }
+                let remote_object = WorldSkillObject {
+                    object: self.inventory.instance(),
+                    owner: self.entity,
+                    source: self.inventory.instance(),
+                    ..*object
+                };
+                let mut frames = events::announce(build, ids, &[remote_object.object, remote_object.source]);
+                frames.extend(remote_object.message(build, ids));
+                self.shock_wires.insert(object.object, remote_object);
+                frames
+            }
+            Shown::ShockWireRemoved { object } => {
+                self.shock_wires.remove(object)
+                    .map_or_else(Vec::new, |view| object_state::remove_skill_object(build, view.object, ids))
+            }
         })
     }
 
@@ -406,6 +447,8 @@ impl Remote {
         frames.extend(self.pulses.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
         frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
+            .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
+        frames.extend(self.shock_wires.values()
             .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
         frames

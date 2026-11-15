@@ -52,6 +52,10 @@ impl AgentState {
         }
         w.into_message(build.events.health_snapshot)
     }
+
+    pub fn is_aiming(&self) -> bool {
+        self.values & 2 != 0
+    }
 }
 
 pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {

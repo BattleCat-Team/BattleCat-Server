@@ -139,6 +139,8 @@ pub struct Events {
     /// Another player's input records, relayed to drive their agent.
     pub relayed_input: Option<u16>,
     pub remove_entity: u16,
+    /// ADS (`CatcherVolumeModifierNetworkEvent`, S3 389): target owner, position, slot, is_skill.
+    pub catcher: Option<u16>,
 }
 
 impl Events {

@@ -1,0 +1,36 @@
+{
+  "name": "ADS",
+  "item": "93D30865621F870E0002BAC0D7BDD89E",
+  "itemName": "player_weapon_skill_skill017",
+  "module": {
+    "id": "93D30865621F87260002BACA310351A3",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "93D30865621F87450002BACEBEB9F714",
+    "deployScript": "93D30865621F87330002BACCF70C805A",
+    "npcTemplate": "93D30865622A242E000795BB18DCCC99",
+    "spawnNode": 45091,
+    "trajectoryGraph": true,
+    "lifetimeMs": 30000,
+    "cooldownMs": 20000,
+    "maxFlightMs": 10000,
+    "spawnHeight": 0,
+    "maxHealth": 200,
+    "baseHealth": 100,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "destroyedScore": "SkillDestroyed",
+    "hitboxes": [
+      { "part": "body", "center": [0, 0.25, 0], "size": [0.5, 0.5, 0.5], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0.25, 0], "size": [0.5, 0.5, 0.5], "rotation": [0, 0, 0] },
+      { "part": "body", "center": [0, 0.25, 0], "size": [0.5, 0.5, 0.5], "rotation": [0, 0, 0] }
+    ],
+    "catcher": {
+      "radius": 7.0,
+      "maxCatches": 9999,
+      "cancelledCooldownMs": 3000,
+      "killOnHijack": true
+    }
+  }
+}

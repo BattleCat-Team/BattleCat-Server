@@ -53,6 +53,7 @@ pub struct Deployment {
     deploy_at: u64,
     expires_at: u64,
     phase: Phase,
+    origin: [f32; 3],
     end: TrajectoryEnd,
     heading: f32,
     counter: u8,
@@ -77,6 +78,7 @@ pub struct Deployment {
     /// The v1 Spiderbot jumped at this player (connection): its shock starts at this server clock, and
     /// the bot rides them until it ends.
     prey: Option<(usize, u64)>,
+    catches: u32,
 }
 
 impl Deployment {
@@ -98,10 +100,10 @@ impl Deployment {
                 next_patch: now + flight, plan: 0, patches: 0, reported_hit: None }
         });
         Self { instance, entity, deploy_at: now + flight, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| now + flight + lifetime),
-            phase: Phase::Flying, end: request.end,
+            phase: Phase::Flying, origin: request.origin, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None }
+            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None, catches: 0 }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -219,7 +221,8 @@ impl Deployment {
     /// Devices the server removes at once (the v2 Spiderbot's server-only path, the drone, a destroyed turret)
     /// never reach their graph's own cooldown start, so the server starts the owner's HUD cooldown.
     pub fn cooldown_script(&self) -> Option<Id> {
-        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some() || self.npc.turret.is_some()).then_some(self.npc.equip_script)
+        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some() || self.npc.turret.is_some() || self.npc.catcher.is_some())
+            .then_some(self.npc.equip_script)
     }
 
     /// Advances to the next phase when it is due and returns what the owner's client receives.
@@ -326,6 +329,43 @@ impl Deployment {
     pub fn alive(&self) -> bool { self.health > 0. }
 
     pub fn blocking(&self) -> bool { self.npc.blocking }
+
+    pub fn flying(&self) -> bool { self.phase == Phase::Flying }
+
+    /// Segment flown by a thrown deployable between `prev_now` and `now`.
+    pub fn flight_segment(&self, prev_now: u64, now: u64) -> ([f32; 3], [f32; 3]) {
+        let flight = self.end.elapsed_ms.max(0) as u64;
+        let start = self.deploy_at.saturating_sub(flight);
+        super::ads::flight_segment(self.origin, self.end.position, start, self.deploy_at, prev_now, now)
+    }
+
+    pub fn catcher(&self, now: u64) -> Option<crate::content::Catcher> {
+        self.npc.catcher.filter(|c| self.phase == Phase::Linked && self.alive() && !self.expired(now) && self.catches < c.max_catches)
+    }
+
+    #[cfg(test)]
+    pub fn catches(&self) -> u32 { self.catches }
+
+    /// Records one ADS interception if the catcher is active and below `max_catches`.
+    pub fn record_catch(&mut self, now: u64) -> bool {
+        if self.catcher(now).is_none() { return false; }
+        self.catches += 1;
+        true
+    }
+
+    pub fn kill_on_hijack(&self) -> bool {
+        self.npc.catcher.is_some_and(|c| c.kill_on_hijack)
+    }
+
+    pub fn cancelled_cooldown_ms(&self) -> Option<u64> {
+        self.npc.catcher.map(|c| c.cancelled_cooldown_ms)
+    }
+
+    /// Cancels a flying or hijacked deployment immediately.
+    pub fn cancel(&mut self, now: u64) {
+        self.health = 0.;
+        self.expires_at = now;
+    }
 
     pub fn position(&self) -> [f32; 3] { self.pos }
 
@@ -736,7 +776,7 @@ mod tests {
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None };
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, origin: [0.; 3], catches: 0 };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
