@@ -74,7 +74,7 @@ impl Instance {
                 while flight.stepped < now && !flight.expired(flight.stepped) && !finished {
                     let from = flight.position;
                     let to = flight.advance(now);
-                    let wall = collision.and_then(|map| map.contact(from, to));
+                    let wall = collision.and_then(|map| map.contact(from, to, Query::Shot));
                     let end = wall.map_or(to, |(point, _)| point);
                     if blast && self.ads_catch_segment(source, from, end, collision) {
                         finished = true;

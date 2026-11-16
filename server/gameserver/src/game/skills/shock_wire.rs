@@ -245,7 +245,8 @@ impl ShockWireState {
         for (instance, config, weapon, pos) in std::mem::take(&mut self.pending_raycast) {
             let from = [pos[0], pos[1] + 1., pos[2]];
             let to = [pos[0], pos[1] - 100., pos[2]];
-            let ground = collision.and_then(|map| map.contact(from, to)).map_or(pos, |(hit, _)| hit);
+            // Some floors block sight but let shots through; the wire still lands on them.
+            let ground = collision.and_then(|map| map.contact(from, to, crate::game::collision::Query::Sight)).map_or(pos, |(hit, _)| hit);
             self.pending_objects.push((instance, config, weapon));
             frames.extend(events::wait_for_source_vec3(build, LOCAL_PLAYER, instance, config.wait_node, ground, ids));
         }

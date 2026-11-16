@@ -212,7 +212,7 @@ impl Collision {
     }
 
     /// The nearest solid contact and its unit surface normal, for projectile ricochets.
-    pub fn contact(&self, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+    pub fn contact(&self, from: Vec3, to: Vec3, query: Query) -> Option<(Vec3, Vec3)> {
         let direction = sub(to, from);
         let inverse = direction.map(|v| 1. / v);
         let mut nearest = 1.;
@@ -224,7 +224,8 @@ impl Collision {
             if node.bounds.enter(from, inverse).is_none_or(|t| t > nearest) { continue; }
             if node.count == 0 { stack.extend([index + 1, node.start as usize]); continue; }
             for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
-                if !triangle.blocks.shots || !intersect(triangle, from, direction) { continue; }
+                let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                if !applies || !intersect(triangle, from, direction) { continue; }
                 let normal = cross(triangle.ab, triangle.ac);
                 let fraction = dot(sub(triangle.a, from), normal) / dot(direction, normal);
                 if fraction >= nearest { continue; }
@@ -402,3 +403,4 @@ mod tests {
     }
 
 }
+
