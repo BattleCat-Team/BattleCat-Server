@@ -827,12 +827,12 @@ mod tests {
         assert_eq!(captured.opcode, build.events.skill_node_finished.unwrap());
         let captured = NodeFinished::parse(&captured.body, LOCAL_PLAYER).unwrap();
         assert_eq!(captured.node, 8633);
-        assert!(abilities.on_node_finished(build, captured, &ids, 6000).is_empty(), "another graph cannot trigger our charges");
+        assert!(abilities.on_node_finished(build, captured, &ids, 6000, false).is_empty(), "another graph cannot trigger our charges");
         let quick = NodeFinished { instance: impact, ..captured };
-        assert!(abilities.on_node_finished(build, NodeFinished { node: 8632, ..quick }, &ids, 6000).is_empty(),
+        assert!(abilities.on_node_finished(build, NodeFinished { node: 8632, ..quick }, &ids, 6000, false).is_empty(),
             "only the verified quick-trigger listener authorizes detonation");
-        assert!(!abilities.on_node_finished(build, quick, &ids, 6000).is_empty());
-        assert!(abilities.on_node_finished(build, quick, &ids, 6001).is_empty(), "retransmissions cannot repeat a blast");
+        assert!(!abilities.on_node_finished(build, quick, &ids, 6000, false).is_empty());
+        assert!(abilities.on_node_finished(build, quick, &ids, 6001, false).is_empty(), "retransmissions cannot repeat a blast");
         assert_eq!(inventory.gadget_ammo, Some(spare));
         assert_eq!(inventory.gadget.unwrap().item_type, content::C4, "no detonator swap spends the spare charge");
         abilities.tick(build, &mut inventory, &mut ids, 6100, 6100);
@@ -841,7 +841,7 @@ mod tests {
         for object in &mut request.object_ids { object.low += 100; }
         assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 7000,
             request.input_clock as u64, request.origin).is_empty(), "the spare charge is still throwable");
-        assert!(abilities.on_node_finished(build, quick, &ids, 7001).is_empty(), "an old listener cannot detonate a later throw");
+        assert!(abilities.on_node_finished(build, quick, &ids, 7001, false).is_empty(), "an old listener cannot detonate a later throw");
         assert!(abilities.take_detonated().is_empty());
     }
 

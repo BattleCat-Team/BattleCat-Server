@@ -245,12 +245,15 @@ impl Abilities {
         self.field.map_or(0., |field| field.minimum_health(maximum, now))
     }
 
-    pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64) -> Vec<u8> {
+    /// `aiming`: the shield graph flashes on `ShootPressed` only while its user is not aiming; aimed
+    /// presses fire the sidearm, but the network-synced listener still reports them.
+    pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64, aiming: bool) -> Vec<u8> {
         let quick_trigger = self.grenades.iter().any(|active| active.grenade.waiting_c4()
             && active.impact == Some(request.instance)
             && matches!(active.grenade.effect, content::GrenadeEffect::C4(c4) if request.node == c4.quick_trigger_node));
         if quick_trigger { return self.trigger_c4(build, ids, now); }
         if let Some(shield) = self.flash_shield.as_mut().filter(|s| s.matches_flash_node(build, request.instance, request.node)) {
+            if aiming { return Vec::new(); }
             if let Some(frames) = shield.trigger_flash(build, LOCAL_PLAYER, ids, now) {
                 self.flash_shield_flashes.push(shield.config.flash);
                 return frames;
@@ -1846,7 +1849,7 @@ mod tests {
         assert!(abilities.add_charge(build, &inventory, ChargeEvent::SkillDestroyed, &ids).is_empty(), "charge is bounded");
         request.instance.low += 1;
         abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap();
-        abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500);
+        abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500, false);
         assert_eq!(abilities.ultimate_charge, 0);
         for _ in 0..10 { abilities.add_charge(build, &inventory, ChargeEvent::Kill, &ids); }
         abilities.tick(build, &mut inventory, &mut ids, 10_500, 10_500);
@@ -1880,12 +1883,12 @@ mod tests {
             assert_eq!(player.health, 100., "protection cannot heal through an incoming hit");
             let wrong_instance = skills::NodeFinished { instance: Id::NULL, node: 42785 };
             let wrong_node = skills::NodeFinished { instance: request.instance, node: 39936 };
-            assert!(player.abilities.on_node_finished(build, wrong_instance, &ids, 1200).is_empty());
-            assert!(player.abilities.on_node_finished(build, wrong_node, &ids, 1200).is_empty());
+            assert!(player.abilities.on_node_finished(build, wrong_instance, &ids, 1200, false).is_empty());
+            assert!(player.abilities.on_node_finished(build, wrong_node, &ids, 1200, false).is_empty());
             let deployed_at = if event {
                 let done = skills::NodeFinished { instance: request.instance, node: 42785 };
-                assert!(!player.abilities.on_node_finished(build, done, &ids, 1500).is_empty());
-                assert!(player.abilities.on_node_finished(build, done, &ids, 1501).is_empty());
+                assert!(!player.abilities.on_node_finished(build, done, &ids, 1500, false).is_empty());
+                assert!(player.abilities.on_node_finished(build, done, &ids, 1501, false).is_empty());
                 1500
             } else {
                 player.abilities.tick(build, &mut player.inventory, &mut ids, 2000, 2000);
@@ -1913,7 +1916,7 @@ mod tests {
         let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
         let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
         player.on_skill_start(build, &request, &mut ids, 0).unwrap();
-        player.abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500);
+        player.abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 500, false);
         player.on_respawn(build, &mut ids, 1000).unwrap();
         assert_eq!(player.abilities.field.unwrap().instance, request.instance);
         assert_eq!(player.abilities.ultimate_charge, 0);
@@ -1964,7 +1967,7 @@ mod tests {
             let mut request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
             assert!(opcodes(&abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 0, [0.; 3]).unwrap())
                 .contains(&build.events.skill_start));
-            abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 0);
+            abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 0, false);
             let ended = abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
             assert!(opcodes(&ended).contains(&build.events.skill_stop));
             request.instance.low += 1;
@@ -2111,12 +2114,15 @@ mod tests {
 
             // Flash node trigger obeys 5 s cooldown.
             let nf = skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE };
-            let flash1 = abilities.on_node_finished(build, nf, &ids, 21_000);
+            // An aimed press fires the sidearm without flashing or spending the cooldown.
+            assert!(abilities.on_node_finished(build, nf, &ids, 20_900, true).is_empty());
+            assert!(abilities.take_flash_shield_flashes().is_empty());
+            let flash1 = abilities.on_node_finished(build, nf, &ids, 21_000, false);
             assert_eq!(opcodes(&flash1).len(), usize::from(build.flash_shield_wait_node.is_some()));
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
-            abilities.on_node_finished(build, nf, &ids, 25_999);
+            abilities.on_node_finished(build, nf, &ids, 25_999, false);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 0);
-            abilities.on_node_finished(build, nf, &ids, 26_000);
+            abilities.on_node_finished(build, nf, &ids, 26_000, false);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
 
             // Equipping the modified 93R keeps Flash Shield running; swapping to primary tears it down.

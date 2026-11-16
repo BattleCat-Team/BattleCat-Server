@@ -4994,7 +4994,7 @@ mod tests {
                     reused_instance: false,
                 };
                 g0.player.abilities.on_skill_start(build, &mut g0.player.inventory, &req, &mut m0.ids, now, [0., 0., 0.]).unwrap();
-                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE }, &m0.ids, now + 1);
+                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE }, &m0.ids, now + 1, false);
             }
             for q in &mut queues { opcodes(q); }
 

@@ -541,7 +541,7 @@ impl Member {
                 Ok(request) => {
                     let player = &mut self.gameplay.as_mut()?.player;
                     if player.phase != player::Phase::Playing || player.health <= 0. { return None; }
-                    let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock);
+                    let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock, player.aiming);
                     (!frames.is_empty()).then_some(("skill-node-finished", frames))
                 }
                 Err(error) => self.rejected(event, error),
