@@ -704,7 +704,7 @@ impl Instance {
             let weapon = self.members[index].member.gameplay.as_ref().and_then(|practice| practice.player.inventory.skill_items().map(|items| items[0].1));
             if let Some(weapon) = weapon {
                 self.damage_player(index, victim, weapon, PlayerHit { origin: eye, impact: position, part: TargetPart::Body,
-                    amount: teleport.damage, rewind: 0, melee: true, hard_headed: false });
+                    amount: teleport.damage, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
