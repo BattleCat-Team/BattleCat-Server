@@ -135,6 +135,10 @@
     "EBE060C25ED6282300033CB8C360A908": {
       "module": { "id": "EBE060C25ED66DBB00032CB26EBFC81D", "socket": 0 },
       "ammo": { "clip": 9999, "reserve": 0 }
+    },
+    "2736EF8C643512F500030654DF92D201": {
+      "module": { "id": "2736EF8C6435113C000305344AAD7BCB", "socket": 0 },
+      "ammo": { "clip": 9999, "reserve": 0 }
     }
   },
   "blasts": {
