@@ -410,6 +410,11 @@ impl Deployment {
         let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
         let range = collision.and_then(|map| map.obstacle(origin, goal))
             .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
+        // Keep the body clear of walls beside and above its path, and of walls met at a slant.
+        let range = collision.map_or(range, |map| {
+            let end = std::array::from_fn(|i| origin[i] + direction[i] * range);
+            map.clear_travel(origin, end, config.wall_padding)
+        });
         let time = now.saturating_sub(self.linked_at) as f32 / 1000.;
         let accelerating = time.min(config.speed / config.acceleration);
         let distance = (0.5 * config.acceleration * accelerating * accelerating + config.speed * (time - accelerating)).min(range);

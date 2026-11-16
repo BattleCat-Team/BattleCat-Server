@@ -219,6 +219,34 @@ impl Collision {
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))
     }
 
+    /// Distances to the nearest surface (up to `reach`) along eight horizontal directions and straight up.
+    pub fn probes(&self, at: Vec3, reach: f32) -> [f32; 9] {
+        std::array::from_fn(|index| {
+            let direction = if index == 8 { [0., 1., 0.] } else {
+                let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+                [angle.sin(), 0., angle.cos()]
+            };
+            let end = std::array::from_fn(|axis| at[axis] + direction[axis] * reach);
+            self.obstacle(at, end).map_or(reach, |hit| dot(sub(hit, at), sub(hit, at)).sqrt())
+        })
+    }
+
+    /// The farthest distance along `from` -> `to` a body can travel without closing within `clearance` of a
+    /// surface to its side or above (a probe already nearer at the start is not counted against it).
+    pub fn clear_travel(&self, from: Vec3, to: Vec3, clearance: f32) -> f32 {
+        let length = dot(sub(to, from), sub(to, from)).sqrt();
+        let start = self.probes(from, clearance);
+        let mut travelled = 0.;
+        while travelled < length {
+            let next = (travelled + 0.5).min(length);
+            let point = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * (next / length));
+            let here = self.probes(point, clearance);
+            if here.iter().zip(&start).any(|(now, first)| *now < clearance && *now < first - 0.01) { break; }
+            travelled = next;
+        }
+        travelled
+    }
+
     /// The nearest solid contact and its unit surface normal, for projectile ricochets.
     pub fn contact(&self, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
         let direction = sub(to, from);
@@ -362,6 +390,21 @@ mod tests {
         assert!((at[0] - 4.).abs() < 0.01, "the sight-only wall comes first: {at:?}");
         assert!(world.contact([0., 1., 0.], [6., 1., 0.]).is_none(), "shots pass it");
         assert_eq!(world.obstacle([0., 6., 0.], [10., 6., 0.]), None, "over the walls");
+    }
+
+    #[test]
+    fn bodies_keep_their_clearance_from_walls_beside_and_ahead() {
+        // A wall at z = 1.5 runs along the path of travel (x axis): the body must not close within 2 m of it.
+        let side = [([[-20., 0., 1.5], [-20., 5., 1.5], [20., 0., 1.5]], SOLID), ([[-20., 5., 1.5], [20., 5., 1.5], [20., 0., 1.5]], SOLID)];
+        let world = Collision::new(side);
+        // Starting 3 m from it, drifting toward it stops where it would come within 2 m.
+        let travel = world.clear_travel([0., 1., -1.5], [0., 1., 1.], 2.);
+        assert!(travel < 1.2, "stopped near z = -0.5: {travel}");
+        assert!((world.clear_travel([0., 1., -1.5], [10., 1., -1.5], 2.) - 10.).abs() < 0.01, "parallel travel is free");
+        // Head-on at a wall at x = 6.
+        let ahead = Collision::new(wall(6., SOLID));
+        let travel = ahead.clear_travel([0., 1., 0.], [10., 1., 0.], 2.);
+        assert!((3.5..=4.).contains(&travel), "stops 2 m short: {travel}");
     }
 
     #[test]
