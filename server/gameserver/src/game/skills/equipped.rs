@@ -145,10 +145,13 @@ impl Field {
         let FieldEffect::Damage { object: Some(kind), .. } = self.field.effect else { return None; };
         if self.object.is_some() || request.source != self.instance || request.type_id != kind.type_id
             || request.node != kind.spawn_node || request.bound { return None; }
-        if super::ballistic::distance(self.position, request.position) > 3. { return None; }
+        // Drone Swarm's spike reports its position relative to the deployment ([0, 0.01, 0] in a capture); a
+        // world position must lie at the deployment. The object is echoed as reported.
+        let relative = super::ballistic::distance([0.; 3], request.position) <= 3.;
+        if !relative && super::ballistic::distance(self.position, request.position) > 3. { return None; }
         let object = object_state::WorldSkillObject { object: request.object, owner, source: self.instance, kind,
             position: request.position, rotation: request.rotation };
-        self.position = object.position;
+        if !relative { self.position = object.position; }
         self.object = Some(object);
         Some(object)
     }

@@ -1356,3 +1356,24 @@ mod log_scan {
         }
     }
 }
+
+#[cfg(test)]
+mod object_scan {
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints the skill object requests clients sent.
+    #[test]
+    #[ignore]
+    fn print_logged_object_requests() {
+        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
+        let build = crate::build::season3();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_object_request)) { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let message = Message::parse(&frame).unwrap();
+            let actor = crate::game::skills::ObjectRequest::actor(build, &message.body).unwrap();
+            eprintln!("{} {:?}", value["utc"], crate::game::skills::ObjectRequest::parse(build, &message.body, actor));
+        }
+    }
+}

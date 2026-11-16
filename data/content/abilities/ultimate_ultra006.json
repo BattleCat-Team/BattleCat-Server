@@ -10,7 +10,7 @@
     "type": "deployed-field",
     "equipScript": "2705146762AFF7250002FCB755F0B8D3",
     "deployScript": "2705146762AFFDA80002FDDA0528629B",
-    "flags": 10,
+    "flags": 12,
     "durationMs": 20000,
     "charge": 2000,
     "activation": {
