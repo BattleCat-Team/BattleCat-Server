@@ -11,7 +11,7 @@ impl Instance {
             let Some(deployment) = gameplay.player.abilities.deployment.as_mut() else { continue; };
             let Some(turret) = deployment.standing_turret(now) else { continue; };
             let (conn, team) = deployment.taken_by().unwrap_or(owner_side);
-            let origin = above(deployment.position(), 0.8);
+            let origin = deployment.muzzle();
             let weapon = deployment.weapon();
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == conn) else { continue; };
             let member = &self.members[owner].member;
@@ -21,7 +21,7 @@ impl Instance {
                 let player = &seat.member.gameplay.as_ref()?.player;
                 let impact = above(player.position.position, BODY_HEIGHT);
                 let range = distance(origin, impact);
-                (player.alive() && range <= turret.range && collision.is_some_and(|map| !map.blocked(origin, impact, Query::Sight)))
+                (player.alive() && player.can_be_tech_targeted(member.build) && range <= turret.range && collision.is_some_and(|map| !map.blocked(origin, impact, Query::Sight)))
                     .then_some((index, impact, range))
             }).min_by(|a, b| a.2.total_cmp(&b.2));
             let tracked = target.map(|(index, point, _)| (self.members[index].member.conn(), point));

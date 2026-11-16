@@ -211,6 +211,14 @@ impl Collision {
         Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * high))
     }
 
+    /// Where a flying device first meets a surface. Some solid walls block only sight in the baked
+    /// collision (Arena's climbing wall), so a device stops at either kind.
+    pub fn obstacle(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let distance = |point: &Vec3| dot(sub(*point, from), sub(*point, from));
+        [self.impact(from, to, Query::Sight), self.impact(from, to, Query::Shot)].into_iter().flatten()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
     /// The nearest solid contact and its unit surface normal, for projectile ricochets.
     pub fn contact(&self, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
         let direction = sub(to, from);
@@ -344,6 +352,16 @@ mod tests {
         assert!(!world.blocked([0., 6., 0.], [10., 6., 0.], Query::Shot), "over the walls");
         assert!(!world.blocked([3., 1., 0.], [4., 1., 0.], Query::Shot), "between the walls");
         assert!(!world.blocked(from, [6., 1., 0.], Query::Sight), "a segment ending on a surface is not blocked by it");
+    }
+
+    #[test]
+    fn flying_devices_stop_at_the_nearest_surface_of_either_kind() {
+        let sight_only = Blocks { sight: true, shots: false };
+        let world = Collision::new(wall(4., sight_only).into_iter().chain(wall(8., SOLID)));
+        let at = world.obstacle([0., 1., 0.], [10., 1., 0.]).unwrap();
+        assert!((at[0] - 4.).abs() < 0.01, "the sight-only wall comes first: {at:?}");
+        assert!(world.contact([0., 1., 0.], [6., 1., 0.]).is_none(), "shots pass it");
+        assert_eq!(world.obstacle([0., 6., 0.], [10., 6., 0.]), None, "over the walls");
     }
 
     #[test]

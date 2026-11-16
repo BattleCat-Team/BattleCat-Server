@@ -99,6 +99,11 @@ impl Grenade {
 
     pub fn position(self) -> [f32; 3] { self.end.position }
 
+    pub fn area_damage(self) -> Option<(crate::content::AreaDamage, Option<i32>)> {
+        let crate::content::Mechanic::ThrownScript(thrown) = crate::content::get().ability(self.weapon)?.mechanic? else { return None; };
+        Some((thrown.area_damage?, thrown.impact_wait))
+    }
+
     /// The world accepted the hit on `victim`: the grenade attaches where it hit, now, and its fuse starts there.
     pub fn stick(&mut self, victim: usize, victim_position: [f32; 3], now: u64) {
         let stuck = self.stuck.as_mut().expect("a reported hit");

@@ -19,6 +19,8 @@ const REPORTED_HIT_REACH: f32 = 5.;
 const REPORTED_HIT_OFFSET: f32 = 1.5;
 
 /// The distance from `point` to the segment `a`-`b`.
+fn above([x, y, z]: [f32; 3], height: f32) -> [f32; 3] { [x, y + height, z] }
+
 fn segment_distance(point: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
     let ab: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
     let length = ab.iter().map(|v| v * v).sum::<f32>();
@@ -103,7 +105,8 @@ impl Deployment {
         Self { instance, entity, deploy_at, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| deploy_at + lifetime),
             phase: Phase::Flying, origin: request.origin, end: request.end,
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
-            pos: drone.map_or(request.end.position, |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
+            pos: drone.map_or(if npc.flying_turret.is_some() { above(request.end.position, npc.spawn_height) } else { request.end.position },
+                |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
             next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None, catches: 0 }
     }
 
@@ -224,7 +227,7 @@ impl Deployment {
     /// Devices the server removes at once (the v2 Spiderbot's server-only path, the drone, a destroyed turret)
     /// never reach their graph's own cooldown start, so the server starts the owner's HUD cooldown.
     pub fn cooldown_script(&self) -> Option<Id> {
-        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some() || self.npc.turret.is_some() || self.npc.catcher.is_some())
+        (self.npc.spiderbot.is_some() || self.npc.incinerator.is_some() || self.npc.turret.is_some() || self.npc.catcher.is_some() || self.npc.legion.is_some() || self.npc.flying_turret.is_some())
             .then_some(self.npc.equip_script)
     }
 
@@ -369,6 +372,55 @@ impl Deployment {
 
     pub fn position(&self) -> [f32; 3] { self.pos }
 
+    pub fn legion(&self, now: u64) -> Option<crate::content::Legion> {
+        self.npc.legion.filter(|config| self.linked() && self.alive() && !self.expired(now) && now >= self.linked_at + config.arm_ms)
+    }
+
+    pub fn legion_detonates(&self, now: u64, target: Option<[f32; 3]>) -> bool {
+        let Some(config) = self.legion(now) else { return false; };
+        self.prey.is_some_and(|(_, started)| now >= started + config.chase_ms)
+            || target.is_some_and(|at| super::ballistic::distance(self.pos, at) <= config.trigger_radius)
+    }
+
+    pub fn fly_legion(&mut self, target: usize, goal: [f32; 3], now: u64, collision: Option<&crate::game::collision::Collision>)
+        -> Option<crate::game::npc::MotionPlan> {
+        let config = self.legion(now)?;
+        let (_, started) = *self.prey.get_or_insert((target, now));
+        let time = now.saturating_sub(started) as f32 / 1000.;
+        let speed = (config.acceleration * time).min(config.speed);
+        let budget = speed * now.saturating_sub(self.stepped_at).min(100) as f32 / 1000.;
+        self.stepped_at = now;
+        let from = self.pos;
+        let delta: [f32; 3] = std::array::from_fn(|i| goal[i] - from[i]);
+        let distance = super::ballistic::distance(from, goal);
+        if distance < 0.001 || budget < 0.001 { return None; }
+        let to = std::array::from_fn(|i| from[i] + delta[i] * (budget / distance).min(1.));
+        if collision.is_some_and(|map| map.obstacle(from, to).is_some()) { return None; }
+        self.yaw = delta[0].atan2(delta[2]);
+        self.pos = to;
+        Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to, speed, self.yaw))
+    }
+
+    pub fn fly_turret(&mut self, now: u64, collision: Option<&crate::game::collision::Collision>)
+        -> Option<crate::game::npc::MotionPlan> {
+        let config = self.npc.flying_turret?;
+        if !self.linked() || !self.alive() || self.expired(now) { return None; }
+        let origin = above(self.end.position, self.npc.spawn_height);
+        let direction = [self.heading.sin(), 0., self.heading.cos()];
+        let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
+        let range = collision.and_then(|map| map.obstacle(origin, goal))
+            .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
+        let time = now.saturating_sub(self.linked_at) as f32 / 1000.;
+        let accelerating = time.min(config.speed / config.acceleration);
+        let distance = (0.5 * config.acceleration * accelerating * accelerating + config.speed * (time - accelerating)).min(range);
+        let to = std::array::from_fn(|i| origin[i] + direction[i] * distance);
+        let from = self.pos;
+        self.pos = to;
+        if super::ballistic::distance(from, to) < 0.001 { return None; }
+        Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to,
+            (config.acceleration * time).min(config.speed).max(0.1), self.yaw))
+    }
+
     /// The turret's settings while it stands; it tracks every tick and fires on its own cadence.
     pub fn standing_turret(&self, now: u64) -> Option<crate::content::Turret> {
         self.npc.turret.filter(|_| self.linked() && self.alive() && !self.expired(now))
@@ -377,13 +429,21 @@ impl Deployment {
     pub fn take_turret_shot(&mut self, now: u64) -> bool {
         let Some(turret) = self.npc.turret else { return false };
         if now < self.next_shot { return false; }
-        self.next_shot = now + turret.tick_ms;
+        // Keep the remainder of the world tick, so the rate stays the weapon's rather than rounding up to whole ticks.
+        // After a pause the cadence restarts from now, so missed rounds never come out as a burst.
+        let base = if now < self.next_shot + turret.tick_ms { self.next_shot } else { now };
+        self.next_shot = base + turret.tick_ms;
         true
+    }
+
+    /// Where a turret's rounds start: the standing turret's barrel, or under a flying turret's body.
+    pub fn muzzle(&self) -> [f32; 3] {
+        above(self.pos, if self.npc.flying_turret.is_some() { 0. } else { 0.8 })
     }
 
     pub fn track_target(&mut self, config: crate::content::Turret, target: Option<(usize, [f32; 3])>, now: u64)
         -> (Option<[f32; 3]>, Option<[f32; 3]>) {
-        let origin = [self.pos[0], self.pos[1] + 0.8, self.pos[2]];
+        let origin = self.muzzle();
         self.tracking.step(config, target, origin, now)
     }
 
@@ -506,7 +566,7 @@ impl Deployment {
 
     /// The acquire time every client's alert graph reads before it switches the turret to Combat.
     fn turret_metadata(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        self.npc.turret.map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
+        self.npc.turret.filter(|_| self.npc.flying_turret.is_none()).map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
             &[(build.turret_acquire_metadata.expect("checked with the build"), events::MetaValue::Float(turret.acquire_ms as f32 / 1000.))], ids))
     }
 
@@ -556,7 +616,7 @@ impl Deployment {
         }
         // The turret's and the hunting Spiderbot's deploy graphs wait for a death or lifetime they never see
         // once the NPC is gone and keep the HUD active until they time out; the server's cooldown takes over.
-        if self.npc.turret.is_some() || self.hunter.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
+        if self.npc.turret.is_some() || self.hunter.is_some() || self.npc.flying_turret.is_some() || self.npc.legion.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
         frames
     }
 
@@ -595,7 +655,7 @@ impl Deployment {
     fn spawn(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         let [x, y, z] = self.pos;
         let mut frames = crate::game::npc::Npc { entity: self.entity, template: self.npc.npc_template,
-            spawn: crate::content::Spawn { position: [x, y + if self.drone.is_some() { 0. } else { self.npc.spawn_height }, z], angle: self.yaw },
+            spawn: crate::content::Spawn { position: [x, y + if self.drone.is_some() || self.npc.flying_turret.is_some() { 0. } else { self.npc.spawn_height }, z], angle: self.yaw },
             owner: actor, instance: self.spawn_instance() }.create(build, ids);
         if let Some(drone) = self.npc.incinerator {
             frames.extend(crate::game::npc::Npc { entity: self.proxy().expect("drone proxy"), template: drone.proxy_template,
@@ -807,6 +867,19 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.instance, barrier.entity]);
         assert_eq!(barrier.spawn_result(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-spawn-result"));
         assert_eq!(barrier.spawn_result(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-spawn-result"));
+    }
+
+    #[test]
+    fn a_turret_keeps_its_rate_of_fire_between_world_ticks() {
+        let ability = crate::content::get().ability(Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Stolas mechanic") };
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let mut stolas = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        // 30 Hz world ticks over 5.97 s at 550 RPM (109 ms): 55 rounds, not one per four ticks (45).
+        let shots = (0..180u64).filter(|tick| stolas.take_turret_shot(10_000 + tick * 100 / 3)).count();
+        assert_eq!(shots, 55);
     }
 
     #[test]

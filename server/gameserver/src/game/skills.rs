@@ -39,6 +39,13 @@ pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) 
         reused_instance: false }.message(ids, build)
 }
 
+/// Starts a graph whose `Init` takes one `float3` pin, such as Legion's detonation (`TargetPosition`).
+pub fn start_at(build: &Build, actor: Id, script: Id, instance: Id, position: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,
+        arguments: vec![Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", position[0], position[1], position[2]) }],
+        flags: 0, reused_instance: false }.message(ids, build)
+}
+
 /// Starts a talent rule's graph, which reads its time left from the rule instance on the client.
 pub fn start_for_rule(build: &Build, actor: Id, script: Id, instance: Id, rule_instance: Id, ids: &IdTable) -> Vec<u8> {
     StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,

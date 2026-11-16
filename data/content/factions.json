@@ -239,7 +239,8 @@
      "name": "factionAttribute_trait010",
      "script": "64F4C54962E9EDA40002FD71E7C23E77"
     }
-   ]
+   ],
+   "meleeSpecialDamage": 140
   },
   {
    "faction": 11,

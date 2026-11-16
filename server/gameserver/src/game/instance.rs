@@ -26,6 +26,10 @@ use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote
 
 #[path = "instance_highwaymen.rs"]
 mod highwaymen;
+#[path = "instance_wolves.rs"]
+mod wolves;
+#[path = "instance_combat_fields.rs"]
+mod combat_fields;
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
@@ -952,12 +956,19 @@ impl Instance {
     /// RShared_MeleePushNetworkEvent: the client names the soldier its melee reached. This is also
     /// Blitz Shield's bash; `myCanImpact` is off, so the shield adds no impact damage of its own.
     fn melee(&mut self, index: usize, body: &[u8]) {
-        let parsed = (|| -> anyhow::Result<(Id, [f32; 3])> {
-            let mut r = crate::wire::Reader::new(body);
-            Ok((r.raw_id()?, r.finite_vec3()?))
-        })();
         let sender = &self.members[index].member;
-        let Ok((target, _)) = parsed else {
+        let season3 = sender.build.codec == crate::build::Codec::Season3;
+        // S3 follows the swing direction with its kind: 1 a tap (MeleePush), 2 a held swing (MeleeSpecial).
+        let parsed = (|| -> anyhow::Result<(Id, bool)> {
+            let mut r = crate::wire::Reader::new(body);
+            let target = r.raw_id()?;
+            r.finite_vec3()?;
+            let special = if season3 {
+                match r.byte()? { 1 => false, 2 => true, kind => anyhow::bail!("melee kind {kind}") }
+            } else { false };
+            Ok((target, special))
+        })();
+        let Ok((target, special)) = parsed else {
             self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": "malformed"}));
             return;
         };
@@ -965,6 +976,14 @@ impl Instance {
             else { return; };
         let player = &gameplay.player;
         if !player.alive() { return; }
+        // Only a faction with `myMeleeSpecialEnabled` binds the held swing (Assassins' Hidden Blade).
+        let damage = if special {
+            let Some(damage) = player.melee_special_damage() else {
+                self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": "special"}));
+                return;
+            };
+            damage
+        } else { melee.damage };
         let origin = player.position.position;
         let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
         enum MeleeTarget {
@@ -1025,15 +1044,15 @@ impl Instance {
         let player = &mut member.gameplay.as_mut().expect("the attacker plays").player;
         if !player.take_melee(now, melee.interval_ms) { return; }
         // A bash credits the held shield (`70` dmg for Flash Shield `ultra005`, base melee for Blitz Shield), not the stowed weapon.
-        let (bash_damage, weapon) = player.abilities.shield_melee(melee.damage, player.inventory.ability().map(|(_, item_type)| item_type));
+        let (bash_damage, weapon) = player.abilities.shield_melee(damage, player.inventory.ability().map(|(_, item_type)| item_type));
         let frames = player.abilities.end_status(member.build, &member.ids, now);
         if !frames.is_empty() { self.members[index].send(("melee-end-status", frames), &self.log); }
         match hit {
             MeleeTarget::Soldier(victim, impact) => {
                 self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: bash_damage, rewind: 0, melee: true, hard_headed: false });
             }
-            MeleeTarget::Deployment(owner, _) => self.damage_deployment(index, owner, melee.damage),
-            MeleeTarget::ShockWire(owner, object, _) => self.damage_shock_wire_by(index, owner, object, melee.damage),
+            MeleeTarget::Deployment(owner, _) => self.damage_deployment(index, owner, damage),
+            MeleeTarget::ShockWire(owner, object, _) => self.damage_shock_wire_by(index, owner, object, damage),
         }
     }
 
@@ -1118,7 +1137,7 @@ impl Instance {
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
-            frames.extend(player.abilities.end_ability_field(member.build, &player.inventory, &member.ids, now));
+            frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
@@ -1731,6 +1750,10 @@ impl Instance {
             let (conn, build) = (member.conn(), member.build);
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
+            let frames = gameplay.player.abilities.fly_turret(build, now, collision, &member.ids);
+            if !frames.is_empty() { self.members[owner].send(("stolas-flight", frames), &self.log); }
+            let member = &mut self.members[owner].member;
+            let gameplay = member.gameplay.as_mut().expect("device owner");
             let (frames, update) = gameplay.player.abilities.fly_deployment(build, now, collision, &member.ids);
             if !frames.is_empty() { self.members[owner].send(("incinerator-flight", frames), &self.log); }
             let Some((deployment, patch, finished)) = update else { continue; };
@@ -2125,6 +2148,7 @@ impl Instance {
             gameplay.swept_by.retain(|key| sweeps.iter().any(|sweep| sweep.key == *key));
             for sweep in sweeps.iter().filter(|sweep| hostile(sweep, conn, team) && sweep.shock.is_none_or(|(victim, _)| victim == conn)) {
                 if !player.alive() || (!sweep.standing && gameplay.swept_by.contains(&sweep.key))
+                    || (sweep.standing && !player.can_be_tech_targeted(build))
                     || distance(sweep.position, player.position.position) > sweep.radius { continue; }
                 let lockout = sweep.lockout;
                 if sweep.standing {
@@ -2536,7 +2560,7 @@ impl Instance {
                 let eye = above(deployment.position(), 0.3);
                 self.members.iter().filter(|seat| team.is_some() && seat.member.team.is_some() && seat.member.team != team)
                     .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| (seat.member.conn(), &gameplay.player)))
-                    .filter(|(_, player)| player.alive())
+                    .filter(|(_, player)| player.alive() && player.can_be_tech_targeted(member.build))
                     .map(|(conn, player)| (conn, player.position.position))
                     .filter(|&(_, at)| distance(eye, at) <= hunter.chase_range
                         && collision.is_none_or(|map| in_sight(map, eye, above(at, BODY_HEIGHT))))
@@ -2636,6 +2660,7 @@ impl Instance {
         self.device_views();
         self.spiderbots();
         self.drones();
+        self.legions();
         self.turrets();
         self.ballistic_weapons();
         self.mine_triggers();
@@ -2645,6 +2670,7 @@ impl Instance {
         self.smoke_clouds();
         self.flames();
         self.area_weapons();
+        self.combat_fields();
         self.area_heal();
         self.proximity_heal();
         self.resolve_shock_wires();
@@ -4592,6 +4618,7 @@ mod tests {
             let mut w = crate::wire::Writer::with_ids(&instance.members[1].member.ids);
             w.raw_id(viewed_wire);
             for c in [0.5f32, 0., 0.] { w.float(c); }
+            if build.codec == crate::build::Codec::Season3 { w.byte(1); }
             let melee_body = w.into_bytes();
             let before_score = instance.members[1].member.stats.score;
             instance.melee(1, &melee_body);
@@ -4931,6 +4958,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn held_melee_is_the_assassins_hidden_blade() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let log = log("hidden-blade");
+        let mut members = Vec::new();
+        for (idx, team, pos) in [(1usize, Alpha, [0., 0., 0.]), (2, Bravo, [0., 0., 1.])] {
+            let mut m = playing_for(idx, build, &log);
+            m.team = Some(team);
+            m.started -= Duration::from_secs(60);
+            m.gameplay.as_mut().unwrap().player.position = crate::content::Spawn { position: pos, angle: 0. };
+            let (out, _) = channel(64);
+            members.push(Seat { member: m, outgoing: out, slot: idx as u64 - 1 });
+        }
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
+            joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, tick: Duration::from_millis(33),
+            status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        instance.share();
+        let bravo = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+        let swing = |kind: u8| {
+            let mut w = crate::wire::Writer::default();
+            w.raw_id(bravo);
+            for v in [0.0f32, 0., 1.] { w.float(v); }
+            w.byte(kind);
+            w.into_bytes()
+        };
+        let health = |instance: &Instance| instance.members[1].member.gameplay.as_ref().unwrap().player.health;
+
+        let before = health(&instance);
+        instance.melee(0, &swing(2));
+        assert_eq!(health(&instance), before, "DedSec cannot hold the swing");
+
+        let assassins = crate::content::get().faction(9).unwrap();
+        instance.members[0].member.gameplay.as_mut().unwrap().player.applied =
+            Some(super::super::player::Applied { faction: 9, ability: assassins.abilities[0], character: None });
+        instance.melee(0, &swing(1));
+        assert_eq!(before - health(&instance), 70., "a tap is the ordinary melee");
+        instance.members[1].member.gameplay.as_mut().unwrap().player.health = before;
+        instance.members[0].member.started -= Duration::from_secs(5);
+        instance.melee(0, &swing(2));
+        assert!(!instance.members[1].member.gameplay.as_ref().unwrap().player.alive(), "the hidden blade deals 140");
+    }
+
+    #[tokio::test]
     async fn flash_shield_cone_flashes_hostile_while_excluding_owner_and_bash_credits_ultra005() {
         use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM};
         use super::super::team::Team::{Alpha, Bravo};
@@ -4987,6 +5058,7 @@ mod tests {
             let mut melee_writer = crate::wire::Writer::default();
             melee_writer.raw_id(bravo_remote);
             for v in [0.0f32, 0., 1.] { melee_writer.float(v); }
+            if build.codec == crate::build::Codec::Season3 { melee_writer.byte(1); }
             let melee_body = melee_writer.into_bytes();
 
             let before_hp = instance.members[1].member.gameplay.as_ref().unwrap().player.health;

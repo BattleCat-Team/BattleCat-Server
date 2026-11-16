@@ -26,6 +26,8 @@ pub struct Field {
     deployed: bool,
     until: u64,
     field: DeployedField,
+    next_damage: u64,
+    object: Option<object_state::WorldSkillObject>,
 }
 
 impl Field {
@@ -43,9 +45,12 @@ impl Field {
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
         let (deploy_at, deployed) = match field.effect {
             FieldEffect::Healing { activation, .. } => (now + activation.timeout_ms, false),
+            FieldEffect::Damage { activation: Some(activation), .. } => (now + activation.timeout_ms, false),
+            FieldEffect::Damage { activation: None, .. } => (now, true),
             FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } | FieldEffect::Timed { .. } => (now, true),
         };
-        Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field }
+        Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field,
+            next_damage: deploy_at, object: None }
     }
 
     /// Resources the deployment's start references, in announcement order.
@@ -73,8 +78,10 @@ impl Field {
     pub fn deployed(self) -> bool { self.deployed }
     pub fn deploy_at(self) -> u64 { self.deploy_at }
     pub fn deploy_node(self) -> Option<i32> {
-        let FieldEffect::Healing { activation, .. } = self.field.effect else { return None; };
-        Some(activation.deploy_node)
+        match self.field.effect {
+            FieldEffect::Healing { activation, .. } | FieldEffect::Damage { activation: Some(activation), .. } => Some(activation.deploy_node),
+            _ => None,
+        }
     }
     pub fn item_type(self) -> Id { self.item_type }
 
@@ -94,10 +101,13 @@ impl Field {
     }
 
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
-        super::stop(build, actor, self.instance, ids)
+        let mut frames = super::stop(build, actor, self.instance, ids);
+        if let Some(object) = self.object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
+        frames
     }
 
     pub fn charge(self) -> Option<i32> {
+        if let FieldEffect::Damage { charge, .. } = self.field.effect { return charge; }
         let (FieldEffect::Healing { charge, .. } | FieldEffect::Lockout { charge, .. }) = self.field.effect else { return None; };
         Some(charge)
     }
@@ -117,11 +127,45 @@ impl Field {
         encode_shield_raised(actor, instance, shield.module, self.item_type, shield.health, self.field.equip_script, ids, build)
     }
     pub fn cooldown_ms(self) -> Option<u64> {
+        if let FieldEffect::Damage { cooldown_ms, .. } = self.field.effect { return cooldown_ms; }
         let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms }) = self.field.effect else { return None; };
         Some(cooldown_ms)
     }
 
     pub fn equip_script(self) -> Id { self.field.equip_script }
+
+    pub fn activation_wait_node(self) -> Option<i32> {
+        let FieldEffect::Damage { activation: Some(activation), .. } = self.field.effect else { return None; };
+        Some(activation.deploy_node)
+    }
+
+    pub fn object(self) -> Option<object_state::WorldSkillObject> { self.object }
+
+    pub fn accept_object(&mut self, request: &ObjectRequest, owner: Id) -> Option<object_state::WorldSkillObject> {
+        let FieldEffect::Damage { object: Some(kind), .. } = self.field.effect else { return None; };
+        if self.object.is_some() || request.source != self.instance || request.type_id != kind.type_id
+            || request.node != kind.spawn_node || request.bound { return None; }
+        if super::ballistic::distance(self.position, request.position) > 3. { return None; }
+        let object = object_state::WorldSkillObject { object: request.object, owner, source: self.instance, kind,
+            position: request.position, rotation: request.rotation };
+        self.position = object.position;
+        self.object = Some(object);
+        Some(object)
+    }
+
+    pub fn take_area_damage(&mut self, now: u64) -> Option<(crate::content::AreaDamage, [f32; 3])> {
+        let FieldEffect::Damage { area_damage, .. } = self.field.effect else { return None; };
+        if !self.deployed || self.expired(now) || now < self.deploy_at + area_damage.delay_ms || now < self.next_damage { return None; }
+        self.next_damage = now + area_damage.tick_ms;
+        Some((area_damage, self.position))
+    }
+
+    pub fn ready(&mut self, now: u64) -> Option<i32> {
+        let FieldEffect::Damage { activation: Some(activation), .. } = self.field.effect else { return None; };
+        if self.deployed || now < self.deploy_at { return None; }
+        self.deploy(now);
+        Some(activation.deploy_node)
+    }
 
     pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
         if !self.deployed || self.expired(now) { return None; }

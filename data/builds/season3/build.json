@@ -4,6 +4,7 @@
   "protocolVersion": 144395,
   "codec": "season3",
   "defaultPort": 20003,
+  "techTargetingImmunity": ["3AB3094D62B4FACD0002FBDD18DC1FB5"],
   "ultimateCharge": {
     "startingCharge": 0,
     "kill": 100,
@@ -168,6 +169,8 @@
     }
   },
   "abilityMechanics": [
+    "3AB3094D62EC7C86000492DBA7C3C2B2",
+    "2705146762F33EE90002FC1610ACC35B",
     "D678526962E956370002E13FA9E01A0D",
     "657B1595593EA9AC000034C46FE37752",
     "D67852696024474E0002D00AF381C1B0",

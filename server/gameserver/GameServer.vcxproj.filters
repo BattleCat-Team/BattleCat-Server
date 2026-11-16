@@ -60,6 +60,12 @@
     <None Include="..\..\data\content\abilities\skill008.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill018_v2.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill019_v2.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_activecamo.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -96,6 +102,9 @@
     <None Include="..\..\data\content\abilities\skill_skill021.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill_skill022.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_techhack.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -118,6 +127,9 @@
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\abilities\ultimate_ultra005.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra006.json">
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\abilities\ultimate_ultra007.json">
@@ -230,7 +242,13 @@
     <None Include="src\game\instance.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_combat_fields.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_highwaymen.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance_wolves.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\inventory.rs">
@@ -617,6 +635,9 @@
     <None Include="test\fixtures\season2-match-player-present.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-match-results.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-menu-feature-rollout.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -941,6 +962,9 @@
     <None Include="test\fixtures\season3-leave-match.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-legion-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-loadout-acr.json">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1098,6 +1122,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-spiderbot-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-stolas-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-supremo-skill-start.hex">

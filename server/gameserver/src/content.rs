@@ -18,6 +18,9 @@ pub struct Faction {
     pub abilities: Vec<Id>,
     pub ultimate: Id,
     pub talents: Vec<Talent>,
+    /// Total damage of the held melee (`MeleeSpecial`), which only a faction with
+    /// `myMeleeSpecialEnabled` can perform.
+    pub melee_special_damage: Option<u16>,
 }
 
 /// A passive faction trait. Its script applies the bonuses and drawbacks in the client;
@@ -318,6 +321,8 @@ pub struct ThrownScript {
     /// Repeating sonar pulses; such a graph runs until the server stops it.
     pub pulse: Option<Pulse>,
     pub firebomb: Option<Firebomb>,
+    pub area_damage: Option<AreaDamage>,
+    pub impact_wait: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -491,6 +496,31 @@ pub struct DeployedNpc {
     pub incinerator: Option<Incinerator>,
     pub turret: Option<Turret>,
     pub catcher: Option<Catcher>,
+    pub flying_turret: Option<FlyingTurret>,
+    pub legion: Option<Legion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Legion {
+    pub arm_ms: u64,
+    pub detect_radius: f32,
+    pub speed: f32,
+    pub acceleration: f32,
+    pub trigger_radius: f32,
+    pub chase_ms: u64,
+    pub flight_height: f32,
+    pub detonate_script: Id,
+    pub blast: Blast,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlyingTurret {
+    pub distance: f32,
+    pub speed: f32,
+    pub acceleration: f32,
+    pub wall_padding: f32,
 }
 
 /// Active Defense System (`skill017`) catcher parameters on a deployed NPC.
@@ -529,14 +559,22 @@ pub struct ShockWire {
 }
 
 
+/// The NPC weapon item's damage model.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurretDamage {
+    /// `myDamageMax` up to `myRangeOptimal`, falling linearly to `myDamageMin` at `myRangeLong`.
+    #[serde(rename_all = "camelCase")]
+    Falloff { max: f32, min: f32, optimal_range: f32, long_range: f32 },
+    /// `myUseShortMediumLongRange`: `myDamageShort/Medium/LongRange` up to each band's range, none beyond.
+    Bands { damage: [f32; 3], ranges: [f32; 3] },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turret {
     pub range: f32,
-    pub damage: f32,
-    pub min_damage: f32,
-    pub optimal_range: f32,
-    pub long_range: f32,
+    pub damage: TurretDamage,
     pub tick_ms: u64,
     pub acquire_ms: u64,
     pub spread_degrees: f32,
@@ -695,8 +733,24 @@ pub enum FieldEffect {
     Healing { activation: FieldActivation, charge: i32, area_heal: AreaHeal },
     Shield { cooldown_ms: u64, shield: HeldShield },
     Lockout { charge: i32, lockout: Lockout },
+    Damage { charge: Option<i32>, cooldown_ms: Option<u64>, area_damage: AreaDamage, object: Option<PredictedObject>, activation: Option<FieldActivation> },
     /// An ability whose deployment graph runs entirely in its user's client; the server times the use and its cooldown.
     Timed { cooldown_ms: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AreaDamage {
+    #[serde(default)]
+    pub offset: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+    pub damage: f32,
+    pub tick_ms: u64,
+    pub delay_ms: u64,
+    pub status: SelfStatus,
+    pub status_ms: u64,
+    pub tech_targeted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -943,6 +997,8 @@ struct FactionEntry {
     abilities: Vec<Named>,
     ultimate: Named,
     talents: Vec<Talent>,
+    #[serde(rename = "meleeSpecialDamage", default)]
+    melee_special_damage: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -1063,6 +1119,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,
         talents: entry.talents,
+        melee_special_damage: entry.melee_special_damage,
     })).collect();
     let characters = read::<CharacterFile>(&folder.join("characters.json"))?.characters.into_iter().map(|entry| (entry.id, Character {
         faction: entry.faction,
@@ -1306,6 +1363,12 @@ mod tests {
     }
 
     #[test]
+    fn only_assassins_have_the_held_melee() {
+        let special: Vec<_> = get().factions.iter().filter_map(|(&number, faction)| Some((number, faction.melee_special_damage?))).collect();
+        assert_eq!(special, [(9, 140)], "Trait010_MeleeDamage, and myMeleeSpecialEnabled only on Fac010");
+    }
+
+    #[test]
     fn abilities_name_their_module_and_mechanic() {
         let barrier = get().ability(items::MAG_BARRIER).unwrap();
         assert_eq!(barrier.module, Some(Module { id: guid("2736EF8C5E72F0EF00032251AC422885"), socket: 0 }));
@@ -1314,7 +1377,7 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 23);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 27);
         let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();
         assert!(matches!(flash_shield.mechanic, Some(Mechanic::FlashShield(shield))
             if shield.bash_damage == 70.0 && shield.charge == 2000 && shield.duration_ms == 40_000));

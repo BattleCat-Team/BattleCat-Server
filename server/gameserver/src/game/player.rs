@@ -182,10 +182,21 @@ impl Player {
             .is_some_and(|faction| faction.talents.iter().any(|known| known.id == talent))
     }
 
+    /// The applied faction's held-melee damage, if it can perform one.
+    pub fn melee_special_damage(&self) -> Option<f32> {
+        self.applied.and_then(|applied| content::get().faction(applied.faction)?.melee_special_damage).map(f32::from)
+    }
+
     /// Headshots on a Hard Headed player deal no head multiplier.
     pub fn ignores_headshot_multiplier(&self) -> bool {
         self.has_talent(super::talents::HARD_HEADED)
     }
+
+    pub fn can_be_tech_targeted(&self, build: &Build) -> bool {
+        !build.tech_targeting_immunity.iter().any(|&talent| self.has_talent(talent))
+    }
+
+
 
     pub fn at_full_health(&self, build: &Build) -> bool {
         self.health >= self.maximum_health(build)
@@ -335,7 +346,7 @@ impl Player {
         self.aiming = false;
         self.inventory.clear_sidearm();
         self.abilities.clear_lock();
-        frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
+        frames.extend(self.abilities.end_ability_field(build, &mut self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));
         frames.extend(self.apply_faction(build, ids, server_clock));
         Ok(frames)
@@ -578,5 +589,16 @@ mod debug_tests {
         });
         assert!(!other.has_talent(super::super::talents::HARD_HEADED));
         assert!(!other.ignores_headshot_multiplier());
+    }
+
+    #[test]
+    fn wolves_are_not_tech_targets_and_switching_faction_restores_targeting() {
+        let mut player = Player::new(None, HashMap::new());
+        let build = crate::build::season3();
+        assert!(player.can_be_tech_targeted(build));
+        player.applied = Some(Applied { faction: 2, ability: Id::NULL, character: None });
+        assert!(!player.can_be_tech_targeted(build));
+        player.applied.as_mut().unwrap().faction = 9;
+        assert!(player.can_be_tech_targeted(build));
     }
 }

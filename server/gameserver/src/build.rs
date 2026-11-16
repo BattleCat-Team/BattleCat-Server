@@ -294,6 +294,9 @@ pub struct Build {
     pub faction_max_health: HashMap<i32, i32>,
     #[serde(default)]
     pub faction_burn_mitigation: HashMap<i32, f32>,
+    /// Passive talents that prevent acquisition by AI abilities and devices.
+    #[serde(default)]
+    pub tech_targeting_immunity: HashSet<Id>,
     /// Factions whose weapon hits set the victim on fire (Cleaners' Incendiary Rounds).
     #[serde(default)]
     pub incendiary_rounds: HashMap<i32, Incendiary>,

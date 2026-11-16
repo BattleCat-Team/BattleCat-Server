@@ -1,0 +1,40 @@
+{
+  "name": "Drone Swarm",
+  "item": "2705146762B0FA620002BD559797469A",
+  "itemName": "player_weapon_ultimate_ultra006",
+  "module": {
+    "id": "2705146762B10CE00002BD6C6DD92DD4",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "2705146762AFF7250002FCB755F0B8D3",
+    "deployScript": "2705146762AFFDA80002FDDA0528629B",
+    "flags": 10,
+    "durationMs": 20000,
+    "charge": 2000,
+    "activation": {
+      "deployNode": 15818,
+      "timeoutMs": 1133,
+      "minimumHealthMargin": 0
+    },
+    "object": {
+      "typeId": 875435200,
+      "spawnNode": 14267,
+      "health": 500
+    },
+    "areaDamage": {
+      "radius": 17,
+      "height": 3.5,
+      "damage": 12,
+      "tickMs": 200,
+      "delayMs": 666,
+      "status": {
+        "statusAction": "3AB3094D64E410F90004E5CFC20DCEFE",
+        "statusScript": "3AB3094D64E29BB0000987CB64E1D9EB"
+      },
+      "statusMs": 200,
+      "techTargeted": true
+    }
+  }
+}
