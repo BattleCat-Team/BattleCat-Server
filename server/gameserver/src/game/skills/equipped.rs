@@ -145,13 +145,15 @@ impl Field {
         let FieldEffect::Damage { object: Some(kind), .. } = self.field.effect else { return None; };
         if self.object.is_some() || request.source != self.instance || request.type_id != kind.type_id
             || request.node != kind.spawn_node || request.bound { return None; }
-        // Drone Swarm's spike reports its position relative to the deployment ([0, 0.01, 0] in a capture); a
-        // world position must lie at the deployment. The object is echoed as reported.
+        // Drone Swarm's spike reports its position relative to the deployment ([0, 0.01, 0] in a capture), whose
+        // DeployInfo transform is the user's position; the object state carries a world transform, so the offset
+        // is added to the deployment (echoing the offset itself put the spike at the world origin for everyone).
         let relative = super::ballistic::distance([0.; 3], request.position) <= 3.;
-        if !relative && super::ballistic::distance(self.position, request.position) > 3. { return None; }
+        let position = if relative { std::array::from_fn(|axis| self.position[axis] + request.position[axis]) } else { request.position };
+        if super::ballistic::distance(self.position, position) > 3. { return None; }
         let object = object_state::WorldSkillObject { object: request.object, owner, source: self.instance, kind,
-            position: request.position, rotation: request.rotation };
-        if !relative { self.position = object.position; }
+            position, rotation: request.rotation };
+        self.position = object.position;
         self.object = Some(object);
         Some(object)
     }

@@ -1377,3 +1377,29 @@ mod object_scan {
         }
     }
 }
+
+#[cfg(test)]
+mod start_scan {
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints skill start requests with their argument texts.
+    #[test]
+    #[ignore]
+    fn print_logged_skill_starts() {
+        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
+        let build = crate::build::season3();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_start)) { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let message = Message::parse(&frame).unwrap();
+            match crate::game::skills::StartRequest::parse(&message.body, crate::game::world::LOCAL_PLAYER) {
+                Ok(request) => {
+                    eprintln!("{} conn={} script={} flags={}", value["utc"], value["conn"], request.scripts[0].to_guid(), request.flags);
+                    for argument in &request.arguments { eprintln!("   {}: {}", argument.type_name, argument.text); }
+                }
+                Err(error) => eprintln!("{} {error:#}", value["utc"]),
+            }
+        }
+    }
+}

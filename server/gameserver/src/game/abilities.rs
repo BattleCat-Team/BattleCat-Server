@@ -584,7 +584,10 @@ impl Abilities {
         }
         if let Some((item, item_type, deployed)) = Field::matches(request, skills)
             && build.ability_mechanics.contains(&item_type) {
-            let field = Field::accepted(item_type, deployed, request.instance, position, now);
+            // The deploy info's transform is where the client placed it; the server's position bounds it.
+            let placed = request.arguments.iter().find_map(|argument| skills::ballistic::launch(&argument.text))
+                .map(|(origin, _)| origin).filter(|&origin| skills::ballistic::distance(origin, position) <= 3.).unwrap_or(position);
+            let field = Field::accepted(item_type, deployed, request.instance, placed, now);
             let mut frames = events::announce(build, ids, &field.resources());
             frames.extend(events::announce(build, ids, &[request.instance]));
             let busy = self.locked(now) || if let Some(charge) = field.charge() {
