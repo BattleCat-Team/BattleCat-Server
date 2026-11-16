@@ -75,6 +75,7 @@ pub struct Gameplay {
     shots: Vec<AcceptedShot>,
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
     hijacks: Vec<(super::skills::Targets, content::Hijack)>,
+    teleports: Vec<(super::skills::Targets, content::Teleport)>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
@@ -114,7 +115,7 @@ impl Gameplay {
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -127,7 +128,7 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -136,8 +137,13 @@ impl Gameplay {
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
 
     /// Queues Hijack's candidates for the world, which knows the other players' devices.
-    pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8]) -> anyhow::Result<()> {
+    pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8], now: u64) -> anyhow::Result<()> {
         let targets = super::skills::Targets::parse(body, LOCAL_PLAYER)?;
+        if let Some(teleport) = self.player.abilities.teleport(now).filter(|teleport| teleport.validate_node == targets.node) {
+            anyhow::ensure!(self.teleports.len() < 4, "too many unanswered teleport requests");
+            self.teleports.push((targets, teleport));
+            return Ok(());
+        }
         let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)
             else { anyhow::bail!("no Hijack is granted") };
         anyhow::ensure!(targets.node == hijack.validate_node, "validation comes from a different node");
@@ -184,6 +190,11 @@ impl Gameplay {
         self.hijacks.push((targets, hijack));
         Ok(())
     }
+
+    pub(super) fn take_teleports(&mut self) -> Vec<(super::skills::Targets, content::Teleport)> { std::mem::take(&mut self.teleports) }
+
+    /// The server approved a teleport of `metres`: the movement check lets the dash's reports through.
+    pub(super) fn grant_teleport(&mut self, metres: f32) { self.movement_budget.grant(metres); }
 
     pub(super) fn take_hijacks(&mut self) -> Vec<(super::skills::Targets, content::Hijack)> { std::mem::take(&mut self.hijacks) }
 

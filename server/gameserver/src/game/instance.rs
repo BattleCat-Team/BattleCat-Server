@@ -496,6 +496,10 @@ impl Instance {
         for (targets, hijack) in hijacks {
             self.hijack(index, &targets, &hijack);
         }
+        let teleports = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_teleports()).unwrap_or_default();
+        for (targets, teleport) in teleports {
+            self.teleport(index, &targets, teleport);
+        }
         self.resolve_member_shock_wires(index);
         self.show(index);
         if !was_ready && self.members[index].member.ready { self.sync_teams(); self.sync_match_roster(false); }
@@ -658,6 +662,50 @@ impl Instance {
             let Some((stand_in, cutscene)) = member.mvp_stand_in.take() else { continue };
             let frames = super::mvp::hide(member.build, cutscene, stand_in, &member.ids);
             seat.send(("mvp-scene-end", frames), &self.log);
+        }
+    }
+
+    /// Answers Ultra008's target request: the first hostile, living soldier the aim names within range and sight is
+    /// valid; the user dashes to it, so the movement check allows the distance, and the target takes the damage.
+    fn teleport(&mut self, index: usize, targets: &super::skills::Targets, teleport: crate::content::Teleport) {
+        let user = &self.members[index].member;
+        let (conn, team, now) = (user.conn(), user.team, user.server_clock());
+        let collision = user.match_plan().and_then(|plan| collision::for_map(user.build, plan.map));
+        let player = &user.gameplay.as_ref().expect("a teleporter plays").player;
+        let eye = above(player.position.position, EYE_HEIGHT);
+        let able = team.is_some() && player.alive() && !player.abilities.locked(now);
+        let chosen = if !able { None } else {
+            targets.entities.iter().find_map(|&(entity, position)| {
+                self.members.iter().enumerate().find_map(|(victim, seat)| {
+                    let player = &seat.member.gameplay.as_ref()?.player;
+                    let viewed = user.remotes.get(&seat.member.conn())?.as_ref()?.entity;
+                    let at = player.position.position;
+                    let body = above(at, BODY_HEIGHT);
+                    (victim != index && viewed == entity && player.alive() && seat.member.team.is_some_and(|other| Some(other) != team)
+                        && distance(eye, body) <= teleport.range + AIM_ALLOWANCE
+                        && collision.is_none_or(|map| !map.blocked(eye, body, Query::Sight)))
+                        .then_some((victim, (entity, position), at))
+                })
+            })
+        };
+        let valid: Vec<_> = chosen.iter().map(|&(_, target, _)| target).collect();
+        let member = &mut self.members[index].member;
+        if let Some((_, _, at)) = chosen {
+            let from = member.gameplay.as_ref().expect("a teleporter plays").player.position.position;
+            member.gameplay.as_mut().expect("a teleporter plays").grant_teleport(distance(from, at) + 2.);
+        }
+        if let Some(event) = member.build.events.validate_targets {
+            let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
+            frames.extend(targets.reply(event, &valid, &member.ids));
+            self.members[index].send(("teleport-targets", frames), &self.log);
+        }
+        self.log.event("teleport-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len()}));
+        if let Some((victim, (_, position), _)) = chosen {
+            let weapon = self.members[index].member.gameplay.as_ref().and_then(|practice| practice.player.inventory.skill_items().map(|items| items[0].1));
+            if let Some(weapon) = weapon {
+                self.damage_player(index, victim, weapon, PlayerHit { origin: eye, impact: position, part: TargetPart::Body,
+                    amount: teleport.damage, rewind: 0, melee: true, hard_headed: false });
+            }
         }
     }
 

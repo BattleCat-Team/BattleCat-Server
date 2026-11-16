@@ -653,6 +653,17 @@ pub struct EquippedTimed {
     /// The child graph's object, when the ultimate has one.
     pub object: Option<SkillObject>,
     pub detection: Option<Detection>,
+    pub teleport: Option<Teleport>,
+}
+
+/// Ultra008: the client's `ValidateTargetEntitiesNode` names a crosshair target; the server accepts a hostile,
+/// visible soldier within `range`, and the user dashes to it and deals `damage`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Teleport {
+    pub validate_node: i32,
+    pub range: f32,
+    pub damage: f32,
 }
 
 /// An ultimate weapon whose shot damages every enemy within `radius` of the shooter
@@ -1377,7 +1388,9 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 27);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 28);
+        assert!(matches!(get().ability(guid("2736EF8C643512F500030654DF92D201")).unwrap().mechanic,
+            Some(Mechanic::EquippedTimed(timed)) if timed.teleport.is_some_and(|t| t.damage == 300.0 && t.range == 100.0)));
         let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();
         assert!(matches!(flash_shield.mechanic, Some(Mechanic::FlashShield(shield))
             if shield.bash_damage == 70.0 && shield.charge == 2000 && shield.duration_ms == 40_000));

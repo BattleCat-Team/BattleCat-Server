@@ -154,11 +154,13 @@ pub struct MovementBudget {
     metres: f32,
     at: u64,
     placed: bool,
+    /// Distance a server-approved teleport lets the next reports cover.
+    granted: f32,
 }
 
 impl Default for MovementBudget {
     fn default() -> Self {
-        Self { metres: MAX_STRIDE, at: 0, placed: false }
+        Self { metres: MAX_STRIDE, at: 0, placed: false, granted: 0. }
     }
 }
 
@@ -169,6 +171,9 @@ impl MovementBudget {
         self.placed = true;
     }
 
+    /// A teleport the server approved: the next reports may cover `metres` more.
+    pub fn grant(&mut self, metres: f32) { self.granted += metres; }
+
     /// Spends the horizontal distance between two reported positions at `now`.
     pub fn spend(&mut self, from: [f32; 3], to: [f32; 3], now: u64) -> Movement {
         let distance = (to[0] - from[0]).hypot(to[2] - from[2]);
@@ -177,7 +182,7 @@ impl MovementBudget {
             self.placed = false;
         }
         let elapsed = now.saturating_sub(self.at) as f32 / 1000.;
-        self.metres = (self.metres + elapsed * MAX_SPEED).min(MAX_STRIDE);
+        self.metres = (self.metres + elapsed * MAX_SPEED).min(MAX_STRIDE) + std::mem::take(&mut self.granted);
         self.at = now;
         if distance > self.metres {
             self.metres = 0.;

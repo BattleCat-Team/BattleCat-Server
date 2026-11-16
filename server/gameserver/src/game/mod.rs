@@ -512,7 +512,7 @@ impl Member {
             });
             match result { Ok(()) => None, Err(error) => self.rejected(event, error) }
         } else if Some(opcode) == events.validate_targets && let Some(gameplay) = self.gameplay.as_mut() {
-            match gameplay.on_hijack_targets(self.build, &event.message.body) {
+            match gameplay.on_hijack_targets(self.build, &event.message.body, server_clock) {
                 Ok(()) => None,
                 Err(error) => self.rejected(event, error),
             }

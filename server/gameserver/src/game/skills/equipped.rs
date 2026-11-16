@@ -340,6 +340,7 @@ impl EquippedSkill {
     }
 
     pub fn flame(self) -> Option<content::Flame> { self.timed.flame }
+    pub fn teleport(self) -> Option<content::Teleport> { self.timed.teleport }
     pub fn projectile(self) -> Option<content::ProjectileWeapon> { self.projectile }
     pub fn can_fire(self, now: u64, rpm_bonus: f32) -> bool {
         !self.expired(now) && self.projectile.is_none_or(|p|

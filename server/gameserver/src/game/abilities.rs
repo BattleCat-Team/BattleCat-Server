@@ -813,6 +813,11 @@ impl Abilities {
 
     pub fn take_area_shot(&mut self) -> Option<content::AreaWeapon> { self.area_shot.take() }
 
+    /// The running ultimate's teleport, while it lasts.
+    pub fn teleport(&self, now: u64) -> Option<content::Teleport> {
+        self.equipped.filter(|skill| !skill.expired(now))?.teleport()
+    }
+
     pub fn take_flame(&mut self, now: u64) -> Option<(content::Flame, [f32; 3])> {
         let skill = self.equipped.filter(|skill| !skill.expired(now))?;
         let flame = skill.flame()?;
