@@ -1676,6 +1676,26 @@ mod tests {
     }
 
     #[test]
+    fn cherry_bomb_is_accepted_from_its_captured_throw() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-cherry-bomb-throw-input")).unwrap();
+        let request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(9).unwrap();
+        let cherry = *faction.abilities.iter().find(|item| item.to_guid() == "271647AA62F456620002E18B7C7075F2").unwrap();
+        let mut inventory = Inventory::starting_at(request.item.low);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, cherry, faction.ultimate, &mut ids);
+        assert_eq!(inventory.ability().map(|(instance, _)| instance), Some(request.item), "the throw names the granted ability");
+        let Some((_, Mechanic::ThrownScript(thrown))) = granted_item(build, &inventory) else { panic!("Cherry Bomb is a thrown script") };
+        assert!(Grenade::matches_ability(&request, &thrown), "{:?}", request.end);
+        let mut abilities = Abilities::new(None);
+        let frames = abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin);
+        assert!(!frames.is_empty());
+        assert_eq!(abilities.grenades.len(), 1);
+    }
+
+    #[test]
     fn legion_arms_then_pursues_and_detonates_once_with_a_native_cooldown() {
         let build = season3();
         let frame = Message::parse(&fixture!("season3-legion-throw-input")).unwrap();

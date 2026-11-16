@@ -1327,3 +1327,32 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+mod log_scan {
+    use super::*;
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints the throws a client sent.
+    #[test]
+    #[ignore]
+    fn print_logged_throws() {
+        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
+        let conn: u64 = conn.parse().unwrap();
+        let mut latest = None;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let Ok(message) = Message::parse(&frame) else { continue };
+            match decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
+                Ok(batch) => {
+                    for throw in &batch.throws { eprintln!("{} {} {:?}", value["utc"], value["hex"], throw.end); }
+                    if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
+                }
+                Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
+            }
+        }
+    }
+}
