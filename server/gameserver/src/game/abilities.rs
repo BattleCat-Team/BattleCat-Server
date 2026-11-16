@@ -630,6 +630,10 @@ impl Abilities {
                         frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: 0, reserve: 0 })], ids));
                     }
                     frames.extend(events::announce(build, ids, &[script]));
+                    if request.scripts[0] == wire.deploy_script {
+                        // The server's ground raycast answers the client-placed wire's child instance.
+                        frames.extend(events::announce(build, ids, &[skills::first_child(request.instance)]));
+                    }
                     frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown_ms as f32 / 1000., ids).unwrap_or_default());
                 }
                 return Some(frames);
@@ -2203,5 +2207,18 @@ mod tests {
         };
         let wire_ack = abilities.on_skill_start(build, &mut inventory, &wire_equip, &mut ids, 300, [0.; 3]).unwrap();
         assert!(opcodes(&wire_ack).contains(&build.events.skill_start));
+
+        // A client-placed wire (S2) gets the ground raycast for its deploy's child instance, whose ID it learns first.
+        let placed = StartRequest {
+            scripts: [wire.deploy_script, wire.equip_script, wire.equip_script],
+            instance: Id { low: 0xa0f0, high: 1 },
+            arguments: vec![skills::Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(),
+                text: "{ TrajectoryDirectionOnEnd = 0 0 0, Transform = { 1 0 0 2, 0 1 0 0, 0 0 1 3, 0 0 0 1, }, Type = \"AimedQuick\", }".to_owned() }],
+            flags: 9,
+            ..wire_equip
+        };
+        abilities.on_skill_start(build, &mut inventory, &placed, &mut ids, 400, [0.; 3]).unwrap();
+        let raycast = abilities.resolve_shock_wires(build, None, &ids);
+        assert_eq!(opcodes(&raycast), [build.events.graph_outputs.unwrap()]);
     }
 }
