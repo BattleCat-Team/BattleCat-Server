@@ -50,6 +50,32 @@ pub struct Record {
 pub enum Action {
     Locomotion { sequence: u32, kind: i32 },
     Weapon(WeaponUse),
+    Navigation { sequence: u32, mantle: Option<Mantle> },
+}
+
+/// Navigation action types: a mantle starts, and the navigation it started ends.
+const MANTLE_START: i32 = 14;
+const NAVIGATION_END: i32 = 12;
+/// The mantle path's type byte in every logged mantle.
+const MANTLE_PATH: u8 = 14;
+/// Clients name the navigation link they mantle; the server's baked navigation has no such IDs, and the
+/// end action's empty path carries this value.
+const NO_LINK: u32 = u32::MAX;
+/// The client's distance from a mantle's foot edge to its grip on the top, and the hand offset it sends.
+pub const GRIP_DISTANCE: f32 = 0.8;
+const HAND_OFFSET: [f32; 3] = [0., -0.41, 0.];
+/// The value after the facing in every logged navigation action.
+const NAVIGATION_TAIL: i32 = 3;
+
+/// A mantle's start as a client reports it: the wall's foot and top edge, where the soldier stands and faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mantle {
+    pub foot: [[f32; 3]; 2],
+    pub top: [[f32; 3]; 2],
+    /// Horizontal unit direction from the foot over the wall.
+    pub inward: [f32; 3],
+    pub position: [f32; 3],
+    pub facing: [f32; 3],
 }
 
 /// A weapon action: its ammo transaction and, when it fires, one contact per pellet.
@@ -124,6 +150,10 @@ pub fn batch(build: &Build, records: &[Record]) -> Vec<u8> {
                     w.u16(build.actions.weapon);
                     write_weapon(&mut w, weapon);
                 }
+                Action::Navigation { sequence, mantle } => {
+                    w.u16(build.actions.navigation);
+                    write_navigation(&mut w, *sequence, mantle.as_ref());
+                }
             }
         }
         w.byte(RECORD_TAG);
@@ -151,6 +181,47 @@ fn write_weapon(w: &mut Writer, weapon: &WeaponUse) {
     w.boolean(false);
     w.boolean(false);
     w.int(0);
+}
+
+/// NavigationAction (see `actions::NavigationAction::read`): a mantle start carries its path, the end an empty one.
+fn write_navigation(w: &mut Writer, sequence: u32, mantle: Option<&Mantle>) {
+    let vec3 = |w: &mut Writer, value: [f32; 3]| for axis in value { w.float(axis); };
+    w.uint(sequence);
+    w.int(if mantle.is_some() { MANTLE_START } else { NAVIGATION_END });
+    vec3(w, [0.; 3]);
+    w.int(if mantle.is_some() { 0 } else { -1 });
+    w.boolean(true);
+    match mantle {
+        Some(mantle) => {
+            w.byte(MANTLE_PATH);
+            w.raw_id(Id::NULL);
+            w.uint(NO_LINK);
+            for point in mantle.foot.into_iter().chain(mantle.top) { vec3(w, point); }
+            w.uint(1);
+            // The grip: the top edge, just below its surface, and the direction over the wall.
+            for point in mantle.top { vec3(w, [point[0], point[1] - 0.03, point[2]]); }
+            vec3(w, mantle.inward);
+            w.float(GRIP_DISTANCE);
+            w.float(0.);
+            w.byte(0);
+            vec3(w, HAND_OFFSET);
+            vec3(w, mantle.position);
+            vec3(w, mantle.facing);
+        }
+        None => {
+            w.byte(0);
+            w.raw_id(Id::NULL);
+            w.uint(NO_LINK);
+            for _ in 0..4 { vec3(w, [0.; 3]); }
+            w.uint(0);
+            w.float(0.);
+            w.float(0.);
+            w.byte(0);
+            for _ in 0..3 { vec3(w, [0.; 3]); }
+        }
+    }
+    w.float(0.);
+    w.int(NAVIGATION_TAIL);
 }
 
 fn write_contact(w: &mut Writer, contact: &Contact, first: bool) {
@@ -225,6 +296,22 @@ mod tests {
     }
 
     #[test]
+    fn bot_mantles_decode_as_client_navigation_actions() {
+        let build = crate::build::season3();
+        let mantle = Mantle { foot: [[0., 0., 0.], [0., 0., 1.]], top: [[0.8, 1.9, 0.], [0.8, 1.9, 1.]], inward: [1., 0., 0.],
+            position: [-0.5, 0., 0.5], facing: [1., 0., 0.] };
+        let record = |sequence, clock, navigation| Record { sequence, clock, stick: [0; 4], heading: 0., pitch: 0, offset: [0.; 3],
+            state: 2, actions: vec![navigation] };
+        let body = batch(build, &[record(1, 1000, Action::Navigation { sequence: 1, mantle: Some(mantle) }),
+            record(2, 1016, Action::Navigation { sequence: 2, mantle: None })]);
+        let decoded = input::decode(build, &body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(decoded.navigation_actions.iter().map(|action| (action.kind, action.echo.sequence)).collect::<Vec<_>>(),
+            [(MANTLE_START, 1), (NAVIGATION_END, 2)]);
+        let mut relayed = None;
+        assert!(input::relay(build, &body, LOCAL_PLAYER, None, 100, &mut relayed, input::RelayOrigin::sender([0.; 3])).unwrap().is_some());
+    }
+
+    #[test]
     fn bot_batches_relay_to_observers() {
         let build = crate::build::season3();
         let body = batch(build, &[hit_round(build)]);
@@ -235,3 +322,4 @@ mod tests {
         assert!(out.play(&mut input::Playback::after(0)).is_some());
     }
 }
+

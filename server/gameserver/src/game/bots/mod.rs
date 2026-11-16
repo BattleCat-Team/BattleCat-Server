@@ -15,7 +15,9 @@ use crate::eventlog::EventLog;
 use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message};
 
+use super::collision::Query;
 use super::loadout::LoadoutId;
+use super::navigation::Ledges;
 use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
@@ -106,10 +108,13 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     Ok(member)
 }
 
-/// Roam goals spread over the match map's walkable area around its respawn points.
+/// The map's ledges and roam goals spread over the walkable area reachable from its respawn points.
 pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
+    let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
+    let collision = super::collision::for_map(build, plan.map);
+    let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| !collision.blocked(from, to, Query::Shot)));
     let seeds: Vec<[f32; 3]> = plan.respawns.iter().flatten().map(|spawn| spawn.position).collect();
-    Roam::new(super::navigation::for_map(build, plan.map).map_or_else(Vec::new, |navigation| navigation.spread(&seeds, brain::ROAM_SPACING)))
+    Roam::new(navigation.spread(&seeds, brain::ROAM_SPACING, &ledges), ledges)
 }
 
 /// What a bot sees this tick: every other soldier with its team, feet and life.

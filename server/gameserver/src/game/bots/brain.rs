@@ -9,8 +9,8 @@ use crate::content::{BotDifficulty, Spawn, TargetPart};
 use crate::wire::Id;
 
 use super::super::collision::{Collision, Query};
-use super::super::navigation::Navigation;
-use super::record::{self, Action, Ammo, Contact, Record, SoldierHit, WeaponUse};
+use super::super::navigation::{Ledge, Ledges, Leg, Navigation};
+use super::record::{self, Action, Ammo, Contact, Mantle, Record, SoldierHit, WeaponUse};
 
 /// Clients send an input record about every 16 ms.
 const RECORD_MS: u64 = 16;
@@ -30,6 +30,16 @@ const SPRINTING: u8 = 3;
 /// Stick magnitudes clients report running forward and strafing.
 const STICK_FORWARD: f32 = 3157.;
 const STICK_SIDE: f32 = 2556.;
+
+/// Logged mantles take 33 input records (0.53 s), those up to 1.35 m about 22.
+const MANTLE_RECORDS: usize = 33;
+const LOW_MANTLE_RECORDS: usize = 22;
+const LOW_MANTLE: f32 = 1.35;
+/// The first part of a mantle closes in on the wall; the rest rises over it.
+const MANTLE_APPROACH: f32 = 0.25;
+/// Clients stand this far from the wall when they mantle, beyond the navigation's foot edge.
+const MANTLE_STAND: f32 = 0.4;
+const GRAVITY: f32 = 9.81;
 
 const EYE_HEIGHT: f32 = 1.55;
 const SOLDIER_HEIGHT: f32 = 1.8;
@@ -51,6 +61,9 @@ const WAYPOINT_USE_COST: f32 = 5.;
 const WAYPOINT_COST_DECAY: f32 = 0.5;
 /// Grid spacing of the roam goals spread over a map's walkable area.
 pub const ROAM_SPACING: f32 = 8.;
+/// Goals this far above the map's lowest goal count as high ground, which bots prefer by this much cost.
+const HIGH_GROUND: f32 = 1.;
+const HIGH_GROUND_BONUS: f32 = 6.;
 /// How often a bot without a target heads for an enemy's area instead of the cheapest waypoint.
 const INVESTIGATE_CHANCE: f32 = 0.35;
 const ROUTE_REFRESH_MS: u64 = 1000;
@@ -103,12 +116,18 @@ pub struct World<'a> {
 pub struct Roam {
     points: Vec<[f32; 3]>,
     costs: Vec<f32>,
+    /// A fixed cost per goal: negative on high ground.
+    bias: Vec<f32>,
     at: u64,
+    /// The walls bots mantle up and drop down.
+    ledges: Ledges,
 }
 
 impl Roam {
-    pub fn new(points: Vec<[f32; 3]>) -> Self {
-        Self { costs: vec![0.; points.len()], points, at: 0 }
+    pub fn new(points: Vec<[f32; 3]>, ledges: Ledges) -> Self {
+        let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
+        let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
+        Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges }
     }
 
     fn decay(&mut self, now: u64) {
@@ -151,7 +170,10 @@ pub struct Brain {
     heading: f32,
     pitch: f32,
     turn: [f32; 2],
-    path: Vec<[f32; 3]>,
+    path: Vec<Leg>,
+    /// The positions of a mantle or drop in progress, one per record, with the action each record carries.
+    traverse: std::collections::VecDeque<([f32; 3], Option<Action>)>,
+    navigation_sequence: u32,
     routed_at: u64,
     progress: ([f32; 3], u64),
     sprinting: bool,
@@ -170,7 +192,7 @@ impl Brain {
     pub fn new(difficulty: BotDifficulty, seed: u64) -> Self {
         Self { difficulty, random: Random(seed | 1), sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
-            turn: [0.; 2], path: Vec::new(), routed_at: 0, progress: ([0.; 3], 0), sprinting: false, chasing: false, target: None, next_round: 0,
+            turn: [0.; 2], path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, routed_at: 0, progress: ([0.; 3], 0), sprinting: false, chasing: false, target: None, next_round: 0,
             reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new() }
     }
 
@@ -186,6 +208,7 @@ impl Brain {
             self.pitch = 0.;
             self.turn = [0.; 2];
             self.path.clear();
+            self.traverse.clear();
             self.target = None;
             self.dying_sent = false;
             self.reload_until = None;
@@ -322,7 +345,8 @@ impl Brain {
                 [heading + target.error[0], pitch + target.error[1]]
             }
             None => {
-                let heading = self.path.first().map(|&next| sub(next, self.position))
+                let next = self.traverse.back().map(|&(at, _)| at).or_else(|| self.path.first().map(Leg::end));
+                let heading = next.map(|next| sub(next, self.position))
                     .filter(|to| flat_length(*to) > 0.2).map_or(self.heading, |to| to[0].atan2(to[2]));
                 [heading, 0.]
             }
@@ -344,9 +368,24 @@ impl Brain {
             (false, _, true) => SPRINT_SPEED,
             _ => RUN_SPEED,
         };
-        let mut budget = speed * dt;
         let start = self.position;
-        while budget > 0. && let Some(&next) = self.path.first() {
+        if let Some((at, action)) = self.traverse.pop_front() {
+            self.position = at;
+            self.actions.extend(action);
+            let moved = sub(at, start);
+            let direction = if flat_length(moved) < 1e-4 { 0. } else { moved[0].atan2(moved[2]) - self.heading };
+            return ([direction.sin(), direction.cos()], RUNNING);
+        }
+        let mut budget = speed * dt;
+        while budget > 0. && let Some(&leg) = self.path.first() {
+            let next = match leg {
+                Leg::Walk(next) => next,
+                Leg::Climb(ledge) | Leg::Drop(ledge) => {
+                    self.path.remove(0);
+                    if matches!(leg, Leg::Climb(_)) { self.mantle(ledge) } else { self.drop_down(ledge) }
+                    return self.walk(dt);
+                }
+            };
             let to = sub(next, self.position);
             let length = flat_length(to);
             if length <= budget {
@@ -366,6 +405,52 @@ impl Brain {
         let direction = moved[0].atan2(moved[2]) - self.heading;
         let state = if self.target.is_none() && self.sprinting && angle_between(0., direction).abs() < 0.5 { SPRINTING } else { RUNNING };
         ([direction.sin(), direction.cos()], state)
+    }
+
+    /// Plans a mantle from the foot of `ledge`: closing in on the wall, then rising onto its top, with the
+    /// navigation actions a client sends at its start and end.
+    fn mantle(&mut self, ledge: Ledge) {
+        let inward = ledge.inward();
+        let away = |p: [f32; 3], distance: f32| [p[0] - inward[0] * distance, p[1], p[2] - inward[2] * distance];
+        let records = if ledge.rise() <= LOW_MANTLE { LOW_MANTLE_RECORDS } else { MANTLE_RECORDS };
+        let (start, top) = (self.position, ledge.top_centre());
+        let wall = away(ledge.foot_centre(), -0.15);
+        let approach = ((records as f32 * MANTLE_APPROACH) as usize).max(1);
+        self.navigation_sequence += 1;
+        let mantle = Mantle { foot: ledge.foot.map(|p| away(p, MANTLE_STAND)), top: ledge.foot.map(|p| {
+                let p = away(p, MANTLE_STAND - record::GRIP_DISTANCE);
+                [p[0], top[1], p[2]]
+            }), inward, position: start, facing: [self.heading.sin(), 0., self.heading.cos()] };
+        self.traverse.push_back((start, Some(Action::Navigation { sequence: self.navigation_sequence, mantle: Some(mantle) })));
+        for step in 1..=records {
+            let at = if step <= approach {
+                let t = step as f32 / approach as f32;
+                let mut at = lerp(start, wall, t);
+                at[1] = start[1] + ledge.rise() * 0.15 * t;
+                at
+            } else {
+                let t = (step - approach) as f32 / (records - approach) as f32;
+                let from = [wall[0], start[1] + ledge.rise() * 0.15, wall[2]];
+                lerp(from, top, t)
+            };
+            self.traverse.push_back((at, None));
+        }
+        self.navigation_sequence += 1;
+        self.traverse.back_mut().expect("a mantle has records").1 = Some(Action::Navigation { sequence: self.navigation_sequence, mantle: None });
+    }
+
+    /// Plans a drop from the top of `ledge` to its foot: running off the edge and falling.
+    fn drop_down(&mut self, ledge: Ledge) {
+        let (start, foot) = (self.position, ledge.foot_centre());
+        let seconds = (2. * (start[1] - foot[1]).max(0.) / GRAVITY).sqrt();
+        let records = ((seconds * 1000. / RECORD_MS as f32).ceil() as usize).max(1);
+        for step in 1..=records {
+            let t = step as f32 / records as f32;
+            let fall = 0.5 * GRAVITY * (seconds * t).powi(2);
+            let mut at = lerp(start, foot, t);
+            at[1] = (start[1] - fall).max(foot[1]);
+            self.traverse.push_back((at, None));
+        }
     }
 
     fn plan_route(&mut self, me: &Me, world: &World, roam: &mut Roam) {
@@ -389,7 +474,7 @@ impl Brain {
                 let visible = target.seen_at == now;
                 self.chasing = !visible || range > preferred;
                 if self.chasing {
-                    self.path = navigation.route(self.position, target.position);
+                    self.path = navigation.route_over(&roam.ledges, self.position, target.position);
                 } else if now >= self.strafe_until {
                     let difficulty = self.difficulty;
                     if self.random.chance(difficulty.combat_pause_likelihood) && now >= self.paused_until + 3000 {
@@ -402,13 +487,13 @@ impl Brain {
                     let length = flat_length(to).max(1e-3);
                     let side = [to[2] / length * self.strafe, 0., -to[0] / length * self.strafe];
                     let goal = std::array::from_fn(|axis| self.position[axis] + side[axis] * 3.);
-                    self.path = navigation.route(self.position, goal);
+                    self.path = navigation.route(self.position, goal).into_iter().map(Leg::Walk).collect();
                 }
             }
             None => {
                 if !self.path.is_empty() || roam.points.is_empty() { return; }
                 let goal = self.choose_waypoint(world, roam);
-                self.path = navigation.route(self.position, goal);
+                self.path = navigation.route_over(&roam.ledges, self.position, goal);
                 self.sprinting = true;
                 self.routed_at = now;
             }
@@ -426,7 +511,8 @@ impl Brain {
             // Ties and near-ties go to a random one of the cheapest, away from where the bot stands.
             let mut order: Vec<usize> = (0..points.len()).filter(|&index| distance(points[index], self.position) > 10.).collect();
             if order.is_empty() { order = (0..points.len()).collect(); }
-            order.sort_by(|&a, &b| roam.costs[a].total_cmp(&roam.costs[b]));
+            let cost = |index: usize| roam.costs[index] + roam.bias[index];
+            order.sort_by(|&a, &b| cost(a).total_cmp(&cost(b)));
             order[self.random.below(order.len().min(4))]
         };
         roam.costs[index] += WAYPOINT_USE_COST;
@@ -559,6 +645,7 @@ fn angle_between(from: f32, to: f32) -> f32 {
 fn above(feet: [f32; 3], height: f32) -> [f32; 3] { [feet[0], feet[1] + height, feet[2]] }
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { std::array::from_fn(|axis| a[axis] - b[axis]) }
 fn flat_length(v: [f32; 3]) -> f32 { v[0].hypot(v[2]) }
+fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t) }
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 { let d = sub(a, b); (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() }
 
 /// A small xorshift generator; bots need no cryptographic randomness.
@@ -594,7 +681,7 @@ mod tests {
     #[test]
     fn a_roaming_bot_runs_to_a_waypoint_at_a_players_speed_and_faces_its_way() {
         let navigation = floor();
-        let mut roam = Roam::new(vec![[30., 0., 0.]]);
+        let mut roam = Roam::new(vec![[30., 0., 0.]], Ledges::default());
         let world = World { enemies: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(crate::content::get().bots.difficulties.medium, 7);
         let mut previous: Option<Record> = None;
@@ -616,9 +703,37 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_mantles_onto_a_platform_as_a_client_does() {
+        // A floor and, 0.4 m across a wall, a platform 1.8 m higher.
+        let vertices = vec![[-6., 0., -6.], [0., 0., -6.], [0., 0., 6.], [-6., 0., 6.],
+            [0.4, 1.8, -6.], [6., 1.8, -6.], [6., 1.8, 6.], [0.4, 1.8, 6.]];
+        let navigation = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]).unwrap();
+        let ledges = navigation.ledges(|_, _| true);
+        assert!(!ledges.list.is_empty());
+        let mut roam = Roam::new(vec![[3., 1.8, 0.]], ledges);
+        let world = World { enemies: &[], collision: None, navigation: Some(&navigation) };
+        let mut brain = Brain::new(crate::content::get().bots.difficulties.medium, 5);
+        let at = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.], ..me(now) };
+        let mut records = Vec::new();
+        for tick in 0..120u64 {
+            records.extend(brain.think(&at(1000 + tick * 33), &world, &mut roam));
+        }
+        let mantle = |record: &Record, started: bool| record.actions.iter().any(|action|
+            matches!(action, Action::Navigation { mantle, .. } if mantle.is_some() == started));
+        let begin = records.iter().position(|record| mantle(record, true)).expect("it starts a mantle");
+        let end = records.iter().position(|record| mantle(record, false)).expect("it ends the mantle");
+        assert_eq!(end - begin, MANTLE_RECORDS, "a 1.8 m mantle takes as long as a player's");
+        for pair in records[begin..=end].windows(2) {
+            assert!(pair[1].offset[1] >= pair[0].offset[1] && pair[1].offset[1] - pair[0].offset[1] < 0.1);
+        }
+        assert!((records[end].offset[1] - 1.8).abs() < 1e-3, "it stands on the platform");
+        assert!((records.last().unwrap().offset[0] - 6.).abs() < 0.5, "and walks on to its goal");
+    }
+
+    #[test]
     fn a_dead_bot_sends_its_dying_action_once() {
         let world = World { enemies: &[], collision: None, navigation: None };
-        let mut roam = Roam::new(Vec::new());
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(crate::content::get().bots.difficulties.weak, 3);
         assert_eq!(brain.think(&me(1000), &world, &mut roam).len(), 1);
         let dead = Me { alive: false, ..me(1033) };
@@ -644,20 +759,32 @@ mod tests {
 #[cfg(test)]
 mod arena_tests {
     use super::*;
+    use super::super::super::{collision, navigation};
+
+    /// Arena's navigation and collision from the installed data packs.
+    fn arena() -> (&'static crate::build::MatchMap, &'static Navigation, &'static Collision) {
+        static LOADED: std::sync::Once = std::sync::Once::new();
+        LOADED.call_once(|| {
+            let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            navigation::load(&data).unwrap();
+            collision::load(&data).unwrap();
+        });
+        let build = crate::build::season3();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == "arena").unwrap();
+        (map, navigation::for_map(build, map).unwrap(), collision::for_map(build, map).unwrap())
+    }
 
     #[test]
     #[ignore = "requires the installed data packs"]
     fn bots_roam_arena_from_every_spawn() {
-        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
-        super::super::super::navigation::load(&data).unwrap();
-        let build = crate::build::season3();
-        let map = build.matchmaking.maps.iter().find(|map| map.key == "arena").unwrap();
-        let navigation = super::super::super::navigation::for_map(build, map).unwrap();
+        let (map, navigation, collision) = arena();
         let loading = map.loading.as_ref().unwrap();
         let seeds: Vec<[f32; 3]> = loading.respawns["tdm"].iter().flatten().map(|spawn| spawn.position).collect();
-        let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING));
+        let ledges = navigation.ledges(|from, to| !collision.blocked(from, to, Query::Shot));
+        let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
         println!("{} roam goals", roam.points.len());
         let world = World { enemies: &[], collision: None, navigation: Some(navigation) };
+        let (mut mantles, mut highest) = (0, 0f32);
         for (team, spawns) in loading.spawns["tdm"].iter().enumerate() {
             for (slot, &spawn) in spawns.iter().enumerate() {
                 let mut brain = Brain::new(crate::content::get().bots.difficulties.medium, 11 + slot as u64);
@@ -669,11 +796,46 @@ mod arena_tests {
                     for record in brain.think(&me(tick * 33), &world, &mut roam) {
                         let at = std::array::from_fn(|axis| spawn.position[axis] + record.offset[axis]);
                         travelled += distance(at, last);
+                        assert!(flat_length(sub(at, last)) <= SPRINT_SPEED * RECORD_MS as f32 / 1000. + 0.05, "{last:?} -> {at:?}");
                         last = at;
+                        mantles += record.actions.iter().filter(|action| matches!(action, Action::Navigation { mantle: Some(_), .. })).count();
+                        highest = highest.max(at[1] - spawn.position[1]);
                     }
                 }
                 assert!(travelled > 150., "team {team} slot {slot} moved only {travelled} m in a minute");
             }
         }
+        println!("{mantles} mantles, highest {highest} m above a spawn");
+        assert!(mantles > 0, "bots climb onto high ground");
+    }
+
+    /// Mantles players made in Arena: the foot and top edge centres their clients sent.
+    const LOGGED_MANTLES: [([f32; 3], [f32; 3]); 6] = [
+        ([-1806.31, -6.39, 765.92], [-1805.09, -4.46, 765.95]),
+        ([-1803.73, -4.43, 766.63], [-1802.93, -2.34, 766.63]),
+        ([-1785.22, -6.39, 766.85], [-1786.44, -4.5, 766.83]),
+        ([-1793.73, -2.34, 768.85], [-1793.73, -1.08, 768.05]),
+        ([-1804.09, -6.39, 760.4], [-1804.28, -5.13, 759.2]),
+        ([-1770.22, -6.43, 772.71], [-1770.22, -5.13, 773.51])];
+
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn every_logged_arena_mantle_has_a_ledge_and_bots_climb_to_the_high_walkway() {
+        let (map, navigation, collision) = arena();
+        let ledges = navigation.ledges(|from, to| !collision.blocked(from, to, Query::Shot));
+        let off = |p: [f32; 3], [a, b]: [[f32; 3]; 2]| {
+            let ab = sub(b, a);
+            let t = (sub(p, a).iter().zip(ab).map(|(x, y)| x * y).sum::<f32>() / ab.iter().map(|v| v * v).sum::<f32>().max(1e-9)).clamp(0., 1.);
+            distance(p, lerp(a, b, t))
+        };
+        // Clients stand and grip about 0.4 m beyond the navigation's edges.
+        for (foot, top) in LOGGED_MANTLES {
+            let nearest = ledges.list.iter().map(|ledge| off(foot, ledge.foot) + off(top, ledge.top)).fold(f32::INFINITY, f32::min);
+            assert!(nearest < 1.2, "no ledge for the mantle at {foot:?}: {nearest}");
+        }
+        let spawn = map.loading.as_ref().unwrap().respawns["tdm"][0][0].position;
+        let legs = navigation.route_over(&ledges, spawn, [-1793.64, -1.08, 767.8]);
+        assert!(legs.iter().filter(|leg| matches!(leg, Leg::Climb(_))).count() >= 2);
+        assert!(distance(legs.last().unwrap().end(), [-1793.64, -1.08, 767.8]) < 0.1);
     }
 }
