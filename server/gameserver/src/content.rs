@@ -263,6 +263,16 @@ impl SmokeCloud {
         let base = at[1] + self.bottom;
         (feet[0] - at[0]).hypot(feet[2] - at[2]) <= self.radius && feet[1] <= base + self.height && feet[1] + soldier_height >= base
     }
+
+    /// Whether the sight line `from`..`to` passes through the cloud, tested every 0.25 m.
+    pub fn hides(self, at: [f32; 3], from: [f32; 3], to: [f32; 3]) -> bool {
+        let length = (0..3).map(|axis| (to[axis] - from[axis]).powi(2)).sum::<f32>().sqrt();
+        let steps = (length / 0.25).ceil().max(1.) as usize;
+        (0..=steps).any(|step| {
+            let t = step as f32 / steps as f32;
+            self.contains(at, std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t), 0.)
+        })
+    }
 }
 
 /// What a detonation does besides playing the impact graph.
@@ -1220,6 +1230,11 @@ mod tests {
         assert!(s3.contains(at, [13., 7., 10.], 1.8));
         assert!(!s3.contains(at, [15., 5., 10.], 1.8));
         assert_eq!((s2.duration_ms, s3.duration_ms), (11_000, 10_000));
+        // Sight lines through, beside and over S3's 3 m cloud.
+        assert!(s3.hides(at, [0., 6.5, 10.], [20., 6.5, 10.]));
+        assert!(!s3.hides(at, [0., 6.5, 16.], [20., 6.5, 16.]));
+        assert!(!s3.hides(at, [0., 8.5, 10.], [20., 8.5, 10.]));
+        assert!(s3.hides(at, [11., 6., 10.], [11., 6., 10.]), "an eye inside sees nothing");
     }
 
     #[test]

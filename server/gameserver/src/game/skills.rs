@@ -154,7 +154,7 @@ impl NodeFinished {
     }
 }
 
-/// An `InteractionNode` of an owned graph reports an agent's interaction (S3 352, payload `2781a20`).
+/// An `InteractionNode` of an owned graph reports an agent's interaction (S3 352, S2 349; payload `2781a20`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interaction {
     pub instance: Id,
@@ -369,11 +369,12 @@ mod tests {
 
     #[test]
     fn a_captured_mine_pickup_names_the_interaction_node_and_its_state() {
-        let body = fixture!("season3-mine-pickup-interaction-raw");
-        let interaction = Interaction::parse(&body, LOCAL_PLAYER).unwrap();
-        assert_eq!((interaction.node, interaction.agent, interaction.state), (9192, LOCAL_PLAYER, Interaction::INTERACTED));
-        for length in 0..body.len() { assert!(Interaction::parse(&body[..length], LOCAL_PLAYER).is_err()); }
-        assert!(Interaction::parse(&body, Id::NULL).is_err());
+        for body in [fixture!("season3-mine-pickup-interaction-raw"), fixture!("season2-mine-pickup-interaction-raw")] {
+            let interaction = Interaction::parse(&body, LOCAL_PLAYER).unwrap();
+            assert_eq!((interaction.node, interaction.agent, interaction.state), (9192, LOCAL_PLAYER, Interaction::INTERACTED));
+            for length in 0..body.len() { assert!(Interaction::parse(&body[..length], LOCAL_PLAYER).is_err()); }
+            assert!(Interaction::parse(&body, Id::NULL).is_err());
+        }
     }
 
     #[test]

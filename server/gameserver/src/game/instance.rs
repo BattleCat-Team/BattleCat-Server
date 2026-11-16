@@ -216,8 +216,14 @@ fn above(feet: [f32; 3], height: f32) -> [f32; 3] {
 
 /// Whether a soldier standing at `observer` sees one standing at `target` (feet positions).
 fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool {
+    sees(collision, &[], observer, target)
+}
+
+/// `in_sight` where smoke clouds (landing point and cylinder) also block the view.
+fn sees(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3]) -> bool {
     let eye = above(observer, EYE_HEIGHT);
-    SIGHT_POINTS.iter().any(|&height| !collision.blocked(eye, above(target, height), Query::Sight))
+    SIGHT_POINTS.iter().map(|&height| above(target, height)).any(|point| !collision.blocked(eye, point, Query::Sight)
+        && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
 }
 
 /// How far a Hijack aim, which starts at the camera, may reach past its range from the reported feet;
@@ -552,9 +558,14 @@ impl Instance {
         }
     }
 
-    /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight.
-    /// Only changes are sent; a dead observer or target keeps what the sensor last held.
+    /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and
+    /// no smoke cloud hides them. Only changes are sent; a dead observer or target keeps what the sensor last held.
     fn sense(&mut self) {
+        let clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
+            let (build, now) = (seat.member.build, seat.member.server_clock());
+            let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
+            clouds.into_iter().map(move |(at, item, _)| (at, build.smoke_clouds[&item]))
+        }).collect();
         let soldiers: Vec<_> = self.members.iter().map(|seat| (seat.member.conn(), seat.member.team,
             seat.member.gameplay.as_ref().map(|gameplay| (gameplay.player.position.position, gameplay.player.alive())))).collect();
         let log = &self.log;
@@ -577,7 +588,7 @@ impl Instance {
                     Some(true)
                 } else {
                     match soldier {
-                        Some((target, true)) if observer_alive => Some(collision.is_some_and(|collision| in_sight(collision, observer, target))),
+                        Some((target, true)) if observer_alive => Some(collision.is_some_and(|collision| sees(collision, &clouds, observer, target))),
                         _ => None,
                     }
                 };
@@ -2826,6 +2837,9 @@ mod tests {
         assert!(!in_sight(&wall(3.), observer, target));
         assert!(in_sight(&wall(1.), observer, target), "a standing soldier's head shows over waist-high cover");
         assert!(in_sight(&wall(3.), observer, [10., 0., 25.]), "past the wall's end");
+        let smoke = crate::build::season3().smoke_clouds[&Id::from_guid("5C421F5C5FCDF94F0002D8AE59999EB6").unwrap()];
+        assert!(!sees(&wall(1.), &[([7., 0., 0.], smoke)], observer, target), "smoke hides the head above the cover");
+        assert!(sees(&wall(1.), &[([7., 0., 20.], smoke)], observer, target));
     }
 
     #[test]

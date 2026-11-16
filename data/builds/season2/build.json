@@ -57,6 +57,7 @@
     "skillStart": 37,
     "skillStop": 34,
     "skillNodeFinished": 355,
+    "skillInteraction": 349,
     "talentRule": 42,
     "shieldState": 339,
     "pulseCreation": 358,

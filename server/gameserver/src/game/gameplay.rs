@@ -52,8 +52,8 @@ pub struct Gameplay {
     pub(super) disruption: Option<super::talents::Disruption>,
     pub(super) flash_looks: Vec<super::talents::FlashLook>,
     pub(super) blind: Option<super::talents::Blind>,
-    /// The smoke status: its rule instance and when it runs out unless renewed.
-    pub(super) smoked: Option<(Id, u64)>,
+    /// The smoke status: its rule instance, its action and when it runs out unless renewed.
+    pub(super) smoked: Option<(Id, Id, u64)>,
     pub(super) burning: Option<super::skills::fire::Burning>,
     pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.

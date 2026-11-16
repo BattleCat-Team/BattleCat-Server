@@ -342,19 +342,23 @@ impl Instance {
             let mut frames = Vec::new();
             match (inside, gameplay.smoked) {
                 // Renew halfway, so the status never lapses between ticks.
-                (Some(smoke), Some((instance, until))) if until <= now + smoke.status_ms / 2 => {
+                (Some(smoke), Some((instance, _, until))) if until <= now + smoke.status_ms / 2 => {
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,
                         TalentRuleState::Refresh { remaining_ms: smoke.status_ms }, &member.ids));
-                    gameplay.smoked = Some((instance, now + smoke.status_ms));
+                    gameplay.smoked = Some((instance, smoke.status_action, now + smoke.status_ms));
                 }
                 (Some(smoke), None) => {
                     let instance = gameplay.player.inventory.instance();
                     frames.extend(events::announce(build, &mut member.ids, &[smoke.status_action, instance]));
                     frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action,
                         TalentRuleState::Activate { remaining_ms: smoke.status_ms }, &member.ids));
-                    gameplay.smoked = Some((instance, now + smoke.status_ms));
+                    gameplay.smoked = Some((instance, smoke.status_action, now + smoke.status_ms));
                 }
-                (None, Some((_, until))) if now >= until => gameplay.smoked = None,
+                // End it rather than let it lapse; a client whose status already expired ignores the end.
+                (None, Some((instance, action, until))) if now >= until => {
+                    frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, action, TalentRuleState::End, &member.ids));
+                    gameplay.smoked = None;
+                }
                 _ => {}
             }
             if !frames.is_empty() { seat.send(("smoke-status", frames), &self.log); }

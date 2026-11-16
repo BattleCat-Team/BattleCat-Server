@@ -36,7 +36,7 @@ pub struct Batch {
     /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
     pub positions: Vec<(i32, [f32; 3])>,
     pub headings: Vec<(i32, f32)>,
-    /// S3 movement-state bytes (input part 4); bit 4 is set while crouched or sliding.
+    /// Movement-state bytes (S3 input part 4, S2 flag 8); bit 4 is set while crouched or sliding.
     pub movement_states: Vec<(i32, u8)>,
     pub baseline: u64,
     pub actions: Vec<BasicAction>,
@@ -141,7 +141,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
                 r.int()?;
             }
             if flags & 8 != 0 {
-                r.byte()?;
+                batch.movement_states.push((sequence, r.byte()?));
             }
             if flags & 32 != 0 {
                 r.byte()?;
@@ -987,6 +987,14 @@ mod tests {
     }
 
     #[test]
+    fn season2_records_carry_the_crouch_bit() {
+        let frame = Message::parse(&fixture!("season2-crouched-walk-input")).unwrap();
+        let batch = decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.movement_states, [(14330, 6)]);
+        assert_eq!(batch.crouched(None, batch.newest(None).unwrap()), Some(true));
+    }
+
+    #[test]
     fn season3_frag_requests_match_the_original_native_decoders() {
         let throw = Message::parse(&fixture!("season3-frag-throw-input")).unwrap();
         let batch = decode(season3(), &throw.body, LOCAL_PLAYER, None).unwrap();
@@ -1314,3 +1322,4 @@ mod tests {
     }
 
 }
+

@@ -126,14 +126,20 @@ mod tests {
         for end in 0..frame.body.len() {
             assert!(input::decode(season2(), &frame.body[..end], LOCAL_PLAYER, None).is_err());
         }
-        let frame = Message::parse(&fixture!("season2-barrier-impact-input")).unwrap();
+    }
+
+    #[test]
+    fn season2_sticky_impact_names_the_hit_soldier() {
+        let frame = Message::parse(&fixture!("season2-sticky-impact-input")).unwrap();
         let impact = input::decode(season2(), &frame.body, LOCAL_PLAYER, None).unwrap().impacts.remove(0);
-        assert_eq!(impact.object, request.object_ids[1]);
-        assert_eq!(impact.position, request.end.position);
-        assert_eq!((impact.started_at, impact.impact_at), (10_000, 10_100));
+        assert_eq!(impact.object, Id { low: 0x30000, high: 0x1_0000_0000 });
+        assert_eq!(impact.other, Id::NULL);
+        assert_eq!(impact.position, [-1809.6691, -5.22959, 769.66754]);
+        assert_eq!((impact.started_at, impact.impact_at), (209_259, 209_394));
         for end in 0..frame.body.len() {
             assert!(input::decode(season2(), &frame.body[..end], LOCAL_PLAYER, None).is_err());
         }
+        assert!(input::decode(season2(), &frame.body, Id { low: 2, ..LOCAL_PLAYER }, None).is_err());
     }
 
     #[test]
@@ -194,12 +200,9 @@ impl ImpactRequest {
     pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
         let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
-        if codec == Codec::Season3 {
-            ensure!(f.id()? == player, "impact request targets a different player");
-        }
+        ensure!(f.id()? == player, "impact request targets a different player");
         let object = f.id()?;
         let other = f.id()?;
-        if codec == Codec::Season2 { f.id()?; }
         let position = f.vec3()?;
         let vectors = match codec { Codec::Season2 => 2, Codec::Season3 => 3 };
         for _ in 0..vectors { f.vec3()?; }
@@ -211,3 +214,4 @@ impl ImpactRequest {
         Ok(Self { object, other, position, started_at, impact_at, echo: Echo { sequence, fields: f.fields } })
     }
 }
+

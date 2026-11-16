@@ -546,7 +546,7 @@ impl Member {
                 }
                 Err(error) => self.rejected(event, error),
             }
-        } else if Some(opcode) == events.skill_interaction && self.gameplay.is_some() {
+        } else if opcode == events.skill_interaction && self.gameplay.is_some() {
             match skills::Interaction::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(interaction) => {
                     let player = &mut self.gameplay.as_mut()?.player;
