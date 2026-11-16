@@ -22,6 +22,8 @@ pub struct AgentState {
     changed: u32,
     values: u32,
     reload: Option<Reload>,
+    /// The soldier a melee swing targets (mask 0x10000); observers play the swing from it. An impulse, never kept.
+    melee: Option<Id>,
 }
 
 impl AgentState {
@@ -38,19 +40,28 @@ impl AgentState {
     }
 
     pub fn snapshot(&self, build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
-        if self.changed == 0 { return Vec::new() }
+        let mask = u64::from(self.changed != 0) | if self.reload.is_some() { 0x41000 } else { 0 } | if self.melee.is_some() { 0x10000 } else { 0 };
+        if mask == 0 { return Vec::new() }
         let mut w = Writer::with_ids(ids);
         w.id(entity);
         w.byte(2);
-        w.u64(if self.reload.is_some() { 0x41001 } else { 1 });
-        w.uint(self.changed);
-        w.uint(self.values);
+        w.u64(mask);
+        if self.changed != 0 {
+            w.uint(self.changed);
+            w.uint(self.values);
+        }
         if let Some(reload) = self.reload {
             w.int(reload.clip);
             w.int(reload.reserve);
-            w.boolean(reload.flag);
         }
+        if let Some(target) = self.melee { w.id(target); }
+        if let Some(reload) = self.reload { w.boolean(reload.flag); }
         w.into_message(build.events.health_snapshot)
+    }
+
+    /// The state as another client names the melee target.
+    pub fn translated(self, translate: impl Fn(Id) -> Option<Id>) -> Option<Self> {
+        Some(Self { melee: match self.melee { Some(target) => Some(translate(target)?), None => None }, ..self })
     }
 
     pub fn is_aiming(&self) -> bool {
@@ -65,9 +76,11 @@ pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
     ensure!(parts & 1 == 0, "unsupported agent report part 1");
     if parts & 2 == 0 { return Ok(None) }
     let mask = r.u64()?;
-    if mask & 1 == 0 { return Ok(None) }
-    let changed = r.uint()? & RELAYED_BITS;
-    let values = r.uint()? & changed;
+    let (changed, values) = if mask & 1 != 0 {
+        let changed = r.uint()? & RELAYED_BITS;
+        (changed, r.uint()? & changed)
+    } else { (0, 0) };
+    let mut melee = None;
     let reload = if values & RELOADING != 0 {
         ensure!(mask & 0x41000 == 0x41000, "reload report lacks its weapon fields");
         skip_before_ammunition(&mut r, mask)?;
@@ -81,11 +94,15 @@ pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
             ensure!(count <= 0x2000, "agent report collection too large");
             r.bytes(count as usize * 4)?;
         }
-        if mask & 0x10000 != 0 { r.raw_id()?; }
+        if mask & 0x10000 != 0 { melee = Some(r.raw_id()?); }
         if mask & 0x20000 != 0 { r.boolean()?; r.byte()?; }
         Some(Reload { clip, reserve, flag: r.boolean()? })
-    } else { None };
-    Ok((changed != 0).then_some(AgentState { changed, values, reload }))
+    } else {
+        // Without a reload only a lone swing target is read; its field follows every other group.
+        if mask & 0x10000 != 0 && mask & !0x10001 == 0 { melee = Some(r.raw_id()?); }
+        None
+    };
+    Ok((changed != 0 || melee.is_some()).then_some(AgentState { changed, values, reload, melee }))
 }
 
 /// Both PC codecs put these optional fields before the reload group, in this order.
@@ -148,13 +165,34 @@ mod tests {
         state.merge(reload);
         assert_eq!((state.changed, state.values), (2, 2));
         assert!(state.reload.is_none());
-        state.merge(AgentState { changed: 0x1000_0000, values: 0x1000_0000, reload: None });
+        state.merge(AgentState { changed: 0x1000_0000, values: 0x1000_0000, reload: None, melee: None });
         assert_eq!((state.changed, state.values), (2, 2));
         state.merge(report(&captured("02010400"), LOCAL_PLAYER).unwrap().unwrap());
         assert_eq!((state.changed, state.values), (2, 2));
         assert!(state.reload.is_none());
         state.clear();
         assert_eq!((state.changed, state.values), (2, 0));
+    }
+
+    #[test]
+    fn a_melee_swing_is_relayed_once_with_the_receivers_target() {
+        let target = Id { low: 0x30000, ..LOCAL_PLAYER };
+        let swing = report(&captured("02808004808080801080800c"), LOCAL_PLAYER).unwrap().unwrap();
+        let mut state = AgentState::default();
+        state.merge(swing);
+        assert_eq!(state, AgentState::default(), "late observers get no old swing");
+        let entity = Id { low: 0x20001, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity, target]);
+        let seen = swing.translated(|id| (id == target).then_some(LOCAL_PLAYER)).unwrap();
+        let message = Message::parse(&seen.snapshot(season2(), entity, &ids)).unwrap();
+        let mut expected = Writer::with_ids(&ids);
+        expected.id(entity);
+        expected.byte(2);
+        expected.u64(0x10000);
+        expected.id(LOCAL_PLAYER);
+        assert_eq!(message.body, expected.into_bytes());
+        assert!(swing.translated(|_| None).is_none());
     }
 
     #[test]
@@ -174,10 +212,12 @@ mod tests {
     #[test]
     fn aiming_and_other_independent_bits_keep_their_values_and_filter_unused_bits() {
         let state = |tail| report(&captured(tail), LOCAL_PLAYER).unwrap();
-        assert_eq!(state("02010202"), Some(AgentState { changed: 2, values: 2, reload: None }));
-        assert_eq!(state("02010200"), Some(AgentState { changed: 2, values: 0, reload: None }));
-        assert_eq!(state("020181808080028180808002"), Some(AgentState { changed: 1, values: 1, reload: None }));
+        assert_eq!(state("02010202"), Some(AgentState { changed: 2, values: 2, reload: None, melee: None }));
+        assert_eq!(state("02010200"), Some(AgentState { changed: 2, values: 0, reload: None, melee: None }));
+        assert_eq!(state("020181808080028180808002"), Some(AgentState { changed: 1, values: 1, reload: None, melee: None }));
         assert_eq!(state("0601808002000101"), None);
+        let target = Id { low: 0x30000, ..LOCAL_PLAYER };
+        assert_eq!(state("02808004808080801080800c"), Some(AgentState { changed: 0, values: 0, reload: None, melee: Some(target) }));
         let mut wrong = Writer::default();
         wrong.raw_id(Id { low: 2, ..LOCAL_PLAYER });
         assert!(report(&wrong.into_bytes(), LOCAL_PLAYER).is_err());

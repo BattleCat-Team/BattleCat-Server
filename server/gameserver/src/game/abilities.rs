@@ -59,6 +59,8 @@ pub(super) struct ActiveGrenade {
     next_fire: u64,
     /// When a mine's graph next waits for the server.
     next_poll: u64,
+    /// A detonated smoke grenade stays until its cloud clears: the impact graph requests its volume object later.
+    cloud_until: Option<u64>,
 }
 
 impl ActiveGrenade {
@@ -266,7 +268,7 @@ impl Abilities {
     pub fn start_impact(&mut self, grenade: Grenade) {
         let request = crate::game::input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-biovida-throw-input")).unwrap().body,
             LOCAL_PLAYER, None).unwrap().throws.remove(0);
-        self.grenades.push(ActiveGrenade { grenade, request, clock: 0, impact: Some(LOCAL_PLAYER), object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
+        self.grenades.push(ActiveGrenade { grenade, request, clock: 0, impact: Some(LOCAL_PLAYER), object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
     }
 
     /// Active healing areas, including simultaneous ability and ultimate uses.
@@ -1318,8 +1320,16 @@ impl Abilities {
             frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, ammo)], ids));
         }
         self.grenades.retain_mut(|active| {
-            let grenade = &active.grenade;
+            let grenade = active.grenade;
             if let Some(instance) = active.impact {
+                if let Some(until) = active.cloud_until {
+                    if server_clock < until { return true; }
+                    if let Some(object) = active.object {
+                        frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
+                    }
+                    self.shown.push(Shown::GrenadeRemoved { instance });
+                    return false;
+                }
                 if server_clock < grenade.explode_at {
                     if let Some(pulse) = grenade.pulse.filter(|_| server_clock >= active.next_pulse) {
                         active.next_pulse += pulse.interval_ms;
@@ -1330,7 +1340,7 @@ impl Abilities {
                     if let content::GrenadeEffect::Mine(mine) = grenade.effect && server_clock >= active.next_poll {
                         active.next_poll = server_clock + mine.poll_ms;
                         frames.extend(grenade.mine_message(MineEvent::Poll, LOCAL_PLAYER, instance, ids, build));
-                        self.shown.push(Shown::Mine { grenade: *grenade, instance, event: MineEvent::Poll });
+                        self.shown.push(Shown::Mine { grenade, instance, event: MineEvent::Poll });
                     }
                     if let content::GrenadeEffect::C4(c4) = grenade.effect && server_clock >= active.next_poll {
                         active.next_poll = server_clock + c4.poll_ms;
@@ -1343,10 +1353,14 @@ impl Abilities {
                     if server_clock < grenade.explode_at + PULSE_GRAPH_GRACE_MS { return true; }
                     frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
                 }
+                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, server_clock); }
+                if let Some(until) = smoke_until(build, &grenade, server_clock) {
+                    active.cloud_until = Some(until);
+                    return true;
+                }
                 if let Some(object) = active.object {
                     frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
                 }
-                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
                 self.shown.push(Shown::GrenadeRemoved { instance });
                 return false;
             }
@@ -1354,7 +1368,7 @@ impl Abilities {
             let instance = inventory.instance();
             frames.extend(events::announce(build, ids, &[grenade.script, grenade.equip, instance]));
             frames.extend(grenade.message(LOCAL_PLAYER, instance, server_clock, ids, build));
-            self.shown.push(Shown::Grenade { grenade: *grenade, instance, server_clock });
+            self.shown.push(Shown::Grenade { grenade, instance, server_clock });
             active.impact = Some(instance);
             active.next_pulse = server_clock + FIRST_PULSE_DELAY_MS;
             if let (Some(kind), Some((item, _))) = (grenade.self_status, self.deployment_refill) {
@@ -1366,7 +1380,11 @@ impl Abilities {
                 self.status = Some(status);
             }
             if server_clock >= grenade.explode_at {
-                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, *grenade, server_clock); }
+                if grenade.object_kind.is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, server_clock); }
+                if let Some(until) = smoke_until(build, &grenade, server_clock) {
+                    active.cloud_until = Some(until);
+                    return true;
+                }
                 self.shown.push(Shown::GrenadeRemoved { instance });
             }
             server_clock < grenade.explode_at
@@ -1477,7 +1495,7 @@ impl Abilities {
                 let grenade = Grenade::ability(&authoritative, thrown, weapon, clock as i64, server_clock);
                 let delay = self.refill.map_or(thrown.cooldown_ms, |refill| refill.ability_ms);
                 self.deployment_refill = Some((request.item, grenade.explode_at + delay));
-                self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
+                self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if self.grenades.len() < MAX_ACTIVE_GRENADES
                 && let Some((weapon, grenade)) = inventory.consume_throw(request)
@@ -1493,7 +1511,7 @@ impl Abilities {
                     if placed.len() >= limit { frames.extend(self.remove_grenade(build, placed[0], ids)); }
                 }
                 self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, clock as i64, server_clock),
-                    request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0 });
+                    request: request.clone(), clock, impact: None, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms);
             } else {
                 continue;
@@ -1521,12 +1539,17 @@ fn set_off_c4(build: &Build, grenade: &mut Grenade, impact: Option<Id>, shown: &
 }
 
 /// Files a ground grenade under the pass of the world that resolves its effect.
+/// When a smoke grenade detonating now clears.
+fn smoke_until(build: &Build, grenade: &Grenade, now: u64) -> Option<u64> {
+    matches!(grenade.effect, content::GrenadeEffect::Smoke(_)).then(|| now + build.smoke_clouds[&grenade.weapon()].duration_ms)
+}
+
 fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
     match grenade.effect {
         content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) | content::GrenadeEffect::C4(_) => blasts.push(grenade),
         content::GrenadeEffect::Emp { .. } => emps.push(grenade),
         content::GrenadeEffect::Flash { .. } => flashes.push(grenade),
-        content::GrenadeEffect::Smoke(_) => smokes.push((grenade, now + build.smoke_clouds[&grenade.weapon()].duration_ms)),
+        content::GrenadeEffect::Smoke(_) => smokes.push((grenade, smoke_until(build, &grenade, now).expect("a smoke grenade"))),
     }
 }
 

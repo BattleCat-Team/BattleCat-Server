@@ -325,35 +325,20 @@ impl Instance {
         }
     }
 
-    /// Renews the smoke status on every living soldier inside a cloud, as its `AreaOfEffect` does each 0.1 s. Every
-    /// client gets it for every such soldier, as the original replicated statuses.
+    /// Renews the smoke status on every living soldier inside a cloud, as its `AreaOfEffect` does each 0.1 s.
     pub(super) fn smoke_clouds(&mut self) {
         let clouds: Vec<([f32; 3], Id, crate::content::Smoke)> = self.members.iter_mut().flat_map(|seat| {
             let now = seat.member.server_clock();
             seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now))
         }).collect();
-        let smoked: Vec<(usize, Option<crate::content::Smoke>)> = self.members.iter().map(|seat| {
-            let build = seat.member.build;
-            let inside = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive()).and_then(|gameplay| {
-                let feet = gameplay.player.position.position;
-                clouds.iter().find(|(at, item, _)| build.smoke_clouds[item].contains(*at, feet, SOLDIER_HEIGHT)).map(|&(_, _, smoke)| smoke)
-            });
-            (seat.member.conn(), inside)
-        }).collect();
         for seat in &mut self.members {
             let member = &mut seat.member;
-            let (build, now, own) = (member.build, member.server_clock(), member.conn());
+            let (build, now) = (member.build, member.server_clock());
             let Some(gameplay) = member.gameplay.as_mut() else { continue };
-            let mut frames = Vec::new();
-            for &(conn, inside) in &smoked {
-                let (agent, status) = if conn == own {
-                    (LOCAL_PLAYER, &mut gameplay.smoked)
-                } else {
-                    let Some(remote) = member.remotes.get(&conn).and_then(Option::as_ref) else { continue };
-                    (remote.entity, gameplay.smoked_remotes.entry(conn).or_default())
-                };
-                frames.extend(smoke_status(build, &mut member.ids, &mut gameplay.player.inventory, agent, inside, status, now));
-            }
+            let feet = gameplay.player.position.position;
+            let inside = gameplay.player.alive().then(|| clouds.iter().find(|(at, item, _)|
+                build.smoke_clouds[item].contains(*at, feet, SOLDIER_HEIGHT)).map(|&(_, _, smoke)| smoke)).flatten();
+            let frames = smoke_status(build, &mut member.ids, &mut gameplay.player.inventory, inside, &mut gameplay.smoked, now);
             if !frames.is_empty() { seat.send(("smoke-status", frames), &self.log); }
         }
     }
@@ -445,27 +430,27 @@ mod tests {
     }
 }
 
-/// Starts, renews or ends one client's smoke status on `agent`.
-fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inventory: &mut super::super::inventory::Inventory, agent: Id,
+/// Starts, renews or ends a soldier's smoke status.
+fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inventory: &mut super::super::inventory::Inventory,
     inside: Option<crate::content::Smoke>, status: &mut Option<(Id, Id, u64)>, now: u64) -> Vec<u8> {
     use super::super::events::{self, TalentRuleState};
     match (inside, *status) {
         // Renew halfway, so the status never lapses between ticks.
         (Some(smoke), Some((instance, _, until))) if until <= now + smoke.status_ms / 2 => {
             *status = Some((instance, smoke.status_action, now + smoke.status_ms));
-            events::talent_rule(build, agent, instance, smoke.status_action, TalentRuleState::Refresh { remaining_ms: smoke.status_ms }, ids)
+            events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action, TalentRuleState::Refresh { remaining_ms: smoke.status_ms }, ids)
         }
         (Some(smoke), None) => {
             let instance = inventory.instance();
             *status = Some((instance, smoke.status_action, now + smoke.status_ms));
             let mut frames = events::announce(build, ids, &[smoke.status_action, instance]);
-            frames.extend(events::talent_rule(build, agent, instance, smoke.status_action, TalentRuleState::Activate { remaining_ms: smoke.status_ms }, ids));
+            frames.extend(events::talent_rule(build, LOCAL_PLAYER, instance, smoke.status_action, TalentRuleState::Activate { remaining_ms: smoke.status_ms }, ids));
             frames
         }
         // End it while it still runs: a lapsed status keeps hiding enemy outlines from its soldier (S2, live).
         (None, Some((instance, action, _))) => {
             *status = None;
-            events::talent_rule(build, agent, instance, action, TalentRuleState::End, ids)
+            events::talent_rule(build, LOCAL_PLAYER, instance, action, TalentRuleState::End, ids)
         }
         _ => Vec::new(),
     }

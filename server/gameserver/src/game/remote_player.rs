@@ -88,6 +88,7 @@ impl Shown {
                 Some(aim) => Some(npc::WeaponAim { target: translate(aim.target)?, ..*aim }),
                 None => None,
             }),
+            Shown::State(state) => Shown::State(state.translated(translate)?),
             other => other.clone(),
         })
     }
