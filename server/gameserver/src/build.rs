@@ -173,6 +173,8 @@ pub struct Actions {
     pub impact: u16,
     pub faction: u16,
     pub skill_cooldown: Option<u16>,
+    /// S2 only: the skill-weapon deploy action (registry 13).
+    pub skill_deploy: Option<u16>,
 }
 
 /// Counts that differ between builds of the same codec family.

@@ -8,7 +8,7 @@ use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
-    SkillCooldownAction};
+    SkillCooldownAction, skip_skill_deploy};
 
 mod history;
 pub use history::History;
@@ -100,6 +100,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
         _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player, codec)?),
+        _ if Some(index) == actions.skill_deploy => skip_skill_deploy(r, player, codec)?,
         _ => bail!("unsupported input action registry entry {index}"),
     }
     Ok(())
@@ -1231,6 +1232,16 @@ mod tests {
     }
 
     #[test]
+    fn season2_shock_wire_deploy_and_cooldown_flags_keep_the_batch_aligned() {
+        // A deploy action (registry 13) and two cooldowns, each with a shared flag bit, precede a shot.
+        let deploy = decode(season2(), &Message::parse(&fixture!("season2-shock-wire-deploy-input")).unwrap().body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(deploy.records.len(), 1);
+        let batch = decode(season2(), &Message::parse(&fixture!("season2-cooldowns-before-shot-input")).unwrap().body, LOCAL_PLAYER, None).unwrap();
+        assert_eq!(batch.skill_cooldowns.iter().map(|action| action.seconds).collect::<Vec<_>>(), [3., 6.]);
+        assert_eq!((batch.weapon_actions[0].clip_ammo, batch.weapon_actions[0].projectiles), (35, 0));
+    }
+
+    #[test]
     fn season2_live_weapon_actions_decode_completely() {
         // M4A1 test shots: the first hits an entity, a later one carries two projectiles.
         let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
@@ -1322,4 +1333,3 @@ mod tests {
     }
 
 }
-

@@ -548,6 +548,27 @@ pub struct SkillCooldownAction {
     pub echo: Echo,
 }
 
+/// S2's skill-weapon deploy action (payload 177a840), which S3 dropped. It names the deploy's
+/// item and pending skill instance; the deploy script start that follows carries the placement.
+pub fn skip_skill_deploy(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<()> {
+    let mut f = Recorder::new(r, codec);
+    f.base(player)?;
+    ensure!(f.id()? == player, "skill deploy targets a different player");
+    f.byte()?;
+    f.long()?;
+    // Its 112-byte entries have their own serializer; live deploys send none.
+    ensure!(f.count()? == 0, "unsupported skill deploy entries");
+    f.vec3()?;
+    f.boolean()?;
+    for _ in 0..3 { f.id()?; }
+    f.long()?;
+    f.long()?;
+    f.int()?;
+    f.boolean()?;
+    f.boolean()?;
+    Ok(())
+}
+
 impl SkillCooldownAction {
     /// Starts a cooldown on the owner's HUD through the action list, as the client's own graph
     /// would. Some graphs report 0 s; the server's cooldown is the real one.
@@ -583,8 +604,7 @@ impl SkillCooldownAction {
         let seconds = f.float()?;
         let operation = f.int()?;
         ensure!((0..=5).contains(&operation), "unsupported skill cooldown operation");
-        // A captured S2 input record has no flag here, unlike the server-to-client form.
-        if codec == Codec::Season3 { f.boolean()?; }
+        f.boolean()?;
         Ok(Self { script, attribute, seconds, operation, echo: Echo { sequence, fields: f.fields } })
     }
 }
