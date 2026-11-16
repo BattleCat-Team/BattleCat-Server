@@ -28,7 +28,6 @@ pub const BLIND_STATUS_ACTION: Id = Id { low: 0x8866_31C5_5AB4_D8DC, high: 0x000
 pub const BLIND_STATUS_SCRIPT: Id = Id { low: 0x7778_69BC_5539_2334, high: 0x0000_5694_83DC_EB1E };
 
 pub const FLASH_SHOOT_LISTENER_NODE: i32 = 45010;
-pub const FLASH_WAIT_NODE: i32 = 45690;
 pub const FLASH_CAMERA_NODE: i32 = 738;
 
 pub const DEFAULT_FLAGS: u8 = 12;
@@ -108,7 +107,6 @@ impl FlashShieldSidearm {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlashPulse {
-    pub wait_node: i32,
     pub cooldown_ms: u64,
     pub radius: f32,
     pub cone_degrees: f32,
@@ -126,7 +124,6 @@ pub struct FlashPulse {
 impl Default for FlashPulse {
     fn default() -> Self {
         Self {
-            wait_node: FLASH_WAIT_NODE,
             cooldown_ms: DEFAULT_FLASH_COOLDOWN_MS,
             radius: DEFAULT_FLASH_RANGE_M,
             cone_degrees: DEFAULT_FLASH_CONE_DEGREES,
@@ -390,23 +387,22 @@ impl FlashShield {
         shield_lowered(build, actor, ids)
     }
 
-    /// Whether a client node notification matches the Flash Shield flash trigger (`45690` or `45010`).
-    pub fn matches_flash_node(&self, instance: Id, node: i32) -> bool {
-        self.instance == instance
-            && (node == self.config.flash.wait_node || node == FLASH_SHOOT_LISTENER_NODE)
+    /// Whether a client node notification names this shield's flash: its shoot listener or the build's server wait.
+    pub fn matches_flash_node(&self, build: &Build, instance: Id, node: i32) -> bool {
+        self.instance == instance && (node == FLASH_SHOOT_LISTENER_NODE || Some(node) == build.flash_shield_wait_node)
     }
 
     pub fn can_trigger_flash(&self, now: u64) -> bool {
         !self.expired(now) && now >= self.next_flash_at
     }
 
-    /// Attempts to trigger a flash pulse, gating by the 5 s cooldown and answering `WaitForSource("Server")`.
+    /// Attempts a flash pulse within the 5 s cooldown, answering the build's `WaitForSource("Server")` if it has one.
     pub fn trigger_flash(&mut self, build: &Build, actor: Id, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
         if !self.can_trigger_flash(now) {
             return None;
         }
         self.next_flash_at = now.saturating_add(self.config.flash.cooldown_ms);
-        Some(events::wait_for_source(build, actor, self.instance, self.config.flash.wait_node, ids))
+        Some(build.flash_shield_wait_node.map_or_else(Vec::new, |node| events::wait_for_source(build, actor, self.instance, node, ids)))
     }
 
     pub fn can_fire_sidearm(&self, aiming: bool, now: u64) -> bool {
@@ -488,7 +484,6 @@ mod tests {
         assert_eq!(cfg.sidearm.ammo(), Ammo { clip: 30, reserve: 0 });
         assert!(cfg.sidearm.must_aim);
         assert!(!cfg.sidearm.allows_reload());
-        assert_eq!(cfg.flash.wait_node, 45690);
         assert_eq!(cfg.flash.cooldown_ms, 5_000);
         assert_eq!(cfg.flash.radius, 15.0);
         assert_eq!(cfg.flash.cone_degrees, 80.0);
@@ -535,14 +530,14 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, instance]);
 
-        assert!(shield.matches_flash_node(instance, FLASH_WAIT_NODE));
-        assert!(shield.matches_flash_node(instance, FLASH_SHOOT_LISTENER_NODE));
-        assert!(!shield.matches_flash_node(instance, 999));
-
         for build in all() {
+            assert!(shield.matches_flash_node(build, instance, FLASH_SHOOT_LISTENER_NODE));
+            assert_eq!(shield.matches_flash_node(build, instance, 45690), build.flash_shield_wait_node == Some(45690));
+            assert!(!shield.matches_flash_node(build, instance, 999));
             let mut s = shield;
             let first = s.trigger_flash(build, LOCAL_PLAYER, &ids, 1_000).unwrap();
-            assert_eq!(opcodes(&first), [build.events.graph_outputs.unwrap()]);
+            let answer = if build.flash_shield_wait_node.is_some() { vec![build.events.graph_outputs.unwrap()] } else { Vec::new() };
+            assert_eq!(opcodes(&first), answer, "only a build whose graph waits gets an answer");
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 5_999).is_none(), "5s cooldown active");
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 6_000).is_some(), "cooldown elapsed at +5s");
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 41_000).is_none(), "expired shield cannot flash");

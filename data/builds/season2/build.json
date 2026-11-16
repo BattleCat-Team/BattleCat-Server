@@ -57,6 +57,7 @@
     "skillStart": 37,
     "skillStop": 34,
     "skillNodeFinished": 355,
+    "catcher": 387,
     "skillInteraction": 349,
     "talentRule": 42,
     "shieldState": 339,
@@ -115,6 +116,7 @@
     "statusScript": "777869BC5457BBB300001FCF66E35816"
   },
   "turretAcquireMetadata": 81,
+  "adsDestroyedGadgetMetadata": 66,
   "deployedNpcs": { "657B1595593EA9AC000034C46FE37752": { "cooldownMs": 35000, "maxHealth": 300, "baseHealth": 300 } },
   "revved": { "5": { "thresholds": [1, 2, 4], "rpmPerTier": 0.025, "signatureRpm": [0.11, 0.22, 0.33] } },
   "abilityEquipment": {

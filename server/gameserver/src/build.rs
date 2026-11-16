@@ -139,8 +139,8 @@ pub struct Events {
     /// Another player's input records, relayed to drive their agent.
     pub relayed_input: Option<u16>,
     pub remove_entity: u16,
-    /// ADS (`CatcherVolumeModifierNetworkEvent`, S3 389): target owner, position, slot, is_skill.
-    pub catcher: Option<u16>,
+    /// ADS (`CatcherVolumeModifierNetworkEvent`, S3 389, S2 387): target owner, position, throw counter, live flag.
+    pub catcher: u16,
 }
 
 impl Events {
@@ -330,7 +330,10 @@ pub struct Build {
     /// its index among the replicated variables of `_bc_metadata.juice`.
     pub turret_acquire_metadata: Option<i32>,
     /// Replicated Integer `BattleCat/Skill017_DestroyedGadgetCount`, read by the blocked-gadget HUD.
-    pub ads_destroyed_gadget_metadata: Option<i32>,
+    pub ads_destroyed_gadget_metadata: i32,
+    /// The Flash Shield deploy graph's `WaitForSource` before each flash (S3 45690). S2's graph flashes
+    /// straight from its shoot listener, so the server only applies the blind.
+    pub flash_shield_wait_node: Option<i32>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.

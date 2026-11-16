@@ -845,7 +845,7 @@ impl Instance {
         let count = player.ads_destroyed_gadgets;
         for index in 0..self.members.len() {
             let member = &self.members[index].member;
-            let Some(metadata) = member.build.ads_destroyed_gadget_metadata else { continue; };
+            let metadata = member.build.ads_destroyed_gadget_metadata;
             let entity = if index == target_owner { LOCAL_PLAYER } else {
                 let Some(remote) = member.remotes.get(&target_conn).and_then(|remote| remote.as_ref()) else { continue; };
                 remote.entity
@@ -4825,7 +4825,8 @@ mod tests {
                 instance.ads_interceptions();
                 assert!(instance.members[1].member.gameplay.as_ref().unwrap().player.abilities.grenades.is_empty(),
                     "ADS intercepted throwable {guid}");
-                if let Some(catcher) = build.events.catcher {
+                {
+                    let catcher = build.events.catcher;
                     for queue in &mut queues {
                         let mut reader = crate::wire::FrameReader::default();
                         while let Ok((_, frames)) = queue.try_recv() { reader.push(&frames); }
@@ -4894,10 +4895,8 @@ mod tests {
 
             let sent_owner = opcodes(&mut queues[0]);
             let sent_remote = opcodes(&mut queues[1]);
-            if let Some(catcher_opcode) = build.events.catcher {
-                assert!(sent_owner.contains(&catcher_opcode), "Season 3 emits Catcher opcode 389 to owner");
-                assert!(sent_remote.contains(&catcher_opcode), "Season 3 emits Catcher opcode 389 to remotes");
-            }
+            assert!(sent_owner.contains(&build.events.catcher), "the owner sees the catch");
+            assert!(sent_remote.contains(&build.events.catcher), "observers see the catch");
 
             // Hijacking ADS cancels it (kill_on_hijack) and starts the normal cooldown; Practice shortens it.
             let ads_remote = instance.members[1].member.remotes[&1].as_ref().unwrap().deployment_entity(ads.instance).unwrap();
@@ -4955,7 +4954,7 @@ mod tests {
 
     #[tokio::test]
     async fn flash_shield_cone_flashes_hostile_while_excluding_owner_and_bash_credits_ultra005() {
-        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM};
+        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_SHOOT_LISTENER_NODE, ITEM};
         use super::super::team::Team::{Alpha, Bravo};
         for build in [crate::build::season2(), crate::build::season3()] {
             let log = log(&format!("flash-shield-{}", build.name));
@@ -4995,7 +4994,7 @@ mod tests {
                     reused_instance: false,
                 };
                 g0.player.abilities.on_skill_start(build, &mut g0.player.inventory, &req, &mut m0.ids, now, [0., 0., 0.]).unwrap();
-                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_WAIT_NODE }, &m0.ids, now + 1);
+                g0.player.abilities.on_node_finished(build, super::super::skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE }, &m0.ids, now + 1);
             }
             for q in &mut queues { opcodes(q); }
 

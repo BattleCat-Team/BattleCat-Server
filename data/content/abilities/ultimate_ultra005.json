@@ -27,7 +27,6 @@
     },
     "flash": {
       "kind": "flash",
-      "waitNode": 45690,
       "cooldownMs": 5000,
       "radius": 15,
       "coneDegrees": 80,

@@ -250,7 +250,7 @@ impl Abilities {
             && active.impact == Some(request.instance)
             && matches!(active.grenade.effect, content::GrenadeEffect::C4(c4) if request.node == c4.quick_trigger_node));
         if quick_trigger { return self.trigger_c4(build, ids, now); }
-        if let Some(shield) = self.flash_shield.as_mut().filter(|s| s.matches_flash_node(request.instance, request.node)) {
+        if let Some(shield) = self.flash_shield.as_mut().filter(|s| s.matches_flash_node(build, request.instance, request.node)) {
             if let Some(frames) = shield.trigger_flash(build, LOCAL_PLAYER, ids, now) {
                 self.flash_shield_flashes.push(shield.config.flash);
                 return frames;
@@ -2067,7 +2067,7 @@ mod tests {
 
     #[test]
     fn flash_shield_lifecycle_drains_charge_triggers_flash_cooldown_and_tears_down_on_swap_or_disrupt() {
-        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_WAIT_NODE, ITEM, SHIELD_BODY_PART, SIDEARM_ITEM};
+        use crate::game::skills::flash_shield::{DEPLOY_SCRIPT, EQUIP_SCRIPT, FLASH_SHOOT_LISTENER_NODE, ITEM, SHIELD_BODY_PART, SIDEARM_ITEM};
         let gsk = content::get().faction(11).unwrap();
         assert_eq!(gsk.ultimate, ITEM);
         for build in [season2(), season3()] {
@@ -2106,13 +2106,13 @@ mod tests {
             assert_eq!(abilities.flash_shield.unwrap().charge_at(21_000), 1000);
 
             // Flash node trigger obeys 5 s cooldown.
-            let nf = skills::NodeFinished { instance: req.instance, node: FLASH_WAIT_NODE };
+            let nf = skills::NodeFinished { instance: req.instance, node: FLASH_SHOOT_LISTENER_NODE };
             let flash1 = abilities.on_node_finished(build, nf, &ids, 21_000);
-            assert_eq!(opcodes(&flash1), [build.events.graph_outputs.unwrap()]);
+            assert_eq!(opcodes(&flash1).len(), usize::from(build.flash_shield_wait_node.is_some()));
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
-            assert!(abilities.on_node_finished(build, nf, &ids, 25_999).is_empty());
+            abilities.on_node_finished(build, nf, &ids, 25_999);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 0);
-            assert!(!abilities.on_node_finished(build, nf, &ids, 26_000).is_empty());
+            abilities.on_node_finished(build, nf, &ids, 26_000);
             assert_eq!(abilities.take_flash_shield_flashes().len(), 1);
 
             // Equipping the modified 93R keeps Flash Shield running; swapping to primary tears it down.
