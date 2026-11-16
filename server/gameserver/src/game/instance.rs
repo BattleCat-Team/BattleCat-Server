@@ -301,6 +301,9 @@ fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [
     (start < end && collision.blocked(along(start), along(end), Query::Shot)).then_some("through-wall")
 }
 
+/// Ultra008's damage waits this long past the dash's travel time (client frame and network slack).
+const TELEPORT_STRIKE_MARGIN_MS: u64 = 100;
+
 struct PlayerHit {
     origin: [f32; 3],
     impact: [f32; 3],
@@ -700,11 +703,36 @@ impl Instance {
             self.members[index].send(("teleport-targets", frames), &self.log);
         }
         self.log.event("teleport-targets", json!({"instance": self.id, "conn": conn, "candidates": targets.entities.len(), "valid": valid.len()}));
-        if let Some((victim, (_, position), _)) = chosen {
-            let weapon = self.members[index].member.gameplay.as_ref().and_then(|practice| practice.player.inventory.skill_items().map(|items| items[0].1));
+        if let Some((victim, (_, position), at)) = chosen {
+            let victim = self.members[victim].member.conn();
+            let gameplay = self.members[index].member.gameplay.as_mut().expect("a teleporter plays");
+            let weapon = gameplay.player.inventory.skill_items().map(|items| items[0].1);
             if let Some(weapon) = weapon {
-                self.damage_player(index, victim, weapon, PlayerHit { origin: eye, impact: position, part: TargetPart::Body,
-                    amount: teleport.damage, rewind: 0, melee: false, hard_headed: false });
+                let travel = distance(gameplay.player.position.position, at) / teleport.dash_speed.max(1.);
+                let due = now + (travel * 1000.) as u64 + TELEPORT_STRIKE_MARGIN_MS;
+                gameplay.teleport_strikes.push(super::gameplay::TeleportStrike { victim, weapon, origin: eye, impact: position,
+                    amount: teleport.damage, due });
+            }
+        }
+    }
+
+    /// Lands accepted teleports' damage once their dash has had time to arrive; a user who died meanwhile deals none.
+    fn teleport_strikes(&mut self) {
+        for index in 0..self.members.len() {
+            let member = &mut self.members[index].member;
+            let now = member.server_clock();
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            if gameplay.teleport_strikes.is_empty() { continue; }
+            let alive = gameplay.player.alive();
+            let (due, waiting): (Vec<_>, Vec<_>) = gameplay.teleport_strikes.drain(..).partition(|strike| now >= strike.due);
+            gameplay.teleport_strikes = if alive { waiting } else { Vec::new() };
+            if !alive { continue; }
+            for strike in due {
+                let Some(victim) = self.members.iter().position(|seat| seat.member.conn() == strike.victim) else { continue };
+                let living = self.members[victim].member.gameplay.as_ref().is_some_and(|practice| practice.player.alive());
+                if !living { continue; }
+                self.damage_player(index, victim, strike.weapon, PlayerHit { origin: strike.origin, impact: strike.impact,
+                    part: TargetPart::Body, amount: strike.amount, rewind: 0, melee: false, hard_headed: false });
             }
         }
     }
@@ -2704,6 +2732,7 @@ impl Instance {
             if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
         }
         self.force_respawns();
+        self.teleport_strikes();
         self.lockout();
         self.device_views();
         self.spiderbots();

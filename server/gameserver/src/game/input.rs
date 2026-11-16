@@ -7,7 +7,7 @@ use crate::build::{Build, Codec};
 use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
-use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
+use super::actions::{BasicAction, DashAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
     SkillCooldownAction};
 
 mod history;
@@ -44,6 +44,7 @@ pub struct Batch {
     pub weapon_actions: Vec<WeaponAction>,
     pub skill_cooldowns: Vec<SkillCooldownAction>,
     pub navigation_actions: Vec<NavigationAction>,
+    pub dashes: Vec<DashAction>,
     pub equip_requests: Vec<EquipRequest>,
     pub throws: Vec<ThrowRequest>,
     pub impacts: Vec<ImpactRequest>,
@@ -99,6 +100,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64
         _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, clock, codec)?),
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
+        _ if Some(index) == actions.dash => batch.dashes.push(DashAction::read(r, player, codec)?),
         _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player, codec)?),
         _ => bail!("unsupported input action registry entry {index}"),
     }
@@ -1185,6 +1187,17 @@ mod tests {
         trailing.push(0);
         assert!(decode(season2(), &trailing, LOCAL_PLAYER, None).is_err());
         assert!(decode(season2(), &[0, 1, 64, 0, 0, 2, 0, 1, 0, 0], LOCAL_PLAYER, None).is_err());
+    }
+
+    #[test]
+    fn ultra008_dashes_decode_completely() {
+        let body = Message::parse(&fixture!("season3-ultra008-dash-input")).unwrap().body;
+        let batch = decode(season3(), &body, LOCAL_PLAYER, None).unwrap();
+        let [first, second] = batch.dashes.as_slice() else { panic!("two dashes: {:?}", batch.dashes) };
+        assert_eq!((first.sequence, second.sequence), (0x52, 0x53));
+        assert_eq!(first.animation(), "Ult008_Melee");
+        assert_eq!((first.floats[0], first.floats[5]), (50., 110.), "speed and the graph's 110 input");
+        eprintln!("{first:?}\n{second:?}");
     }
 
     #[test]

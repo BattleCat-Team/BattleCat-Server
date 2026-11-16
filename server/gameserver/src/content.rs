@@ -664,7 +664,12 @@ pub struct Teleport {
     pub validate_node: i32,
     pub range: f32,
     pub damage: f32,
+    /// DashToTarget's speed input (m/s); the damage lands when the dash would arrive.
+    #[serde(default = "default_dash_speed")]
+    pub dash_speed: f32,
 }
+
+fn default_dash_speed() -> f32 { 50. }
 
 /// An ultimate weapon whose shot damages every enemy within `radius` of the shooter
 /// (`AreaOfEffectFireEvent`), at most once per `interval_ms` (its RPM).

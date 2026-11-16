@@ -173,6 +173,9 @@ pub struct Actions {
     pub impact: u16,
     pub faction: u16,
     pub skill_cooldown: Option<u16>,
+    /// S3 dash-to-target action (DashToTarget skill node); absent in S2.
+    #[serde(default)]
+    pub dash: Option<u16>,
 }
 
 /// Counts that differ between builds of the same codec family.

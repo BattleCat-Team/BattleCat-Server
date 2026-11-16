@@ -76,6 +76,8 @@ pub struct Gameplay {
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
     hijacks: Vec<(super::skills::Targets, content::Hijack)>,
     teleports: Vec<(super::skills::Targets, content::Teleport)>,
+    /// Accepted Ultra008 teleports whose damage waits for the client's dash to arrive.
+    pub(super) teleport_strikes: Vec<TeleportStrike>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
@@ -115,7 +117,7 @@ impl Gameplay {
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -128,7 +130,7 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -639,6 +641,18 @@ fn newer(newest: &mut Option<u32>, sequence: u32) -> bool {
         *newest = Some(sequence);
     }
     advanced
+}
+
+/// The damage of an accepted teleport: the client's graph applies it at `DashCompleted`, so the server waits for
+/// the dash (distance over its speed). Killing the target at once makes the client interrupt the dash.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TeleportStrike {
+    pub victim: usize,
+    pub weapon: crate::wire::Id,
+    pub origin: [f32; 3],
+    pub impact: [f32; 3],
+    pub amount: f32,
+    pub due: u64,
 }
 
 #[cfg(test)]

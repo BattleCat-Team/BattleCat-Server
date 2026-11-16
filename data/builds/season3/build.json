@@ -105,7 +105,8 @@
     "throw": 13,
     "impact": 14,
     "faction": 16,
-    "skillCooldown": 17
+    "skillCooldown": 17,
+    "dash": 2
   },
   "layout": {
     "npcStateCounters": 35,

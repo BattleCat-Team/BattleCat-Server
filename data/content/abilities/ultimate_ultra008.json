@@ -8,6 +8,6 @@
     "equipScript": "2736EF8C64350EC5000301CBA904F0F6",
     "durationMs": 20000,
     "charge": 2000,
-    "teleport": { "validateNode": 9414, "range": 100, "damage": 300 }
+    "teleport": { "validateNode": 9414, "range": 100, "damage": 300, "dashSpeed": 50 }
   }
 }
