@@ -8,8 +8,23 @@ const defaultFile = fileURLToPath(new URL("../config/news.json", import.meta.url
 const defaultAssets = fileURLToPath(new URL("../assets/news/", import.meta.url));
 const imageName = /^[A-Za-z0-9][A-Za-z0-9_-]*\.(?:png|jpg|jpeg)$/u;
 /// Where the menu shows a news item: "Main menu" is the news feed on the profile tab, "Popup"
-/// the popup after start and the tile above Play that reopens it. The index is part of the ID.
-const PLACEMENTS = Object.freeze(["Main menu", "Popup"]);
+/// the popup after start and the tile above Play that reopens it. The others are the client's
+/// remaining placement names (menu code `1ac79e0`, `19f70d0`). The index is part of the ID.
+const PLACEMENTS = Object.freeze(["Main menu", "Popup", "Patch Notes", "Ranked Mode FAQ", "Pause menu",
+  "Vanity menu store", "Vanity store events", "Vanity store spotlight", "Maintenance"]);
+const languageKey = /^[a-z]{2}(?:-[A-Z]{2})?$/u;
+
+/// A text or image is one string for every language, or strings by language ("de") or locale
+/// ("de-DE") with an "en" fallback.
+function localized(value, valid) {
+  if (typeof value === "string") return valid(value);
+  if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.en !== "string") return false;
+  return Object.entries(value).every(([key, text]) => languageKey.test(key) && typeof text === "string" && valid(text));
+}
+
+function pick(value, locale) {
+  return typeof value === "string" ? value : value[locale] ?? value[locale.slice(0, 2)] ?? value.en;
+}
 
 export function createNewsService(config, logger) {
   const filename = config.newsFile ?? defaultFile;
@@ -24,9 +39,10 @@ export function createNewsService(config, logger) {
       for (const item of data.news) {
         if (!item || !/^[1-9]\d{0,7}$/u.test(item.id) || ids.has(item.id)) throw new Error("News IDs must be unique positive numbers of up to 8 digits stored as strings");
         ids.add(item.id);
-        if (typeof item.title !== "string" || !item.title.trim() || item.title.length > 160 ||
-            typeof item.body !== "string" || item.body.length > 3000) throw new Error("Each news entry needs a title and body");
-        if (!imageName.test(item.image)) throw new Error("Each news entry needs a PNG or JPEG filename from assets/news");
+        if (!localized(item.title, text => text.trim() !== "" && text.length <= 160) ||
+            !localized(item.body, text => text.length <= 3000))
+          throw new Error("Each news entry needs a title and body, as text or by language with an \"en\" entry");
+        if (!localized(item.image, name => imageName.test(name))) throw new Error("Each news entry needs a PNG or JPEG filename from assets/news");
         if (!Array.isArray(item.placements) || !item.placements.length || new Set(item.placements).size !== item.placements.length ||
             item.placements.some(placement => !PLACEMENTS.includes(placement)))
           throw new Error(`Each news entry needs placements from ${PLACEMENTS.join(", ")}`);
@@ -68,8 +84,8 @@ export function createNewsService(config, logger) {
           newsId: String(Number(item.id) * 10 + PLACEMENTS.indexOf(placement)),
           type: "NewsFeed", placement, priority: entries.length - index, displayTime: 10,
           publicationDate: timestamp(item.publishedAt), expirationDate: timestamp(item.expiresAt), locale,
-          title: item.title, body: item.body, summary: item.title,
-          mediaURL: `https://public-ubiservices.ubi.com/revival/news/media/${item.image}`, mediaType: "Image",
+          title: pick(item.title, locale), body: pick(item.body, locale), summary: pick(item.title, locale),
+          mediaURL: `https://public-ubiservices.ubi.com/revival/news/media/${pick(item.image, locale)}`, mediaType: "Image",
           links: [], obj: {}, tags: [],
         }))) } };
   }

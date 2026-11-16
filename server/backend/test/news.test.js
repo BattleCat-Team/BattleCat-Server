@@ -41,6 +41,23 @@ test("news has the native SDK contract, correct locale and active menu placement
   assert.deepEqual(f.service.match("GET", new URL("https://local/v1/news?spaceId=other"), {}).body.news, []);
 });
 
+test("news text and image follow the client's language with an English fallback", t => {
+  const f = fixture(t), url = new URL("https://local/v1/news");
+  f.write([{ ...f.active, title: { en: "Update", de: "Neuigkeiten", "pt-BR": "Novidades" },
+    body: { en: "Hello.", de: "Hallo." }, image: { en: "welcome.png", de: "welcome-de.png" } }]);
+  const read = locale => f.service.match("GET", url, { "ubi-localecode": locale }).body.news[0];
+  assert.deepEqual([read("de-DE").title, read("de-DE").body, read("de-DE").mediaURL.split("/").pop()],
+    ["Neuigkeiten", "Hallo.", "welcome-de.png"]);
+  assert.equal(read("pt-BR").title, "Novidades");
+  assert.deepEqual([read("fr-FR").title, read("fr-FR").body, read("fr-FR").mediaURL.split("/").pop()],
+    ["Update", "Hello.", "welcome.png"]);
+  for (const title of [{ de: "Ohne Englisch" }, { en: "Bad key", german: "x" }, { en: "" }]) {
+    f.write([{ ...f.active, title }]);
+    assert.equal(read("de-DE").title, "Neuigkeiten", "an invalid localized entry keeps the last valid feed");
+  }
+  assert.equal(f.messages.length, 1, "the same error is logged once");
+});
+
 test("each placement is its own news item with a stable ID", t => {
   const f = fixture(t);
   f.write([{ ...f.active, id: "7", placements: ["Popup", "Main menu"] }]);

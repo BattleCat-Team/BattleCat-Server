@@ -3,12 +3,21 @@
     {
       "id": "1",
       "enabled": true,
-      "title": "Welcome back!",
-      "body": "Looks like XDefiant may not be completely dead :3",
+      "title": {
+        "en": "Welcome back!",
+        "de": "Willkommen zurück!"
+      },
+      "body": {
+        "en": "Looks like XDefiant may not be completely dead :3",
+        "de": "Sieht so aus, als wäre XDefiant doch nicht ganz tot :3"
+      },
       "image": "news-background.png",
       "publishedAt": "2026-10-09T00:00:00Z",
       "expiresAt": "2099-01-01T00:00:00Z",
-      "placements": ["Main menu", "Popup"]
+      "placements": [
+        "Main menu",
+        "Popup"
+      ]
     }
   ]
 }
