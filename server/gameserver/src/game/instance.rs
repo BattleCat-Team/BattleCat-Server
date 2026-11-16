@@ -1427,7 +1427,7 @@ impl Instance {
         if deployments { self.sync_teams(); }
     }
 
-    /// Shows every playing member to every other playing member, and their changes to those who see them.
+    /// Shows every deployed member to every other playing member, and their changes to those who see them.
     fn share(&mut self) {
         if self.members.len() < 2 {
             return;
@@ -1435,6 +1435,8 @@ impl Instance {
         let mut shared = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
+            // A soldier created before its owner deploys can keep a broken pose until its first respawn (S2, live under load).
+            if !member.gameplay.as_ref().is_some_and(|practice| practice.spawned()) { continue }
             let Some(appearance) = member.appearance() else { continue };
             let Some(sequence) = member.relayed.or_else(|| member.input_checkpoint().map(|checkpoint| checkpoint.sequence)) else { continue };
             member.relayed = Some(sequence);
@@ -2928,6 +2930,13 @@ mod tests {
                 match_id: members[0].member.match_plan().map(|p| p.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            instance.share();
+            assert!(instance.members.iter().all(|seat| seat.member.remotes.is_empty()), "nobody is shown before deploying");
+            for seat in &mut instance.members {
+                let member = &mut seat.member;
+                let spawn = member.match_plan().unwrap().spawn;
+                member.gameplay.as_mut().unwrap().respawn(build, spawn, &mut member.ids, 300).unwrap();
+            }
             instance.share();
             for (index, queue) in queues.iter_mut().enumerate() {
                 let member = &instance.members[index].member;

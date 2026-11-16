@@ -289,6 +289,11 @@ impl Gameplay {
         }
     }
 
+    /// Whether the player's first spawn completed; Practice starts spawned.
+    pub fn spawned(&self) -> bool {
+        self.initial_spawn == InitialSpawn::Completed
+    }
+
     /// Whether the player died after their first spawn completed; before it, health is still zero.
     pub fn dead(&self) -> bool {
         self.initial_spawn == InitialSpawn::Completed && !self.player.alive()
