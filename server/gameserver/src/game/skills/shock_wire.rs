@@ -13,6 +13,9 @@ use crate::wire::{Id, IdTable};
 
 use super::{ObjectRequest, StartRequest};
 
+/// How far from its owner a client-placed wire may land; aimed placement reaches a few metres.
+const MAX_PLACEMENT_DISTANCE: f32 = 15.;
+
 /// Shock Wire's collision radius (`SkillObjectSphericalExplosionDetectorComponent::myRadius`).
 const HIT_RADIUS: f32 = 2.0;
 
@@ -202,18 +205,28 @@ impl ShockWireState {
     {
         self.sync_config(Some((weapon, config)));
         let head = request.scripts[0];
+        let cooldown = refill.map_or(config.cooldown_ms, |r| r.ability_ms);
         if head == config.deploy_script {
             if self.pending_deploy.is_none() && !self.begin_deploy(weapon, config, refill, player_pos, now) {
                 return Err(());
             }
-            return Ok(None);
+            // A client-placed wire (S2 "AimedQuick") carries its spot in the deploy start; the child
+            // instance graph then waits at `WaitForSource("Server")` without starting on the server.
+            let placed = request.arguments.iter().find(|arg| arg.type_name == "SkillScriptDeployInfoDataType")
+                .and_then(|arg| super::ballistic::launch(&arg.text))
+                .map(|(origin, _)| origin)
+                .filter(|&origin| super::ballistic::distance(origin, player_pos) <= MAX_PLACEMENT_DISTANCE);
+            let Some(placed) = placed else { return Ok(None) };
+            self.queue_throw_deploy(weapon, config, placed, super::first_child(request.instance));
+            return Ok(Some((config.equip_script, cooldown)));
         }
         if head != config.object.script { return Err(()); }
         if self.pending_raycast.iter().any(|(inst, ..)| *inst == request.instance)
             || self.pending_objects.iter().any(|(inst, ..)| *inst == request.instance)
             || self.wires.iter().any(|wire| wire.source == request.instance)
         {
-            return Err(());
+            // Already queued from its deploy start.
+            return Ok(None);
         }
         let paired = self.pending_deploy.take().filter(|&(w, _, until)| w == weapon && now < until);
         let raw_pos = parse_vec3_argument(&request.arguments)
@@ -222,7 +235,6 @@ impl ShockWireState {
         if paired.is_none() && !self.begin_deploy(weapon, config, refill, raw_pos, now) {
             return Err(());
         }
-        let cooldown = refill.map_or(config.cooldown_ms, |r| r.ability_ms);
         self.pending_raycast.push((request.instance, config, weapon, raw_pos));
         Ok(Some((config.equip_script, cooldown)))
     }

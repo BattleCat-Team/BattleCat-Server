@@ -127,8 +127,11 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
             }
         }
         if flags & 2 != 0 {
-            r.bytes(2)?;
-            batch.headings.push((sequence, f32::from(r.i16()?) * std::f32::consts::PI / 32767.));
+            // Yaw as in S3: raw little-endian u16 in 2π/65536 steps; the ZigZag int after it is pitch.
+            let yaw = r.bytes(2)?;
+            let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
+            batch.headings.push((sequence, if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }));
+            r.i16()?;
             r.finite_vec3()?;
         }
         if flags != 0 {
