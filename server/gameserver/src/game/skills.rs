@@ -82,6 +82,10 @@ pub fn sync_floats(build: &Build, actor: Id, instance: Id, values: &[(i32, f32)]
     sync_variables(build, actor, instance, &values, ids)
 }
 
+pub fn sync_vec3(build: &Build, actor: Id, instance: Id, index: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    sync_variables(build, actor, instance, &[(index, "float3", format!("{} {} {}", value[0], value[1], value[2]))], ids)
+}
+
 pub fn sync_bool(build: &Build, actor: Id, instance: Id, index: i32, value: bool, ids: &IdTable) -> Vec<u8> {
     sync_variables(build, actor, instance, &[(index, "bool", value.to_string())], ids)
 }

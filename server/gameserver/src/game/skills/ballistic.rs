@@ -97,6 +97,16 @@ pub fn launch(text: &str) -> Option<([f32; 3], [f32; 3])> {
     Some((origin, vector(direction)?))
 }
 
+/// The horizontal facing of a `DeployInfo` transform: its third column (rows 0 and 2), normalized.
+pub fn facing(text: &str) -> Option<[f32; 3]> {
+    let (_, matrix) = text.split_once(" Transform = { ")?;
+    let rows: Vec<&str> = matrix.split(", ").take(3).collect();
+    let cell = |row: usize| -> Option<f32> { rows.get(row)?.split_whitespace().nth(2)?.parse().ok() };
+    let (x, z) = (cell(0)?, cell(2)?);
+    let length = (x * x + z * z).sqrt();
+    (length > 1e-3).then(|| [x / length, 0., z / length])
+}
+
 pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 { a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt() }
 
 /// Entry into a standing soldier's expanded bounds. A swept test cannot skip a target between ticks.
@@ -164,6 +174,9 @@ mod tests {
         let text = "{ HitEntityTransform = { 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }, TrajectoryDirectionOnEnd = 0.5 -0.25 0.75,             Transform = { 1 0 0 -1790.5, 0 1 -0 -4.5, 0 0 1 775.25, 0 0 0 1, }, Type = \"Ballistic\", }";
         assert_eq!(launch(text), Some(([-1790.5, -4.5, 775.25], [0.5, -0.25, 0.75])));
         assert_eq!(launch("{ Transform = { 1 0 0 x, }"), None);
+        let drone_swarm = "{ Transform = { 0.58978826 -0 0.807558 -1836.4, 0 1 0 -6.4928188, -0.807558 -0 0.58978826 746.79999, 0 0 0 1, }, }";
+        let [x, _, z] = facing(drone_swarm).unwrap();
+        assert!((x - 0.94f32.sin()).abs() < 1e-3 && (z - 0.94f32.cos()).abs() < 1e-3, "heading 0.94");
     }
 
     #[test]

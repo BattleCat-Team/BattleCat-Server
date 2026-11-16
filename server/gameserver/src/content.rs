@@ -739,8 +739,20 @@ pub struct DeployedField {
     /// Start flags of the client's own deployment.
     pub flags: u8,
     pub duration_ms: u64,
+    /// A networked position the original server computed for the client (Drone Swarm's spike).
+    #[serde(default)]
+    pub spawn_position: Option<SpawnPosition>,
     #[serde(flatten)]
     pub effect: FieldEffect,
+}
+
+/// The deploy graph's server branch places its object `distance` in front of the user, on the floor, and
+/// syncs the position to networked variable `variable`; the client spawns the object there.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnPosition {
+    pub variable: i32,
+    pub distance: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
