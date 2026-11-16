@@ -99,7 +99,9 @@ pub enum Mechanic {
     DeployedNpc(DeployedNpc),
     EquippedTimed(EquippedTimed),
     DeployedField(DeployedField),
+    ShockWire(ShockWire),
     Hijack(Hijack),
+    FlashShield(crate::game::skills::FlashShieldConfig),
 }
 
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
@@ -235,16 +237,32 @@ fn curve(keys: &[[f32; 2]], x: f32) -> f32 {
     keys[keys.len() - 1][1]
 }
 
-/// The smoke impact graph's `AreaOfEffect`: a cylinder above the landing point that renews a short status on
-/// every soldier inside it.
+/// The short status the smoke impact graph renews on every soldier inside its cloud (the build's `smokeClouds`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Smoke {
-    pub radius: f32,
-    pub height: f32,
-    pub duration_ms: u64,
     pub status_ms: u64,
     pub status_action: Id,
+}
+
+/// A smoke cloud's cylinder around the landing point and its lifetime. S3's `AreaOfEffect` rises 3 m above the
+/// point for 10 s; S2's `VolumeCylinderSpawner` (6.5 m) sits half its height lower, for 11 s.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmokeCloud {
+    pub radius: f32,
+    /// The cylinder's base relative to the landing point.
+    pub bottom: f32,
+    pub height: f32,
+    pub duration_ms: u64,
+}
+
+impl SmokeCloud {
+    /// Whether a soldier standing at `feet` overlaps the cloud of a grenade that landed at `at`.
+    pub fn contains(self, at: [f32; 3], feet: [f32; 3], soldier_height: f32) -> bool {
+        let base = at[1] + self.bottom;
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= self.radius && feet[1] <= base + self.height && feet[1] + soldier_height >= base
+    }
 }
 
 /// What a detonation does besides playing the impact graph.
@@ -451,6 +469,9 @@ pub struct DeployedNpc {
     /// The native cooldown, which starts when the deployment ends.
     pub cooldown_ms: u64,
     pub max_flight_ms: i64,
+    /// Keep the thrown model through its authored post-impact lifetime before creating the NPC.
+    #[serde(default)]
+    pub spawn_delay_ms: u64,
     /// The deployment graph's offset of the NPC from the impact point.
     pub spawn_height: f32,
     pub max_health: u16,
@@ -469,6 +490,42 @@ pub struct DeployedNpc {
     pub blocking: bool,
     pub incinerator: Option<Incinerator>,
     pub turret: Option<Turret>,
+    pub catcher: Option<Catcher>,
+}
+
+/// Active Defense System (`skill017`) catcher parameters on a deployed NPC.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catcher {
+    pub radius: f32,
+    pub max_catches: u32,
+    #[serde(default)]
+    pub kill_on_hijack: bool,
+}
+
+/// GS-Kommando's Shock Wire (`skill016`): ground-placed electric barrier with spool charges.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShockWire {
+    pub equip_script: Id,
+    pub deploy_script: Id,
+    pub effect_script: Id,
+    pub status_action: Id,
+    pub status_script: Id,
+    pub spawn_info: Id,
+    pub wait_node: i32,
+    pub object: SkillObject,
+    pub max_active: usize,
+    pub max_spools: u32,
+    pub cooldown_ms: u64,
+    pub radius: f32,
+    pub height: f32,
+    pub tick_ms: u64,
+    pub tick_damage: u32,
+    pub status_ms: u64,
+    pub destroyed_score: DestroyedScore,
+    #[serde(default)]
+    pub affects_allies: bool,
 }
 
 
@@ -1067,6 +1124,9 @@ pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
             _ => false,
         };
         anyhow::ensure!(!explodes || build.blasts.contains_key(&item), "build {} has no blast for ability {}", build.name, item.to_guid());
+        let smokes = matches!(get().ability(item).and_then(|ability| ability.mechanic),
+            Some(Mechanic::ThrownImpact(grenade)) if matches!(grenade.effect, GrenadeEffect::Smoke(_)));
+        anyhow::ensure!(!smokes || build.smoke_clouds.contains_key(&item), "build {} has no smoke cloud for ability {}", build.name, item.to_guid());
     }
     for &item in &build.ability_mechanics {
         let turret = matches!(get().ability(item).and_then(|ability| ability.mechanic), Some(Mechanic::DeployedNpc(npc)) if npc.turret.is_some());
@@ -1147,6 +1207,19 @@ mod tests {
         // The Frag's CommonExplosion: 140 within 0.75 m, a quarter of that at its 6 m edge, nothing beyond.
         let frag = crate::build::season3().blasts[&items::FRAG];
         assert_eq!([0.5, 6., 6.1].map(|distance| frag.damage(distance)), [140., 35., 0.]);
+    }
+
+    #[test]
+    fn smoke_clouds_follow_each_builds_impact_graph() {
+        let smoke = guid("5C421F5C5FCDF94F0002D8AE59999EB6");
+        let at = [10., 5., 10.];
+        let (s2, s3) = (crate::build::season2().smoke_clouds[&smoke], crate::build::season3().smoke_clouds[&smoke]);
+        // A soldier on a floor 4 m below the landing point is inside S2's centred cylinder, not S3's rising one.
+        assert!(s2.contains(at, [10., 1., 10.], 1.8));
+        assert!(!s3.contains(at, [10., 1., 10.], 1.8));
+        assert!(s3.contains(at, [13., 7., 10.], 1.8));
+        assert!(!s3.contains(at, [15., 5., 10.], 1.8));
+        assert_eq!((s2.duration_ms, s3.duration_ms), (11_000, 10_000));
     }
 
     #[test]
@@ -1241,7 +1314,16 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 20);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 23);
+        let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();
+        assert!(matches!(flash_shield.mechanic, Some(Mechanic::FlashShield(shield))
+            if shield.bash_damage == 70.0 && shield.charge == 2000 && shield.duration_ms == 40_000));
+        let shock_wire = get().ability(guid("93D30865621F74B10002FA441E95E62A")).unwrap();
+        assert!(matches!(shock_wire.mechanic, Some(Mechanic::ShockWire(wire))
+            if wire.max_active == 3 && wire.max_spools == 3 && wire.cooldown_ms == 3000 && wire.object.type_id == 1559365224));
+        let ads = get().ability(guid("93D30865621F870E0002BAC0D7BDD89E")).unwrap();
+        assert!(matches!(ads.mechanic, Some(Mechanic::DeployedNpc(npc))
+            if npc.catcher.is_some_and(|c| c.radius == 7.0 && c.max_catches == 9999 && c.kill_on_hijack)));
     }
 }
 

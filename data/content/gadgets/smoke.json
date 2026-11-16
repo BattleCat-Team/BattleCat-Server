@@ -9,9 +9,6 @@
     "detonation": "impact",
     "effect": {
       "kind": "smoke",
-      "radius": 4.5,
-      "height": 3,
-      "durationMs": 10000,
       "statusMs": 200,
       "statusAction": "56F094C865F339770004A46792FF965E"
     },

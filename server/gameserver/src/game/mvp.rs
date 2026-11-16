@@ -1,8 +1,9 @@
-//! The post-game MVP scene of `scr_bc_lt_mvp`: the MVP's presentation NPC, dressed by `bc_mvp_oufit`, plays the MVP
-//! stage's cutscene through each client's cutscene component (event 115).
+//! The post-game MVP scene: a soldier stand-in dressed as the MVP plays the MVP stage's cutscene through each client's
+//! cutscene component (event 115). The original `scr_bc_lt_mvp` binds an NPC, but a client NPC cannot wear an outfit;
+//! a soldier builds its character from the equipped outfit.
 
-use crate::{build::{Build, MvpScene}, content::Spawn, wire::{Id, IdTable, Writer}};
-use super::{events, npc::Npc, skills};
+use crate::{build::Build, content::Spawn, wire::{Id, IdTable, Writer}};
+use super::{events, npc::PLAYER_ROLE, player::Appearance, remote_player::{self, RemotePlayer}};
 
 /// Cutscene commands (Xbox `142148ed0`, S3 `142e2c0`); other values set the cutscene's state. The component starts
 /// every registered cutscene at state 0 and plays one only from states 1 and 2.
@@ -11,56 +12,40 @@ const STOP: u8 = 3;
 /// Queues the cutscene: the client plays the nearest sequence entity using it once its timeline is loaded.
 const PLAY: u8 = 4;
 
-/// The outfit and visibility scripts' instances under the NPC.
-const OUTFIT_CHILD: u32 = 1;
-const VISIBILITY_CHILD: u32 = 2;
+/// Arena's stage point lies 4 mm inside the platform's collision; a soldier created there falls through to the floor
+/// 3 m below, from where the cutscene would blend it in.
+const STAGE_CLEARANCE: f32 = 0.05;
 
-/// Shows `npc` on the stage dressed as the MVP (`mvp`, as this client names them) and plays `cutscene` with it.
-pub fn show(build: &Build, scene: &MvpScene, stage: Spawn, female: bool, mvp: Id, npc: Id, ids: &mut IdTable) -> Vec<u8> {
-    let cutscene = cutscene_for(scene, female);
+/// The stand-in's profile key; it must differ from every real player's so the client files it separately.
+const STAND_IN_PROFILE: [u8; 16] = [0x4d, 0x56, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// Creates the MVP's stand-in on the stage, standing, ahead of the cutscene. A bound soldier's animation update
+/// (S3 `210ea20`) reads the loaded weapon state of every weapon-type item it carries, and the client loads only the
+/// drawn weapon's, so the stand-in keeps just its primary; any other weapon, ability or gadget crashes the client. The
+/// overlay's name, score and player card come from the match result's MVP row, not from the stand-in.
+pub fn stand_in(build: &Build, stage: Spawn, appearance: &Appearance, entity: Id, clock: u64, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+    let [x, y, z] = stage.position;
+    let spawn = Spawn { position: [x, y + STAGE_CLEARANCE, z], ..stage };
+    let soldier = RemotePlayer { entity, role: PLAYER_ROLE, spawn, health: appearance.health, team: None, input_sequence: -1,
+        profile: STAND_IN_PROFILE, name: "MVP".to_owned(), pose: Id::NULL, card: Id::NULL, score: 0 };
+    let (mut frames, mut inventory) = remote_player::show(build, &soldier, appearance, ids, clock)?;
+    frames.extend(inventory.keep_primary_only(build, entity, ids));
+    frames.extend(remote_player::standing(build, entity, spawn, appearance.health, clock, ids)?);
+    Ok(frames)
+}
+
+/// Plays the cutscene with the stand-in bound to its agent slot.
+pub fn play(build: &Build, cutscene: Id, stand_in: Id, ids: &mut IdTable) -> Vec<u8> {
     let mut frames = events::announce(build, ids, &[cutscene]);
-    frames.extend(presenter(build, scene, stage, female, mvp, npc, Steps { outfit: true, visible: true }, ids));
     frames.extend(change(build, ids, cutscene, AVAILABLE, None));
-    frames.extend(change(build, ids, cutscene, PLAY, Some(npc)));
+    frames.extend(change(build, ids, cutscene, PLAY, Some(stand_in)));
     frames
 }
 
-/// Which of the presentation NPC's scripts run; the admin preview leaves some out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Steps {
-    pub outfit: bool,
-    pub visible: bool,
-}
-
-/// The presentation NPC at `spawn`, dressed and made visible as `steps` say.
-pub fn presenter(build: &Build, scene: &MvpScene, spawn: Spawn, female: bool, mvp: Id, npc: Id, steps: Steps, ids: &mut IdTable) -> Vec<u8> {
-    let template = if female { scene.female_npc } else { scene.male_npc };
-    let instance = skills::nth_child(npc, OUTFIT_CHILD);
-    let visibility = skills::nth_child(npc, VISIBILITY_CHILD);
-    let mut frames = events::announce(build, ids,
-        &[npc, template, scene.outfit_script, instance, scene.fallback_outfit, scene.visibility_script, visibility]);
-    frames.extend(Npc { entity: npc, template, spawn, owner: Id::NULL, instance: Id::NULL }.create(build, ids));
-    if steps.outfit { frames.extend(skills::StartRequest { actor: npc, scripts: [scene.outfit_script, Id::NULL, Id::NULL], instance,
-        arguments: vec![
-            skills::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#&{}", mvp.to_guid()) },
-            skills::Argument { type_name: "RShared:ItemType".to_owned(), text: format!("#{}", scene.fallback_outfit.to_guid()) }],
-        flags: 0, reused_instance: false }.message(ids, build)); }
-    if steps.visible {
-        frames.extend(skills::StartRequest { actor: npc, scripts: [scene.visibility_script, Id::NULL, Id::NULL], instance: visibility,
-            arguments: vec![skills::Argument { type_name: "bool".to_owned(), text: "true".to_owned() }],
-            flags: 0, reused_instance: false }.message(ids, build));
-    }
-    frames
-}
-
-pub fn cutscene_for(scene: &MvpScene, female: bool) -> Id {
-    if female { scene.female_cutscene } else { scene.male_cutscene }
-}
-
-/// Ends the scene and removes its NPC.
-pub fn hide(build: &Build, cutscene: Id, npc: Id, ids: &IdTable) -> Vec<u8> {
+/// Ends the scene and removes its stand-in.
+pub fn hide(build: &Build, cutscene: Id, stand_in: Id, ids: &IdTable) -> Vec<u8> {
     let mut frames = change(build, ids, cutscene, STOP, None);
-    frames.extend(events::remove_entity(build, npc, ids));
+    frames.extend(events::remove_entity(build, stand_in, ids));
     frames
 }
 
@@ -82,27 +67,53 @@ fn change(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build::season3, game::world::LOCAL_PLAYER, wire::{FrameReader, Message}};
+    use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::{FrameReader, Message}};
 
-    #[test]
-    fn the_scene_makes_the_cutscene_available_before_playing_it_with_the_npc_bound() {
-        let build = season3();
-        let scene = build.mvp_scene.expect("S3 MVP scene");
-        let npc = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
-        let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER]);
-        let frames = show(build, &scene, Spawn { position: [0.; 3], angle: 0. }, false, LOCAL_PLAYER, npc, &mut ids);
+    fn messages(frames: &[u8]) -> Vec<Message> {
         let mut reader = FrameReader::default();
-        reader.push(&frames);
+        reader.push(frames);
         let mut messages = Vec::new();
         while let Some(frame) = reader.next_frame().unwrap() { messages.push(Message::parse(&frame).unwrap()); }
-        let index = |id: Id| ids.index(id).unwrap() as u8;
-        let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
-        let cutscene = scene.male_cutscene;
-        assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(npc)]]);
+        messages
+    }
+
+    #[test]
+    fn the_stand_in_stands_with_only_its_primary() {
+        let build = season3();
+        let entity = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let appearance = remote_player::bot_appearance().unwrap();
+        let messages = messages(&stand_in(build, Spawn { position: [0.; 3], angle: 0. }, &appearance, entity, 0, &mut ids).unwrap());
         let opcodes: Vec<_> = messages.iter().map(|m| m.opcode).collect();
-        let created = opcodes.iter().position(|&op| op == build.events.create_npc).unwrap();
-        let dressed = opcodes.iter().position(|&op| op == build.events.skill_start).unwrap();
-        assert!(created < dressed, "the outfit script runs on the created NPC");
+        assert_eq!(opcodes[..].iter().filter(|&&op| Some(op) == build.events.create_player).count(), 1);
+        // Secondary, ability and ultimate leave; the bot loadout's secondary carries no attachments and it has no gadget.
+        let destroyed = opcodes.iter().filter(|&&op| op == build.events.inventory_destroy).count();
+        assert!(destroyed >= 3, "only {destroyed} items removed");
+        assert_eq!(opcodes.last().copied(), build.events.relayed_input, "the standing record comes last");
+    }
+
+    #[test]
+    fn the_mvp_animation_picks_its_cutscene_and_unknown_poses_fall_back_to_bottleshoot() {
+        let scene = season3().mvp_scene.as_ref().expect("S3 MVP scene");
+        let juggling = Id::from_guid("DD301E9561803F620002E0F0063846FF").unwrap();
+        assert_eq!(scene.cutscene(juggling, false), Id::from_guid("E6BA522D615326D1000483A8C09E68FB").unwrap());
+        assert_eq!(scene.cutscene(juggling, true), Id::from_guid("863F2993636AEF630007891DDC2D75D6").unwrap());
+        assert_eq!(scene.cutscene(Id::NULL, true), scene.female_cutscene);
+    }
+
+    #[test]
+    fn the_cutscene_is_made_available_and_played_with_the_stand_in() {
+        for build in [season2(), season3()] {
+            let scene = build.mvp_scene.as_ref().expect("MVP scene");
+            let stand_in = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, stand_in]);
+            let cutscene = scene.cutscene(Id::NULL, false);
+            let messages = messages(&play(build, cutscene, stand_in, &mut ids));
+            let index = |id: Id| ids.index(id).unwrap() as u8;
+            let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
+            assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(stand_in)]]);
+        }
     }
 }

@@ -139,6 +139,8 @@ pub struct Events {
     /// Another player's input records, relayed to drive their agent.
     pub relayed_input: Option<u16>,
     pub remove_entity: u16,
+    /// ADS (`CatcherVolumeModifierNetworkEvent`, S3 389): target owner, position, slot, is_skill.
+    pub catcher: Option<u16>,
 }
 
 impl Events {
@@ -183,6 +185,12 @@ pub struct Layout {
     pub faction_none: i32,
     /// A talent-rule record's int after the optional byte (S3 record +172); S2 records (176 bytes) have none.
     pub talent_rule_int: bool,
+    /// The ints after a match result row's level (S3 285 34, S2 281 20).
+    pub result_row_ints: usize,
+    /// The match result's trailing record (S3 result +57328 `266d9a0`, S2 +53280 `1b22430`): its ints after the
+    /// leading list and the lists after them.
+    pub result_trailer_ints: usize,
+    pub result_trailer_lists: usize,
 }
 
 /// Build differences of the WorldInfo event, relative to the Season 3 struct offsets.
@@ -300,6 +308,8 @@ pub struct Build {
     /// Explosions of abilities by item: S3 graphs read them from `bc_skill_dictionary` attributes, S2 graphs hold
     /// their own constants.
     pub blasts: HashMap<Id, crate::content::Blast>,
+    /// Smoke clouds of gadgets by item; the builds' impact graphs shape them differently.
+    pub smoke_clouds: HashMap<Id, crate::content::SmokeCloud>,
     /// Server-flown rounds of ability weapons by item; an entry in `blasts` makes the round explode.
     #[serde(default)]
     pub projectile_weapons: HashMap<Id, crate::content::ProjectileWeapon>,
@@ -308,7 +318,7 @@ pub struct Build {
     pub hijack_outputs_node: Option<i32>,
     /// S2's Spiderbot (v1): a hunter instead of S3's escort, with its own template and graph waits.
     pub spiderbot_hunter: Option<SpiderbotHunter>,
-    /// The post-game MVP scene (`scr_bc_lt_mvp`); not reconstructed for Season 2.
+    /// The post-game MVP scene (`scr_bc_lt_mvp`).
     pub mvp_scene: Option<MvpScene>,
     /// Ultimate weapons by item whose fire switch damages the enemies around the shooter.
     #[serde(default)]
@@ -319,6 +329,8 @@ pub struct Build {
     /// Network ID of the replicated Float `BattleCat/Skill013_AcquireTime` the Scrap Turret's alert graph reads:
     /// its index among the replicated variables of `_bc_metadata.juice`.
     pub turret_acquire_metadata: Option<i32>,
+    /// Replicated Integer `BattleCat/Skill017_DestroyedGadgetCount`, read by the blocked-gadget HUD.
+    pub ads_destroyed_gadget_metadata: Option<i32>,
     /// Native match charge rules; absent for builds whose rules are not reconstructed.
     pub ultimate_charge: Option<UltimateCharge>,
     /// Authored default announcer item UIDs by faction; empty until reconstructed for a build.
@@ -340,20 +352,29 @@ pub struct Build {
     pub matchmaking: MatchCatalog,
 }
 
-/// The post-game MVP scene: the presentation NPC (`bc_mvp_npc`, `bc_mvp_female_npc`), dressed by `bc_mvp_oufit` in the
-/// MVP outfit of the player's outfit (or `fallback_outfit`), made visible by `visibility_script`
-/// (`bc_debug_SetAgentVisibility`; the NPC spawns invisible), plays the male or female `.mcutscene` of the client's
-/// fallback MVP animation (`bc_ui_get_mvp_cutscene_uid`: BottleShoot, 9 s like the presentation state).
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// The post-game MVP scene: the male and female `.mcutscene` of each MVP animation cosmetic (`myMVPAnimation`, mapped by
+/// `bc_ui_get_mvp_cutscene_uid`), all baked in the map's MVP stage, and the client's fallback (BottleShoot).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MvpScene {
     pub male_cutscene: Id,
     pub female_cutscene: Id,
-    pub visibility_script: Id,
-    pub male_npc: Id,
-    pub female_npc: Id,
-    pub outfit_script: Id,
-    pub fallback_outfit: Id,
+    pub poses: HashMap<Id, MvpCutscenes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct MvpCutscenes {
+    pub male: Id,
+    pub female: Id,
+}
+
+impl MvpScene {
+    /// The cutscene of the player's MVP animation (the menu "pose" cosmetic).
+    pub fn cutscene(&self, pose: Id, female: bool) -> Id {
+        let fallback = MvpCutscenes { male: self.male_cutscene, female: self.female_cutscene };
+        let cutscenes = self.poses.get(&pose).copied().unwrap_or(fallback);
+        if female { cutscenes.female } else { cutscenes.male }
+    }
 }
 
 /// The v1 Spiderbot (`npc_skill020`, `bhv_skill_skill020`): it stays with its controller until it sees a hostile

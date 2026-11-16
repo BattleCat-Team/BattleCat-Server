@@ -54,6 +54,8 @@ pub enum Shown {
     DeploymentJumpObject(Deployment),
     /// A deployed ultimate; late observers stop it at the owner's deadline too.
     Field(Field),
+    /// An active Flash Shield ultimate held by the owner at `position`.
+    FlashShield(super::skills::FlashShield, [f32; 3]),
     FieldStopped { instance: Id },
     /// A status on the player. Its graph follows the rule by a tick, in each client.
     /// The server created a sonar pulse in a graph.
@@ -69,6 +71,8 @@ pub enum Shown {
     SkillObject(EquippedSkill),
     SkillStopped(EquippedSkill),
     SkillObjectRemoved(EquippedSkill),
+    ShockWire { wire: super::skills::shock_wire::WireObject, owner: Id },
+    ShockWireRemoved { object: Id },
 }
 
 impl Shown {
@@ -108,10 +112,29 @@ pub struct Remote {
     pulses: HashMap<Id, Id>,
     /// Its statuses by the owner's rule instance, under this client's IDs.
     statuses: HashMap<Id, UserStatus>,
+    /// Active Shock Wire objects by owner's object ID.
+    shock_wires: HashMap<Id, RemoteShockWire>,
     /// How far this client played the owner's relayed input.
     pub playback: Playback,
     /// Uses this client receives with the next tick, in order.
     pending: Vec<Shown>,
+}
+
+struct RemoteShockWire {
+    deploy: Id,
+    object: WorldSkillObject,
+    ready: bool,
+}
+
+impl RemoteShockWire {
+    /// Stops the wire's instance graph (the object's source) and its deploy graph, then destroys the
+    /// object: the client keeps an object whose source graph still runs.
+    fn removal(&self, build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
+        let mut frames = super::skills::stop(build, entity, self.object.source, ids);
+        frames.extend(super::skills::stop(build, entity, self.deploy, ids));
+        frames.extend(object_state::remove_skill_object(build, self.object.object, ids));
+        frames
+    }
 }
 
 struct GroundGrenade {
@@ -126,6 +149,14 @@ impl Remote {
     pub fn deployment_entity(&self, instance: Id) -> Option<Id> {
         self.deployments.get(&instance).map(|view| view.entity)
     }
+
+    pub fn deployment_instance(&self, instance: Id) -> Option<Id> {
+        self.deployments.get(&instance).map(|view| view.instance)
+    }
+
+    pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
+        self.shock_wires.get(&owner_object).map(|view| view.object.object)
+    }
     pub fn requested_object(&self, build: &Build, request: &ObjectRequest, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(frames) = self.deployments.values().find_map(|view| view.jump_object(build, request, self.entity, ids)) {
             return Ok(Some(frames));
@@ -135,13 +166,18 @@ impl Remote {
                 && request.type_id == grenade.kind.type_id, "skill object does not match the remote grenade");
             return Ok(grenade.object.map(|object| object.message(build, ids)));
         }
+        if let Some(wire) = self.shock_wires.values().find(|wire| wire.object.source == request.source) {
+            anyhow::ensure!(!request.bound && request.node == wire.object.kind.spawn_node
+                && request.type_id == wire.object.kind.type_id, "skill object does not match the remote Shock Wire");
+            return Ok(Some(wire.object.message(build, ids)));
+        }
         let skill = self.skills.values().find(|(skill, stopped)| !stopped && skill.child() == request.source)
             .context("no active remote graph for the skill object")?;
         skill.0.requested_object(request, self.entity, ids, build)
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -329,6 +365,16 @@ impl Remote {
                 self.fields.insert(field.instance, (instance, field.holds_shield()));
                 frames
             }
+            Shown::FlashShield(shield, position) => {
+                if self.fields.contains_key(&shield.instance) { return Ok(Vec::new()); }
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &shield.resources());
+                frames.extend(events::announce(build, ids, &[instance]));
+                frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
+                frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
+                self.fields.insert(shield.instance, (instance, true));
+                frames
+            }
             Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield)| {
                 let mut frames = super::skills::stop(build, self.entity, local, ids);
                 if shield { frames.extend(super::skills::shield_lowered(build, self.entity, ids)); }
@@ -385,6 +431,38 @@ impl Remote {
                 }
                 frames
             }
+            Shown::ShockWire { wire, .. } => {
+                if let Some(entry) = self.shock_wires.get_mut(&wire.object) {
+                    if entry.ready { return Ok(Vec::new()); }
+                    entry.ready = true;
+                    let mut frames = events::wait_for_source_vec3(
+                        build, self.entity, entry.object.source, wire.config.wait_node, wire.position, ids,
+                    );
+                    frames.extend(entry.object.message(build, ids));
+                    return Ok(frames);
+                }
+                let deploy = self.inventory.instance();
+                let child = super::skills::first_child(deploy);
+                let obj_id = self.inventory.instance();
+                let remote_object = WorldSkillObject {
+                    object: obj_id,
+                    owner: self.entity,
+                    source: child,
+                    ..wire.world(self.entity)
+                };
+                let mut frames = events::announce(build, ids, &[wire.config.deploy_script, wire.config.equip_script, deploy, child, obj_id]);
+                frames.extend(super::skills::shock_wire::ShockWireState::deploy_start_message(
+                    build, self.entity, wire.config.deploy_script, wire.config.equip_script,
+                    deploy, wire.weapon, 0, wire.position, [0., 0., 1.], [0., 1., 0.], ids,
+                ));
+                self.shock_wires.insert(wire.object, RemoteShockWire { deploy, object: remote_object, ready: false });
+                self.pending.push(shown.clone());
+                frames
+            }
+            Shown::ShockWireRemoved { object } => {
+                self.pending.retain(|item| !matches!(item, Shown::ShockWire { wire, .. } if wire.object == *object));
+                self.shock_wires.remove(object).map_or_else(Vec::new, |view| view.removal(build, self.entity, ids))
+            }
         })
     }
 
@@ -407,6 +485,7 @@ impl Remote {
         frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
             .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
+        frames.extend(self.shock_wires.values().flat_map(|view| view.removal(build, self.entity, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
         frames
     }
@@ -476,15 +555,20 @@ const FIRST_BOT: u64 = 0x2_0000;
 const BOT_CHARACTER: Id = Id { low: 0xC520_FEC0_6039_2FD7, high: 0x0005_0A04_DCC4_2BCE };
 const BOT_LOADOUT: Id = Id { low: 0xEC55_6D61_5F73_7E28, high: 0x0003_0008_DA78_AECE };
 
-/// A stand-in for another player in one client. Returns its entity and inventory.
-pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
-    -> anyhow::Result<(Id, Vec<u8>, Inventory)> {
+/// The bot stand-ins' character, outfit and loadout.
+pub fn bot_appearance() -> anyhow::Result<Appearance> {
     let content = content::get();
     let character = content.character(BOT_CHARACTER).context("bot character")?;
     let faction = content.faction(character.faction).context("bot faction")?;
-    let appearance = Appearance { faction: character.faction, ability: faction.ability(Id::NULL).context("bot ability")?,
+    Ok(Appearance { faction: character.faction, ability: faction.ability(Id::NULL).context("bot ability")?,
         character: Some(BOT_CHARACTER), outfit: character.default_outfit, loadout: content.loadout(BOT_LOADOUT).context("bot loadout")?.clone(),
-        health: 100 };
+        health: 100 })
+}
+
+/// A stand-in for another player in one client. Returns its entity and inventory.
+pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i32, ids: &mut IdTable, server_clock: u64)
+    -> anyhow::Result<(Id, Vec<u8>, Inventory)> {
+    let appearance = bot_appearance()?;
     let entity = Id { low: FIRST_BOT + index, ..LOCAL_PLAYER };
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
@@ -574,6 +658,57 @@ pub fn counterpart(id: Id, entity: Id, sender: &Inventory, soldier: &Inventory, 
     }
 }
 
+/// A single complete input record that holds a server-driven soldier standing at `spawn` with `health`. A remote
+/// soldier takes position and health only from relayed records; with only its creation and ExitAfterlife it lies
+/// on the floor. The field layout follows each build's captured first relayed record: after creation seed -1 it has
+/// sequence 0 and playback byte 0x81. S2 records carry no field 16; a bool before the position takes its place.
+pub fn standing(build: &Build, entity: Id, spawn: Spawn, health: i32, clock: u64, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
+    let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
+    let clock = i64::try_from(clock)?;
+    let heading = (spawn.angle.sin().atan2(spawn.angle.cos()) * 32767. / std::f32::consts::PI).round() as i32;
+    let mut w = Writer::with_ids(ids);
+    match build.codec {
+        Codec::Season2 => {
+            w.uint(u32::try_from(entity.low).context("server agent handle")?);
+            w.byte(1);
+            w.byte(0xef);
+            w.int(0); // Sequence 0.
+            w.uint(0); // Complete: no delta.
+            w.int(0);
+            for _ in 0..4 { w.int(0); }
+            w.raw(&[0, 0]);
+            w.int(heading);
+            for _ in 0..3 { w.float(0.); }
+            w.boolean(false); // The position below is the regular one.
+        }
+        Codec::Season3 => {
+            w.id(entity);
+            w.i64(clock);
+            w.byte(1);
+            w.byte(0xff);
+            w.uint(1); // Sequence 0, absolute.
+            w.uint(0); // Complete: no delta.
+            w.int(0);
+            for _ in 0..4 { w.int(0); }
+            w.raw(&[0, 0]);
+            w.int(heading);
+            w.uint(1000);
+        }
+    }
+    for axis in spawn.position { w.float(axis); }
+    if build.codec == Codec::Season3 { for _ in 0..3 { w.float(0.); } }
+    w.int(health);
+    w.byte(0);
+    w.byte(0x7f);
+    w.byte(0); // No actions.
+    w.byte(0x81);
+    if build.codec == Codec::Season2 {
+        w.i64(clock); // The batch baseline.
+        w.boolean(false); // Event 3's optional pair of control bytes is absent.
+    }
+    Ok(w.into_message(delimiter))
+}
+
 /// Another player's input batch, translated for this client, driving their agent.
 pub fn relayed_input(build: &Build, entity: Id, relayed: &Played, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
     let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
@@ -621,6 +756,36 @@ mod tests {
         assert!(!opcodes(&removed).contains(&build.events.skill_stop), "the explosion graph finishes its own VFX");
         assert!(remote.render(build, &Shown::C4Detonated { instance: source, variable: 1, node: 9826 },
             &mut ids, &mut handles, 6200).unwrap().is_empty(), "removed charges cannot be triggered again");
+    }
+
+    #[test]
+    fn a_standing_record_is_one_complete_record_at_the_spawn() {
+        let entity = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
+        let spawn = Spawn { position: [1., -3.5, 2.], angle: std::f32::consts::PI };
+        for build in [crate::build::season2(), season3()] {
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+            let message = Message::parse(&standing(build, entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
+            assert_eq!(Some(message.opcode), build.events.relayed_input);
+            let mut r = crate::wire::Reader::new(&message.body);
+            let body = match build.codec {
+                // S2 relays address the soldier by handle; its batch decoder reads that place as its header.
+                Codec::Season2 => &message.body[..],
+                Codec::Season3 => {
+                    assert_eq!(r.uint().unwrap(), ids.index(entity).unwrap());
+                    &message.body[r.position()..]
+                }
+            };
+            let batch = super::super::input::decode(build, body, entity, None).unwrap();
+            assert_eq!(batch.positions, [(0, spawn.position)]);
+            assert_eq!(batch.records.len(), 1);
+            assert_eq!(batch.records[0].sequence, 0);
+        }
+        // A keyframe after creation seed -1 ends the S3 record; S2 follows it with the batch baseline.
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let message = Message::parse(&standing(season3(), entity, spawn, 100, 5000, &ids).unwrap()).unwrap();
+        assert_eq!(*message.body.last().unwrap(), 0x81);
     }
 
     #[test]

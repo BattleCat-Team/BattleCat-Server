@@ -36,7 +36,7 @@ mod practice_targets;
 mod remote_player;
 mod talents;
 mod team;
-mod skills;
+pub(crate) mod skills;
 pub mod world;
 mod world_info;
 mod world_layers;
@@ -157,8 +157,8 @@ pub struct Member {
     sensor: Sensor,
     /// One pool for all other players' deployed NPCs in this client's world.
     remote_npcs: npc::Handles,
-    /// The MVP's presentation NPC and its cutscene while the post-game MVP scene plays.
-    mvp_npc: Option<(Id, Id)>,
+    /// The MVP's stand-in and its cutscene from the victory screen until the results.
+    mvp_stand_in: Option<(Id, Id)>,
     /// The agent state bits this player reported: which are known, and their values.
     state: AgentState,
     state_incarnation: u64,
@@ -208,7 +208,7 @@ impl Member {
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_npc: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, log, conn }
     }
 
@@ -404,6 +404,9 @@ impl Member {
         match agent_state::report(&event.message.body, world::LOCAL_PLAYER) {
             Ok(Some(state)) => {
                 self.state.merge(state);
+                if let Some(gameplay) = self.gameplay.as_mut() {
+                    gameplay.player.aiming = self.state.is_aiming();
+                }
                 self.shown.push(Shown::State(state));
             }
             Ok(None) => {}

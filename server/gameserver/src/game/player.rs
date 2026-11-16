@@ -46,6 +46,7 @@ pub struct Player {
     /// Kills in this life, for the Kill Streak bonus.
     pub(super) streak: i32,
     pub(super) revved_kills: u32,
+    pub(super) ads_destroyed_gadgets: i32,
     next_melee: u64,
     /// The running "you were detected" warning graph.
     pub(super) warning_graph: Option<Id>,
@@ -60,6 +61,7 @@ pub struct Player {
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
     pub(super) godmode: bool,
+    pub(super) aiming: bool,
     pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
     health_bonus: i32,
@@ -134,7 +136,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -231,7 +233,10 @@ impl Player {
         let minimum = self.abilities.minimum_health(self.maximum_health(build), server_clock);
         let applied = amount.min((self.health - minimum).max(0.));
         self.health -= applied;
-        if self.health == 0. { self.revved_kills = 0; }
+        if self.health == 0. {
+            self.revved_kills = 0;
+            self.inventory.clear_sidearm();
+        }
         if applied > 0. { self.damage_sequence += 1; }
         (self.damaged_at, self.regenerated_until) = (server_clock, server_clock);
         (applied, before - self.shown_health())
@@ -327,6 +332,9 @@ impl Player {
             None => Vec::new(),
         };
         frames.extend(self.abilities.stop_ultimate(build, ids));
+        self.aiming = false;
+        self.inventory.clear_sidearm();
+        self.abilities.clear_lock();
         frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));
         frames.extend(self.apply_faction(build, ids, server_clock));
@@ -481,6 +489,7 @@ impl Player {
         self.loadout_contents = Some(loadout.clone());
         let mut frames = self.abilities.stop_ultimate(build, ids);
         frames.extend(self.abilities.discard_placed(build, ids));
+        self.inventory.clear_sidearm();
         frames.extend(granted);
         self.abilities.end_gadget_refill();
         Ok(frames)
@@ -526,6 +535,7 @@ impl Player {
         self.inventory.replenish_reserves();
         let mut frames = self.inventory.snapshot(build, LOCAL_PLAYER, ids);
         frames.extend(self.inventory.replenish_gadget(build, LOCAL_PLAYER, ids));
+        frames.extend(self.abilities.reset_cooldowns(build, &mut self.inventory, ids));
         Ok(frames)
     }
 }
@@ -546,5 +556,27 @@ mod debug_tests {
         assert_eq!(player.shown_health(), health);
         player.godmode = false;
         assert!(player.take_damage(crate::build::season3(), 10., 200).0 > 0.);
+    }
+
+    #[test]
+    fn hard_hat_ignores_headshot_multiplier_for_gsk_only() {
+        let mut gsk = Player::new(None, HashMap::new());
+        assert!(!gsk.ignores_headshot_multiplier());
+        gsk.applied = Some(super::Applied {
+            faction: 11,
+            ability: Id::NULL,
+            character: None,
+        });
+        assert!(gsk.has_talent(super::super::talents::HARD_HEADED));
+        assert!(gsk.ignores_headshot_multiplier());
+
+        let mut other = Player::new(None, HashMap::new());
+        other.applied = Some(super::Applied {
+            faction: 0,
+            ability: Id::NULL,
+            character: None,
+        });
+        assert!(!other.has_talent(super::super::talents::HARD_HEADED));
+        assert!(!other.ignores_headshot_multiplier());
     }
 }
