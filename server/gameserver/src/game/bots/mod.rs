@@ -20,7 +20,7 @@ use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
 
-pub use brain::{Brain, Soldier};
+pub use brain::{Brain, Roam, Soldier};
 
 /// Bot connection numbers stay clear of QUIC's connection IDs.
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
@@ -106,6 +106,12 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     Ok(member)
 }
 
+/// Roam goals spread over the match map's walkable area around its respawn points.
+pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
+    let seeds: Vec<[f32; 3]> = plan.respawns.iter().flatten().map(|spawn| spawn.position).collect();
+    Roam::new(super::navigation::for_map(build, plan.map).map_or_else(Vec::new, |navigation| navigation.spread(&seeds, brain::ROAM_SPACING)))
+}
+
 /// What a bot sees this tick: every other soldier with its team, feet and life.
 pub struct Snapshot {
     pub conn: usize,
@@ -117,14 +123,16 @@ pub struct Snapshot {
 impl Member {
     /// Advances the bot's spawn steps and writes its input since the previous tick; None when it sends nothing.
     /// `in_sight` tells whether map collision leaves a line of sight between two soldiers' feet positions.
-    pub(super) fn bot_input(&mut self, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool) -> Option<ClientEvent> {
+    pub(super) fn bot_input(&mut self, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool, roam: &mut Roam)
+        -> Option<ClientEvent> {
         let mut brain = self.brain.take()?;
-        let event = self.think(&mut brain, others, in_sight);
+        let event = self.think(&mut brain, others, in_sight, roam);
         self.brain = Some(brain);
         event
     }
 
-    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool) -> Option<ClientEvent> {
+    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool, roam: &mut Roam)
+        -> Option<ClientEvent> {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
         let plan = self.match_plan()?;
         let gameplay = self.gameplay.as_mut()?;
@@ -150,10 +158,9 @@ impl Member {
             incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
             attackers: attackers.iter().map(|attacker| attacker.conn).collect() };
-        let waypoints: Vec<content::Spawn> = plan.respawns.iter().flatten().copied().collect();
         let world = brain::World { enemies: &enemies, collision: super::collision::for_map(build, plan.map),
-            navigation: super::navigation::for_map(build, plan.map), waypoints: &waypoints };
-        let records = brain.think(&me, &world);
+            navigation: super::navigation::for_map(build, plan.map) };
+        let records = brain.think(&me, &world, roam);
         if records.is_empty() { return None; }
         let body = record::batch(build, &records);
         let opcode = build.events.input_batch;

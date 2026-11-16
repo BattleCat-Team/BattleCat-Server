@@ -14,6 +14,10 @@ type Point = [f32; 3];
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), Navigation>> = OnceLock::new();
 /// The Practice Zone's file name: its world's "Shooting Range" subnavmesh layer at the Practice profile's state.
 const PRACTICE: &str = "practice";
+/// Roam goals on floors this far apart stay apart.
+const FLOOR_HEIGHT: f32 = 2.5;
+/// A roam cell needs this much floor; slivers along walls make poor goals.
+const MIN_CELL_AREA: f32 = 6.;
 
 /// Reads `<data>/navigation/<build>/<map>.bcnav` of every match map and the Practice Zone that has one; the season's data
 /// pack installs them.
@@ -191,6 +195,32 @@ impl Navigation {
             triangle = self.triangles[triangle].neighbors[corner]?;
         }
         None
+    }
+
+    /// Roam goals over the walkable area reachable from `seeds`: per `spacing` grid cell and floor with at least
+    /// `MIN_CELL_AREA` of floor, the centre of the cell's largest triangle.
+    pub fn spread(&self, seeds: &[Point], spacing: f32) -> Vec<Point> {
+        let mut reached = vec![false; self.triangles.len()];
+        let mut open: Vec<usize> = seeds.iter().filter_map(|&seed| self.locate(seed).filter(|&(_, at)| distance(at, seed) <= 2.))
+            .map(|(triangle, _)| triangle).collect();
+        while let Some(triangle) = open.pop() {
+            if reached[triangle] { continue; }
+            reached[triangle] = true;
+            open.extend(self.triangles[triangle].neighbors.iter().flatten().filter(|&&next| !reached[next]));
+        }
+        let mut cells: HashMap<(i32, i32, i32), (f32, f32, Point)> = HashMap::new();
+        for (triangle, _) in reached.iter().enumerate().filter(|(_, reached)| **reached) {
+            let Triangle { points: [a, b, c], centre, .. } = self.triangles[triangle];
+            let (u, v) = (sub(b, a), sub(c, a));
+            let area = 0.5 * (u[0] * v[2] - u[2] * v[0]).abs();
+            let key = ((centre[0] / spacing).floor() as i32, (centre[1] / FLOOR_HEIGHT).floor() as i32, (centre[2] / spacing).floor() as i32);
+            let cell = cells.entry(key).or_insert((0., 0., centre));
+            cell.0 += area;
+            if area > cell.1 { (cell.1, cell.2) = (area, centre); }
+        }
+        let mut cells: Vec<_> = cells.into_iter().filter(|(_, (total, _, _))| *total >= MIN_CELL_AREA).collect();
+        cells.sort_by_key(|(key, _)| *key);
+        cells.into_iter().map(|(_, (_, _, centre))| centre).collect()
     }
 
     /// The walkable point nearest to `p`, if one lies within 2 m.

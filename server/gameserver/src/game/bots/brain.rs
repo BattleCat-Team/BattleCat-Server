@@ -49,6 +49,8 @@ const RELOAD_MS: u64 = 2500;
 /// `waypointnavigationconfig`: each use makes a waypoint costlier, and the cost decays.
 const WAYPOINT_USE_COST: f32 = 5.;
 const WAYPOINT_COST_DECAY: f32 = 0.5;
+/// Grid spacing of the roam goals spread over a map's walkable area.
+pub const ROAM_SPACING: f32 = 8.;
 /// How often a bot without a target heads for an enemy's area instead of the cheapest waypoint.
 const INVESTIGATE_CHANCE: f32 = 0.35;
 const ROUTE_REFRESH_MS: u64 = 1000;
@@ -95,7 +97,25 @@ pub struct World<'a> {
     pub enemies: &'a [Soldier],
     pub collision: Option<&'a Collision>,
     pub navigation: Option<&'a Navigation>,
-    pub waypoints: &'a [Spawn],
+}
+
+/// The match's roam goals and their use costs, which all its bots share so that they spread out.
+pub struct Roam {
+    points: Vec<[f32; 3]>,
+    costs: Vec<f32>,
+    at: u64,
+}
+
+impl Roam {
+    pub fn new(points: Vec<[f32; 3]>) -> Self {
+        Self { costs: vec![0.; points.len()], points, at: 0 }
+    }
+
+    fn decay(&mut self, now: u64) {
+        let elapsed = now.saturating_sub(self.at) as f32 / 1000.;
+        self.at = now;
+        for cost in &mut self.costs { *cost = (*cost - WAYPOINT_COST_DECAY * elapsed).max(0.); }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,8 +163,6 @@ pub struct Brain {
     strafe: f32,
     strafe_until: u64,
     paused_until: u64,
-    waypoint_costs: Vec<f32>,
-    costs_at: u64,
     actions: Vec<Action>,
 }
 
@@ -153,14 +171,14 @@ impl Brain {
         Self { difficulty, random: Random(seed | 1), sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], path: Vec::new(), routed_at: 0, progress: ([0.; 3], 0), sprinting: false, chasing: false, target: None, next_round: 0,
-            reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, waypoint_costs: Vec::new(), costs_at: 0, actions: Vec::new() }
+            reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new() }
     }
 
     /// A random index below `count`, for the bot's choices of kit.
     pub fn pick(&mut self, count: usize) -> usize { self.random.below(count) }
 
     /// The records since the previous call. A dead bot sends its dying action once and then nothing.
-    pub fn think(&mut self, me: &Me, world: &World) -> Vec<Record> {
+    pub fn think(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Vec<Record> {
         if self.incarnation != Some(me.incarnation) {
             self.incarnation = Some(me.incarnation);
             self.position = me.spawn.position;
@@ -189,7 +207,7 @@ impl Brain {
             let clock = me.now.max(start + 1);
             return vec![self.record(clock, me.origin, [0.; 2], STANDING)];
         }
-        self.decide(me, world);
+        self.decide(me, world, roam);
         // Rounds and reloads of this call change the clip before the server applies them.
         let mut weapon = me.weapon.clone();
         let mut records = Vec::new();
@@ -226,7 +244,7 @@ impl Brain {
     }
 
     /// Picks or keeps a target, reloads when idle and plans where to go.
-    fn decide(&mut self, me: &Me, world: &World) {
+    fn decide(&mut self, me: &Me, world: &World, roam: &mut Roam) {
         let now = me.now;
         let (position, heading) = (self.position, self.heading);
         let eye = above(position, EYE_HEIGHT);
@@ -259,12 +277,12 @@ impl Brain {
                 self.engage(soldier, now);
             }
         }
-        self.decay_waypoints(now);
+        roam.decay(now);
         if self.target.is_none() && self.reload_until.is_none() && let Some(weapon) = &me.weapon
             && weapon.clip < weapon.capacity / 2 && weapon.reserve > 0 {
             self.reload_until = Some(now + RELOAD_MS);
         }
-        self.plan_route(me, world);
+        self.plan_route(me, world, roam);
     }
 
     fn engage(&mut self, soldier: Soldier, now: u64) {
@@ -350,7 +368,7 @@ impl Brain {
         ([direction.sin(), direction.cos()], state)
     }
 
-    fn plan_route(&mut self, me: &Me, world: &World) {
+    fn plan_route(&mut self, me: &Me, world: &World, roam: &mut Roam) {
         let now = me.now;
         let Some(navigation) = world.navigation else { return };
         if distance(self.progress.0, self.position) > 1. {
@@ -388,8 +406,8 @@ impl Brain {
                 }
             }
             None => {
-                if !self.path.is_empty() || world.waypoints.is_empty() { return; }
-                let goal = self.choose_waypoint(world);
+                if !self.path.is_empty() || roam.points.is_empty() { return; }
+                let goal = self.choose_waypoint(world, roam);
                 self.path = navigation.route(self.position, goal);
                 self.sprinting = true;
                 self.routed_at = now;
@@ -397,30 +415,22 @@ impl Brain {
         }
     }
 
-    /// The cheapest waypoint, or one near a living enemy when the bot goes looking for one.
-    fn choose_waypoint(&mut self, world: &World) -> [f32; 3] {
-        let waypoints = world.waypoints;
-        self.waypoint_costs.resize(waypoints.len(), 0.);
+    /// The cheapest goal, or one near a living enemy when the bot goes looking for one.
+    fn choose_waypoint(&mut self, world: &World, roam: &mut Roam) -> [f32; 3] {
+        let points = &roam.points;
         let enemies: Vec<_> = world.enemies.iter().filter(|soldier| soldier.alive).collect();
         let index = if !enemies.is_empty() && self.random.chance(INVESTIGATE_CHANCE) {
             let enemy = enemies[self.random.below(enemies.len())].position;
-            (0..waypoints.len()).min_by(|&a, &b| distance(waypoints[a].position, enemy).total_cmp(&distance(waypoints[b].position, enemy)))
-                .expect("waypoints exist")
+            (0..points.len()).min_by(|&a, &b| distance(points[a], enemy).total_cmp(&distance(points[b], enemy))).expect("goals exist")
         } else {
             // Ties and near-ties go to a random one of the cheapest, away from where the bot stands.
-            let mut order: Vec<usize> = (0..waypoints.len()).filter(|&index| distance(waypoints[index].position, self.position) > 10.).collect();
-            if order.is_empty() { order = (0..waypoints.len()).collect(); }
-            order.sort_by(|&a, &b| self.waypoint_costs[a].total_cmp(&self.waypoint_costs[b]));
+            let mut order: Vec<usize> = (0..points.len()).filter(|&index| distance(points[index], self.position) > 10.).collect();
+            if order.is_empty() { order = (0..points.len()).collect(); }
+            order.sort_by(|&a, &b| roam.costs[a].total_cmp(&roam.costs[b]));
             order[self.random.below(order.len().min(4))]
         };
-        self.waypoint_costs[index] += WAYPOINT_USE_COST;
-        waypoints[index].position
-    }
-
-    fn decay_waypoints(&mut self, now: u64) {
-        let elapsed = now.saturating_sub(self.costs_at) as f32 / 1000.;
-        self.costs_at = now;
-        for cost in &mut self.waypoint_costs { *cost = (*cost - WAYPOINT_COST_DECAY * elapsed).max(0.); }
+        roam.costs[index] += WAYPOINT_USE_COST;
+        points[index]
     }
 
     /// Fires when the aim rests close enough on a visible target and reloads an empty clip.
@@ -584,12 +594,12 @@ mod tests {
     #[test]
     fn a_roaming_bot_runs_to_a_waypoint_at_a_players_speed_and_faces_its_way() {
         let navigation = floor();
-        let waypoints = [Spawn { position: [30., 0., 0.], angle: 0. }];
-        let world = World { enemies: &[], collision: None, navigation: Some(&navigation), waypoints: &waypoints };
+        let mut roam = Roam::new(vec![[30., 0., 0.]]);
+        let world = World { enemies: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(crate::content::get().bots.difficulties.medium, 7);
         let mut previous: Option<Record> = None;
         for tick in 0..200u64 {
-            for record in brain.think(&me(1000 + tick * 33), &world) {
+            for record in brain.think(&me(1000 + tick * 33), &world, &mut roam) {
                 if let Some(previous) = &previous {
                     let seconds = (record.clock - previous.clock) as f32 / 1000.;
                     let step = sub(record.offset, previous.offset);
@@ -607,16 +617,17 @@ mod tests {
 
     #[test]
     fn a_dead_bot_sends_its_dying_action_once() {
-        let world = World { enemies: &[], collision: None, navigation: None, waypoints: &[] };
+        let world = World { enemies: &[], collision: None, navigation: None };
+        let mut roam = Roam::new(Vec::new());
         let mut brain = Brain::new(crate::content::get().bots.difficulties.weak, 3);
-        assert_eq!(brain.think(&me(1000), &world).len(), 1);
+        assert_eq!(brain.think(&me(1000), &world, &mut roam).len(), 1);
         let dead = Me { alive: false, ..me(1033) };
-        let records = brain.think(&dead, &world);
+        let records = brain.think(&dead, &world, &mut roam);
         assert!(matches!(records[0].actions[..], [Action::Locomotion { kind: DYING, .. }]));
-        assert!(brain.think(&Me { alive: false, ..me(1066) }, &world).is_empty());
+        assert!(brain.think(&Me { alive: false, ..me(1066) }, &world, &mut roam).is_empty());
         // The next life starts at its spawn.
         let reborn = Me { incarnation: 2, spawn: Spawn { position: [5., 0., 5.], angle: 1. }, origin: [5., 0., 5.], ..me(1100) };
-        assert_eq!(brain.think(&reborn, &world)[0].offset, [0.; 3]);
+        assert_eq!(brain.think(&reborn, &world, &mut roam)[0].offset, [0.; 3]);
     }
 
     #[test]
@@ -643,8 +654,10 @@ mod arena_tests {
         let map = build.matchmaking.maps.iter().find(|map| map.key == "arena").unwrap();
         let navigation = super::super::super::navigation::for_map(build, map).unwrap();
         let loading = map.loading.as_ref().unwrap();
-        let waypoints: Vec<Spawn> = loading.respawns["tdm"].iter().flatten().copied().collect();
-        let world = World { enemies: &[], collision: None, navigation: Some(navigation), waypoints: &waypoints };
+        let seeds: Vec<[f32; 3]> = loading.respawns["tdm"].iter().flatten().map(|spawn| spawn.position).collect();
+        let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING));
+        println!("{} roam goals", roam.points.len());
+        let world = World { enemies: &[], collision: None, navigation: Some(navigation) };
         for (team, spawns) in loading.spawns["tdm"].iter().enumerate() {
             for (slot, &spawn) in spawns.iter().enumerate() {
                 let mut brain = Brain::new(crate::content::get().bots.difficulties.medium, 11 + slot as u64);
@@ -653,7 +666,7 @@ mod arena_tests {
                 let mut travelled = 0.;
                 let mut last = spawn.position;
                 for tick in 0..1800u64 {
-                    for record in brain.think(&me(tick * 33), &world) {
+                    for record in brain.think(&me(tick * 33), &world, &mut roam) {
                         let at = std::array::from_fn(|axis| spawn.position[axis] + record.offset[axis]);
                         travelled += distance(at, last);
                         last = at;
