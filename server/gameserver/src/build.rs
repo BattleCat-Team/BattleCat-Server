@@ -458,6 +458,9 @@ pub struct UltimateCharge {
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchCatalog {
+    /// Bots can fill this build's matches (`game::bots`).
+    #[serde(default)]
+    pub player_bots: bool,
     pub random_vote_id: Id,
     pub modes: Vec<MatchMode>,
     pub maps: Vec<MatchMap>,
@@ -675,6 +678,8 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
         let path = folder.join("matchmaking.json");
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         build.matchmaking = serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))?;
+        anyhow::ensure!(!build.matchmaking.player_bots || build.codec == Codec::Season3,
+            "bots write Season 3 input; {} enables them for another codec", path.display());
         anyhow::ensure!(!build.matchmaking.modes.is_empty() && build.matchmaking.modes.len() <= 64
             && !build.matchmaking.maps.is_empty() && build.matchmaking.maps.len() <= 128,
             "invalid matchmaking catalog size in {}", path.display());

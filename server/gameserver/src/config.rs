@@ -24,6 +24,8 @@ pub struct Config {
     /// World ticks per second.
     pub tick_rate: u32,
     pub hit_checks: HitChecks,
+    /// Bots fill open match slots at this difficulty.
+    pub bots: Option<crate::game::bots::Difficulty>,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -51,6 +53,7 @@ impl Config {
             max_worlds: whole(text("XD_GAMESERVER_MAX_WORLDS").as_deref(), "XD_GAMESERVER_MAX_WORLDS", 1, 100_000)? as usize,
             tick_rate: whole(text("XD_GAMESERVER_TICK_RATE").as_deref(), "XD_GAMESERVER_TICK_RATE", 1, 128)? as u32,
             hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
+            bots: bots(text("XD_MATCH_BOTS").as_deref())?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
@@ -69,6 +72,17 @@ fn hit_checks(text: Option<&str>) -> anyhow::Result<HitChecks> {
         Some("block") => Ok(HitChecks::Block),
         Some("log") => Ok(HitChecks::Log),
         _ => anyhow::bail!("XD_GAMESERVER_HIT_CHECKS must be Block or Log; start the server with Start-Server.bat"),
+    }
+}
+
+fn bots(text: Option<&str>) -> anyhow::Result<Option<crate::game::bots::Difficulty>> {
+    use crate::game::bots::Difficulty;
+    match text.map(str::to_ascii_lowercase).as_deref() {
+        Some("off") => Ok(None),
+        Some("weak") => Ok(Some(Difficulty::Weak)),
+        Some("medium") => Ok(Some(Difficulty::Medium)),
+        Some("strong") => Ok(Some(Difficulty::Strong)),
+        _ => anyhow::bail!("XD_MATCH_BOTS must be Off, Weak, Medium or Strong; start the server with Start-Server.bat"),
     }
 }
 

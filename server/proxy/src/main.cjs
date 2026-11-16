@@ -20,7 +20,7 @@ const authority = createGameAuthority(settings.authDirectory);
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set() };
 state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
-state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs, votingMs: settings.votingMs, playlists: state.playlists });
+state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs, votingMs: settings.votingMs, bots: settings.bots, playlists: state.playlists });
 state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => { state.matchmaking.prune(); state.allocations.tick(); }, 1000).unref();

@@ -10,8 +10,9 @@ const playerCount = count => packet(2, varint(count));
 const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
-  constructor({ limit, lobbyMs, playlists, votingMs = 25000, clock = Date.now, choose = randomInt }) {
+  constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt }) {
     this.limit = limit;
+    this.bots = bots;
     this.lobbyMs = lobbyMs;
     this.clock = clock;
     this.playlists = playlists;
@@ -20,6 +21,12 @@ class Matchmaking {
     this.watchers = new Map();
     this.lobbies = new Map();
     this.members = new Map();
+  }
+
+  /// Players a lobby needs before its match can start; bots fill the rest where the build has them.
+  minimumPlayers(lobby) {
+    if (this.bots && lobby.playlist?.screen !== 6 && this.catalog(lobby.build).playerBots) return 1;
+    return lobby.playlist?.minimumPlayers ?? 2;
   }
 
   catalog(build) {
@@ -90,7 +97,7 @@ class Matchmaking {
     lobby.members.set(member.gameSession, member);
     this.members.set(member.gameSession, member);
     channel.queueMember = member;
-    if (lobby.ballot.state === "waiting" && lobby.playlist?.screen !== 6 && lobby.members.size >= (lobby.playlist?.minimumPlayers ?? 2))
+    if (lobby.ballot.state === "waiting" && lobby.playlist?.screen !== 6 && lobby.members.size >= this.minimumPlayers(lobby))
       lobby.ballot.start(this.clock(), this.votingMs);
     this.notify(lobby, channel);
     return playerCount(lobby.members.size);
@@ -244,7 +251,7 @@ class Matchmaking {
   publish(gameSession, snapshot) { for (const callback of this.watchers.get(gameSession) ?? []) callback(snapshot); }
 
   view(lobby) {
-    const minimumPlayers = lobby.playlist?.minimumPlayers ?? 2;
+    const minimumPlayers = this.minimumPlayers(lobby);
     return { id: lobby.id, build: lobby.build, ...lobby.ballot.snapshot(this.clock()), ready: lobby.ballot.state === "ready" && lobby.members.size >= minimumPlayers,
       minimumPlayers, playlist: lobby.playlist?.name ?? null, mode: lobby.mode, map: lobby.map,
       capacity: lobby.capacity, automatic: lobby.automatic, expires: lobby.expires,

@@ -529,6 +529,12 @@ impl Player {
         Ok(())
     }
 
+    /// A bot's faction, ability and character, chosen without a client request.
+    pub fn choose_kit(&mut self, faction: i32, ability: Id, character: Id) {
+        self.faction = Some((faction, ability, 0));
+        self.characters.insert(faction, (character, 0));
+    }
+
     pub fn admin_refill(&mut self, build: &Build, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
         self.playing()?;
         self.inventory.refill_magazines();

@@ -2,6 +2,7 @@
 
 mod abilities;
 mod actions;
+pub mod bots;
 mod agent_state;
 pub mod admin;
 mod clock;
@@ -166,6 +167,8 @@ pub struct Member {
     shown: Vec<Shown>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
+    /// A bot's decisions; the server writes its input instead of a connection.
+    brain: Option<Box<bots::Brain>>,
     log: EventLog,
     conn: usize,
 }
@@ -209,7 +212,7 @@ impl Member {
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
-            shown: Vec::new(), player, log, conn }
+            shown: Vec::new(), player, brain: None, log, conn }
     }
 
     pub fn conn(&self) -> usize {

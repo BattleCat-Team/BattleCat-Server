@@ -1467,6 +1467,14 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.label("Map voting");
             ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s"));
             ui.end_row();
+            ui.label("Bots");
+            let bots = [("Off", "Off"), ("Weak", "Weak"), ("Medium", "Medium"), ("Strong", "Strong")];
+            egui::ComboBox::from_id_salt("bots").width(200.0)
+                .selected_text(bots.iter().find(|(key, _)| *key == form.bots).map_or("", |(_, label)| label))
+                .show_ui(ui, |ui| {
+                    for (key, label) in bots { ui.selectable_value(&mut form.bots, key.to_owned(), label); }
+                }).response.on_hover_text("Bots of this difficulty fill the open slots of Season 3 Team Deathmatch matches.                     A match then starts with a single player.");
+            ui.end_row();
             ui.label("Impossible player hits");
             egui::ComboBox::from_id_salt("hit checks").width(200.0)
                 .selected_text(if form.log_hit_checks { "Count, only log them" } else { "Refuse their damage" })

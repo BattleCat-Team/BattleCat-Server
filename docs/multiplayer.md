@@ -158,6 +158,10 @@ loads remain visible briefly.
 assignment. Players may also use Leave Match independently. Neither operation
 restarts the server or affects another match.
 
+## Bots
+
+`[Matches] Bots=Weak|Medium|Strong` fills a Season 3 TDM match's open slots with bots (`game/bots/`), and a single player can then start the vote. A bot is a match member without a connection: each tick its brain writes S3 input batches that run through the same gameplay, relay and damage paths as a player's. Profiles, loadouts and difficulty values (`data/content/bots.json`) follow the original player bot data; the aim, roam and combat logic is a scripted reconstruction of `bhv_bot`. Bots shoot hitscan rounds and reload but do not yet use abilities, gadgets, melee, aiming down sights or crouching. They leave when the last player does. Season 2 would need its own input writer (`playerBots` in the build's `matchmaking.json`).
+
 ## Testing
 
 World state is tested by driving `Gameplay` directly: `tick` and `on_input` at chosen session times. Golden files freeze the bytes each build receives. Match-allocation tests cover private tickets, atomic failure, timeouts and menu return; instance tests cover isolation and team order.

@@ -868,6 +868,56 @@ pub struct Content {
     sockets: HashMap<Id, SocketEntry>,
     attachments: HashMap<Id, Attachment>,
     abilities: HashMap<Id, Ability>,
+    pub bots: Bots,
+}
+
+/// Player bots: the factions and loadout profiles they choose from and their skill levels.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bots {
+    pub factions: Vec<i32>,
+    pub profiles: Vec<BotProfile>,
+    pub difficulties: BotDifficulties,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProfile {
+    pub name: String,
+    pub max_per_team: usize,
+    pub loadouts: Vec<Id>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BotDifficulties {
+    pub weak: BotDifficulty,
+    pub medium: BotDifficulty,
+    pub strong: BotDifficulty,
+}
+
+/// The original difficulty profile's aim and combat values; pairs are heading and pitch in degrees, times are seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotDifficulty {
+    pub aim_spring: [f32; 2],
+    pub aim_damper: [f32; 2],
+    pub max_aim_angular_velocity: f32,
+    /// How long one aim error holds before the bot picks another.
+    pub imperfect_target_duration: f32,
+    /// The aim error shrinks from `worst_aim` to `best_aim` over this time on one target.
+    pub max_aim_time: f32,
+    pub best_aim: [f32; 2],
+    pub worst_aim: [f32; 2],
+    /// Seconds of target movement the aim leads by; negative leads by nothing.
+    pub anticipation: f32,
+    pub shoot_hesitation: f32,
+    pub shoot_reaction: f32,
+    pub angles_to_shoot: [f32; 2],
+    pub angles_to_stop_shoot: [f32; 2],
+    pub combat_pause_likelihood: f32,
+    pub combat_pause: f32,
+    pub head_aim: f32,
+    pub min_range_for_headshot: f32,
 }
 
 impl Content {
@@ -1069,7 +1119,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         refill_script: maps.practice_zone.refill_script, stations: maps.practice_zone.stations,
         range_targets: maps.practice_zone.range_targets, range_hitboxes: maps.practice_zone.range_hitboxes,
         challenge_targets: maps.practice_zone.challenge_targets, silhouette_hitboxes: maps.practice_zone.silhouette_hitboxes };
-    let factions =read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
+    let factions: HashMap<i32, Faction> = read::<FactionFile>(&folder.join("factions.json"))?.factions.into_iter().map(|entry| (entry.faction, Faction {
         abilities: entry.abilities.iter().map(|ability| ability.id).collect(),
         ultimate: entry.ultimate.id,
         talents: entry.talents,
@@ -1083,7 +1133,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         item_type: weapon.id,
         modifiers: modifiers.iter().map(|modifier| modifier.id).collect(),
     };
-    let loadouts = read::<LoadoutFile>(&folder.join("practice-loadouts.json"))?.loadouts.into_iter().map(|entry| Loadout {
+    let loadouts: Vec<Loadout> = read::<LoadoutFile>(&folder.join("practice-loadouts.json"))?.loadouts.into_iter().map(|entry| Loadout {
         id: entry.id,
         primary: weapon(entry.primary, entry.primary_modifiers),
         secondary: weapon(entry.secondary, entry.secondary_modifiers),
@@ -1100,6 +1150,14 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         }
         anyhow::ensure!(abilities.insert(ability.item, ability).is_none(), "{} is described twice", ability.item.to_guid());
     }
+    let bots: Bots = read(&folder.join("bots.json"))?;
+    for profile in &bots.profiles {
+        anyhow::ensure!(!profile.loadouts.is_empty() && profile.max_per_team > 0, "bot profile {} has no loadouts", profile.name);
+        for loadout in &profile.loadouts {
+            anyhow::ensure!(loadouts.iter().any(|known: &Loadout| known.id == *loadout), "bot loadout {} is not a preset loadout", loadout.to_guid());
+        }
+    }
+    anyhow::ensure!(bots.factions.iter().all(|faction| factions.contains_key(faction)), "a bot faction is unknown");
     let content = Content {
         maps: maps.maps,
         practice_zone,
@@ -1110,6 +1168,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         sockets: attachments.weapons,
         attachments: attachments.mods,
         abilities,
+        bots,
     };
     for (&weapon, entry) in &content.sockets {
         let mut used = HashSet::new();

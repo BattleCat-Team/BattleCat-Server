@@ -552,6 +552,12 @@ impl Inventory {
         self.is_signature(item) || self.ability_weapon.as_ref().is_some_and(|weapon| weapon.item.instance == item) || self.is_sidearm(item)
     }
 
+    /// The drawn primary or secondary weapon.
+    pub fn held_weapon(&self) -> Option<HeldWeapon> {
+        let weapon = self.weapons[self.selected_weapon].as_ref()?;
+        Some(HeldWeapon { item: weapon.item.instance, item_type: weapon.item.item_type, ammo: weapon.ammo, capacity: weapon.capacity })
+    }
+
     pub fn weapon(&self, item: Id) -> Option<(Ammo, CombatBonus)> {
         self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten().find(|weapon| weapon.item.instance == item)
             .map(|weapon| (weapon.ammo, weapon.bonus))
@@ -626,6 +632,15 @@ pub fn ammo_snapshot(build: &Build, agent: Id, weapons: &[(Id, Ammo)], ids: &IdT
     }
     w.uint(0);
     w.into_message(build.events.health_snapshot)
+}
+
+/// A drawn weapon: its item, item type, ammunition and clip capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldWeapon {
+    pub item: Id,
+    pub item_type: Id,
+    pub ammo: Ammo,
+    pub capacity: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

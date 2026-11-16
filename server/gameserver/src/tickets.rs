@@ -74,6 +74,15 @@ impl Admission {
         }
     }
 
+    /// A server bot's identity. Its tokens are signed with a key of its own that no proxy accepts.
+    pub fn bot(build: &'static str, player: Player) -> Self {
+        use ring::rand::SecureRandom;
+        let mut key = [0; 32];
+        ring::rand::SystemRandom::new().fill(&mut key).expect("the system random source");
+        Self { key: hmac::Key::new(hmac::HMAC_SHA256, &key), binding: String::new(), build, authentication: String::new(),
+            practice: false, match_id: None, player }
+    }
+
     pub fn authentication(&self) -> &str { &self.authentication }
 
     /// Both leases are required; only a signed menu or Practice grant can enter a world.

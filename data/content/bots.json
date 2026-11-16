@@ -1,0 +1,77 @@
+{
+  "comment": "Player bots that fill open match slots. Profiles, loadouts and difficulty values follow the original player bot data (player_bot_profiles, player_bot_difficulty_profiles); angles are degrees as heading;pitch, times seconds.",
+  "factions": [0, 1, 4, 7, 8, 11],
+  "profiles": [
+    {
+      "name": "Assault",
+      "maxPerTeam": 5,
+      "loadouts": ["EC556D615F737E2800030008DA78AECE", "EC556D615F737E320003002F9517F25E", "EC556D615F737E3C00030057331C07C1"]
+    },
+    {
+      "name": "Sniper",
+      "maxPerTeam": 1,
+      "loadouts": ["EC556D615F737E56000300C1C922E652", "EC556D615F737E58000300CAFE3EB225"]
+    },
+    {
+      "name": "Shotgun",
+      "maxPerTeam": 2,
+      "loadouts": ["EC556D615F737E4E0003009CC76A1252"]
+    }
+  ],
+  "difficulties": {
+    "weak": {
+      "aimSpring": [7, 45],
+      "aimDamper": [2, 7],
+      "maxAimAngularVelocity": 160,
+      "imperfectTargetDuration": 0.6,
+      "maxAimTime": 3.0,
+      "bestAim": [0.5, 0.25],
+      "worstAim": [15, 10],
+      "anticipation": -1,
+      "shootHesitation": 0.1,
+      "shootReaction": 0.2,
+      "anglesToShoot": [6, 6],
+      "anglesToStopShoot": [20, 20],
+      "combatPauseLikelihood": 1.0,
+      "combatPause": 6,
+      "headAim": 0.2,
+      "minRangeForHeadshot": 5
+    },
+    "medium": {
+      "aimSpring": [80, 80],
+      "aimDamper": [9.8, 9.8],
+      "maxAimAngularVelocity": 180,
+      "imperfectTargetDuration": 0.4,
+      "maxAimTime": 1.5,
+      "bestAim": [0.1, 0.05],
+      "worstAim": [9, 7],
+      "anticipation": 0.4,
+      "shootHesitation": 0,
+      "shootReaction": 0.1,
+      "anglesToShoot": [1.5, 1.5],
+      "anglesToStopShoot": [10, 10],
+      "combatPauseLikelihood": 0.25,
+      "combatPause": 1.5,
+      "headAim": 0.6,
+      "minRangeForHeadshot": 4
+    },
+    "strong": {
+      "aimSpring": [80, 80],
+      "aimDamper": [9.8, 9.8],
+      "maxAimAngularVelocity": 300,
+      "imperfectTargetDuration": 0.2,
+      "maxAimTime": 1.0,
+      "bestAim": [0.05, 0.025],
+      "worstAim": [7, 3],
+      "anticipation": 0.5,
+      "shootHesitation": 0,
+      "shootReaction": 0.1,
+      "anglesToShoot": [1.5, 1.5],
+      "anglesToStopShoot": [5, 5],
+      "combatPauseLikelihood": 0.25,
+      "combatPause": 0.7,
+      "headAim": 0.8,
+      "minRangeForHeadshot": 4
+    }
+  }
+}

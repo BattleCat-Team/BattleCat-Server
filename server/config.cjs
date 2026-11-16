@@ -89,6 +89,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   const votingSeconds = whole("VotingSeconds", "XD_MATCH_VOTING_SECONDS", 25, 5, 120);
   const lobbyMinutes = whole("LobbyMinutes", "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440);
+  const bots = String(value("Bots", "XD_MATCH_BOTS", "Off")).toLowerCase();
+  if (!["off", "weak", "medium", "strong"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium' or 'Strong'");
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -149,7 +151,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -217,6 +219,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_MATCH_VOTING_SECONDS: String(settings.votingSeconds),
     XD_MATCH_LOBBY_MINUTES: String(settings.lobbyMinutes),
+    XD_MATCH_BOTS: settings.bots,
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),

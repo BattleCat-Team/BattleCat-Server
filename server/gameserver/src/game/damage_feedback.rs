@@ -191,7 +191,7 @@ pub fn part_of(id: Id) -> Option<TargetPart> {
         LeftFoot, RightFoot, LeftHand, RightHand, RightLeg].into_iter().find(|&part| body_part(part) == id)
 }
 
-fn body_part(part: TargetPart) -> Id {
+pub(super) fn body_part(part: TargetPart) -> Id {
     match part {
         TargetPart::Head => Id { low: 0x84B8EF74504F4CAB, high: 0x00000002FC88BF3E },
         TargetPart::Body => Id { low: 0x84B8EF74504F4CAB, high: 0x0000000312743AFF },

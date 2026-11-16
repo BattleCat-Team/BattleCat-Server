@@ -148,3 +148,10 @@ test("map voting duration is host policy with bounded INI and environment overri
   for (const value of ["0", "121", "5.1", "later"])
     assert.throws(() => loadServerConfig(root, { XD_MATCH_VOTING_SECONDS: value }));
 });
+
+test("bots are off unless the host picks a difficulty", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).bots, "off");
+  assert.equal(loadServerConfig(directory(t, "[Matches]\nBots=Strong\n"), {}).bots, "strong");
+  assert.equal(loadServerConfig(directory(t, ""), { XD_MATCH_BOTS: "Weak" }).bots, "weak");
+  assert.throws(() => loadServerConfig(directory(t, "[Matches]\nBots=Fill\n"), {}));
+});

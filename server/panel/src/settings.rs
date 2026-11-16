@@ -141,6 +141,8 @@ pub struct Form {
     pub log_hit_checks: bool,
     pub lobby_minutes: u32,
     pub voting_seconds: u32,
+    /// [Matches] Bots: Off, Weak, Medium or Strong.
+    pub bots: String,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
@@ -227,6 +229,10 @@ impl Form {
             }.to_owned(),
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
+            bots: match text("Bots", "Off").to_ascii_lowercase().as_str() {
+                "off" => "Off", "weak" => "Weak", "medium" => "Medium", "strong" => "Strong",
+                _ => return Err("[Matches] Bots must be Off, Weak, Medium or Strong".to_owned()),
+            }.to_owned(),
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
@@ -275,6 +281,7 @@ impl Form {
         settings.set("Practice", "ZombieHorde", self.zombie_horde.clone());
         settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
+        settings.set("Matches", "Bots", self.bots.clone());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());

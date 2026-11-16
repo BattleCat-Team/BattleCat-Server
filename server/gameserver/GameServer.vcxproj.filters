@@ -28,6 +28,9 @@
     <Filter Include="src\game\actions">
       <UniqueIdentifier>{9502FBD8-6D81-5DB2-9781-A5F7BB120C40}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\game\bots">
+      <UniqueIdentifier>{7FEFECCC-2C06-51F2-B677-A5E315A6796B}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\game\input">
       <UniqueIdentifier>{43E717BB-55C8-5EEE-A20B-0AB060A15E6C}</UniqueIdentifier>
     </Filter>
@@ -123,6 +126,9 @@
     <None Include="..\..\data\content\abilities\ultimate_ultra007.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\bots.json">
+      <Filter>data\content</Filter>
+    </None>
     <None Include="..\..\data\content\characters.json">
       <Filter>data\content</Filter>
     </None>
@@ -199,6 +205,15 @@
     </None>
     <None Include="src\game\agent_state.rs">
       <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\bots\brain.rs">
+      <Filter>src\game\bots</Filter>
+    </None>
+    <None Include="src\game\bots\mod.rs">
+      <Filter>src\game\bots</Filter>
+    </None>
+    <None Include="src\game\bots\record.rs">
+      <Filter>src\game\bots</Filter>
     </None>
     <None Include="src\game\clock.rs">
       <Filter>src\game</Filter>
@@ -485,9 +500,6 @@
     <None Include="test\fixtures\season2-arena-stream-tags.hex">
       <Filter>test\fixtures</Filter>
     </None>
-    <None Include="test\fixtures\season2-barrier-impact-input.hex">
-      <Filter>test\fixtures</Filter>
-    </None>
     <None Include="test\fixtures\season2-barrier-npc-create.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -507,6 +519,12 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-checkpoint.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-cooldowns-before-shot-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-crouched-walk-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-distinct-clock-checkpoint.hex">
@@ -617,7 +635,13 @@
     <None Include="test\fixtures\season2-match-player-present.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-match-results.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-menu-feature-rollout.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-mine-pickup-interaction-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-npc-motion-signed.hex">
@@ -686,6 +710,9 @@
     <None Include="test\fixtures\season2-selected-loadout.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season2-shock-wire-deploy-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season2-silhouette-prop-state-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -705,6 +732,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-skill-stop-unconditional.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season2-sticky-impact-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season2-target-damage-raw.hex">

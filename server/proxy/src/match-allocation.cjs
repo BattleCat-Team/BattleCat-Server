@@ -23,7 +23,7 @@ class MatchAllocations {
   reason(lobby, force = false) {
     if (lobby.playlist?.screen === 6) return "Versus-bots matches are not implemented";
     if (lobby.ballot.state !== "ready") return "Finish map voting first";
-    if (lobby.members.size < (force ? 1 : lobby.playlist?.minimumPlayers ?? 2)) return "Not enough players";
+    if (lobby.members.size < (force ? 1 : this.matchmaking.minimumPlayers(lobby))) return "Not enough players";
     const catalog = this.matchmaking.catalog(lobby.build);
     const map = catalog.maps.find(m => m.key === lobby.map);
     if (!map.loading?.spawns[lobby.mode]) return "Loading data for this map and mode has not been reconstructed";

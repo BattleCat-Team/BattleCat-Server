@@ -19,6 +19,12 @@ function integer(env, name, fallback, minimum, maximum) {
   return value;
 }
 
+function botsEnabled(text) {
+  const setting = text.toLowerCase();
+  if (!["off", "weak", "medium", "strong"].includes(setting)) throw Error("XD_MATCH_BOTS must be Off, Weak, Medium or Strong");
+  return setting !== "off";
+}
+
 function loadSettings(env = process.env) {
   const port = (name, fallback) => integer(env, name, fallback, 1, 65535);
   const proxyPort = port("XD_PROXY_PORT", 11005);
@@ -47,6 +53,8 @@ function loadSettings(env = process.env) {
     practiceSessionMs: integer(env, "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440) * 60000,
     votingMs: integer(env, "XD_MATCH_VOTING_SECONDS", 25, 5, 120) * 1000,
     lobbyMs: integer(env, "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440) * 60000,
+    /// The game server fills open match slots with bots (XD_MATCH_BOTS other than Off).
+    bots: botsEnabled(env.XD_MATCH_BOTS ?? "off"),
     matchKey: ticketKey(env.XD_MATCHMAKING_KEY),
     gameServer: gameServerForSession(parseGameServerEndpoints(env.XD_GAMESERVER_ENDPOINTS, connectionType),
       fallbackGameServer),

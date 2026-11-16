@@ -1,0 +1,163 @@
+//! Player bots that fill a match's open slots. A bot is a match member without a connection: the
+//! server writes its client input and plays it through the same gameplay, relay and damage paths
+//! as a player's, so teams, scores, the kill feed and respawns treat it as a player.
+
+mod brain;
+mod record;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::Context;
+
+use crate::build::Build;
+use crate::content::{self, BotDifficulty};
+use crate::eventlog::EventLog;
+use crate::tickets::Admission;
+use crate::wire::{Id, IdTable, Message};
+
+use super::loadout::LoadoutId;
+use super::match_world::Plan;
+use super::world::{World, WorldKind};
+use super::{ClientEvent, Member, practice};
+
+pub use brain::{Brain, Soldier};
+
+/// Bot connection numbers stay clear of QUIC's connection IDs.
+static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
+/// Hits taken this recently turn a bot to its shooter (the original `OnBeingShot`).
+const ATTACKED_MS: u64 = 1500;
+/// Input batches arrive on runtime stream 4.
+const INPUT_STREAM: u16 = 4;
+const CALLSIGNS: [&str; 12] = ["Viper", "Ghost", "Raven", "Falcon", "Hunter", "Wolf", "Cobra", "Hawk", "Shadow", "Saber", "Spectre", "Titan"];
+
+/// The host's bot setting (server.ini [Matches] Bots).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Weak,
+    Medium,
+    Strong,
+}
+
+impl Difficulty {
+    fn values(self) -> BotDifficulty {
+        let difficulties = &content::get().bots.difficulties;
+        match self {
+            Self::Weak => difficulties.weak,
+            Self::Medium => difficulties.medium,
+            Self::Strong => difficulties.strong,
+        }
+    }
+}
+
+/// Whether bots can play this build. Their input is written in the S3 client format.
+pub fn supported(build: &Build) -> bool {
+    build.matchmaking.player_bots
+}
+
+/// Profiles each team already uses, for the original per-team profile limits.
+#[derive(Default)]
+pub struct Roster {
+    profiles: [Vec<usize>; 2],
+}
+
+/// A bot in roster place `index` of `plan`'s match (team `index % 2`, slot `index / 2`, as the proxy
+/// places players), ready and with its faction, character and loadout chosen.
+pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Difficulty, roster: &mut Roster, log: EventLog)
+    -> anyhow::Result<Member> {
+    let bots = &content::get().bots;
+    let team = index % 2;
+    let spawn = plan.loading.spawns.get(&plan.mode.key).context("the mode's initial spawns are not reconstructed")?[team]
+        .get(index / 2).copied().context("the bot's slot has no spawn")?;
+    let plan = Plan { team: if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo }, spawn, ..plan };
+    let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
+    let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
+        profile: format!("b0700000-0000-4000-8000-{:012x}", conn & 0xffff_ffff_ffff),
+        name: format!("Bot {}", CALLSIGNS[index % CALLSIGNS.len()]) });
+    let world = World { kind: WorldKind::Match, map: plan.map.world };
+    let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),
+        crate::backend::PlayerData::default(), Vec::new()).with_match(plan);
+    let mut brain = Brain::new(difficulty.values(), seed);
+    member.bootstrap()?;
+    let now = member.server_clock();
+    member.on_player_ready(now).context("a new bot is ready")?;
+
+    let factions: Vec<i32> = bots.factions.iter().copied().filter(|&faction| faction < build.layout.faction_none).collect();
+    let faction = factions[brain.pick(factions.len())];
+    let data = content::get().faction(faction).context("bot faction")?;
+    let ability = data.abilities[brain.pick(data.abilities.len())];
+    let mut characters: Vec<Id> = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
+        .map(|(&id, _)| id).collect();
+    characters.sort_by_key(|id| (id.high, id.low));
+    anyhow::ensure!(!characters.is_empty(), "faction {faction} has no characters");
+    let character = characters[brain.pick(characters.len())];
+    let open: Vec<usize> = (0..bots.profiles.len()).filter(|&profile| roster.profiles[team].iter()
+        .filter(|&&used| used == profile).count() < bots.profiles[profile].max_per_team).collect();
+    let profile = open.get(brain.pick(open.len().max(1))).copied().unwrap_or(0);
+    roster.profiles[team].push(profile);
+    let loadouts = &bots.profiles[profile].loadouts;
+    let loadout = loadouts[brain.pick(loadouts.len())];
+
+    let gameplay = member.gameplay.as_mut().expect("a match member plays");
+    gameplay.player.choose_kit(faction, ability, character);
+    gameplay.on_loadout(build, LoadoutId::Preset(loadout), &mut member.ids)?;
+    member.brain = Some(Box::new(brain));
+    Ok(member)
+}
+
+/// What a bot sees this tick: every other soldier with its team, feet and life.
+pub struct Snapshot {
+    pub conn: usize,
+    pub team: Option<super::team::Team>,
+    pub position: [f32; 3],
+    pub alive: bool,
+}
+
+impl Member {
+    /// Advances the bot's spawn steps and writes its input since the previous tick; None when it sends nothing.
+    /// `in_sight` tells whether map collision leaves a line of sight between two soldiers' feet positions.
+    pub(super) fn bot_input(&mut self, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool) -> Option<ClientEvent> {
+        let mut brain = self.brain.take()?;
+        let event = self.think(&mut brain, others, in_sight);
+        self.brain = Some(brain);
+        event
+    }
+
+    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool) -> Option<ClientEvent> {
+        let (build, now, team) = (self.build, self.server_clock(), self.team);
+        let plan = self.match_plan()?;
+        let gameplay = self.gameplay.as_mut()?;
+        // A bot's client would finish each placement and spawn as soon as the server asks.
+        gameplay.on_teleport_finished();
+        gameplay.on_spawn_completed();
+        if gameplay.dead() { gameplay.respawn_requested = true; }
+        let player = &gameplay.player;
+        let correction = player.position_correction;
+        let position = correction.map_or(player.position.position, |spawn| spawn.position);
+        let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| Soldier {
+            conn: other.conn,
+            entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
+            position: other.position,
+            alive: other.alive,
+            in_sight: other.alive && in_sight(position, other.position),
+        }).collect();
+        let mut attackers: Vec<_> = player.attackers.iter().filter(|attacker| now <= attacker.at + ATTACKED_MS).collect();
+        attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
+        let weapon = player.inventory.held_weapon().and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
+            clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
+        let me = brain::Me { now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
+            incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
+            origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
+            attackers: attackers.iter().map(|attacker| attacker.conn).collect() };
+        let waypoints: Vec<content::Spawn> = plan.respawns.iter().flatten().copied().collect();
+        let world = brain::World { enemies: &enemies, collision: super::collision::for_map(build, plan.map),
+            navigation: super::navigation::for_map(build, plan.map), waypoints: &waypoints };
+        let records = brain.think(&me, &world);
+        if records.is_empty() { return None; }
+        let body = record::batch(build, &records);
+        let opcode = build.events.input_batch;
+        Some(ClientEvent { stream_type: INPUT_STREAM, frame: crate::wire::message(opcode, &body),
+            message: Message { opcode, control: false, body } })
+    }
+}

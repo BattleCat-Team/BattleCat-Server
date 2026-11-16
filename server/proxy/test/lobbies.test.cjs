@@ -12,9 +12,9 @@ const { Reader, string } = require("../src/wire.cjs");
 const { authResponse } = require("../src/services/auth.cjs");
 const { ticketKey, issueTicket } = require("../src/tickets.cjs");
 
-function setup(limit = 32) {
+function setup(limit = 32, bots = false) {
   let now = 1000;
-  const maker = new Matchmaking({ playlists: hostPlaylists, limit, lobbyMs: 60000, clock: () => now });
+  const maker = new Matchmaking({ playlists: hostPlaylists, limit, lobbyMs: 60000, bots, clock: () => now });
   const join = (id, build = "main_1963", selected = [0]) => {
     const channel = { responses: [], push(data) { this.responses.push(data.toString("hex")); } };
     const authentication = { claims: { appBuildId: build, gameSessionId: `game-${id}`, profileId: `profile-${id}`,
@@ -44,6 +44,17 @@ test("a shared lobby pushes native player counts, without granting a gameplay se
   assert.equal(maker.snapshot().lobbies.length, 1);
   maker.leave(a.channel);
   assert.deepEqual(maker.snapshot().lobbies, []);
+});
+
+test("with bots a lone Season 3 player starts the vote; Season 2 still waits for a second player", () => {
+  const { maker, join } = setup(32, true);
+  join(1);
+  join(2, "s02_65");
+  const lobbies = maker.snapshot().lobbies;
+  const season3 = lobbies.find(lobby => lobby.build === "main_1963"), season2 = lobbies.find(lobby => lobby.build === "s02_65");
+  assert.equal(season3.state, "voting");
+  assert.equal(season3.minimumPlayers, 1);
+  assert.equal(season2.state, "waiting");
 });
 
 test("client builds and incompatible selected modes never share lobbies", () => {

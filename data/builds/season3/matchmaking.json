@@ -1,4 +1,5 @@
 {
+  "playerBots": true,
   "modes": [
     {
       "key": "tdm",
