@@ -1,7 +1,12 @@
 "use strict";
 // profile_cache_front service: the client subscribes to the platform identity of each player it
 // shows and keeps that player's profile record (name, identity) in its profile cache.
+const fs = require("node:fs");
+const path = require("node:path");
 const { Reader, varint, string, packet, nativeUuid } = require("../wire.cjs");
+const { DATA_DIRECTORY } = require("../../../backend/src/build-policy.cjs");
+
+const BOTS = JSON.parse(fs.readFileSync(path.join(DATA_DIRECTORY, "content", "bots.json"), "utf8"));
 
 /// Uplay, the typed identity kind of every player.
 const UPLAY = 2;
@@ -41,6 +46,14 @@ function profileRecord({ userId, profileId, nameOnPlatform }) {
   ]));
 }
 
+/// A game-server bot's profile carries its name index (see bots.json profilePrefix).
+function botName(id) {
+  if (!id.startsWith(BOTS.profilePrefix)) return undefined;
+  const suffix = id.slice(BOTS.profilePrefix.length);
+  if (!/^[0-9a-f]{12}$/u.test(suffix)) return undefined;
+  return BOTS.names[parseInt(suffix.slice(0, 4), 16)];
+}
+
 function sessionOf(issuedTokens, userId) {
   const now = Date.now();
   for (const session of issuedTokens.values())
@@ -75,8 +88,10 @@ function handleProfileCache(opcode, body, channel, issuedTokens) {
     if (!channel.subscriptions.has(id) && channel.subscriptions.size >= MAX_SUBSCRIPTIONS) throw Error("Profile cache subscription limit");
     channel.subscriptions.add(id);
     const session = sessionOf(issuedTokens, id);
-    if (!session) return { event: "profile-cache-profile-unknown", fields: {} };
-    return { event: "profile-cache-profile-sent", fields: {}, response: profileRecord(session.claims) };
+    if (session) return { event: "profile-cache-profile-sent", fields: {}, response: profileRecord(session.claims) };
+    const bot = botName(id);
+    if (bot) return { event: "profile-cache-bot-sent", fields: {}, response: profileRecord({ userId: id, profileId: id, nameOnPlatform: bot }) };
+    return { event: "profile-cache-profile-unknown", fields: {} };
   }
   return { event: "profile-cache-operation-ignored", fields: { opcode, bytes: body.length } };
 }

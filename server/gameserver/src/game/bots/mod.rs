@@ -28,7 +28,6 @@ static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
 const ATTACKED_MS: u64 = 1500;
 /// Input batches arrive on runtime stream 4.
 const INPUT_STREAM: u16 = 4;
-const CALLSIGNS: [&str; 12] = ["Viper", "Ghost", "Raven", "Falcon", "Hunter", "Wolf", "Cobra", "Hawk", "Shadow", "Saber", "Spectre", "Titan"];
 
 /// The host's bot setting (server.ini [Matches] Bots).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,9 +71,10 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
+    let name = index % bots.names.len();
     let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
-        profile: format!("b0700000-0000-4000-8000-{:012x}", conn & 0xffff_ffff_ffff),
-        name: format!("Bot {}", CALLSIGNS[index % CALLSIGNS.len()]) });
+        profile: format!("{}{name:04x}{:08x}", bots.profile_prefix, conn & 0xffff_ffff),
+        name: bots.names[name].clone() });
     let world = World { kind: WorldKind::Match, map: plan.map.world };
     let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),
         crate::backend::PlayerData::default(), Vec::new()).with_match(plan);

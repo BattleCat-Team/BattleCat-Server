@@ -876,6 +876,10 @@ pub struct Content {
 #[serde(rename_all = "camelCase")]
 pub struct Bots {
     pub factions: Vec<i32>,
+    /// A bot's profile is this prefix, four hex digits of its name index and eight of a counter; the proxy's
+    /// profile cache reads the name back from it.
+    pub profile_prefix: String,
+    pub names: Vec<String>,
     pub profiles: Vec<BotProfile>,
     pub difficulties: BotDifficulties,
 }
@@ -1158,6 +1162,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         }
     }
     anyhow::ensure!(bots.factions.iter().all(|faction| factions.contains_key(faction)), "a bot faction is unknown");
+    anyhow::ensure!(!bots.names.is_empty() && bots.names.len() <= 0x1_0000, "bots need 1 to 65536 names");
     let content = Content {
         maps: maps.maps,
         practice_zone,

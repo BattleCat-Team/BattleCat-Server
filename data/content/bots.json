@@ -1,6 +1,8 @@
 {
   "comment": "Player bots that fill open match slots. Profiles, loadouts and difficulty values follow the original player bot data (player_bot_profiles, player_bot_difficulty_profiles); angles are degrees as heading;pitch, times seconds.",
   "factions": [0, 1, 4, 7, 8, 11],
+  "profilePrefix": "b0700000-0000-4000-8000-",
+  "names": ["Bot Viper", "Bot Ghost", "Bot Raven", "Bot Falcon", "Bot Hunter", "Bot Wolf", "Bot Cobra", "Bot Hawk", "Bot Shadow", "Bot Saber", "Bot Spectre", "Bot Titan"],
   "profiles": [
     {
       "name": "Assault",

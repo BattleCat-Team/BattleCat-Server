@@ -52,3 +52,18 @@ test("the profile cache rejects unauthenticated channels and answers only known 
   assert.throws(() => handleProfileCache(1, Buffer.concat([subscribe(other.userId), Buffer.from([0])]), channel, issued), /Trailing bytes/);
   assert.throws(() => handleProfileCache(1, subscribe("x".repeat(62)), channel, issued), /Integer bounds/);
 });
+
+test("a game-server bot's identity returns the name its profile indexes", () => {
+  const issued = tokens(), channel = {};
+  handleProfileCache(0, hello("own"), channel, issued);
+  const bot = "b0700000-0000-4000-8000-000200000007";
+  const result = handleProfileCache(1, subscribe(bot), channel, issued);
+  assert.equal(result.event, "profile-cache-bot-sent");
+  const frame = new Reader(result.response);
+  frame.number();
+  frame.number();
+  frame.number();
+  assert.deepEqual([frame.number(), frame.string(61)], [2, bot]);
+  assert.equal(frame.string(63), "Bot Raven");
+  assert.equal(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-ffff00000007"), channel, issued).event, "profile-cache-profile-unknown");
+});
