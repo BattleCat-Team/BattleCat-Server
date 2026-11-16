@@ -303,6 +303,8 @@ fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [
 
 /// Ultra008's damage waits this long past the dash's travel time (client frame and network slack).
 const TELEPORT_STRIKE_MARGIN_MS: u64 = 100;
+/// `Ultra008_TeleportOffset`: where the user lands short of the target.
+const TELEPORT_OFFSET: f32 = 1.;
 
 struct PlayerHit {
     origin: [f32; 3],
@@ -694,8 +696,17 @@ impl Instance {
         let valid: Vec<_> = chosen.iter().map(|&(_, target, _)| target).collect();
         let member = &mut self.members[index].member;
         if let Some((_, _, at)) = chosen {
-            let from = member.gameplay.as_ref().expect("a teleporter plays").player.position.position;
-            member.gameplay.as_mut().expect("a teleporter plays").grant_teleport(distance(from, at) + 2.);
+            let gameplay = member.gameplay.as_mut().expect("a teleporter plays");
+            let from = gameplay.player.position.position;
+            gameplay.grant_teleport(distance(from, at) + 2.);
+            // The user lands `TeleportOffset` (1 m) short of the target on the line between them, facing it.
+            let (dx, dz) = (at[0] - from[0], at[2] - from[2]);
+            let flat = (dx * dx + dz * dz).sqrt();
+            if flat > TELEPORT_OFFSET {
+                let (ux, uz) = (dx / flat, dz / flat);
+                let position = [at[0] - ux * TELEPORT_OFFSET, at[1], at[2] - uz * TELEPORT_OFFSET];
+                gameplay.teleport_to(crate::content::Spawn { position, angle: ux.atan2(uz) });
+            }
         }
         if let Some(event) = member.build.events.validate_targets {
             let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);

@@ -198,6 +198,14 @@ impl Gameplay {
     /// The server approved a teleport of `metres`: the movement check lets the dash's reports through.
     pub(super) fn grant_teleport(&mut self, metres: f32) { self.movement_budget.grant(metres); }
 
+    /// Moves the player to `spawn` through the next input acknowledgement's correction, which the client takes as
+    /// its new transform (Ultra008's teleport: S3's client dash ends at once, see docs/abilities.md).
+    pub(super) fn teleport_to(&mut self, spawn: content::Spawn) {
+        self.player.position_correction = Some(spawn);
+        self.player.position = spawn;
+        self.player.trail.clear();
+    }
+
     pub(super) fn take_hijacks(&mut self) -> Vec<(super::skills::Targets, content::Hijack)> { std::mem::take(&mut self.hijacks) }
 
     /// PlayerReady confirms the local agent exists: initialize it, then enable the world.

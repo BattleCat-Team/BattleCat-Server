@@ -1349,6 +1349,7 @@ mod log_scan {
             match decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
                 Ok(batch) => {
                     for throw in &batch.throws { eprintln!("{} {} {:?}", value["utc"], value["hex"], throw.end); }
+                    for dash in &batch.dashes { eprintln!("{} DASH {dash:?}", value["utc"]); }
                     if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
                 }
                 Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
