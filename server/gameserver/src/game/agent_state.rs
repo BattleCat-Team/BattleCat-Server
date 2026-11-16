@@ -6,8 +6,10 @@ use anyhow::ensure;
 use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
 const RELOADING: u32 = 4;
+/// S2 holds it while a melee swing plays; observers animate the swing from it (S3 reports no such bit).
+const MELEE_SWING: u32 = 0x4000;
 const IMPULSES: u32 = RELOADING | 0x1000_0000;
-const RELAYED_BITS: u32 = 0x1 | 0x2 | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | 0x1_0000
+const RELAYED_BITS: u32 = 0x1 | 0x2 | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | MELEE_SWING | 0x1_0000
     | 0x8_0000 | 0x20_0000 | 0x40_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x1000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +215,7 @@ mod tests {
     fn aiming_and_other_independent_bits_keep_their_values_and_filter_unused_bits() {
         let state = |tail| report(&captured(tail), LOCAL_PLAYER).unwrap();
         assert_eq!(state("02010202"), Some(AgentState { changed: 2, values: 2, reload: None, melee: None }));
+        assert_eq!(state("0201808001808001"), Some(AgentState { changed: MELEE_SWING, values: MELEE_SWING, reload: None, melee: None }));
         assert_eq!(state("02010200"), Some(AgentState { changed: 2, values: 0, reload: None, melee: None }));
         assert_eq!(state("020181808080028180808002"), Some(AgentState { changed: 1, values: 1, reload: None, melee: None }));
         assert_eq!(state("0601808002000101"), None);
