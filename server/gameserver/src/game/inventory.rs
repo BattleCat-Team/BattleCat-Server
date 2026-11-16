@@ -26,6 +26,22 @@ const EQUIP_ITEM: i32 = 0;
 const EQUIP_WEAPON: i32 = 1;
 const EQUIP_STOWED: i32 = 8;
 const PUT_AWAY: i32 = 3;
+
+/// How a server-driven weapon change reaches a soldier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Draw {
+    /// Selects the weapon directly (type 1), as for the player's own soldier.
+    Direct,
+    /// Plays the switch through the remote movement controller (type 0), as a player's own switch is relayed;
+    /// an observer's soldier that is already drawn keeps its old weapon after a direct selection.
+    Switch,
+}
+
+impl Draw {
+    fn equip_action(self) -> i32 {
+        match self { Draw::Direct => EQUIP_WEAPON, Draw::Switch => EQUIP_ITEM }
+    }
+}
 /// Skill slots: SkillWeaponSlotLeft holds the chosen ability (skill index 1),
 /// SkillWeaponSlotRight the faction's ultimate (index 0).
 const ABILITY_SLOT: i32 = 3;
@@ -501,23 +517,23 @@ impl Inventory {
 
     /// Draws the granted shield sidearm: no client graph equips it, and the shield graph cancels
     /// itself when the held weapon is anything else.
-    pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, ids: &IdTable) -> Vec<u8> {
+    pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, draw: Draw, ids: &IdTable) -> Vec<u8> {
         let item = self.granted_sidearm.unwrap_or(Item { instance: Id::NULL, item_type, slot: SIGNATURE_SLOT });
         self.sidearm = Some(Weapon::new(build, item, ammo, Vec::new()));
         if item.instance == Id::NULL { return Vec::new(); }
         let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
         let mut frames = ammo_snapshot(build, agent, &[(item.instance, ammo)], ids);
-        frames.extend(equip_item(equip, self.sequence(), &item, &[], EQUIP_WEAPON, ids));
+        frames.extend(equip_item(equip, self.sequence(), &item, &[], draw.equip_action(), ids));
         frames
     }
 
     /// Ends the shield sidearm and draws the selected primary or secondary again.
-    pub fn holster_sidearm(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+    pub fn holster_sidearm(&mut self, build: &Build, agent: Id, draw: Draw, ids: &IdTable) -> Vec<u8> {
         if self.sidearm.take().is_none() { return Vec::new(); }
         let Some(selected) = &self.weapons[self.selected_weapon] else { return Vec::new() };
         let (item, modifiers) = (selected.item, selected.modifiers.clone());
         let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
-        equip_item(equip, self.sequence(), &item, &modifiers, EQUIP_WEAPON, ids)
+        equip_item(equip, self.sequence(), &item, &modifiers, draw.equip_action(), ids)
     }
 
     pub fn bind_sidearm(&mut self, instance: Id, item_type: Id) -> bool {
@@ -1769,7 +1785,7 @@ mod tests {
         let sidearm_type = Id::from_guid("5C421F5C6229DCDF0002D1944C456948").unwrap();
         let sidearm_id = Id { low: 0x9999, high: 1 };
         let build = season3();
-        inventory.activate_sidearm(build, LOCAL_PLAYER, sidearm_type, Ammo { clip: 30, reserve: 0 }, &IdTable::default());
+        inventory.activate_sidearm(build, LOCAL_PLAYER, sidearm_type, Ammo { clip: 30, reserve: 0 }, Draw::Direct, &IdTable::default());
         assert!(inventory.has_sidearm());
         assert!(!inventory.is_sidearm(sidearm_id));
 

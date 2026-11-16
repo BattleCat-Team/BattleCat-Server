@@ -4,7 +4,7 @@ use crate::build::Build;
 use crate::content::{self, Ammo, Mechanic};
 use crate::game::actions::{SkillCooldownAction, ThrowRequest};
 use crate::game::events;
-use crate::game::inventory::{self, Inventory};
+use crate::game::inventory::{self, Draw, Inventory};
 use crate::game::remote_player::Shown;
 use crate::game::skills::{self, Deployment, EquippedSkill, Field, Grenade, ObjectRequest, StartRequest, UserStatus};
 use crate::game::skills::MineEvent;
@@ -562,7 +562,7 @@ impl Abilities {
             frames.extend(request.message(ids, build));
             let shield = skills::FlashShield::start(config, ultimate_type, request.instance, now);
             frames.extend(shield.shield_raised(LOCAL_PLAYER, ids, build));
-            frames.extend(inventory.activate_sidearm(build, LOCAL_PLAYER, config.sidearm.item, config.sidearm.ammo(), ids));
+            frames.extend(inventory.activate_sidearm(build, LOCAL_PLAYER, config.sidearm.item, config.sidearm.ammo(), Draw::Direct, ids));
             self.ultra_refill = None;
             self.ultimate_charge = config.charge;
             frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, config.charge, ids));
@@ -1063,7 +1063,7 @@ impl Abilities {
     fn end_flash_shield(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: Option<u64>) -> Vec<u8> {
         let Some(mut shield) = self.flash_shield.take() else { return Vec::new() };
         let mut frames = skills::flash_shield::local_teardown(&mut shield, ids, build);
-        frames.extend(inventory.holster_sidearm(build, LOCAL_PLAYER, ids));
+        frames.extend(inventory.holster_sidearm(build, LOCAL_PLAYER, Draw::Direct, ids));
         self.shown.push(Shown::FieldStopped { instance: shield.instance });
         self.ultimate_charge = 0;
         if let (Some(now), Some(refill), Some([(item, item_type), _])) = (now, self.refill, inventory.skill_items())

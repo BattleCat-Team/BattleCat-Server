@@ -397,12 +397,13 @@ impl FlashShield {
     }
 
     /// Attempts a flash pulse within the 5 s cooldown, answering the build's `WaitForSource("Server")` if it has one.
+    /// The wait carries the graph's "not aiming" bool, and the holder's flash plays only when the answer returns it true.
     pub fn trigger_flash(&mut self, build: &Build, actor: Id, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
         if !self.can_trigger_flash(now) {
             return None;
         }
         self.next_flash_at = now.saturating_add(self.config.flash.cooldown_ms);
-        Some(build.flash_shield_wait_node.map_or_else(Vec::new, |node| events::wait_for_source(build, actor, self.instance, node, ids)))
+        Some(build.flash_shield_wait_node.map_or_else(Vec::new, |node| events::source_result(build, actor, self.instance, node, Some(true), ids)))
     }
 
     pub fn can_fire_sidearm(&self, aiming: bool, now: u64) -> bool {
@@ -538,6 +539,10 @@ mod tests {
             let first = s.trigger_flash(build, LOCAL_PLAYER, &ids, 1_000).unwrap();
             let answer = if build.flash_shield_wait_node.is_some() { vec![build.events.graph_outputs.unwrap()] } else { Vec::new() };
             assert_eq!(opcodes(&first), answer, "only a build whose graph waits gets an answer");
+            if !answer.is_empty() {
+                let body = &crate::wire::Message::parse(&first).unwrap().body;
+                assert!(body.ends_with(b"booltrue"), "the holder's flash needs the wait's bool returned true");
+            }
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 5_999).is_none(), "5s cooldown active");
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 6_000).is_some(), "cooldown elapsed at +5s");
             assert!(s.trigger_flash(build, LOCAL_PLAYER, &ids, 41_000).is_none(), "expired shield cannot flash");

@@ -13,7 +13,7 @@ use super::actions::{FactionUpdate, ThrowRequest};
 use super::agent_state::AgentState;
 use super::events::{self, ExitAfterlife};
 use super::input::{Played, Playback};
-use super::inventory::Inventory;
+use super::inventory::{Draw, Inventory};
 use super::npc;
 use super::object_state::{self, WorldSkillObject};
 use super::player::Appearance;
@@ -374,7 +374,7 @@ impl Remote {
                 frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
                 frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
                 // The owner's sidearm draw comes from the server, so no relayed equip shows it.
-                frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), ids));
+                frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), Draw::Switch, ids));
                 self.fields.insert(shield.instance, (instance, true));
                 frames
             }
@@ -382,7 +382,7 @@ impl Remote {
                 let mut frames = super::skills::stop(build, self.entity, local, ids);
                 if shield {
                     frames.extend(super::skills::shield_lowered(build, self.entity, ids));
-                    frames.extend(self.inventory.holster_sidearm(build, self.entity, ids));
+                    frames.extend(self.inventory.holster_sidearm(build, self.entity, Draw::Switch, ids));
                 }
                 frames
             }),
