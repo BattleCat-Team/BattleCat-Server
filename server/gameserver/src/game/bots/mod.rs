@@ -158,11 +158,13 @@ impl Member {
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
         let weapon = player.inventory.held_weapon().and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
             clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
-        let me = brain::Me { now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
+        let me = brain::Me { conn: self.conn, now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
             incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
             attackers: attackers.iter().map(|attacker| attacker.conn).collect() };
-        let world = brain::World { enemies: &enemies, collision: super::collision::for_map(build, plan.map),
+        let allies: Vec<[f32; 3]> = others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn)
+            .map(|other| other.position).collect();
+        let world = brain::World { enemies: &enemies, allies: &allies, collision: super::collision::for_map(build, plan.map),
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);
         if records.is_empty() { return None; }
