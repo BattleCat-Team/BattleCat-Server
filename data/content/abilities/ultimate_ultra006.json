@@ -22,7 +22,8 @@
     "object": {
       "typeId": 875435200,
       "spawnNode": 14267,
-      "health": 500
+      "health": 500,
+      "empDamage": 140
     },
     "areaDamage": {
       "radius": 17,

@@ -51,6 +51,7 @@ impl WireObject {
                 type_id: self.config.object.type_id,
                 spawn_node: self.config.object.spawn_node,
                 health: Some(self.config.object.health),
+                emp_damage: None,
             },
             position: self.position,
             rotation: self.rotation,

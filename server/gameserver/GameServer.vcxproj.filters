@@ -105,6 +105,12 @@
     <None Include="..\..\data\content\abilities\skill_skill022.json">
       <Filter>data\content\abilities</Filter>
     </None>
+    <None Include="..\..\data\content\abilities\skill_skill023.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\skill_skill024.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
     <None Include="..\..\data\content\abilities\skill_techhack.json">
       <Filter>data\content\abilities</Filter>
     </None>
@@ -133,6 +139,12 @@
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\abilities\ultimate_ultra007.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra008.json">
+      <Filter>data\content\abilities</Filter>
+    </None>
+    <None Include="..\..\data\content\abilities\ultimate_ultra009.json">
       <Filter>data\content\abilities</Filter>
     </None>
     <None Include="..\..\data\content\characters.json">
@@ -869,6 +881,9 @@
     <None Include="test\fixtures\season3-c4-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-cherry-bomb-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-equip-player-card.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1100,6 +1115,15 @@
     <None Include="test\fixtures\season3-shield-player-shot-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-shock-punch-skill-start.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-shuriken-impact-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-shuriken-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-silhouette-prop-state-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1194,6 +1218,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-turret-weapon-aim-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-ultra008-dash-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\set-team-alpha-raw.hex">

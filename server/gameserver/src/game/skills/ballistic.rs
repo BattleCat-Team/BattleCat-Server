@@ -3,6 +3,14 @@
 use super::{Argument, StartRequest};
 use crate::{build::Build, content::ProjectileWeapon, game::events, wire::{Id, IdTable}};
 
+const GRAVITY: f32 = 9.81;
+
+pub fn throw_position(origin: [f32; 3], direction: [f32; 3], speed: f32, mass: f32, elapsed_ms: u64) -> [f32; 3] {
+    let seconds = elapsed_ms as f32 / 1000.;
+    std::array::from_fn(|i| origin[i] + direction[i] * speed * seconds
+        - if i == 1 { 0.5 * GRAVITY * mass * seconds * seconds } else { 0. })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flight {
     pub weapon: Id,
@@ -40,9 +48,9 @@ impl Flight {
             .saturating_sub(self.stepped) as f32 / 1000.;
         let to = std::array::from_fn(|i| self.position[i] + self.velocity[i] * seconds
             + self.direction[i] * 0.5 * self.config.acceleration * accelerating * accelerating
-            - if i == 1 { 0.5 * 9.81 * self.config.mass * seconds * seconds } else { 0. });
+            - if i == 1 { 0.5 * GRAVITY * self.config.mass * seconds * seconds } else { 0. });
         for i in 0..3 { self.velocity[i] += self.direction[i] * self.config.acceleration * accelerating; }
-        self.velocity[1] -= 9.81 * self.config.mass * seconds;
+        self.velocity[1] -= GRAVITY * self.config.mass * seconds;
         self.stepped = until;
         to
     }
@@ -131,6 +139,20 @@ pub fn soldier(from: [f32; 3], to: [f32; 3], feet: [f32; 3], radius: f32) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shuriken_flight_matches_the_captured_impact() {
+        use crate::{build::season3, game::{input, world::LOCAL_PLAYER}, wire::Message};
+        let frame = Message::parse(&fixture!("season3-shuriken-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let frame = Message::parse(&fixture!("season3-shuriken-impact-input")).unwrap();
+        let impact = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().impacts.remove(0);
+        let item = Id::from_guid("E514ACF964F528D800063CA415DE0130").unwrap();
+        let Some(crate::content::Mechanic::ThrownScript(thrown)) = crate::content::get().ability(item).unwrap().mechanic else { panic!("Shuriken") };
+        let direct = thrown.direct_damage.unwrap();
+        let expected = throw_position(request.origin, request.direction, direct.speed, direct.mass, (impact.impact_at - impact.started_at) as u64);
+        assert!(distance(expected, impact.position) < 0.01, "captured flight: {expected:?} vs {:?}", impact.position);
+    }
 
     fn config(item: &str) -> ProjectileWeapon {
         crate::build::season3().projectile_weapons[&Id::from_guid(item).unwrap()]

@@ -47,6 +47,8 @@ pub enum Shown {
     DeploymentMoved(Deployment, super::npc::MotionPlan),
     /// Legion's detonation graph, started at the device's position with this script.
     LegionDetonated(Deployment, Id),
+    /// Legion locked on to a target: the warning metadata.
+    LegionDetected(Deployment),
     /// The drone's flame graph starts a fire patch at this point.
     DeploymentFire(Deployment, [f32; 3]),
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
@@ -59,7 +61,13 @@ pub enum Shown {
     /// An active Flash Shield ultimate held by the owner at `position`.
     FlashShield(super::skills::FlashShield, [f32; 3]),
     FieldStopped { instance: Id },
+    /// The field's object (Drone Swarm's spike) took hostile fire and has this much health left.
+    FieldObjectHealth { instance: Id, health: f32 },
     FieldReady { instance: Id, node: i32 },
+    /// The equipped ultimate's graph `instance` gets the server's answer for its wait `node`.
+    SkillWait { instance: Id, node: i32 },
+    /// The field graph's `WaitForSource` node gets this integer (Shock Punch's holster animation).
+    FieldAnswer { instance: Id, node: i32, value: i32 },
     FieldObject(WorldSkillObject),
     GrenadeReady { instance: Id, node: i32, position: [f32; 3] },
     /// A status on the player. Its graph follows the rule by a tick, in each client.
@@ -159,6 +167,11 @@ impl Remote {
         self.deployments.get(&instance).map(|view| view.instance)
     }
 
+    /// The object of the owner's field graph `instance` (Drone Swarm's spike) as this client knows it.
+    pub fn field_object_entity(&self, instance: Id) -> Option<Id> {
+        self.fields.get(&instance).and_then(|(_, _, object)| object.map(|object| object.object))
+    }
+
     pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
         self.shock_wires.get(&owner_object).map(|view| view.object.object)
     }
@@ -254,6 +267,8 @@ impl Remote {
                 frames.extend(events::wait_for_source(build, self.entity, view.instance, *node, ids));
                 frames
             }
+            Shown::SkillWait { instance, node } => self.skills.get(instance)
+                .map_or_else(Vec::new, |(view, _)| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
             Shown::GrenadeRemoved { instance } => {
@@ -362,6 +377,13 @@ impl Remote {
                 }
                 None => Vec::new(),
             },
+            Shown::LegionDetected(deployment) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    view.legion_detected(build, ids)
+                }
+                None => Vec::new(),
+            },
             Shown::LegionDetonated(deployment, script) => match self.deployments.get(&deployment.instance) {
                 Some(view) => {
                     let instance = self.inventory.instance();
@@ -384,6 +406,8 @@ impl Remote {
                 }
                 frames
             }
+            Shown::FieldAnswer { instance, node, value } => self.fields.get(instance).map_or_else(Vec::new,
+                |&(local, _, _)| events::wait_for_source_int(build, self.entity, local, *node, *value, ids)),
             Shown::FieldReady { instance, node } => self.fields.get(instance).map_or_else(Vec::new,
                 |&(local, _, _)| events::wait_for_source(build, self.entity, local, *node, ids)),
             Shown::FieldObject(object) => {
@@ -405,6 +429,8 @@ impl Remote {
                 self.fields.insert(shield.instance, (instance, true, None));
                 frames
             }
+            Shown::FieldObjectHealth { instance, health } => self.fields.get(instance).and_then(|(_, _, object)| *object)
+                .map_or_else(Vec::new, |object| object_state::skill_object_health(build, object.object, *health, ids)),
             Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield, object)| {
                 let mut frames = super::skills::stop(build, self.entity, local, ids);
                 if let Some(object) = object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
@@ -415,7 +441,7 @@ impl Remote {
                 if self.statuses.contains_key(&status.rule) { return Ok(Vec::new()); }
                 let view = UserStatus { rule: self.inventory.instance(), graph: None, ..*status };
                 self.statuses.insert(status.rule, view);
-                self.pending.push(Shown::StatusGraph { rule: status.rule });
+                if status.kind.status_script.is_some() { self.pending.push(Shown::StatusGraph { rule: status.rule }); }
                 view.activate(build, self.entity, ids)
             }
             Shown::StatusGraph { rule } => {

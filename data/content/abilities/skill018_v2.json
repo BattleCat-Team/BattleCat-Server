@@ -17,6 +17,7 @@
     "maxFlightMs": 10000,
     "spawnHeight": 2,
     "maxHealth": 50,
+    "empStun": true,
     "baseHealth": 50,
     "healthAttribute": "BAE5695B514B73410000001317336172",
     "destroyedScore": "DroneDestroyed",

@@ -323,6 +323,16 @@ pub struct ThrownScript {
     pub firebomb: Option<Firebomb>,
     pub area_damage: Option<AreaDamage>,
     pub impact_wait: Option<i32>,
+    pub direct_damage: Option<DirectDamage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectDamage {
+    pub damage: f32,
+    pub range: f32,
+    pub speed: f32,
+    pub mass: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -404,9 +414,13 @@ pub struct HeldShield {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfStatus {
-    /// A dummy talent action and the status graph, as in `AreaHeal`.
+    /// A native talent action, with a graph when the action needs scripted effects.
     pub status_action: Id,
-    pub status_script: Id,
+    pub status_script: Option<Id>,
+    #[serde(default)]
+    pub blocks_fire: bool,
+    #[serde(default)]
+    pub blocks_melee: bool,
 }
 
 /// A healing status the impact graph's AreaOfEffect applies around its user.
@@ -446,6 +460,10 @@ pub struct PredictedObject {
     /// The maximum health of a spawn definition with a health component; the client reads one in any case.
     #[serde(default)]
     pub health: Option<u16>,
+    /// An object immune to EMP damage whose graph deals this much itself per EMP (Drone Swarm's
+    /// `Ultra006_EMPDamage`); other EMPs destroy objects outright.
+    #[serde(default)]
+    pub emp_damage: Option<u16>,
 }
 
 /// The score event the device's graph awards its destroyer (`AddScoreToPlayer`).
@@ -481,6 +499,9 @@ pub struct DeployedNpc {
     pub spawn_height: f32,
     pub max_health: u16,
     pub base_health: u16,
+    /// EMP-immune drones freeze for the disruption duration instead of taking device damage.
+    #[serde(default)]
+    pub emp_stun: bool,
     pub health_attribute: Id,
     pub destroyed_score: DestroyedScore,
     pub hitboxes: [RangeHitbox; 3],
@@ -509,7 +530,14 @@ pub struct Legion {
     pub acceleration: f32,
     pub trigger_radius: f32,
     pub chase_ms: u64,
+    /// Height above the target's feet it flies at (the NPC's `myAgentPositionHeightAboveNavmesh`).
     pub flight_height: f32,
+    /// The deploy graph's `flightHeight`: how far it climbs on lock-on, less `ceilingDrop` under a ceiling.
+    pub pop_up_height: f32,
+    pub ceiling_drop: f32,
+    /// Network ID of replicated Bool `BattleCat/Skill019_DetectedEnemies`; every client's deploy graph shows
+    /// the detonation warning while it is true.
+    pub detected_metadata: i32,
     pub detonate_script: Id,
     pub blast: Blast,
 }
@@ -643,10 +671,14 @@ pub struct ReplicatedMetadata {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EquippedTimed {
+    /// The equip graph's `FiredWeapon` / `FiredWeaponEnded` listeners each wait for the server (Killstar's
+    /// 32015 / 32016); unanswered, the client gives up after about 5 s and puts the weapon away.
+    #[serde(default)]
+    pub fire_waits: Option<FireWaits>,
     pub equip_script: Id,
     pub duration_ms: u64,
     pub charge: i32,
-    /// Purifier pauses its duration until the first accepted shot.
+    /// Purifier and Killstar pause their duration until the first accepted shot.
     #[serde(default)]
     pub starts_on_fire: bool,
     pub flame: Option<Flame>,
@@ -654,6 +686,30 @@ pub struct EquippedTimed {
     pub object: Option<SkillObject>,
     pub detection: Option<Detection>,
     pub teleport: Option<Teleport>,
+    pub health_ammo: Option<HealthAmmo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthAmmo {
+    pub per_round: f32,
+    pub heal_per_second: f32,
+    pub heal_delay_ms: u64,
+    pub overheat_heal_delay_ms: u64,
+    /// The equip graph's `LastBulletOfAClip` applies this status (`Ultra009_Lockout`) once the round leaves
+    /// the user at the overheat threshold; the client only asks, the server applies it. Its graph overheats
+    /// the weapon for `overheatMs`.
+    #[serde(default)]
+    pub overheat: Option<SelfStatus>,
+    #[serde(default)]
+    pub overheat_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FireWaits {
+    pub started: i32,
+    pub ended: i32,
 }
 
 /// Ultra008: the client's `ValidateTargetEntitiesNode` names a crosshair target; the server accepts a hostile,
@@ -761,9 +817,54 @@ pub enum FieldEffect {
     Healing { activation: FieldActivation, charge: i32, area_heal: AreaHeal },
     Shield { cooldown_ms: u64, shield: HeldShield },
     Lockout { charge: i32, lockout: Lockout },
+    ShockPunch { cooldown_ms: u64, shock_punch: ShockPunch },
     Damage { charge: Option<i32>, cooldown_ms: Option<u64>, area_damage: AreaDamage, object: Option<PredictedObject>, activation: Option<FieldActivation> },
     /// An ability whose deployment graph runs entirely in its user's client; the server times the use and its cooldown.
     Timed { cooldown_ms: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShockPunch {
+    /// The deploy graph's holster animation choice, which its server branch made from the AoE result.
+    #[serde(default)]
+    pub animation: Option<PunchAnimation>,
+    pub delay_ms: u64,
+    pub height: f32,
+    pub offset: [f32; 3],
+    pub emp: Lockout,
+    pub device_damage: f32,
+    pub stun: SelfStatus,
+    pub stun_ms: u64,
+    pub stun_actions: [StunAction; 7],
+}
+
+/// `AnimationVariant` for the client's `WaitForSource` node: Reward (1) when the punch hit at least
+/// `rewardHits` entities, otherwise Lucky (2) with `luckyChance`, else Default (0).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PunchAnimation {
+    pub node: i32,
+    pub reward_hits: usize,
+    pub lucky_chance: f32,
+}
+
+impl PunchAnimation {
+    /// The variant for `hits` entities, with `roll` uniform in [0, 1).
+    pub fn variant(self, hits: usize, roll: f32) -> i32 {
+        if hits >= self.reward_hits { 1 } else if roll <= self.lucky_chance { 2 } else { 0 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StunAction {
+    pub action: Id,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub blocks_fire: bool,
+    #[serde(default)]
+    pub blocks_melee: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -1276,6 +1377,20 @@ mod tests {
     }
 
     #[test]
+    fn shock_punch_picks_its_holster_animation_as_the_deploy_graph_does() {
+        let Some(Mechanic::DeployedField(field)) = get().ability(guid("E514ACF964F55F5800049ED5172BDADD")).unwrap().mechanic else { panic!("Shock Punch") };
+        let FieldEffect::ShockPunch { shock_punch, .. } = field.effect else { panic!("Shock Punch effect") };
+        let animation = shock_punch.animation.unwrap();
+        assert_eq!((animation.node, animation.reward_hits, animation.lucky_chance), (44411, 4, 0.5));
+        assert_eq!(animation.variant(4, 0.), 1, "four or more hits earn the reward variant");
+        assert_eq!(animation.variant(3, 0.5), 2, "a lucky roll");
+        assert_eq!(animation.variant(0, 0.51), 0);
+        let Some(Mechanic::DeployedField(swarm)) = get().ability(guid("2705146762B0FA620002BD559797469A")).unwrap().mechanic else { panic!("Drone Swarm") };
+        let FieldEffect::Damage { object: Some(spike), .. } = swarm.effect else { panic!("spike") };
+        assert_eq!((spike.health, spike.emp_damage), (Some(500), Some(140)));
+    }
+
+    #[test]
     fn every_build_has_the_blasts_of_its_explosive_abilities() {
         let firebomb = guid("2736EF8C61FC79A20002BA8DDD6A19EA");
         for build in [crate::build::season2(), crate::build::season3()] {
@@ -1405,7 +1520,7 @@ mod tests {
         assert!(matches!(get().ability(items::FRAG).unwrap().mechanic, Some(Mechanic::ThrownImpact(_))));
         let eagle_vision = get().ability(guid("D678526962E956370002E13FA9E01A0D")).unwrap().mechanic;
         assert!(matches!(eagle_vision, Some(Mechanic::DeployedField(field)) if field.effect == FieldEffect::Timed { cooldown_ms: 30_000 }));
-        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 28);
+        assert_eq!(get().abilities.values().filter(|ability| ability.module.is_some()).count(), 30);
         assert!(matches!(get().ability(guid("2736EF8C643512F500030654DF92D201")).unwrap().mechanic,
             Some(Mechanic::EquippedTimed(timed)) if timed.teleport.is_some_and(|t| t.damage == 300.0 && t.range == 100.0)));
         let flash_shield = get().ability(guid("93D30865621F8C6A0002FA3C7E0033A4")).unwrap();

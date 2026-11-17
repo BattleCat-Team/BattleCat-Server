@@ -27,12 +27,15 @@ pub struct Stuck {
     pub entity: Id,
     pub body_part: Id,
     pub position: [f32; 3],
+    pub flight_ms: u64,
     /// The victim's connection and position once the world accepted the hit.
     pub victim: Option<(usize, [f32; 3])>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grenade {
+    pub origin: [f32; 3],
+    pub direction: [f32; 3],
     pub handover_at: u64,
     pub explode_at: u64,
     end: TrajectoryEnd,
@@ -78,7 +81,7 @@ impl Grenade {
             }
             Detonation::Triggered => (end.elapsed_ms.saturating_sub(elapsed).max(0) as u64, u64::MAX - server_clock),
         };
-        Self { handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
+        Self { origin: request.origin, direction: request.direction, handover_at: server_clock + flight_left, explode_at: server_clock + remaining,
             end, counter: request.counter, overcooked, script: grenade.impact_script, equip: Id::NULL, weapon, object_kind: Some(grenade.ground_object), effect: grenade.effect, area_heal: None, self_status: None, cooldown_ms: 0, pulse: None, firebomb: None,
             sticks: grenade.detonation == Detonation::FuseAfterImpact, stuck: None, shot_by: None }
     }
@@ -86,18 +89,25 @@ impl Grenade {
     /// Syntax alone does not authorize a use: the caller also checks the granted item, cooldown,
     /// sequence and fresh projectile IDs.
     pub fn matches_ability(request: &ThrowRequest, thrown: &ThrownScript) -> bool {
-        request.object_ids[0] == Id::NULL && request.fuse_ms == -1
+        (request.object_ids[0] != Id::NULL) == thrown.direct_damage.is_some() && request.fuse_ms == -1
             && request.variant == 0 && (0..=thrown.max_flight_ms).contains(&request.end.elapsed_ms)
     }
 
     pub fn ability(request: &ThrowRequest, thrown: ThrownScript, weapon: Id, input_clock: i64, server_clock: u64) -> Self {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let handover_at = server_clock + request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
-        Self { handover_at, explode_at: handover_at + thrown.duration_ms, end: request.end, counter: request.counter,
+        Self { origin: request.origin, direction: request.direction, handover_at, explode_at: handover_at + thrown.duration_ms, end: request.end, counter: request.counter,
             overcooked: false, script: thrown.impact_script, equip: thrown.equip_script, weapon, object_kind: None, effect: GrenadeEffect::Blast, area_heal: thrown.area_heal, self_status: thrown.self_status, cooldown_ms: thrown.cooldown_ms, pulse: thrown.pulse, firebomb: thrown.firebomb, sticks: false, stuck: None, shot_by: None }
     }
 
     pub fn position(self) -> [f32; 3] { self.end.position }
+
+    pub fn launch_at(self) -> u64 { self.handover_at.saturating_sub(self.end.elapsed_ms as u64) }
+
+    pub fn direct_damage(self) -> Option<crate::content::DirectDamage> {
+        let crate::content::Mechanic::ThrownScript(thrown) = crate::content::get().ability(self.weapon)?.mechanic? else { return None; };
+        thrown.direct_damage
+    }
 
     pub fn area_damage(self) -> Option<(crate::content::AreaDamage, Option<i32>)> {
         let crate::content::Mechanic::ThrownScript(thrown) = crate::content::get().ability(self.weapon)?.mechanic? else { return None; };
@@ -352,7 +362,7 @@ mod tests {
 
     #[test]
     fn impact_effect_matches_the_original_encoder() {
-        let frag = Grenade { handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
+        let frag = Grenade { origin: [0.; 3], direction: [0., 0., 1.], handover_at: 500, explode_at: 1000, counter: 3, overcooked: false,
             script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), effect: GrenadeEffect::Blast, area_heal: None, self_status: None, cooldown_ms: 0, pulse: None, firebomb: None, sticks: false, stuck: None, shot_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 500 } };
         let instance = Id { low: 0x200, high: 0x100000000 };
@@ -373,9 +383,9 @@ mod tests {
     fn a_sticky_that_hit_a_soldier_starts_its_fuse_there_and_names_them() {
         let victim = Id { low: 0x3_0000_0000, high: 0x1_0000_0000 };
         let part = Id { low: 0x84B8_EF74_504F_4CAB, high: 0x0000_0005_05B1_3C96 };
-        let mut sticky = Grenade { handover_at: 600, explode_at: 2600, counter: 1, overcooked: false,
+        let mut sticky = Grenade { origin: [0.; 3], direction: [0., 0., 1.], handover_at: 600, explode_at: 2600, counter: 1, overcooked: false,
             script: items::grenade().impact_script, equip: Id::NULL, weapon: FRAG, object_kind: Some(items::grenade().ground_object), effect: GrenadeEffect::Blast, area_heal: None, self_status: None, cooldown_ms: 0, pulse: None, firebomb: None, sticks: true, shot_by: None,
-            stuck: Some(Stuck { entity: victim, body_part: part, position: [4., 5., 6.], victim: None }),
+            stuck: Some(Stuck { entity: victim, body_part: part, position: [4., 5., 6.], flight_ms: 0, victim: None }),
             end: TrajectoryEnd { position: [9., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 600 } };
         assert!(sticky.hit_pending());
         sticky.stick(7, [4., 4., 6.], 300);

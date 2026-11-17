@@ -1,0 +1,44 @@
+{
+  "name": "Shock Punch",
+  "item": "E514ACF964F55F5800049ED5172BDADD",
+  "itemName": "player_weapon_skill_skill023",
+  "module": { "id": "E514ACF964F559250006842E47C2BD45", "socket": 0 },
+  "mechanic": {
+    "type": "deployed-field",
+    "equipScript": "E514ACF964F54177000680E82D43DC64",
+    "deployScript": "E514ACF964F5522D000682F36CF91E72",
+    "flags": 10,
+    "durationMs": 604,
+    "cooldownMs": 40000,
+    "shockPunch": {
+      "animation": { "node": 44411, "rewardHits": 4, "luckyChance": 0.5 },
+      "delayMs": 404,
+      "height": 7,
+      "offset": [0, 1, 1],
+      "emp": {
+        "statusAction": "886631C55AB4FCCA0005AF64FC8C3ACB",
+        "statusScript": "777869BC5457CE6900001FDECB5B8DA0",
+        "curesHealing": "00000000000000000000000000000000",
+        "delayMs": 0,
+        "sweepMs": 1,
+        "radius": 6.5,
+        "statusMs": 6000
+      },
+      "deviceDamage": 10000,
+      "stun": {
+        "statusAction": "3AC9E53865FA6A390004E90FDE451392",
+        "statusScript": "3AC9E53865F917560004E96ADD4DFB5A"
+      },
+      "stunMs": 750,
+      "stunActions": [
+        { "action": "3AC9E53865F916E80004E9017FC97F96", "durationMs": 750 },
+        { "action": "3AC9E53865F916E80004E9022E32E482", "durationMs": 500, "blocksFire": true },
+        { "action": "3AC9E53865F916E80004E903B606ED35", "durationMs": 750 },
+        { "action": "3AC9E53865F916E80004E9045BD7E12A", "durationMs": 750 },
+        { "action": "3AC9E53865F916E80004E9056FD61009", "durationMs": 750 },
+        { "action": "3AC9E53865F916E80004E906D679FF85", "durationMs": 750 },
+        { "action": "3AC9E5386600AF280004A2396CCEBD36", "durationMs": 750, "blocksMelee": true }
+      ]
+    }
+  }
+}

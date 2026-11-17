@@ -18,7 +18,7 @@ impl Instance {
                     player.abilities.show_status(Shown::StatusEnded { rule: status.rule });
                     false
                 } else {
-                    if status.graph.is_none() {
+                    if status.graph.is_none() && status.kind.status_script.is_some() {
                         frames.extend(status.start_graph(member.build, LOCAL_PLAYER, player.inventory.instance(), &mut member.ids));
                         player.abilities.show_status(Shown::StatusGraph { rule: status.rule });
                     }

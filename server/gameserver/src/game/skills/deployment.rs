@@ -18,9 +18,12 @@ const MOVE_ANIMATION: &str = "Ready";
 const REPORTED_HIT_REACH: f32 = 5.;
 const REPORTED_HIT_OFFSET: f32 = 1.5;
 
-/// The distance from `point` to the segment `a`-`b`.
 fn above([x, y, z]: [f32; 3], height: f32) -> [f32; 3] { [x, y + height, z] }
 
+/// How close Legion's pop-up must get before it chases (the behavior's move tolerance).
+const POP_UP_TOLERANCE: f32 = 0.25;
+
+/// The distance from `point` to the segment `a`-`b`.
 fn segment_distance(point: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
     let ab: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
     let length = ab.iter().map(|v| v * v).sum::<f32>();
@@ -80,7 +83,11 @@ pub struct Deployment {
     /// The v1 Spiderbot jumped at this player (connection): its shock starts at this server clock, and
     /// the bot rides them until it ends.
     prey: Option<(usize, u64)>,
+    /// Where Legion climbs to when it first locks on, before it chases (the deploy graph's `popUpPosition`).
+    pop_up: Option<[f32; 3]>,
     catches: u32,
+    disrupted_until: u64,
+    paused_at: Option<u64>,
 }
 
 impl Deployment {
@@ -107,7 +114,7 @@ impl Deployment {
             heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(if npc.flying_turret.is_some() { above(request.end.position, npc.spawn_height) } else { request.end.position },
                 |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None, catches: 0 }
+            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -144,7 +151,7 @@ impl Deployment {
     pub fn remote_jump_object(&self, build: &Build, object: Id, owner: Id, ids: &mut IdTable) -> Vec<u8> {
         let hunter = self.hunter.expect("a hunting Spiderbot");
         let world = crate::game::object_state::WorldSkillObject { object, owner, source: self.head_collision(),
-            kind: crate::content::PredictedObject { type_id: hunter.jump_object_type, spawn_node: hunter.jump_object_node, health: None },
+            kind: crate::content::PredictedObject { type_id: hunter.jump_object_type, spawn_node: hunter.jump_object_node, health: None, emp_damage: None },
             position: self.pos, rotation: [0., 0., 1.] };
         let mut frames = events::announce(build, ids, &[world.object, world.source]);
         frames.extend(world.message(build, ids));
@@ -157,7 +164,7 @@ impl Deployment {
         if request.bound || request.type_id != hunter.jump_object_type || request.node != hunter.jump_object_node
             || request.source != self.head_collision() || ids.index(request.object).is_some() { return None; }
         let object = crate::game::object_state::WorldSkillObject { object: request.object, owner, source: request.source,
-            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node, health: None },
+            kind: crate::content::PredictedObject { type_id: request.type_id, spawn_node: request.node, health: None, emp_damage: None },
             position: request.position, rotation: request.rotation };
         let mut frames = events::announce(build, ids, &[object.object, object.source]);
         frames.extend(object.message(build, ids));
@@ -235,6 +242,7 @@ impl Deployment {
     /// Creation is delivered before the spawn result, in separate input replies.
     /// The native result resolves the object once; it must not precede creation.
     pub fn update(&mut self, actor: Id, now: u64, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.resume_movement(now);
         self.phase = match self.phase {
             Phase::Flying if now >= self.deploy_at => Phase::Spawning,
             Phase::Spawning => Phase::Linked,
@@ -372,8 +380,28 @@ impl Deployment {
 
     pub fn position(&self) -> [f32; 3] { self.pos }
 
+    pub fn emp_stun(&self) -> bool { self.npc.emp_stun }
+    pub fn disrupted(&self, now: u64) -> bool { now < self.disrupted_until }
+    pub fn remaining_health(&self) -> f32 { self.health }
+
+    pub fn disrupt(&mut self, now: u64, duration_ms: u64) {
+        self.resume_movement(now);
+        self.paused_at.get_or_insert(now);
+        self.disrupted_until = self.disrupted_until.max(now + duration_ms);
+    }
+
+    fn resume_movement(&mut self, now: u64) {
+        if now < self.disrupted_until { return; }
+        if let Some(start) = self.paused_at.take() {
+            let paused = self.disrupted_until - start;
+            self.linked_at += paused;
+            self.stepped_at = now;
+            if let Some((_, started)) = self.prey.as_mut() { *started += paused; }
+        }
+    }
+
     pub fn legion(&self, now: u64) -> Option<crate::content::Legion> {
-        self.npc.legion.filter(|config| self.linked() && self.alive() && !self.expired(now) && now >= self.linked_at + config.arm_ms)
+        self.npc.legion.filter(|config| !self.disrupted(now) && self.linked() && self.alive() && !self.expired(now) && now >= self.linked_at + config.arm_ms)
     }
 
     pub fn legion_detonates(&self, now: u64, target: Option<[f32; 3]>) -> bool {
@@ -384,8 +412,19 @@ impl Deployment {
 
     pub fn fly_legion(&mut self, target: usize, goal: [f32; 3], now: u64, collision: Option<&crate::game::collision::Collision>)
         -> Option<crate::game::npc::MotionPlan> {
+        self.resume_movement(now);
         let config = self.legion(now)?;
+        // The body centre: the spawn transform is at ground level, so floor seams must not stop the flight.
+        let height = self.npc.hitboxes[0].center[1];
+        if self.prey.is_none() {
+            // On lock-on the drone first pops straight up; under a low ceiling only to crouch eye level.
+            let top = above(self.pos, config.pop_up_height);
+            let blocked = collision.is_some_and(|map| map.obstacle(above(self.pos, height), top).is_some());
+            self.pop_up = Some(if blocked { above(self.pos, config.pop_up_height - config.ceiling_drop) } else { top });
+        }
         let (_, started) = *self.prey.get_or_insert((target, now));
+        if self.pop_up.is_some_and(|top| super::ballistic::distance(self.pos, top) <= POP_UP_TOLERANCE) { self.pop_up = None; }
+        let goal = self.pop_up.unwrap_or(goal);
         let time = now.saturating_sub(started) as f32 / 1000.;
         let speed = (config.acceleration * time).min(config.speed);
         let budget = speed * now.saturating_sub(self.stepped_at).min(100) as f32 / 1000.;
@@ -395,25 +434,30 @@ impl Deployment {
         let distance = super::ballistic::distance(from, goal);
         if distance < 0.001 || budget < 0.001 { return None; }
         let to = std::array::from_fn(|i| from[i] + delta[i] * (budget / distance).min(1.));
-        if collision.is_some_and(|map| map.obstacle(from, to).is_some()) { return None; }
-        self.yaw = delta[0].atan2(delta[2]);
+        if collision.is_some_and(|map| map.obstacle(above(from, height), above(to, height)).is_some()) { return None; }
+        // A straight climb keeps the heading.
+        if delta[0].hypot(delta[2]) > 0.001 { self.yaw = delta[0].atan2(delta[2]); }
         self.pos = to;
         Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to, speed, self.yaw))
     }
 
     pub fn fly_turret(&mut self, now: u64, collision: Option<&crate::game::collision::Collision>)
         -> Option<crate::game::npc::MotionPlan> {
+        self.resume_movement(now);
         let config = self.npc.flying_turret?;
+        if self.disrupted(now) { return None; }
         if !self.linked() || !self.alive() || self.expired(now) { return None; }
         let origin = above(self.end.position, self.npc.spawn_height);
         let direction = [self.heading.sin(), 0., self.heading.cos()];
         let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
         let range = collision.and_then(|map| map.obstacle(origin, goal))
             .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
-        // Keep the body clear of walls beside and above its path, and of walls met at a slant.
+        // The forward stopping distance is not the drone's body clearance.
+        let [width, _, depth] = self.npc.hitboxes[0].size;
+        let clearance = width.hypot(depth) * 0.5;
         let range = collision.map_or(range, |map| {
             let end = std::array::from_fn(|i| origin[i] + direction[i] * range);
-            map.clear_travel(origin, end, config.wall_padding)
+            map.clear_travel(origin, end, clearance)
         });
         let time = now.saturating_sub(self.linked_at) as f32 / 1000.;
         let accelerating = time.min(config.speed / config.acceleration);
@@ -428,12 +472,12 @@ impl Deployment {
 
     /// The turret's settings while it stands; it tracks every tick and fires on its own cadence.
     pub fn standing_turret(&self, now: u64) -> Option<crate::content::Turret> {
-        self.npc.turret.filter(|_| self.linked() && self.alive() && !self.expired(now))
+        self.npc.turret.filter(|_| !self.disrupted(now) && self.linked() && self.alive() && !self.expired(now))
     }
 
     pub fn take_turret_shot(&mut self, now: u64) -> bool {
         let Some(turret) = self.npc.turret else { return false };
-        if now < self.next_shot { return false; }
+        if now < self.next_shot || self.disrupted(now) { return false; }
         // Keep the remainder of the world tick, so the rate stays the weapon's rather than rounding up to whole ticks.
         // After a pause the cadence restarts from now, so missed rounds never come out as a burst.
         let base = if now < self.next_shot + turret.tick_ms { self.next_shot } else { now };
@@ -565,8 +609,17 @@ impl Deployment {
     /// The metadata the deployment graph sets on its NPC in the owner's client.
     pub fn replicated(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         use events::MetaValue;
-        self.npc.replicated.map_or_else(Vec::new, |metadata| events::metadata_sync(build, self.entity,
-            &[(metadata.deployed, MetaValue::Bool(true)), (metadata.number_in_radius, MetaValue::Int(1))], ids))
+        let mut frames = self.npc.replicated.map_or_else(Vec::new, |metadata| events::metadata_sync(build, self.entity,
+            &[(metadata.deployed, MetaValue::Bool(true)), (metadata.number_in_radius, MetaValue::Int(1))], ids));
+        if self.prey.is_some() { frames.extend(self.legion_detected(build, ids)); }
+        frames
+    }
+
+    /// Legion has locked on: the original server's behavior tree set this, and every client's deploy graph
+    /// then shows the detonation warning around the drone.
+    pub fn legion_detected(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.npc.legion.map_or_else(Vec::new, |config| events::metadata_sync(build, self.entity,
+            &[(config.detected_metadata, events::MetaValue::Bool(true))], ids))
     }
 
     /// The acquire time every client's alert graph reads before it switches the turret to Combat.
@@ -860,7 +913,7 @@ mod tests {
             phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, origin: [0.; 3], catches: 0 };
+            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
@@ -872,6 +925,134 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.instance, barrier.entity]);
         assert_eq!(barrier.spawn_result(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-spawn-result"));
         assert_eq!(barrier.spawn_result(season2(), LOCAL_PLAYER, &ids), fixture!("season2-barrier-spawn-result"));
+    }
+
+    #[test]
+    fn stolas_uses_body_clearance_in_a_narrow_corridor() {
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        let collision = crate::game::collision::Collision::new([
+            ([[-1., 0., 2.], [-1., 4., 2.], [-1., 4., 30.]], solid),
+            ([[-1., 0., 2.], [-1., 4., 30.], [-1., 0., 30.]], solid),
+            ([[1., 0., 2.], [1., 4., 2.], [1., 4., 30.]], solid),
+            ([[1., 0., 2.], [1., 4., 30.], [1., 0., 30.]], solid),
+        ]);
+        let ability = crate::content::get().ability(Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Stolas") };
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        request.end.position = [0.; 3];
+        request.direction = [0., 0., 1.];
+        let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        device.phase = Phase::Linked;
+        device.linked_at = 1;
+        let origin = device.position();
+        for now in (100..2100).step_by(33) { device.fly_turret(now, Some(&collision)); }
+        assert!(super::super::ballistic::distance(device.position(), origin) > 5.);
+    }
+
+    #[test]
+    fn legion_clears_floor_seams_but_not_solid_walls() {
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        // A floor seam just above the predicted root, as in the captured Arena deployment.
+        let collision = crate::game::collision::Collision::new([
+            ([[-20., 0.002, -20.], [20., 0.002, -20.], [20., 0.002, 20.]], solid),
+            ([[-20., 0.002, -20.], [20., 0.002, 20.], [-20., 0.002, 20.]], solid),
+        ]);
+        let ability = crate::content::get().ability(Id::from_guid("2705146762F33EE90002FC1610ACC35B").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Legion") };
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        request.end.position = [0.; 3];
+        let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        device.phase = Phase::Linked;
+        device.linked_at = 1;
+        let goal = [0., 0.7, 10.];
+        let mut blocked = device;
+        let wall = crate::game::collision::Collision::new([
+            ([[-10., -10., 1.], [-10., 10., 1.], [10., 10., 1.]], solid),
+            ([[-10., -10., 1.], [10., 10., 1.], [10., -10., 1.]], solid),
+        ]);
+        for now in (1500..4500).step_by(33) { device.fly_legion(2, goal, now, Some(&collision)); }
+        assert!(super::super::ballistic::distance(device.position(), goal) < 1.5);
+        for now in (1500..4500).step_by(33) { blocked.fly_legion(2, goal, now, Some(&wall)); }
+        assert!(blocked.position()[2] < 1., "the body-centre trace still stops at solid walls");
+    }
+
+    #[test]
+    fn legion_pops_up_before_it_chases_at_flight_height() {
+        let ability = crate::content::get().ability(Id::from_guid("2705146762F33EE90002FC1610ACC35B").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Legion") };
+        let config = npc.legion.unwrap();
+        assert_eq!((config.flight_height, config.pop_up_height, config.ceiling_drop, config.detected_metadata), (1.4, 1.5, 1.2, 72));
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        request.end.position = [0.; 3];
+        let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        device.phase = Phase::Linked;
+        device.linked_at = 1;
+        let mut low = device;
+        let goal = [0., config.flight_height, 10.];
+        let mut now = 1500;
+        while device.pop_up.is_some() || now == 1500 {
+            device.fly_legion(2, goal, now, None);
+            let [x, _, z] = device.position();
+            if device.pop_up.is_some() { assert_eq!((x, z), (0., 0.), "the pop-up is a straight climb"); }
+            now += 33;
+            assert!(now < 3000, "the climb ends");
+        }
+        assert!(device.position()[1] > config.pop_up_height - POP_UP_TOLERANCE - 0.01);
+        for tick in (now..now + 3000).step_by(33) { device.fly_legion(2, goal, tick, None); }
+        assert!(super::super::ballistic::distance(device.position(), goal) < 0.5, "it closes on the target at flight height");
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        let ceiling = crate::game::collision::Collision::new([
+            ([[-5., 1., -5.], [5., 1., -5.], [5., 1., 5.]], solid),
+            ([[-5., 1., -5.], [5., 1., 5.], [-5., 1., 5.]], solid),
+        ]);
+        low.fly_legion(2, goal, 1500, Some(&ceiling));
+        let top = low.pop_up.unwrap();
+        assert!((top[1] - (config.pop_up_height - config.ceiling_drop)).abs() < 1e-5, "a low ceiling lowers the pop-up");
+    }
+
+    #[test]
+    fn wolves_drones_pause_for_emp_without_losing_health_or_catching_up() {
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        for guid in ["3AB3094D62EC7C86000492DBA7C3C2B2", "2705146762F33EE90002FC1610ACC35B"] {
+            let ability = crate::content::get().ability(Id::from_guid(guid).unwrap()).unwrap();
+            let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("drone") };
+            assert!(npc.emp_stun);
+            let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+                Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+            device.phase = Phase::Linked;
+            device.linked_at = 1;
+            device.prey = Some((2, 1500));
+            let mut expected = device;
+            device.disrupt(2000, 6000);
+            assert!(device.fly_turret(4000, None).is_none());
+            assert!(device.fly_legion(2, [10.; 3], 4000, None).is_none());
+            assert!(device.standing_turret(4000).is_none());
+            assert!(!device.take_turret_shot(4000));
+            assert!(!device.legion_detonates(4000, Some(device.position())));
+            assert_eq!(device.health, f32::from(npc.max_health));
+            device.resume_movement(8000);
+            assert_eq!(device.prey, Some((2, 7500)));
+            assert_eq!(device.linked_at, 6001);
+            assert_eq!(device.expires_at, expected.expires_at, "EMP does not extend a device's lifetime");
+            let actual = device.fly_turret(8100, None);
+            let normal = expected.fly_turret(2100, None);
+            assert_eq!(actual.is_some(), normal.is_some());
+            assert_eq!(device.position(), expected.position(), "no movement jump after the stun");
+            assert_eq!(device.standing_turret(8100).is_some(), npc.turret.is_some());
+            assert_eq!(device.legion(8100).is_some(), npc.legion.is_some());
+            assert!(device.damage(100., 8100), "ordinary damage still destroys both drones");
+        }
     }
 
     #[test]
