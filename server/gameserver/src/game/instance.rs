@@ -622,7 +622,8 @@ impl Instance {
                 outfit: appearance.as_ref().and_then(|appearance| appearance.outfit),
                 weapon: appearance.as_ref().map(|appearance| &appearance.loadout.primary),
             }).collect::<Vec<_>>();
-            let mut frames = super::match_info::match_winners(member.build, &winners);
+            let mut frames = super::match_info::player_presentation_transforms(member.build, &plan.loading.player_presentation_transforms);
+            frames.extend(super::match_info::match_winners(member.build, &winners));
             let items = rows.iter().flat_map(|row| row.items()).collect::<Vec<_>>();
             frames.extend(super::events::announce(member.build, &mut member.ids, &items));
             frames.extend(plan.results(member.build, &member.ids, scores, &winners, member.team, &rows));

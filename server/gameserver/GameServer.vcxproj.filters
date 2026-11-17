@@ -473,6 +473,9 @@
     <None Include="test\fixtures\match-player-stats-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\player-presentation-transforms.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\player-spawn-completed-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>

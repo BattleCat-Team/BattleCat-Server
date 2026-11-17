@@ -76,6 +76,8 @@ pub struct Events {
     pub match_winners: Option<u16>,
     /// The retained match result the post-game screens list (S3 285); not reconstructed for Season 2.
     pub match_results: Option<u16>,
+    /// Authored winner-circle stage transforms, shared by both teams.
+    pub player_presentation_transforms: u16,
     /// A cutscene state change for the recipient's local soldier (S3 115); not reconstructed for Season 2.
     pub cutscene_change: Option<u16>,
     pub set_team: u16,
@@ -540,6 +542,8 @@ pub struct MapLoading {
     pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
     /// The MVP stage's NPC portal; the stage's sequence entities place the NPC.
     pub mvp_stage: Option<crate::content::Spawn>,
+    /// Row-major asset matrices from scr_bc_player_presentation_setup, in input order.
+    pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
 }
 
 /// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that
@@ -705,6 +709,12 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     && !loading.navmesh_states.is_empty() && loading.navmesh_states.len() <= 32
                     && loading.navmesh_states.iter().all(|n| n.id > 0) && !loading.spawns.is_empty(),
                     "invalid map loading data for {} in {}", map.key, path.display());
+                anyhow::ensure!(!loading.player_presentation_transforms.is_empty()
+                    && loading.player_presentation_transforms.len() <= 8192
+                    && loading.player_presentation_transforms.iter().all(|m|
+                        m.iter().flatten().all(|v| v.is_finite() && v.abs() < 100000.)
+                        && m[3] == [0., 0., 0., 1.]),
+                    "invalid player presentation transforms for {} in {}", map.key, path.display());
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|
                         p.position.iter().chain(std::iter::once(&p.angle)).all(|n| n.is_finite() && n.abs() < 100000.))),
