@@ -38,7 +38,7 @@ pub fn practice_ids() -> [Id; 2] {
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, mode_name: LocText::EMPTY,
-        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, playlist: Id::NULL,
+        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, rounds: 1, playlist: Id::NULL,
         icons: ["", ""] })
 }
 
@@ -72,7 +72,7 @@ fn played<'a>(mode: &'a MatchMode, map: Option<&'a MatchMap>, teams: &'a [TeamLa
         map: map.map_or(Id::NULL, |m| m.id),
         map_name: map.map_or(LocText::EMPTY, |m| LocText { guid: m.label, text: &m.name, line_version: m.label_version }),
         map_description: map.map_or(LocText::EMPTY, |m| LocText { guid: m.description, text: "", line_version: m.description_version }),
-        teams, score_limit,
+        teams, score_limit, rounds: mode.rules.as_ref().map_or(1, |rules| rules.rounds),
         icons: [mode.icon_sprite.as_deref().unwrap_or(""), mode.large_icon_sprite.as_deref().unwrap_or("")],
     }
 }
@@ -86,6 +86,7 @@ struct Definition<'a> {
     map_description: LocText<'a>,
     teams: &'a [TeamLayout<'a>],
     score_limit: i32,
+    rounds: i32,
     /// Sprite strings the MatchInfo handler (`1cd89b0`) loads into the HUD mode icons.
     icons: [&'a str; 2],
     playlist: Id,
@@ -110,8 +111,9 @@ fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>) {
     w.empty();
     w.i64(0);
     w.i64(0);
+    // Round settings (definition +248): the HUD shows Escort and Zone Control's score layout only with two rounds.
     w.boolean(false);
-    w.int(1);
+    w.int(info.rounds);
     w.int(1);
     w.id(info.map);
     info.map_name.write(w);

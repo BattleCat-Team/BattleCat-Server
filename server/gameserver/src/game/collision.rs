@@ -1,30 +1,27 @@
 //! Static map collision: a triangle bounding-volume hierarchy for line-of-sight and shot segment queries.
 
-use std::{collections::HashMap, path::Path, sync::OnceLock};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::OnceLock};
 
-use anyhow::Context;
 
 use crate::build::{Build, MatchMap};
 
 type Vec3 = [f32; 3];
 
-/// Baked collision by build and match map.
-static MAPS: OnceLock<HashMap<(&'static str, &'static str), Collision>> = OnceLock::new();
+/// Baked collision files by build and match map, each read when a match first needs it: every map's tree together
+/// would hold several gigabytes. The service launcher verifies the files' digests before the server starts.
+static MAPS: OnceLock<HashMap<(&'static str, &'static str), (PathBuf, OnceLock<Collision>)>> = OnceLock::new();
 
-/// Reads `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
+/// Finds `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
 /// at startup. Returns the maps without a baked file: their matches see no enemies and test no walls.
 pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
     let (mut maps, mut missing) = (HashMap::new(), Vec::new());
     for build in crate::build::all() {
         for map in build.matchmaking.maps.iter().filter(|map| map.loading.is_some()) {
             let path = data.join("collision").join(&build.name).join(format!("{}.bccol", map.key));
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let collision = Collision::read(&bytes).with_context(|| format!("invalid {}", path.display()))?;
-                    maps.insert((build.name.as_str(), map.key.as_str()), collision);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(format!("{}/{}", build.name, map.key)),
-                Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+            if path.is_file() {
+                maps.insert((build.name.as_str(), map.key.as_str()), (path, OnceLock::new()));
+            } else {
+                missing.push(format!("{}/{}", build.name, map.key));
             }
         }
     }
@@ -33,7 +30,11 @@ pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 pub fn for_map(build: &'static Build, map: &'static MatchMap) -> Option<&'static Collision> {
-    MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))
+    let (path, collision) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
+    Some(collision.get_or_init(|| {
+        let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        Collision::read(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()))
+    }))
 }
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }

@@ -100,9 +100,18 @@ A logical map ID selects a region of an ubermap. A map's optional `loading`
 entry in `data/builds/<build>/matchmaking.json` holds its environment UID,
 streaming-tag indices, navigation states and six initial placements per team
 and reconstructed mode. Missing loading data is reported in the panel and
-prevents an assignment. Arena/TDM is the initial candidate in both builds;
-loading, initialization and replication need live validation in each. Other catalog entries
-remain selectable for lobby/voting tests.
+prevents an assignment. Season 3 has loading data for all 33 maps
+([how it is extracted](assets.md#map-loading-profiles)); Season 2 only for Arena. A pair can start when its map has
+team spawns for the mode and the mode has rules: TDM on every TDM map and Zone Control on the linear maps
+except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
+
+Zone Control (`game/zone_control.rs`) plays one round: Alpha attacks, Bravo defends. Roles precede the spawn doors;
+the defenders' first doors open at PlayerPreparation, the attackers' at InGame, later phases' with their phase.
+Attackers inside a zone of the current phase with no defender raise its progress at the zone's authored rate (up to
+three attackers); progress never falls. Capturing every zone of a phase starts the next phase and its respawn
+sectors; capturing the last phase ends the round as an attacker win, and the defenders win when time runs out. The
+side swap of the original second round, overtime and the capture time bonus are not implemented
+([protocol](protocol.md#zone-control)).
 
 Gameplay reuses equipment, movement, abilities and remote-player replication.
 Match players receive their authored spawn in WorldInfo before PlayerReady;
@@ -168,7 +177,7 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 
 ## Next steps
 
-1. Validate Arena/TDM loading, spawning, replication and menu return in both builds; then reconstruct other map/mode loading profiles.
+1. Live-test the remaining Season 3 maps; extract Season 2's loading profiles from its own archives.
 2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
-3. Add each further map's loading data, with its respawn sectors from the extracted spawn points of its world.
+3. Zone Control's second round with sides swapped, overtime and capture time bonus; Escort, Domination, Occupy, Hot Shot and Capture the Flag objectives.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

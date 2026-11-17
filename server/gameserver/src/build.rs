@@ -118,8 +118,11 @@ pub struct Events {
     pub inventory_destroy: u16,
     /// Agent action list: the server applies replicated actions such as FactionUpdateAction.
     pub agent_actions: u16,
-    /// Persistent object state: prop graph inputs (mask 4) and skill objects (mask 0x2000).
+    /// Persistent object state: prop graph inputs (mask 4), interactions (mask 2), capture points (mask 1 << 26)
+    /// and skill objects (mask 0x2000).
     pub object_state: u16,
+    /// `PvPGameModeTeamRole` (None, Attacker, Defender) of each of the twelve native teams.
+    pub team_roles: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub throw_confirmation: u16,
@@ -521,6 +524,12 @@ pub struct MatchRules {
     /// A dead player respawns after this delay without asking: `myIndividualRespawnDelay` plus
     /// the additional `myIndividualForcedRespawnDelay` (pvprespawnsettings.fruit).
     pub forced_respawn_delay_ms: u64,
+    /// Alpha attacks and wins only by reaching the score limit; Bravo defends and wins otherwise.
+    #[serde(default)]
+    pub attack_defend: bool,
+    /// Rounds of the match definition.
+    #[serde(default = "one_round")]
+    pub rounds: i32,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -552,6 +561,49 @@ pub struct MapLoading {
     pub mvp_stage: Option<crate::content::Spawn>,
     /// Row-major asset matrices from scr_bc_player_presentation_setup, in input order.
     pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
+    /// The phases of the map's `scr_pvp_ctrl2` root.
+    pub zone_control: Option<ZoneControl>,
+}
+
+fn one_round() -> i32 { 1 }
+
+/// Zone Control: the attackers capture every zone of a phase to open the next one.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoneControl {
+    pub phases: Vec<ZonePhase>,
+}
+
+/// One phase: its capture zones (root pins 204-206) and the doors of the spawn areas that become
+/// active with it (pins 221-226, each area's pin 104).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZonePhase {
+    pub zones: Vec<CaptureZone>,
+    pub attacker_doors: Vec<Id>,
+    pub defender_doors: Vec<Id>,
+}
+
+/// A capture volume (`GenericPolygonEntity` with `VolumeModifier_CapturePoint`) and its
+/// `pvpcapturepoints.juice` settings.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureZone {
+    /// The baked volume's UID, the client's lookup key for the point.
+    pub volume: Id,
+    /// `myLabel`, 1 = A.
+    pub label: i32,
+    /// The volume's base height and vertical scale.
+    pub floor: f32,
+    pub height: f32,
+    /// World X/Z corners.
+    pub polygon: Vec<[f32; 2]>,
+    pub segments: i32,
+    /// `myTimeBetweenCapturePercentUpdates`.
+    pub update_ms: u64,
+    /// Progress (0-1) each attacker adds per update, up to `max_agents` attackers.
+    pub per_agent_progress: f32,
+    pub max_agents: u32,
 }
 
 /// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that
@@ -725,6 +777,22 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                         m.iter().flatten().all(|v| v.is_finite() && v.abs() < 100000.)
                         && m[3] == [0., 0., 0., 1.]),
                     "invalid player presentation transforms for {} in {}", map.key, path.display());
+                if let Some(zones) = &loading.zone_control {
+                    let sectors = loading.respawns.get("zone-control").map_or(0, Vec::len);
+                    anyhow::ensure!(map.modes.iter().any(|m| m == "zone-control") && loading.spawns.contains_key("zone-control")
+                        && (1..=8).contains(&zones.phases.len()) && sectors == 2 * zones.phases.len()
+                        && zones.phases.iter().all(|phase| (1..=8).contains(&phase.zones.len()) && phase.zones.iter().all(|zone|
+                            (3..=64).contains(&zone.polygon.len()) && (1..=32).contains(&zone.segments) && (1..=10).contains(&zone.max_agents)
+                            && zone.update_ms > 0 && zone.per_agent_progress > 0. && zone.per_agent_progress <= 1.
+                            && zone.height > 0. && zone.polygon.iter().flatten().chain([&zone.floor, &zone.height]).all(|n| n.is_finite() && n.abs() < 100000.))),
+                        "invalid Zone Control data for {} in {}", map.key, path.display());
+                    // The round ends when the attackers' score, 100 per captured zone, reaches the limit.
+                    let limit = build.matchmaking.modes.iter().find(|m| m.key == "zone-control").and_then(|m| m.rules.as_ref())
+                        .map(|rules| rules.score_limit);
+                    let zone_count = zones.phases.iter().map(|phase| phase.zones.len() as i32).sum::<i32>();
+                    anyhow::ensure!(limit.is_none_or(|limit| limit == 100 * zone_count),
+                        "the Zone Control score limit differs from {}'s {zone_count} zones in {}", map.key, path.display());
+                }
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|
                         p.position.iter().chain(std::iter::once(&p.angle)).all(|n| n.is_finite() && n.abs() < 100000.))),

@@ -45,6 +45,7 @@ impl Plan {
         ensure!(map.modes.contains(&mode.key), "incompatible match map and mode");
         let loading = map.loading.as_ref().context("the map's loading data is not reconstructed")?;
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
+        ensure!(!rules.attack_defend || loading.zone_control.is_some(), "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
         let respawns = loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
@@ -121,8 +122,11 @@ impl Flow {
         Ok(self.current(now))
     }
 
-    /// The team with the higher score; none on a draw.
+    /// The team with the higher score; none on a draw. In attack/defend modes Alpha wins only at the score limit.
     pub fn winners(&self) -> Vec<Team> {
+        if self.rules.attack_defend {
+            return vec![if self.scores[0] >= self.rules.score_limit { Team::Alpha } else { Team::Bravo }];
+        }
         match self.scores[0].cmp(&self.scores[1]) {
             std::cmp::Ordering::Greater => vec![Team::Alpha],
             std::cmp::Ordering::Less => vec![Team::Bravo],
@@ -375,9 +379,12 @@ mod tests {
             let raw = r#"{"id":"00000000-0000-0000-0000-000000000001","map":"arena","mode":"tdm","capacity":12,"rosterSize":2,"team":0,"slot":0}"#;
             let signed = Id { low: 0, high: 1 };
             assert!(Plan::admit(build, Id { high: 2, ..signed }, serde_json::from_str(raw).unwrap()).is_err());
+            // Season 2 has no Daytona loading data; Season 3's Daytona has no authored Tilt team sectors.
+            let unreconstructed = if build.codec == crate::build::Codec::Season2 { "\"map\":\"daytona\",\"mode\":\"escort\"" }
+                else { "\"map\":\"daytona\",\"mode\":\"tilt\"" };
             for (before, after) in [("\"team\":0", "\"team\":2"), ("\"slot\":0", "\"slot\":6"),
                 ("\"capacity\":12", "\"capacity\":3"), ("\"rosterSize\":2", "\"rosterSize\":0"),
-                ("\"rosterSize\":2", "\"rosterSize\":13"), ("arena", "echelon-hq"), ("tdm", "occupy")] {
+                ("\"rosterSize\":2", "\"rosterSize\":13"), ("\"map\":\"arena\",\"mode\":\"tdm\"", unreconstructed), ("tdm", "occupy")] {
                 assert!(Plan::admit(build, signed, serde_json::from_str(&raw.replace(before, after)).unwrap()).is_err());
             }
         }

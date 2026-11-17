@@ -398,6 +398,9 @@
     <None Include="src\game\world_layers.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\zone_control.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\golden_tests.rs">
       <Filter>src</Filter>
     </None>
@@ -1247,6 +1250,9 @@
     <None Include="test\fixtures\season3-tdm-selection-clock-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-team-roles-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-turret-alert-combat-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1260,6 +1266,12 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-ultra008-dash-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-zone-control-doors-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-zone-control-points-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\set-team-alpha-raw.hex">

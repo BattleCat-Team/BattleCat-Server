@@ -59,6 +59,7 @@
     "inventoryDestroy": 539,
     "agentActions": 15,
     "objectState": 43,
+    "teamRoles": 488,
     "objectRemoval": 401,
     "throwConfirmation": 547,
     "skillStart": 40,
