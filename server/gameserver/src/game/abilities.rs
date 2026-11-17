@@ -1533,6 +1533,13 @@ impl Abilities {
         frames
     }
 
+    /// A blocked projectile can consume the predicted charge without sending a throw.
+    pub fn put_away_ammo(&self, build: &Build, inventory: &Inventory, ids: &IdTable) -> Vec<u8> {
+        let Some((_, Mechanic::DeployedNpc(_))) = granted_item(build, inventory) else { return Vec::new() };
+        let (item, _) = inventory.ability().expect("granted ability");
+        inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(item, Ammo { clip: i32::from(self.deployment_refill.is_none()), reserve: 0 })], ids)
+    }
+
     pub fn on_equip(&mut self, build: &Build, item: Id, item_type: Id, inventory: &mut Inventory, ids: &IdTable, now: u64, sequence: u32) -> Vec<u8> {
         let mut frames = self.remove_object(build, ids);
         if self.equipped.is_some_and(|skill| item != skill.item) {

@@ -538,6 +538,13 @@ impl Gameplay {
             }
             echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
             for request in &batch.equip_requests {
+                if request.action == 3 && request.slot == 9
+                    && player.inventory.ability() == Some((request.item, request.item_type))
+                    && newer(&mut player.equip, request.echo.sequence) {
+                    echoes.extend(player.abilities.put_away_ammo(build, &player.inventory, ids));
+                }
+            }
+            for request in &batch.equip_requests {
                 if request.c4_swap
                     && (request.item_type != crate::content::C4_DETONATOR || player.abilities.has_waiting_c4())
                     && newer(&mut player.equip, request.echo.sequence)
@@ -1260,6 +1267,35 @@ mod tests {
             assert!(practice.player.abilities.ultra_refill.is_none());
             assert_eq!(opcodes(&step(&mut practice, build, &body, &mut table, 17_001).unwrap().unwrap_or_default()), receipts);
 
+        }
+    }
+
+    #[test]
+    fn blocked_deployment_put_away_reconciles_only_the_owned_charge_once() {
+        let build = season3();
+        let body = Message::parse(&fixture!("season3-blocked-deployment-put-away")).unwrap().body;
+        let batch = input::decode(build, &body, LOCAL_PLAYER, None).unwrap();
+        assert!(batch.throws.is_empty());
+        let request = &batch.equip_requests[0];
+        assert_eq!((request.action, request.slot), (3, 9));
+        for cooldown in [false, true] {
+            let mut game = Gameplay::default();
+            let mut table = ids();
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            game.player.inventory = Inventory::starting_at(request.item.low);
+            let faction = content::get().faction(7).unwrap();
+            game.player.inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut table);
+            game.player.abilities = super::super::abilities::Abilities::new(None);
+            if cooldown { game.player.abilities.deployment_refill = Some((request.item, 30_000)); }
+            let expected = super::super::inventory::ammo_snapshot(build, LOCAL_PLAYER,
+                &[(request.item, content::Ammo { clip: i32::from(!cooldown), reserve: 0 })], &table);
+            let reply = game.on_input(build, &body, &mut table, 1000).unwrap().unwrap();
+            assert!(reply.windows(expected.len()).any(|bytes| bytes == expected));
+            assert!(game.player.abilities.deployment.is_none());
+            assert_eq!(game.player.abilities.deployment_refill.is_some(), cooldown);
+            let reply = game.on_input(build, &body, &mut table, 1001).unwrap().unwrap_or_default();
+            assert!(!opcodes(&reply).contains(&build.events.health_snapshot), "retransmissions do not restore another charge");
         }
     }
 

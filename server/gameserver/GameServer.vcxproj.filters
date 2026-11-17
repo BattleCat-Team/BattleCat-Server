@@ -902,6 +902,9 @@
     <None Include="test\fixtures\season3-biovida-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-blocked-deployment-put-away.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-c4-quick-trigger-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
