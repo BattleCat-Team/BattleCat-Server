@@ -58,6 +58,10 @@ pub struct Gameplay {
     pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.
     pub(super) swept_by: Vec<(usize, Id)>,
+    pub(super) devices_swept_by: Vec<(Id, (usize, Id))>,
+    /// Sweeps that already hit this player's field object (Drone Swarm's spike), by field instance.
+    pub(super) field_objects_swept_by: Vec<(Id, (usize, Id))>,
+    pub(super) combat_statuses: Vec<super::skills::UserStatus>,
     shot_budget: super::plausibility::ShotBudget,
     movement_budget: super::plausibility::MovementBudget,
     /// Shots before this server clock deal no damage, after implausible movement.
@@ -74,6 +78,9 @@ pub struct Gameplay {
     shots: Vec<AcceptedShot>,
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
     hijacks: Vec<(super::skills::Targets, content::Hijack)>,
+    teleports: Vec<(super::skills::Targets, content::Teleport)>,
+    /// Accepted Ultra008 teleports whose damage waits for the client's dash to arrive.
+    pub(super) teleport_strikes: Vec<TeleportStrike>,
     /// Kills of range targets and players share the local Kill popup.
     pub(super) popup: score_feedback::Popup,
     pub(super) assist_popup: score_feedback::Popup,
@@ -110,10 +117,10 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -124,9 +131,9 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default() }
@@ -135,8 +142,13 @@ impl Gameplay {
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
 
     /// Queues Hijack's candidates for the world, which knows the other players' devices.
-    pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8]) -> anyhow::Result<()> {
+    pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8], now: u64) -> anyhow::Result<()> {
         let targets = super::skills::Targets::parse(body, LOCAL_PLAYER)?;
+        if let Some(teleport) = self.player.abilities.teleport(now).filter(|teleport| teleport.validate_node == targets.node) {
+            anyhow::ensure!(self.teleports.len() < 4, "too many unanswered teleport requests");
+            self.teleports.push((targets, teleport));
+            return Ok(());
+        }
         let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)
             else { anyhow::bail!("no Hijack is granted") };
         anyhow::ensure!(targets.node == hijack.validate_node, "validation comes from a different node");
@@ -182,6 +194,19 @@ impl Gameplay {
         anyhow::ensure!(self.hijacks.len() < 4, "too many unhandled Hijack reports");
         self.hijacks.push((targets, hijack));
         Ok(())
+    }
+
+    pub(super) fn take_teleports(&mut self) -> Vec<(super::skills::Targets, content::Teleport)> { std::mem::take(&mut self.teleports) }
+
+    /// The server approved a teleport of `metres`: the movement check lets the dash's reports through.
+    pub(super) fn grant_teleport(&mut self, metres: f32) { self.movement_budget.grant(metres); }
+
+    /// Moves the player to `spawn` through the next input acknowledgement's correction, which the client takes as
+    /// its new transform (Ultra008's teleport: S3's client dash ends at once, see docs/abilities.md).
+    pub(super) fn teleport_to(&mut self, spawn: content::Spawn) {
+        self.player.position_correction = Some(spawn);
+        self.player.position = spawn;
+        self.player.trail.clear();
     }
 
     pub(super) fn take_hijacks(&mut self) -> Vec<(super::skills::Targets, content::Hijack)> { std::mem::take(&mut self.hijacks) }
@@ -363,8 +388,12 @@ impl Gameplay {
             }
         }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
-        let regenerates = !horde_running && !self.burning.is_some_and(|burn| burn.incendiary);
-        if regenerates && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+        let regenerates = !horde_running && self.combat_statuses.is_empty() && !self.burning.is_some_and(|burn| burn.incendiary);
+        let health_ammo = player.abilities.equipped.is_some_and(|skill| skill.health_ammo().is_some());
+        if health_ammo && player.alive() {
+            let amount = player.abilities.equipped.as_mut().unwrap().health_recovery(server_clock);
+            if player.heal(build, amount) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
+        } else if regenerates && player.regenerate(build, server_clock) { frames.extend(player.health_snapshot(build, ids, server_clock)); }
         frames
     }
 
@@ -373,7 +402,7 @@ impl Gameplay {
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
         let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
-            shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, .. } = self;
+            shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
         let mut reply = input::receipts(build, &batch.received_sequences);
@@ -428,9 +457,12 @@ impl Gameplay {
                     player.weapon = Some(action.echo.sequence);
                     confirm_ammo |= confirm;
                     let after = player.inventory.weapon(action.item).unwrap().0;
-                    let rounds = before.clip - after.clip;
+                    let health_ammo = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.health_ammo());
+                    // Health-fed weapons report hit rays without consuming clip ammunition.
+                    let rounds = if health_ammo.is_some() { i32::from(!action.rays.is_empty()) } else { before.clip - after.clip };
                     // Rounds a dying client still fired before it learned of its death hit nothing.
-                    if rounds > 0 && action.reload_state == 0 && player.alive() {
+                    if rounds > 0 && action.reload_state == 0 && player.alive()
+                        && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until) {
                         let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
                         if player.inventory.is_sidearm(action.item) {
                             if !player.abilities.can_fire_sidearm(player.aiming, server_clock) { continue; }
@@ -443,6 +475,20 @@ impl Gameplay {
                         if !plausible {
                             *rejected_shots += 1;
                             continue;
+                        }
+                        if let Some(ammo) = health_ammo {
+                            if player.health <= 1. { continue; }
+                            player.health = (player.health - ammo.per_round * rounds as f32).max(1.);
+                            player.abilities.equipped.as_mut().unwrap().spend_health(server_clock, player.health <= 1.);
+                            echoes.extend(player.health_snapshot(build, ids, server_clock));
+                            if player.health <= 1. && let Some(kind) = ammo.overheat
+                                && !combat_statuses.iter().any(|status| status.kind == kind && server_clock < status.until) {
+                                let status = super::skills::UserStatus { kind, rule: player.inventory.instance(), item: action.item,
+                                    refill_ms: 0, graph: None, remaining_ms: ammo.overheat_ms, until: server_clock + ammo.overheat_ms };
+                                echoes.extend(status.activate(build, LOCAL_PLAYER, ids));
+                                player.abilities.show_status(super::remote_player::Shown::Status(status));
+                                combat_statuses.push(status);
+                            }
                         }
                         if let Some(config) = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.projectile()).filter(|config| config.round_scripts[0] == Id::NULL) {
                             if rounds != 1 || player.abilities.projectiles.len() >= 16 { continue; }
@@ -593,6 +639,11 @@ impl Gameplay {
             }),
             "faction": player.applied.map(|applied| applied.faction),
             "ability": player.applied.map(|applied| applied.ability.to_guid()),
+            "deployment": player.abilities.deployment.map(|device| serde_json::json!({
+                "entity": device.entity.to_guid(), "instance": device.instance.to_guid(),
+                "position": device.position(), "linked": device.linked(), "alive": device.alive(),
+                "health": device.remaining_health(),
+            })),
             "character": player.character().map(Id::to_guid),
             "firingRange": self.stations.as_ref().map(|s| s.targets.state()),
             "horde": self.stations.as_ref().and_then(|s| s.horde.as_ref()).map(|horde| horde.state()),
@@ -628,6 +679,18 @@ fn newer(newest: &mut Option<u32>, sequence: u32) -> bool {
         *newest = Some(sequence);
     }
     advanced
+}
+
+/// The damage of an accepted teleport: the client's graph applies it at `DashCompleted`, so the server waits for
+/// the dash (distance over its speed). Killing the target at once makes the client interrupt the dash.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TeleportStrike {
+    pub victim: usize,
+    pub weapon: crate::wire::Id,
+    pub origin: [f32; 3],
+    pub impact: [f32; 3],
+    pub amount: f32,
+    pub due: u64,
 }
 
 #[cfg(test)]
@@ -1026,6 +1089,38 @@ mod tests {
 
     fn body(frames: &[u8]) -> Vec<u8> {
         messages(frames).swap_remove(0).body
+    }
+
+    #[test]
+    fn a_stun_discards_shots_until_its_firing_block_expires() {
+        let build = season2();
+        let body = Message::parse(&fixture!("season2-m4a1-shot-input")).unwrap().body;
+        let batch = input::decode(build, &body, LOCAL_PLAYER, None).unwrap();
+        let item = batch.weapon_actions[0].item;
+        let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
+        let preset = content::get().loadout(assault).unwrap();
+        let bare = content::Loadout { primary: content::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() }, ..preset.clone() };
+        let punch = content::get().ability(Id::from_guid("E514ACF964F55F5800049ED5172BDADD").unwrap()).unwrap();
+        let Some(content::Mechanic::DeployedField(field)) = punch.mechanic else { panic!("Shock Punch field") };
+        let content::FieldEffect::ShockPunch { shock_punch, .. } = field.effect else { panic!("Shock Punch pulse") };
+        let action = shock_punch.stun_actions.iter().find(|action| action.blocks_fire).unwrap();
+        for now in [4499, 4500] {
+            let mut table = ids();
+            let mut game = Gameplay::default();
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, assault.into(), &mut table).unwrap().unwrap();
+            game.player.inventory = Inventory::starting_at(item.low);
+            game.player.inventory.grant(build, LOCAL_PLAYER, &bare, &mut table).unwrap();
+            game.player.position.position = batch.positions[0].1;
+            game.combat_statuses.push(super::super::skills::UserStatus {
+                kind: content::SelfStatus { status_action: action.action, status_script: None, blocks_fire: true, blocks_melee: false },
+                rule: Id::NULL, item: punch.item, refill_ms: 0, graph: None, remaining_ms: 500, until: 4500,
+            });
+            game.on_input(build, &body, &mut table, now).unwrap();
+            assert_eq!(game.take_shots().len(), usize::from(now == 4500));
+            game.on_input(build, &body, &mut table, 4501).unwrap();
+            assert!(game.take_shots().is_empty(), "a shot discarded during the stun cannot be replayed after it");
+        }
     }
 
     #[test]

@@ -1,0 +1,36 @@
+{
+  "name": "Cherry Bomb",
+  "item": "271647AA62F456620002E18B7C7075F2",
+  "itemName": "player_weapon_skill_skill022",
+  "module": {
+    "id": "271647AA62F45E860003225DB793BA2B",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "271647AA62F459A10003200F9EFE97AB",
+    "impactScript": "64F4C54963E720CE00031B60404946E0",
+    "maxFlightMs": 10000,
+    "durationMs": 500,
+    "cooldownMs": 20000,
+    "impactWait": 9491,
+    "areaDamage": {
+      "offset": [
+        0,
+        1.2,
+        0
+      ],
+      "radius": 9,
+      "height": 4,
+      "damage": 0,
+      "tickMs": 100,
+      "delayMs": 0,
+      "status": {
+        "statusAction": "64F4C549644A1B9800063E1B937D932A",
+        "statusScript": "64F4C5496477D0250004C165E9E2CB05"
+      },
+      "statusMs": 3000,
+      "techTargeted": false
+    }
+  }
+}

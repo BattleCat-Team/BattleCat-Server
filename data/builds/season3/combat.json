@@ -1253,6 +1253,37 @@
       "bulletsPerRound": 1,
       "rpm": 250,
       "burstRpm": 0
+    },
+    "E514ACF964F68BC10005E3CDB7AB8853": {
+      "name": "player_weapon_Ultimate_Ultra009",
+      "damage": [
+        120.0,
+        120.0,
+        120.0
+      ],
+      "ranges": [
+        100.0,
+        100.0,
+        100.0
+      ],
+      "multipliers": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "bulletsPerRound": 1,
+      "rpm": 1000,
+      "burstRpm": 0
     }
   },
   "modifiers": {

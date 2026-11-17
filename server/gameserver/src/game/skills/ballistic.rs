@@ -3,6 +3,14 @@
 use super::{Argument, StartRequest};
 use crate::{build::Build, content::ProjectileWeapon, game::events, wire::{Id, IdTable}};
 
+const GRAVITY: f32 = 9.81;
+
+pub fn throw_position(origin: [f32; 3], direction: [f32; 3], speed: f32, mass: f32, elapsed_ms: u64) -> [f32; 3] {
+    let seconds = elapsed_ms as f32 / 1000.;
+    std::array::from_fn(|i| origin[i] + direction[i] * speed * seconds
+        - if i == 1 { 0.5 * GRAVITY * mass * seconds * seconds } else { 0. })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flight {
     pub weapon: Id,
@@ -40,9 +48,9 @@ impl Flight {
             .saturating_sub(self.stepped) as f32 / 1000.;
         let to = std::array::from_fn(|i| self.position[i] + self.velocity[i] * seconds
             + self.direction[i] * 0.5 * self.config.acceleration * accelerating * accelerating
-            - if i == 1 { 0.5 * 9.81 * self.config.mass * seconds * seconds } else { 0. });
+            - if i == 1 { 0.5 * GRAVITY * self.config.mass * seconds * seconds } else { 0. });
         for i in 0..3 { self.velocity[i] += self.direction[i] * self.config.acceleration * accelerating; }
-        self.velocity[1] -= 9.81 * self.config.mass * seconds;
+        self.velocity[1] -= GRAVITY * self.config.mass * seconds;
         self.stepped = until;
         to
     }
@@ -97,6 +105,16 @@ pub fn launch(text: &str) -> Option<([f32; 3], [f32; 3])> {
     Some((origin, vector(direction)?))
 }
 
+/// The horizontal facing of a `DeployInfo` transform: its third column (rows 0 and 2), normalized.
+pub fn facing(text: &str) -> Option<[f32; 3]> {
+    let (_, matrix) = text.split_once(" Transform = { ")?;
+    let rows: Vec<&str> = matrix.split(", ").take(3).collect();
+    let cell = |row: usize| -> Option<f32> { rows.get(row)?.split_whitespace().nth(2)?.parse().ok() };
+    let (x, z) = (cell(0)?, cell(2)?);
+    let length = (x * x + z * z).sqrt();
+    (length > 1e-3).then(|| [x / length, 0., z / length])
+}
+
 pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 { a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt() }
 
 /// Entry into a standing soldier's expanded bounds. A swept test cannot skip a target between ticks.
@@ -121,6 +139,20 @@ pub fn soldier(from: [f32; 3], to: [f32; 3], feet: [f32; 3], radius: f32) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shuriken_flight_matches_the_captured_impact() {
+        use crate::{build::season3, game::{input, world::LOCAL_PLAYER}, wire::Message};
+        let frame = Message::parse(&fixture!("season3-shuriken-throw-input")).unwrap();
+        let request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let frame = Message::parse(&fixture!("season3-shuriken-impact-input")).unwrap();
+        let impact = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().impacts.remove(0);
+        let item = Id::from_guid("E514ACF964F528D800063CA415DE0130").unwrap();
+        let Some(crate::content::Mechanic::ThrownScript(thrown)) = crate::content::get().ability(item).unwrap().mechanic else { panic!("Shuriken") };
+        let direct = thrown.direct_damage.unwrap();
+        let expected = throw_position(request.origin, request.direction, direct.speed, direct.mass, (impact.impact_at - impact.started_at) as u64);
+        assert!(distance(expected, impact.position) < 0.01, "captured flight: {expected:?} vs {:?}", impact.position);
+    }
 
     fn config(item: &str) -> ProjectileWeapon {
         crate::build::season3().projectile_weapons[&Id::from_guid(item).unwrap()]
@@ -164,6 +196,9 @@ mod tests {
         let text = "{ HitEntityTransform = { 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }, TrajectoryDirectionOnEnd = 0.5 -0.25 0.75,             Transform = { 1 0 0 -1790.5, 0 1 -0 -4.5, 0 0 1 775.25, 0 0 0 1, }, Type = \"Ballistic\", }";
         assert_eq!(launch(text), Some(([-1790.5, -4.5, 775.25], [0.5, -0.25, 0.75])));
         assert_eq!(launch("{ Transform = { 1 0 0 x, }"), None);
+        let drone_swarm = "{ Transform = { 0.58978826 -0 0.807558 -1836.4, 0 1 0 -6.4928188, -0.807558 -0 0.58978826 746.79999, 0 0 0 1, }, }";
+        let [x, _, z] = facing(drone_swarm).unwrap();
+        assert!((x - 0.94f32.sin()).abs() < 1e-3 && (z - 0.94f32.cos()).abs() < 1e-3, "heading 0.94");
     }
 
     #[test]

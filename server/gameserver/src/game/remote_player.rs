@@ -45,6 +45,10 @@ pub enum Shown {
     DeploymentAnimated(Deployment),
     /// A moving device follows a new plan; the plan names the owner's entity.
     DeploymentMoved(Deployment, super::npc::MotionPlan),
+    /// Legion's detonation graph, started at the device's position with this script.
+    LegionDetonated(Deployment, Id),
+    /// Legion locked on to a target: the warning metadata.
+    LegionDetected(Deployment),
     /// The drone's flame graph starts a fire patch at this point.
     DeploymentFire(Deployment, [f32; 3]),
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
@@ -57,6 +61,15 @@ pub enum Shown {
     /// An active Flash Shield ultimate held by the owner at `position`.
     FlashShield(super::skills::FlashShield, [f32; 3]),
     FieldStopped { instance: Id },
+    /// The field's object (Drone Swarm's spike) took hostile fire and has this much health left.
+    FieldObjectHealth { instance: Id, health: f32 },
+    FieldReady { instance: Id, node: i32 },
+    /// The equipped ultimate's graph `instance` gets the server's answer for its wait `node`.
+    SkillWait { instance: Id, node: i32 },
+    /// The field graph's `WaitForSource` node gets this integer (Shock Punch's holster animation).
+    FieldAnswer { instance: Id, node: i32, value: i32 },
+    FieldObject(WorldSkillObject),
+    GrenadeReady { instance: Id, node: i32, position: [f32; 3] },
     /// A status on the player. Its graph follows the rule by a tick, in each client.
     /// The server created a sonar pulse in a graph.
     Pulse { instance: Id, kind: content::Pulse, pulse: i32 },
@@ -107,7 +120,7 @@ pub struct Remote {
     /// Its ultimates by graph instance, under this client's child graph, and whether they stopped.
     skills: HashMap<Id, (EquippedSkill, bool)>,
     /// Its deployed fields by graph instance, under this client's IDs, and whether they hold a shield.
-    fields: HashMap<Id, (Id, bool)>,
+    fields: HashMap<Id, (Id, bool, Option<WorldSkillObject>)>,
     grenades: HashMap<Id, GroundGrenade>,
     /// Its pulsing graphs by the owner's graph instance, under this client's IDs.
     pulses: HashMap<Id, Id>,
@@ -153,6 +166,11 @@ impl Remote {
 
     pub fn deployment_instance(&self, instance: Id) -> Option<Id> {
         self.deployments.get(&instance).map(|view| view.instance)
+    }
+
+    /// The object of the owner's field graph `instance` (Drone Swarm's spike) as this client knows it.
+    pub fn field_object_entity(&self, instance: Id) -> Option<Id> {
+        self.fields.get(&instance).and_then(|(_, _, object)| object.map(|object| object.object))
     }
 
     pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
@@ -219,9 +237,11 @@ impl Remote {
                     self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None,
                         stop_on_removal: matches!(grenade.effect, content::GrenadeEffect::C4(_) | content::GrenadeEffect::Mine(_)) });
                 }
-                if grenade.pulse.is_some() { self.pulses.insert(*instance, local); }
+                if grenade.pulse.is_some() || grenade.area_damage().is_some() { self.pulses.insert(*instance, local); }
                 frames
             }
+            Shown::GrenadeReady { instance, node, position } => self.pulses.get(instance)
+                .map_or_else(Vec::new, |&local| events::wait_for_source_vec3(build, self.entity, local, *node, *position, ids)),
             Shown::Pulse { instance, kind, pulse } => self.pulses.get(instance)
                 .map_or_else(Vec::new, |&local| super::skills::pulse_created(build, self.entity, local, kind.node, *pulse, ids)),
             Shown::GrenadeObject(object) => {
@@ -248,6 +268,8 @@ impl Remote {
                 frames.extend(events::wait_for_source(build, self.entity, view.instance, *node, ids));
                 frames
             }
+            Shown::SkillWait { instance, node } => self.skills.get(instance)
+                .map_or_else(Vec::new, |(view, _)| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
             Shown::GrenadeRemoved { instance } => {
@@ -356,6 +378,22 @@ impl Remote {
                 }
                 None => Vec::new(),
             },
+            Shown::LegionDetected(deployment) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    view.legion_detected(build, ids)
+                }
+                None => Vec::new(),
+            },
+            Shown::LegionDetonated(deployment, script) => match self.deployments.get(&deployment.instance) {
+                Some(view) => {
+                    let instance = self.inventory.instance();
+                    let mut frames = events::announce(build, ids, &[*script, instance]);
+                    frames.extend(super::skills::start_at(build, view.entity, *script, instance, deployment.position(), ids));
+                    frames
+                }
+                None => Vec::new(),
+            },
             Shown::Field(field) => {
                 if self.fields.contains_key(&field.instance) { return Ok(Vec::new()); }
                 let instance = self.inventory.instance();
@@ -363,7 +401,23 @@ impl Remote {
                 frames.extend(events::announce(build, ids, &[instance]));
                 frames.extend(field.start(self.entity, instance, ids, build));
                 frames.extend(field.shield_raised(self.entity, instance, ids, build));
-                self.fields.insert(field.instance, (instance, field.holds_shield()));
+                self.fields.insert(field.instance, (instance, field.holds_shield(), None));
+                if field.deployed() && let Some(node) = field.activation_wait_node() {
+                    self.pending.push(Shown::FieldReady { instance: field.instance, node });
+                }
+                frames
+            }
+            Shown::FieldAnswer { instance, node, value } => self.fields.get(instance).map_or_else(Vec::new,
+                |&(local, _, _)| events::wait_for_source_int(build, self.entity, local, *node, *value, ids)),
+            Shown::FieldReady { instance, node } => self.fields.get(instance).map_or_else(Vec::new,
+                |&(local, _, _)| events::wait_for_source(build, self.entity, local, *node, ids)),
+            Shown::FieldObject(object) => {
+                let Some((source, _, current)) = self.fields.get_mut(&object.source) else { return Ok(Vec::new()); };
+                let object = WorldSkillObject { source: *source, owner: self.entity,
+                    object: current.map_or_else(|| self.inventory.instance(), |object| object.object), ..*object };
+                let mut frames = events::announce(build, ids, &[object.object]);
+                frames.extend(object.message(build, ids));
+                *current = Some(object);
                 frames
             }
             Shown::FlashShield(shield, position) => {
@@ -377,11 +431,14 @@ impl Remote {
                 // alone leaves the drawn soldier holding its old weapon; the appearance rebuild draws it.
                 frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), ids));
                 frames.extend(events::appearance_snapshot(build, self.entity, ids));
-                self.fields.insert(shield.instance, (instance, true));
+                self.fields.insert(shield.instance, (instance, true, None));
                 frames
             }
-            Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield)| {
+            Shown::FieldObjectHealth { instance, health } => self.fields.get(instance).and_then(|(_, _, object)| *object)
+                .map_or_else(Vec::new, |object| object_state::skill_object_health(build, object.object, *health, ids)),
+            Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield, object)| {
                 let mut frames = super::skills::stop(build, self.entity, local, ids);
+                if let Some(object) = object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
                 if shield {
                     frames.extend(super::skills::shield_lowered(build, self.entity, ids));
                     frames.extend(self.inventory.holster_sidearm(build, self.entity, ids));
@@ -393,7 +450,7 @@ impl Remote {
                 if self.statuses.contains_key(&status.rule) { return Ok(Vec::new()); }
                 let view = UserStatus { rule: self.inventory.instance(), graph: None, ..*status };
                 self.statuses.insert(status.rule, view);
-                self.pending.push(Shown::StatusGraph { rule: status.rule });
+                if status.kind.status_script.is_some() { self.pending.push(Shown::StatusGraph { rule: status.rule }); }
                 view.activate(build, self.entity, ids)
             }
             Shown::StatusGraph { rule } => {
@@ -489,7 +546,10 @@ impl Remote {
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, self.entity, ids)).collect();
         frames.extend(self.skills.values().flat_map(|(view, _)| view.remove_object(ids, build)));
-        frames.extend(self.fields.values().flat_map(|&(instance, _)| super::skills::stop(build, self.entity, instance, ids)));
+        for &(instance, _, object) in self.fields.values() {
+            frames.extend(super::skills::stop(build, self.entity, instance, ids));
+            if let Some(object) = object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
+        }
         frames.extend(self.pulses.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
         frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
         frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)

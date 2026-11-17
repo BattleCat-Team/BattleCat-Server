@@ -182,10 +182,21 @@ impl Player {
             .is_some_and(|faction| faction.talents.iter().any(|known| known.id == talent))
     }
 
+    /// The applied faction's held-melee damage, if it can perform one.
+    pub fn melee_special_damage(&self) -> Option<f32> {
+        self.applied.and_then(|applied| content::get().faction(applied.faction)?.melee_special_damage).map(f32::from)
+    }
+
     /// Headshots on a Hard Headed player deal no head multiplier.
     pub fn ignores_headshot_multiplier(&self) -> bool {
         self.has_talent(super::talents::HARD_HEADED)
     }
+
+    pub fn can_be_tech_targeted(&self, build: &Build) -> bool {
+        !build.tech_targeting_immunity.iter().any(|&talent| self.has_talent(talent))
+    }
+
+
 
     pub fn at_full_health(&self, build: &Build) -> bool {
         self.health >= self.maximum_health(build)
@@ -335,7 +346,7 @@ impl Player {
         self.aiming = false;
         self.inventory.clear_sidearm();
         self.abilities.clear_lock();
-        frames.extend(self.abilities.end_ability_field(build, &self.inventory, ids, server_clock));
+        frames.extend(self.abilities.end_ability_field(build, &mut self.inventory, ids, server_clock));
         frames.extend(self.abilities.end_status(build, ids, server_clock));
         frames.extend(self.apply_faction(build, ids, server_clock));
         Ok(frames)
@@ -520,11 +531,12 @@ impl Player {
             self.admin_loadout = Some(loadout);
             self.respawn_loadout = Some(LoadoutId::Admin);
         }
-        self.faction = Some((faction, ability, u32::MAX));
+        let sequence = self.faction.map_or(0, |(_, _, sequence)| sequence);
+        self.faction = Some((faction, ability, sequence));
         if !self.characters.contains_key(&faction) {
             let character = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
                 .map(|(&id, _)| id).min_by_key(|id| (id.high, id.low));
-            if let Some(character) = character { self.characters.insert(faction, (character, u32::MAX)); }
+            if let Some(character) = character { self.characters.insert(faction, (character, 0)); }
         }
         Ok(())
     }
@@ -584,5 +596,41 @@ mod debug_tests {
         });
         assert!(!other.has_talent(super::super::talents::HARD_HEADED));
         assert!(!other.ignores_headshot_multiplier());
+    }
+
+    #[test]
+    fn debug_kit_preserves_the_client_selection_sequence() {
+        let mut player = Player::new(None, HashMap::new());
+        player.phase = Phase::Playing;
+        let wolves = content::get().faction(2).unwrap();
+        let phantoms = content::get().faction(8).unwrap();
+        player.faction = Some((8, phantoms.abilities[0], 40));
+        player.admin_kit(2, wolves.abilities[0], None).unwrap();
+        assert_eq!(player.faction, Some((2, wolves.abilities[0], 40)));
+        let character = content::get().characters.iter().find(|(_, character)| character.faction == 8).map(|(&id, _)| id).unwrap();
+        let frame = crate::wire::Message::parse(&fixture!("season3-match-initial-faction-input")).unwrap();
+        let captured = super::super::input::decode(crate::build::season3(), &frame.body, super::super::world::LOCAL_PLAYER, None).unwrap().faction_requests.remove(0);
+        let request = FactionRequest { sequence: 41, kind: FactionUpdate::FACTION_ON_RESPAWN,
+            faction: 8, ability: phantoms.abilities[1], character: Id::NULL, outfit: Id::NULL,
+            echo: captured.echo };
+        player.on_faction_requests(&[request.clone()]);
+        assert_eq!(player.faction, Some((8, phantoms.abilities[1], 41)));
+        let stale = FactionRequest { sequence: 40, faction: 2, ability: wolves.abilities[0], ..request.clone() };
+        player.on_faction_requests(&[stale]);
+        assert_eq!(player.faction.unwrap().0, 8, "older selections remain rejected");
+        player.admin_kit(8, phantoms.abilities[0], None).unwrap();
+        player.on_faction_requests(&[FactionRequest { sequence: 42, kind: FactionUpdate::PREFERRED_CHARACTER, character, ..request }]);
+        assert_eq!(player.characters[&8], (character, 42));
+    }
+
+    #[test]
+    fn wolves_are_not_tech_targets_and_switching_faction_restores_targeting() {
+        let mut player = Player::new(None, HashMap::new());
+        let build = crate::build::season3();
+        assert!(player.can_be_tech_targeted(build));
+        player.applied = Some(Applied { faction: 2, ability: Id::NULL, character: None });
+        assert!(!player.can_be_tech_targeted(build));
+        player.applied.as_mut().unwrap().faction = 9;
+        assert!(player.can_be_tech_targeted(build));
     }
 }

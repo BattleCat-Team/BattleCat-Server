@@ -4,6 +4,7 @@
   "protocolVersion": 144395,
   "codec": "season3",
   "defaultPort": 20003,
+  "techTargetingImmunity": ["3AB3094D62B4FACD0002FBDD18DC1FB5"],
   "ultimateCharge": {
     "startingCharge": 0,
     "kill": 100,
@@ -68,6 +69,7 @@
     "shieldState": 342,
     "pulseCreation": 361,
     "validateTargets": 390,
+    "validateCamera": 378,
     "meleePush": 195,
     "pulseState": 259,
     "metadataSync": 25,
@@ -91,6 +93,7 @@
     "agentVisibility": 7,
     "matchWinners": 278,
     "matchResults": 285,
+    "playerPresentationTransforms": 270,
     "cutsceneChange": 115,
     "streamTags": 403,
     "matchPlayer": 35,
@@ -104,7 +107,8 @@
     "throw": 13,
     "impact": 14,
     "faction": 16,
-    "skillCooldown": 17
+    "skillCooldown": 17,
+    "dash": 2
   },
   "layout": {
     "npcStateCounters": 35,
@@ -134,6 +138,14 @@
     },
     "EBE060C25ED6282300033CB8C360A908": {
       "module": { "id": "EBE060C25ED66DBB00032CB26EBFC81D", "socket": 0 },
+      "ammo": { "clip": 9999, "reserve": 0 }
+    },
+    "2736EF8C643512F500030654DF92D201": {
+      "module": { "id": "2736EF8C6435113C000305344AAD7BCB", "socket": 0 },
+      "ammo": { "clip": 9999, "reserve": 0 }
+    },
+    "E514ACF964F68BC10005E3CDB7AB8853": {
+      "module": { "id": "E514ACF964F690A60006285AB44AD8A1", "socket": 0 },
       "ammo": { "clip": 9999, "reserve": 0 }
     }
   },
@@ -169,6 +181,8 @@
     }
   },
   "abilityMechanics": [
+    "3AB3094D62EC7C86000492DBA7C3C2B2",
+    "2705146762F33EE90002FC1610ACC35B",
     "D678526962E956370002E13FA9E01A0D",
     "657B1595593EA9AC000034C46FE37752",
     "D67852696024474E0002D00AF381C1B0",
@@ -196,7 +210,13 @@
     "93D3086562B5BA440011B9FB1942B98B",
     "93D30865621F74B10002FA441E95E62A",
     "93D30865621F870E0002BAC0D7BDD89E",
-    "93D30865621F8C6A0002FA3C7E0033A4"
+    "93D30865621F8C6A0002FA3C7E0033A4",
+    "2736EF8C643512F500030654DF92D201",
+    "271647AA62F456620002E18B7C7075F2",
+    "2705146762B0FA620002BD559797469A",
+    "E514ACF964F68BC10005E3CDB7AB8853",
+    "E514ACF964F528D800063CA415DE0130",
+    "E514ACF964F55F5800049ED5172BDADD"
   ],
   "factionAnnouncers": {
     "0": "D45163A662BA178E0002E449A0E3E540",
@@ -305,7 +325,8 @@
       "pingSystem",
       "killCounter",
       "gameServerLobby",
-      "gameServerLobbyLooping"
+      "gameServerLobbyLooping",
+      "spiderbotv2"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",

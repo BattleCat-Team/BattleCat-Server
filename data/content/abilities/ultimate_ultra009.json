@@ -1,0 +1,25 @@
+{
+  "name": "Killstar",
+  "item": "E514ACF964F68BC10005E3CDB7AB8853",
+  "itemName": "player_weapon_Ultimate_Ultra009",
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "E514ACF964F68FD1000627F7B0637609",
+    "fireWaits": { "started": 32015, "ended": 32016 },
+    "durationMs": 20000,
+    "startsOnFire": true,
+    "charge": 2000,
+    "healthAmmo": {
+      "perRound": 2,
+      "healPerSecond": 45,
+      "healDelayMs": 800,
+      "overheatHealDelayMs": 2500,
+      "overheat": {
+        "statusAction": "DC599D7566879C5A0002DB40DECAB223",
+        "statusScript": "DC599D7566879E3300032175C7EC25ED",
+        "blocksFire": true
+      },
+      "overheatMs": 2500
+    }
+  }
+}

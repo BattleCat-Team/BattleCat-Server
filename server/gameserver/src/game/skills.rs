@@ -9,6 +9,7 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 pub mod ads;
 mod deployment;
 pub mod ballistic;
+pub mod camera;
 mod equipped;
 pub mod fire;
 mod grenade;
@@ -37,6 +38,13 @@ pub fn nth_child(instance: Id, n: u32) -> Id {
 pub fn start(build: &Build, actor: Id, script: Id, instance: Id, ids: &IdTable) -> Vec<u8> {
     StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance, arguments: Vec::new(), flags: 0,
         reused_instance: false }.message(ids, build)
+}
+
+/// Starts a graph whose `Init` takes one `float3` pin, such as Legion's detonation (`TargetPosition`).
+pub fn start_at(build: &Build, actor: Id, script: Id, instance: Id, position: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,
+        arguments: vec![Argument { type_name: "float3".to_owned(), text: format!("{} {} {}", position[0], position[1], position[2]) }],
+        flags: 0, reused_instance: false }.message(ids, build)
 }
 
 /// Starts a talent rule's graph, which reads its time left from the rule instance on the client.
@@ -73,6 +81,10 @@ pub fn pulse_created(build: &Build, actor: Id, instance: Id, node: i32, pulse: i
 pub fn sync_floats(build: &Build, actor: Id, instance: Id, values: &[(i32, f32)], ids: &IdTable) -> Vec<u8> {
     let values: Vec<_> = values.iter().map(|&(index, value)| (index, "float", value.to_string())).collect();
     sync_variables(build, actor, instance, &values, ids)
+}
+
+pub fn sync_vec3(build: &Build, actor: Id, instance: Id, index: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
+    sync_variables(build, actor, instance, &[(index, "float3", format!("{} {} {}", value[0], value[1], value[2]))], ids)
 }
 
 pub fn sync_bool(build: &Build, actor: Id, instance: Id, index: i32, value: bool, ids: &IdTable) -> Vec<u8> {

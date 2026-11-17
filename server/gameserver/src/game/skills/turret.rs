@@ -1,4 +1,4 @@
-use crate::content::Turret;
+use crate::content::{Turret, TurretDamage};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tracking {
@@ -62,8 +62,11 @@ impl Tracking {
 
 impl Turret {
     pub fn damage_at(self, distance: f32) -> f32 {
-        let fraction = ((distance - self.optimal_range) / (self.long_range - self.optimal_range)).clamp(0., 1.);
-        self.damage + (self.min_damage - self.damage) * fraction
+        match self.damage {
+            TurretDamage::Falloff { max, min, optimal_range, long_range } =>
+                max + (min - max) * ((distance - optimal_range) / (long_range - optimal_range)).clamp(0., 1.),
+            TurretDamage::Bands { damage, ranges } => ranges.iter().position(|&limit| distance <= limit).map_or(0., |band| damage[band]),
+        }
     }
 }
 
@@ -106,6 +109,16 @@ mod tests {
             }
         }
         assert!(hits > 0 && hits < fired * 3 / 4, "spread must not become guaranteed direct damage");
+    }
+
+    #[test]
+    fn stolas_uses_its_npc_weapon_item_bands_and_rate() {
+        let id = crate::wire::Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = crate::content::get().ability(id).unwrap().mechanic else { panic!("Stolas") };
+        let c = npc.turret.unwrap();
+        // npc_weapon_player_skill018: 4/3/2 within 7/20/30 m at 550 RPM, overriding the drone weapon's 10-14 at 950.
+        assert_eq!([5., 7., 15., 30., 31.].map(|d| c.damage_at(d)), [4., 4., 3., 2., 0.]);
+        assert_eq!(c.tick_ms, 109);
     }
 
     #[test]

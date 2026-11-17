@@ -394,6 +394,18 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
     w.boolean(false);
 }
 
+/// Assets store rows; Snowdrop serializes the four matrix columns, including translation last.
+pub(super) fn player_presentation_transforms(build: &Build, transforms: &[[[f32; 4]; 4]]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.uint(transforms.len() as u32);
+    for matrix in transforms {
+        for column in 0..4 {
+            for row in matrix { w.float(row[column]); }
+        }
+    }
+    w.into_message(build.events.player_presentation_transforms)
+}
+
 /// One score per native team slot; Alpha and Bravo are slots 0 and 1.
 pub(super) fn team_scores(build: &Build, scores: [i32; 2]) -> Vec<u8> {
     let mut w = Writer::default();
@@ -407,6 +419,24 @@ mod tests {
     use crate::build::{all, season2, season3};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::{Message, hex};
+
+    #[test]
+    fn winner_circle_uses_the_maps_stage_in_native_column_order() {
+        for build in [season2(), season3()] {
+            let map = build.matchmaking.maps.iter().find(|m| m.key == "arena").unwrap();
+            let stages = &map.loading.as_ref().unwrap().player_presentation_transforms;
+            let message = Message::parse(&player_presentation_transforms(build, stages)).unwrap();
+            assert_eq!(message.opcode, build.events.player_presentation_transforms);
+            assert_eq!(message.body, fixture!("player-presentation-transforms"));
+            // A second authored location must survive independently, rather than reusing Arena's preset.
+            let other = [[1., 0., 0., 123.], [0., 1., 0., 45.], [0., 0., 1., -67.], [0., 0., 0., 1.]];
+            let message = Message::parse(&player_presentation_transforms(build, &[stages[0], other])).unwrap();
+            assert_eq!(message.body[0], 2);
+            let translation: Vec<_> = message.body[113..129].chunks_exact(4)
+                .map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
+            assert_eq!(translation, [123., 45., -67., 1.]);
+        }
+    }
 
     #[test]
     fn highlights_follow_the_original_thresholds_and_priorities() {

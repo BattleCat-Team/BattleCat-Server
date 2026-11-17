@@ -7,7 +7,7 @@ use crate::build::{Build, Codec};
 use crate::content::{self, Spawn};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
-use super::actions::{BasicAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
+use super::actions::{BasicAction, DashAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
     SkillCooldownAction, skip_skill_deploy};
 
 mod history;
@@ -44,6 +44,7 @@ pub struct Batch {
     pub weapon_actions: Vec<WeaponAction>,
     pub skill_cooldowns: Vec<SkillCooldownAction>,
     pub navigation_actions: Vec<NavigationAction>,
+    pub dashes: Vec<DashAction>,
     pub equip_requests: Vec<EquipRequest>,
     pub throws: Vec<ThrowRequest>,
     pub impacts: Vec<ImpactRequest>,
@@ -99,6 +100,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64
         _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, clock, codec)?),
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
+        _ if Some(index) == actions.dash => batch.dashes.push(DashAction::read(r, player, codec)?),
         _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player, codec)?),
         _ if Some(index) == actions.skill_deploy => skip_skill_deploy(r, player, codec)?,
         _ => bail!("unsupported input action registry entry {index}"),
@@ -1200,6 +1202,17 @@ mod tests {
     }
 
     #[test]
+    fn ultra008_dashes_decode_completely() {
+        let body = Message::parse(&fixture!("season3-ultra008-dash-input")).unwrap().body;
+        let batch = decode(season3(), &body, LOCAL_PLAYER, None).unwrap();
+        let [first, second] = batch.dashes.as_slice() else { panic!("two dashes: {:?}", batch.dashes) };
+        assert_eq!((first.sequence, second.sequence), (0x52, 0x53));
+        assert_eq!(first.animation(), "Ult008_Melee");
+        assert_eq!((first.floats[0], first.floats[5]), (50., 110.), "speed and the graph's 110 input");
+        eprintln!("{first:?}\n{second:?}");
+    }
+
+    #[test]
     fn season2_reports_a_skill_cooldown_without_s3s_trailing_flag() {
         let body = Message::parse(&fixture!("season2-skill-cooldown-input")).unwrap().body;
         let batch = decode(season2(), &body, LOCAL_PLAYER, None).unwrap();
@@ -1335,4 +1348,81 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod log_scan {
+    use super::*;
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints the throws a client sent.
+    #[test]
+    #[ignore]
+    fn print_logged_throws() {
+        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
+        let conn: u64 = conn.parse().unwrap();
+        let mut latest = None;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let Ok(message) = Message::parse(&frame) else { continue };
+            match decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
+                Ok(batch) => {
+                    for throw in &batch.throws { eprintln!("{} {} {:?}", value["utc"], value["hex"], throw.end); }
+                    for dash in &batch.dashes { eprintln!("{} DASH {dash:?}", value["utc"]); }
+                    if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
+                }
+                Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod object_scan {
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints the skill object requests clients sent.
+    #[test]
+    #[ignore]
+    fn print_logged_object_requests() {
+        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
+        let build = crate::build::season3();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_object_request)) { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let message = Message::parse(&frame).unwrap();
+            let actor = crate::game::skills::ObjectRequest::actor(build, &message.body).unwrap();
+            eprintln!("{} {:?}", value["utc"], crate::game::skills::ObjectRequest::parse(build, &message.body, actor));
+        }
+    }
+}
+
+#[cfg(test)]
+mod start_scan {
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints skill start requests with their argument texts.
+    #[test]
+    #[ignore]
+    fn print_logged_skill_starts() {
+        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
+        let build = crate::build::season3();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_start)) { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let message = Message::parse(&frame).unwrap();
+            match crate::game::skills::StartRequest::parse(&message.body, crate::game::world::LOCAL_PLAYER) {
+                Ok(request) => {
+                    eprintln!("{} conn={} script={} flags={}", value["utc"], value["conn"], request.scripts[0].to_guid(), request.flags);
+                    for argument in &request.arguments { eprintln!("   {}: {}", argument.type_name, argument.text); }
+                }
+                Err(error) => eprintln!("{} {error:#}", value["utc"]),
+            }
+        }
+    }
 }

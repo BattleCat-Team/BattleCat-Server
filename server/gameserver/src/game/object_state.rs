@@ -88,6 +88,20 @@ pub fn attached_skill_object(build: &Build, object: Id, kind: &SkillObject, owne
     w.into_message(build.events.object_state)
 }
 
+/// A skill object's new health (record flag 8 alone). The client's `SkillScriptObjectOnDamageListenerNode`
+/// reports the change; at zero it takes the object's death branch.
+pub fn skill_object_health(build: &Build, object: Id, health: f32, ids: &IdTable) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.uint(0); // State group of the creation.
+    w.uint(0x2000);
+    w.uint(1);
+    w.id(object);
+    w.byte(8);
+    w.float(health);
+    w.boolean(false); // Outer event flag.
+    w.into_message(build.events.object_state)
+}
+
 /// Destroys a skill object created in the same state group; removeEntity does not reach it.
 pub fn remove_skill_object(build: &Build, object: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);

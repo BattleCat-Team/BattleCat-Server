@@ -1,0 +1,100 @@
+{
+  "name": "Legion",
+  "item": "2705146762F33EE90002FC1610ACC35B",
+  "itemName": "player_weapon_skill019_v2",
+  "module": {
+    "id": "27051467628DA8C700030379FD373BCC",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "2705146762F432330004978A6F9D5FFB",
+    "deployScript": "DC69F16664B093A4000305962789353F",
+    "npcTemplate": "2705146762F343EB0002FEB84DB25DDA",
+    "spawnNode": 32068,
+    "lifetimeMs": null,
+    "cooldownMs": 30000,
+    "maxFlightMs": 10000,
+    "spawnHeight": 0,
+    "maxHealth": 5,
+    "empStun": true,
+    "baseHealth": 5,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "destroyedScore": "DroneDestroyed",
+    "hitboxes": [
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.12,
+          0
+        ],
+        "size": [
+          0.13,
+          0.25,
+          0.13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.12,
+          0
+        ],
+        "size": [
+          0.13,
+          0.25,
+          0.13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.12,
+          0
+        ],
+        "size": [
+          0.13,
+          0.25,
+          0.13
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "legion": {
+      "armMs": 1250,
+      "detectRadius": 15,
+      "speed": 7.95,
+      "acceleration": 9,
+      "triggerRadius": 1.5,
+      "chaseMs": 7500,
+      "flightHeight": 1.4,
+      "popUpHeight": 1.5,
+      "ceilingDrop": 1.2,
+      "detectedMetadata": 72,
+      "detonateScript": "270514676297F0C20004991E33702F15",
+      "blast": {
+        "minDamage": 90,
+        "maxDamage": 140,
+        "minRadius": 2.5,
+        "maxRadius": 3
+      }
+    }
+  }
+}

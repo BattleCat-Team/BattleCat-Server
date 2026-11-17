@@ -1,0 +1,110 @@
+{
+  "name": "Stolas",
+  "item": "3AB3094D62EC7C86000492DBA7C3C2B2",
+  "itemName": "player_weapon_skill018_v2",
+  "module": {
+    "id": "3AB3094D62F046F600061CECDCC91C06",
+    "socket": 0
+  },
+  "mechanic": {
+    "type": "deployed-npc",
+    "equipScript": "3AB3094D62F04F8800048D4D0F124C01",
+    "deployScript": "3AB3094D62EC7D9C000494084E24721F",
+    "npcTemplate": "3AB3094D62EC80A60002FDBCF69458C9",
+    "spawnNode": 32612,
+    "lifetimeMs": 30000,
+    "cooldownMs": 35000,
+    "maxFlightMs": 10000,
+    "spawnHeight": 2,
+    "maxHealth": 50,
+    "empStun": true,
+    "baseHealth": 50,
+    "healthAttribute": "BAE5695B514B73410000001317336172",
+    "destroyedScore": "DroneDestroyed",
+    "hitboxes": [
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.05,
+          0
+        ],
+        "size": [
+          0.7,
+          0.18,
+          0.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.05,
+          0
+        ],
+        "size": [
+          0.7,
+          0.18,
+          0.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "part": "body",
+        "center": [
+          0,
+          0.05,
+          0
+        ],
+        "size": [
+          0.7,
+          0.18,
+          0.5
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "flyingTurret": {
+      "distance": 25,
+      "speed": 13,
+      "acceleration": 8,
+      "wallPadding": 2
+    },
+    "turret": {
+      "range": 30,
+      "damage": {
+        "bands": {
+          "damage": [
+            4,
+            3,
+            2
+          ],
+          "ranges": [
+            7,
+            20,
+            30
+          ]
+        }
+      },
+      "tickMs": 109,
+      "acquireMs": 0,
+      "spreadDegrees": 0,
+      "maxRotationDegrees": 1440,
+      "rotationAccelerationDegrees": 1080,
+      "firingAngleDegrees": 22.5
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "Shuriken",
+  "item": "E514ACF964F528D800063CA415DE0130",
+  "itemName": "player_weapon_skill_Skill024",
+  "module": { "id": "E514ACF964F55A540006843DD7782864", "socket": 0 },
+  "mechanic": {
+    "type": "thrown-script",
+    "equipScript": "E514ACF964F542E30006821CF48C4408",
+    "impactScript": "E514ACF96509291000061C2EF3433ACD",
+    "maxFlightMs": 7000,
+    "durationMs": 0,
+    "cooldownMs": 40000,
+    "directDamage": { "damage": 100, "range": 250, "speed": 105, "mass": 1.85 }
+  }
+}

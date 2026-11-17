@@ -274,6 +274,21 @@ pub fn source_result(build: &Build, actor: Id, instance: Id, node: i32, value: O
     w.into_message(event)
 }
 
+/// Server answer to a `WaitForSource` node carrying one `integer` (Shock Punch's `AnimationVariant`).
+pub fn wait_for_source_int(build: &Build, actor: Id, instance: Id, node: i32, value: i32, ids: &IdTable) -> Vec<u8> {
+    let Some(event) = build.events.graph_outputs else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(1);
+    w.id(actor);
+    w.id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.uint(1);
+    w.string("integer");
+    w.string(&value.to_string());
+    w.into_message(event)
+}
+
 /// Server answer to a `WaitForSource` node carrying one `float3` position (Shock Wire ground raycast).
 pub fn wait_for_source_vec3(build: &Build, actor: Id, instance: Id, node: i32, value: [f32; 3], ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.graph_outputs else { return Vec::new() };

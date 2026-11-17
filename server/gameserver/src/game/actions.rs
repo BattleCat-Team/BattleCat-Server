@@ -867,6 +867,44 @@ impl NavigationAction {
     }
 }
 
+/// S3 action registry entry 2: the client's DashToTarget skill node (Ultra008's teleport) reports its dash.
+/// Serializer `2245bd0` (vtable `0x7FF72FD1A4A0` in the dump): base, three IDs (+56, +72, +88), three strings
+/// (+104, +120, +136; Ultra008 sends its "Ult008_Melee" animation twice), a vector (+152), seven floats
+/// (+184..+208), five bools, a vector (+164), five bools and an int (+48).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DashAction {
+    pub sequence: u32,
+    pub ids: [Id; 3],
+    pub strings: [String; 3],
+    pub direction: [f32; 3],
+    pub floats: [f32; 7],
+    pub flags: [bool; 10],
+    pub vector: [f32; 3],
+    pub tail: i32,
+}
+
+impl DashAction {
+    pub fn read(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<Self> {
+        ensure!(codec == Codec::Season3, "dash actions are a Season 3 action");
+        let mut f = Recorder::new(r, codec);
+        let sequence = f.base(player)?;
+        let ids = [f.id()?, f.id()?, f.id()?];
+        let strings = [f.r.string(256)?.to_owned(), f.r.string(256)?.to_owned(), f.r.string(256)?.to_owned()];
+        let direction = f.vec3()?;
+        let mut floats = [0.; 7];
+        for value in &mut floats { *value = f.float()?; }
+        let mut flags = [false; 10];
+        for flag in &mut flags[..5] { *flag = f.boolean()?; }
+        let vector = f.vec3()?;
+        for flag in &mut flags[5..] { *flag = f.boolean()?; }
+        let tail = f.int()?;
+        Ok(Self { sequence, ids, strings, direction, floats, flags, vector, tail })
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn animation(&self) -> &str { &self.strings[0] }
+}
+
 /// A loadout item inside a faction request: the item codec 168da40, as in equip requests.
 fn read_selection_item(f: &mut Recorder) -> anyhow::Result<()> {
     read_item_base(f)?;

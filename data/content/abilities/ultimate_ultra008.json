@@ -1,0 +1,13 @@
+{
+  "name": "Ultra008",
+  "item": "2736EF8C643512F500030654DF92D201",
+  "itemName": "player_weapon_ultimate_ultra008",
+  "module": { "id": "2736EF8C6435113C000305344AAD7BCB", "socket": 0 },
+  "mechanic": {
+    "type": "equipped-timed",
+    "equipScript": "2736EF8C64350EC5000301CBA904F0F6",
+    "durationMs": 20000,
+    "charge": 2000,
+    "teleport": { "validateNode": 9414, "range": 100, "damage": 300, "dashSpeed": 50 }
+  }
+}

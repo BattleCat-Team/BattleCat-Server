@@ -18,6 +18,7 @@
     "cooldownMs": 40000,
     "maxFlightMs": 10000,
     "spawnHeight": 0,
+    "linkWaits": [2231, 3909],
     "spiderbot": {
       "speed": 7,
       "stopDistance": 2,

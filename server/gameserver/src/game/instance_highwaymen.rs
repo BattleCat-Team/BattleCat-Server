@@ -11,7 +11,7 @@ impl Instance {
             let Some(deployment) = gameplay.player.abilities.deployment.as_mut() else { continue; };
             let Some(turret) = deployment.standing_turret(now) else { continue; };
             let (conn, team) = deployment.taken_by().unwrap_or(owner_side);
-            let origin = above(deployment.position(), 0.8);
+            let origin = deployment.muzzle();
             let weapon = deployment.weapon();
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == conn) else { continue; };
             let member = &self.members[owner].member;
@@ -19,10 +19,14 @@ impl Instance {
             let target = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
-                let impact = above(player.position.position, BODY_HEIGHT);
+                if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
+                // Aim at the first body height in clear sight and line of fire: a low sight-only surface
+                // in front of the body must not hide a soldier whose head stands in the open.
+                let map = collision?;
+                let impact = [BODY_HEIGHT, EYE_HEIGHT, 0.6].into_iter().map(|height| above(player.position.position, height))
+                    .find(|&point| !map.blocked(origin, point, Query::Sight) && !map.blocked(origin, point, Query::Shot))?;
                 let range = distance(origin, impact);
-                (player.alive() && range <= turret.range && collision.is_some_and(|map| !map.blocked(origin, impact, Query::Sight)))
-                    .then_some((index, impact, range))
+                (range <= turret.range).then_some((index, impact, range))
             }).min_by(|a, b| a.2.total_cmp(&b.2));
             let tracked = target.map(|(index, point, _)| (self.members[index].member.conn(), point));
             let target_entity = target.and_then(|(index, _, _)| {
@@ -134,15 +138,66 @@ impl Instance {
         const STICK_DISTANCE: f32 = 2.;
         for thrower in 0..self.members.len() {
             let Some(hits) = self.members[thrower].member.gameplay.as_ref().map(|gameplay| gameplay.player.abilities.pending_hits()) else { continue };
-            for (index, stuck) in hits {
+            for (index, grenade) in hits {
+                let stuck = grenade.stuck.expect("pending hit");
                 let member = &self.members[thrower].member;
+                let direct = grenade.direct_damage();
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                if let Some(direct) = direct {
+                    let range = distance(grenade.origin, stuck.position);
+                    let position_at = |time| super::super::skills::ballistic::throw_position(grenade.origin, grenade.direction, direct.speed, direct.mass, time);
+                    let steps = stuck.flight_ms.div_ceil(25).max(1);
+                    let now = member.server_clock();
+                    if range > direct.range || stuck.flight_ms > now.saturating_sub(grenade.launch_at()) + REWIND_LIMIT_MS
+                        || distance(position_at(stuck.flight_ms), stuck.position) > 1.
+                        || collision.is_some_and(|map| (0..steps).any(|step| {
+                        let from = position_at(stuck.flight_ms * step / steps);
+                        let to = if step + 1 == steps { stuck.position } else { position_at(stuck.flight_ms * (step + 1) / steps) };
+                        map.blocked(from, to, Query::Shot)
+                    })) {
+                        self.members[thrower].member.gameplay.as_mut().unwrap().player.abilities.resolve_hit(index, None, now);
+                        continue;
+                    }
+                }
+                if let Some(direct) = direct {
+                    let device = self.members.iter().enumerate().find_map(|(owner, seat)| {
+                        let deployment = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+                        let team = member.team?;
+                        if deployment.team(seat.member.team).is_none_or(|side| side == team) { return None; }
+                        let entity = member.remotes.get(&seat.member.conn())?.as_ref()?.deployment_entity(deployment.instance)?;
+                        if entity != stuck.entity { return None; }
+                        // Match the final arc segment to the device's authored panels, allowing the
+                        // same impact-position tolerance as the soldier check.
+                        let from = super::super::skills::ballistic::throw_position(grenade.origin, grenade.direction,
+                            direct.speed, direct.mass, stuck.flight_ms.saturating_sub(25));
+                        let length = distance(from, stuck.position);
+                        if length == 0. { return None; }
+                        let end = std::array::from_fn(|axis| stuck.position[axis] + (stuck.position[axis] - from[axis]) * (0.85 / length));
+                        let (_, travel) = deployment.hit_segment(from, end)?;
+                        ((travel - length).abs() <= 0.85).then_some(owner)
+                    });
+                    if let Some(owner) = device {
+                        let now = self.members[thrower].member.server_clock();
+                        self.members[thrower].member.gameplay.as_mut().unwrap().player.abilities.resolve_hit(index, None, now);
+                        self.damage_deployment(thrower, owner, direct.damage);
+                        continue;
+                    }
+                }
                 let victim = member.remotes.iter().find(|(_, remote)| remote.as_ref().is_some_and(|remote| remote.entity == stuck.entity)).map(|(&conn, _)| conn)
                     .and_then(|conn| self.members.iter().position(|seat| seat.member.conn() == conn))
                     .and_then(|victim| {
                         let player = &self.members[victim].member.gameplay.as_ref()?.player;
                         let feet = player.position.position;
                         let nearest = [feet[0], stuck.position[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
-                        (player.alive() && distance(stuck.position, nearest) <= STICK_DISTANCE).then_some((self.members[victim].member.conn(), feet))
+                        let matches = if direct.is_some() {
+                            player.positions(self.members[victim].member.server_clock()).any(|(age, feet)| {
+                                let nearest = [feet[0], stuck.position[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
+                                age <= REWIND_LIMIT_MS && distance(stuck.position, nearest) <= 0.85
+                            })
+                        } else { distance(stuck.position, nearest) <= STICK_DISTANCE };
+                        (player.alive() && (direct.is_none() || member.team.is_some() && self.members[victim].member.team.is_some_and(|team| Some(team) != member.team))
+                            && matches)
+                            .then_some((self.members[victim].member.conn(), feet))
                     });
                 let now = self.members[thrower].member.server_clock();
                 let gameplay = self.members[thrower].member.gameplay.as_mut().expect("checked above");
@@ -160,6 +215,15 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             for grenade in gameplay.player.abilities.take_detonated() {
                 let weapon = grenade.weapon();
+                if let Some(direct) = grenade.direct_damage() {
+                    if let Some((victim, _)) = grenade.stuck.and_then(|hit| hit.victim)
+                        && let Some(victim) = self.members.iter().position(|seat| seat.member.conn() == victim)
+                        && self.members[victim].member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive()) {
+                        self.damage_player(source, victim, weapon, PlayerHit { origin: grenade.origin, impact: grenade.position(),
+                            part: TargetPart::Body, amount: direct.damage, rewind: 0, melee: false, hard_headed: false });
+                    }
+                    continue;
+                }
                 // A shot mine's blast belongs to its shooter.
                 let source = grenade.shot_by.and_then(|by| self.members.iter().position(|seat| seat.member.conn() == by)).unwrap_or(source);
                 // A stuck grenade explodes on its victim, wherever they went.

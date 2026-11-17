@@ -26,6 +26,10 @@ pub struct Field {
     deployed: bool,
     until: u64,
     field: DeployedField,
+    next_damage: u64,
+    object: Option<object_state::WorldSkillObject>,
+    /// Damage hostile fire has dealt to the object (Drone Swarm's spike).
+    object_damage: f32,
 }
 
 impl Field {
@@ -43,9 +47,12 @@ impl Field {
     pub fn accepted(item_type: Id, field: DeployedField, instance: Id, position: [f32; 3], now: u64) -> Self {
         let (deploy_at, deployed) = match field.effect {
             FieldEffect::Healing { activation, .. } => (now + activation.timeout_ms, false),
-            FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } | FieldEffect::Timed { .. } => (now, true),
+            FieldEffect::Damage { activation: Some(activation), .. } => (now + activation.timeout_ms, false),
+            FieldEffect::Damage { activation: None, .. } => (now, true),
+            FieldEffect::Shield { .. } | FieldEffect::Lockout { .. } | FieldEffect::Timed { .. } | FieldEffect::ShockPunch { .. } => (now, true),
         };
-        Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field }
+        Self { instance, item_type, position, deploy_at, deployed, until: deploy_at + field.duration_ms, field,
+            next_damage: deploy_at, object: None, object_damage: 0. }
     }
 
     /// Resources the deployment's start references, in announcement order.
@@ -63,9 +70,14 @@ impl Field {
             WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
             myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}", self.item_type.to_guid());
         let equip = self.field.equip_script;
-        StartRequest { actor, scripts: [self.field.deploy_script, equip, equip], instance,
+        let mut frames = StartRequest { actor, scripts: [self.field.deploy_script, equip, equip], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: self.field.flags, reused_instance: false }.message(ids, build)
+            flags: self.field.flags, reused_instance: false }.message(ids, build);
+        // Observers run the same graph, so they need the server branch's positions too.
+        for variable in self.field.spawn_position.into_iter().flat_map(|spawn| spawn.variables) {
+            frames.extend(super::sync_vec3(build, actor, instance, variable, self.position, ids));
+        }
+        frames
     }
 
     pub fn expired(self, now: u64) -> bool { now >= self.until }
@@ -73,8 +85,10 @@ impl Field {
     pub fn deployed(self) -> bool { self.deployed }
     pub fn deploy_at(self) -> u64 { self.deploy_at }
     pub fn deploy_node(self) -> Option<i32> {
-        let FieldEffect::Healing { activation, .. } = self.field.effect else { return None; };
-        Some(activation.deploy_node)
+        match self.field.effect {
+            FieldEffect::Healing { activation, .. } | FieldEffect::Damage { activation: Some(activation), .. } => Some(activation.deploy_node),
+            _ => None,
+        }
     }
     pub fn item_type(self) -> Id { self.item_type }
 
@@ -94,10 +108,13 @@ impl Field {
     }
 
     pub fn stop(self, actor: Id, ids: &IdTable, build: &Build) -> Vec<u8> {
-        super::stop(build, actor, self.instance, ids)
+        let mut frames = super::stop(build, actor, self.instance, ids);
+        if let Some(object) = self.object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
+        frames
     }
 
     pub fn charge(self) -> Option<i32> {
+        if let FieldEffect::Damage { charge, .. } = self.field.effect { return charge; }
         let (FieldEffect::Healing { charge, .. } | FieldEffect::Lockout { charge, .. }) = self.field.effect else { return None; };
         Some(charge)
     }
@@ -117,11 +134,70 @@ impl Field {
         encode_shield_raised(actor, instance, shield.module, self.item_type, shield.health, self.field.equip_script, ids, build)
     }
     pub fn cooldown_ms(self) -> Option<u64> {
-        let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms }) = self.field.effect else { return None; };
+        if let FieldEffect::Damage { cooldown_ms, .. } = self.field.effect { return cooldown_ms; }
+        let (FieldEffect::Shield { cooldown_ms, .. } | FieldEffect::Timed { cooldown_ms } | FieldEffect::ShockPunch { cooldown_ms, .. }) = self.field.effect else { return None; };
         Some(cooldown_ms)
     }
 
     pub fn equip_script(self) -> Id { self.field.equip_script }
+
+    pub fn activation_wait_node(self) -> Option<i32> {
+        let FieldEffect::Damage { activation: Some(activation), .. } = self.field.effect else { return None; };
+        Some(activation.deploy_node)
+    }
+
+    pub fn object(self) -> Option<object_state::WorldSkillObject> { self.object }
+
+    /// Hostile fire on the field's object; its remaining health, for an object that has health.
+    pub fn damage_object(&mut self, amount: f32) -> Option<f32> {
+        let maximum = f32::from(self.object?.kind.health?);
+        self.object_damage = (self.object_damage + amount.max(0.)).min(maximum);
+        Some(maximum - self.object_damage)
+    }
+
+    pub fn accept_object(&mut self, request: &ObjectRequest, owner: Id) -> Option<object_state::WorldSkillObject> {
+        let FieldEffect::Damage { object: Some(kind), .. } = self.field.effect else { return None; };
+        if self.object.is_some() || request.source != self.instance || request.type_id != kind.type_id
+            || request.node != kind.spawn_node || request.bound { return None; }
+        // Drone Swarm's spike reports its position relative to the deployment ([0, 0.01, 0] in a capture), whose
+        // DeployInfo transform is the user's position; the object state carries a world transform, so the offset
+        // is added to the deployment (echoing the offset itself put the spike at the world origin for everyone).
+        let relative = super::ballistic::distance([0.; 3], request.position) <= 3.;
+        let position = if relative { std::array::from_fn(|axis| self.position[axis] + request.position[axis]) } else { request.position };
+        if super::ballistic::distance(self.position, position) > 3. { return None; }
+        let object = object_state::WorldSkillObject { object: request.object, owner, source: self.instance, kind,
+            position, rotation: request.rotation };
+        self.position = object.position;
+        self.object = Some(object);
+        Some(object)
+    }
+
+    pub fn take_area_damage(&mut self, now: u64) -> Option<(crate::content::AreaDamage, [f32; 3])> {
+        let FieldEffect::Damage { area_damage, .. } = self.field.effect else { return None; };
+        if !self.deployed || self.expired(now) || now < self.deploy_at + area_damage.delay_ms || now < self.next_damage { return None; }
+        self.next_damage = now + area_damage.tick_ms;
+        Some((area_damage, self.position))
+    }
+
+    pub fn take_shock_punch(&mut self, now: u64) -> Option<content::ShockPunch> {
+        let FieldEffect::ShockPunch { shock_punch, .. } = self.field.effect else { return None; };
+        if self.expired(now) || now < self.deploy_at + shock_punch.delay_ms { return None; }
+        self.finish_shock_punch()
+    }
+
+    pub fn finish_shock_punch(&mut self) -> Option<content::ShockPunch> {
+        let FieldEffect::ShockPunch { shock_punch, .. } = self.field.effect else { return None; };
+        if self.next_damage == u64::MAX { return None; }
+        self.next_damage = u64::MAX;
+        Some(shock_punch)
+    }
+
+    pub fn ready(&mut self, now: u64) -> Option<i32> {
+        let FieldEffect::Damage { activation: Some(activation), .. } = self.field.effect else { return None; };
+        if self.deployed || now < self.deploy_at { return None; }
+        self.deploy(now);
+        Some(activation.deploy_node)
+    }
 
     pub fn area_heal(self, now: u64) -> Option<(AreaHeal, u64, [f32; 3])> {
         if !self.deployed || self.expired(now) { return None; }
@@ -183,6 +259,10 @@ pub struct EquippedSkill {
     projectile: Option<content::ProjectileWeapon>,
     shots: u32,
     last_shot: Option<u64>,
+    health_updated: u64,
+    health_ready: u64,
+    /// A burst of accepted rounds is running (`fireWaits`).
+    bursting: bool,
 }
 
 impl EquippedSkill {
@@ -207,7 +287,8 @@ impl EquippedSkill {
 
     pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
         Self { item, instance, child, object: None, started_at: (!timed.starts_on_fire).then_some(now), last_charge: timed.charge,
-            next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed, projectile: None, shots: 0, last_shot: None }
+            next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed, projectile: None, shots: 0, last_shot: None,
+            health_updated: now, health_ready: now + timed.health_ammo.map_or(0, |ammo| ammo.heal_delay_ms), bursting: false }
     }
 
     /// A use whose rounds the server flies (the build's `projectile_weapons`).
@@ -291,11 +372,38 @@ impl EquippedSkill {
         self.last_shot = Some(now);
     }
 
+    /// The fire wait node to answer now: `started` once a burst's first round is accepted, `ended` once no
+    /// round has followed for `BURST_GAP_MS` (1000 RPM fires every 60 ms; input batches arrive in clumps).
+    pub fn fire_wait(&mut self, now: u64) -> Option<i32> {
+        const BURST_GAP_MS: u64 = 250;
+        let waits = self.timed.fire_waits?;
+        let shooting = now.saturating_sub(self.last_shot?) <= BURST_GAP_MS;
+        if shooting == self.bursting { return None; }
+        self.bursting = shooting;
+        Some(if shooting { waits.started } else { waits.ended })
+    }
+
     pub fn unspent_charge(self) -> i32 {
         if self.started_at.is_none() || self.projectile.is_some() && self.shots == 0 { self.timed.charge } else { 0 }
     }
 
     pub fn flame(self) -> Option<content::Flame> { self.timed.flame }
+    pub fn teleport(self) -> Option<content::Teleport> { self.timed.teleport }
+    pub fn health_ammo(self) -> Option<content::HealthAmmo> { self.timed.health_ammo }
+
+    pub fn spend_health(&mut self, now: u64, overheated: bool) {
+        let ammo = self.timed.health_ammo.expect("health ammunition");
+        self.health_ready = now + if overheated { ammo.overheat_heal_delay_ms } else { ammo.heal_delay_ms };
+        self.health_updated = now;
+    }
+
+    pub fn health_recovery(&mut self, now: u64) -> f32 {
+        let Some(ammo) = self.timed.health_ammo else { return 0. };
+        let elapsed = now.saturating_sub(self.health_updated.max(self.health_ready));
+        self.health_updated = now;
+        elapsed as f32 * ammo.heal_per_second / 1000.
+    }
+
     pub fn projectile(self) -> Option<content::ProjectileWeapon> { self.projectile }
     pub fn can_fire(self, now: u64, rpm_bonus: f32) -> bool {
         !self.expired(now) && self.projectile.is_none_or(|p|
@@ -403,6 +511,28 @@ mod tests {
         ids.add(&[instance]);
         let frames = frames(&use_.start(LOCAL_PLAYER, instance, &ids, season3()));
         assert_eq!(opcodes(&frames), [season3().events.skill_start]);
+    }
+
+    #[test]
+    fn drone_swarm_spike_takes_hostile_fire_until_its_authored_health_is_gone() {
+        let swarm = Id::from_guid("2705146762B0FA620002BD559797469A").unwrap();
+        let Some(Mechanic::DeployedField(field)) = content::get().ability(swarm).unwrap().mechanic else { panic!("Drone Swarm") };
+        let FieldEffect::Damage { object: Some(kind), .. } = field.effect else { panic!("spike") };
+        assert_eq!(kind.health, Some(500));
+        let instance = Id { low: 0x201, high: LOCAL_PLAYER.high };
+        let mut use_ = Field::accepted(swarm, field, instance, [1., 2., 3.], 1000);
+        assert!(use_.damage_object(100.).is_none(), "no spike yet");
+        let request = ObjectRequest { source: instance, node: kind.spawn_node, object: Id { low: 0x300, high: LOCAL_PLAYER.high },
+            type_id: kind.type_id, bound: false, position: [0., 0.01, 0.], rotation: [0.; 3] };
+        assert!(use_.accept_object(&request, LOCAL_PLAYER).is_some());
+        assert_eq!(use_.damage_object(18.), Some(482.));
+        assert_eq!(use_.damage_object(-5.), Some(482.), "negative damage heals nothing");
+        assert_eq!(use_.damage_object(1000.), Some(0.));
+        assert_eq!(use_.damage_object(18.), Some(0.), "health stays at zero");
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, request.object]);
+        let health = Message::parse(&object_state::skill_object_health(season3(), request.object, 0., &ids)).unwrap();
+        assert_eq!(health.opcode, season3().events.object_state);
     }
 
     #[test]
@@ -517,6 +647,52 @@ mod tests {
         assert!(!skill.expired(15_999));
         assert!(skill.expired(16_000));
         assert_eq!(skill.update(16_000), Some(0));
+    }
+
+    #[test]
+    fn health_ammo_recovery_waits_for_idle_and_overheat() {
+        let item = Id::from_guid("E514ACF964F68BC10005E3CDB7AB8853").unwrap();
+        let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item).unwrap().mechanic else { panic!("Killstar mechanic") };
+        let mut skill = EquippedSkill::accepted(item, LOCAL_PLAYER, timed, 1000, Id::NULL);
+        assert_eq!(skill.health_recovery(1700), 0.);
+        assert_eq!(skill.health_recovery(2000), 9.);
+        skill.spend_health(2100, false);
+        assert_eq!(skill.health_recovery(2800), 0.);
+        assert_eq!(skill.health_recovery(3000), 4.5);
+        skill.spend_health(3100, true);
+        assert_eq!(skill.health_recovery(5500), 0.);
+        assert_eq!(skill.health_recovery(5700), 4.5);
+        assert_eq!(skill.health_recovery(5800), 4.5);
+    }
+
+    #[test]
+    fn killstar_keeps_its_duration_until_the_first_accepted_round() {
+        let item = Id::from_guid("E514ACF964F68BC10005E3CDB7AB8853").unwrap();
+        let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(item).unwrap().mechanic else { panic!("Killstar") };
+        let mut skill = EquippedSkill::accepted(item, LOCAL_PLAYER, timed, 1000, Id::NULL);
+        assert_eq!(skill.update(50_000), None);
+        assert!(!skill.expired(50_000));
+        skill.fired(50_000);
+        assert_eq!(skill.update(65_000), Some(500));
+        assert!(!skill.expired(69_999));
+        assert!(skill.expired(70_000));
+        // Each burst answers FiredWeapon's wait once, then FiredWeaponEnded's once the rounds stop.
+        let mut burst = EquippedSkill::accepted(item, LOCAL_PLAYER, timed, 1000, Id::NULL);
+        assert_eq!(burst.fire_wait(2000), None, "no round yet");
+        burst.fired(2000);
+        assert_eq!(burst.fire_wait(2010), Some(32015));
+        burst.fired(2060);
+        assert_eq!(burst.fire_wait(2100), None);
+        assert_eq!(burst.fire_wait(2310), None, "a short gap between input batches is still the burst");
+        assert_eq!(burst.fire_wait(2311), Some(32016));
+        assert_eq!(burst.fire_wait(9000), None);
+        burst.fired(9000);
+        assert_eq!(burst.fire_wait(9001), Some(32015), "the next burst waits again");
+        // LastBulletOfAClip asks for Ultra009_Lockout; the server applies it, and its graph overheats the weapon.
+        let ammo = timed.health_ammo.unwrap();
+        let lockout = ammo.overheat.unwrap();
+        assert_eq!((lockout.status_action, lockout.status_script, lockout.blocks_fire, ammo.overheat_ms),
+            (Id::from_guid("DC599D7566879C5A0002DB40DECAB223").unwrap(), Some(Id::from_guid("DC599D7566879E3300032175C7EC25ED").unwrap()), true, 2500));
     }
 
     #[test]
