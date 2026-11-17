@@ -388,6 +388,11 @@
         "worldXor": "0x7abe9754c3a072e7",
         "managerSubtract": "0x5706c69c8d5ef847"
       },
+      "streaming": {
+        "manager": "0x1e0",
+        "flags": "0x30",
+        "completeMask": "0x10"
+      },
       "context": {
         "cipher": "SubtractRotate",
         "first": "0x73b1738",

@@ -670,7 +670,10 @@ impl Member {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        if self.ready { return None; }
+        if self.ready {
+            // A menu reload can clear the server-ready confirmation after the first reply.
+            return (self.world.kind == WorldKind::Menu).then(|| ("enter-world", events::enter_world(self.build)));
+        }
         let (label, enter_world) = match &mut self.gameplay {
             Some(gameplay) => (if self.world.kind == WorldKind::Match { "match-enter-world" } else { "practice-enter-world" },
                 gameplay.on_player_ready(self.build, &self.ids, server_clock)?),
@@ -796,9 +799,13 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("battlecat-menu-ready-{}-{}", std::process::id(), build.name));
             let mut member = Member::new(build, world, ids, Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
                 EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
-            assert!(member.on_player_ready(0).is_some());
+            member.player.owned.push(Id { low: 7, high: 8 });
+            let (_, initial) = member.on_player_ready(0).unwrap();
+            assert!(initial.len() > events::enter_world(build).len());
             assert!(member.ready);
-            assert!(member.on_player_ready(1).is_none());
+            let (label, frames) = member.on_player_ready(1).unwrap();
+            assert_eq!(label, "enter-world");
+            assert_eq!(frames, events::enter_world(build), "retry acknowledges entry without repeating initialization");
         }
     }
 
