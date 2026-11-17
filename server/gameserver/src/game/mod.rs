@@ -104,6 +104,8 @@ pub struct Shared {
     sequence: i32,
     spawn: crate::content::Spawn,
     incarnation: u64,
+    /// Whether their first spawn completed.
+    deployed: bool,
     selected_weapon: usize,
     team: Option<team::Team>,
     /// Their agent state bits: which are known, and their values.
@@ -347,6 +349,7 @@ impl Member {
             ..ExitAfterlife::spawn(remote.entity, other.spawn) }.message(self.build, &self.ids));
         remote.appearance = other.appearance.clone();
         remote.incarnation = other.incarnation;
+        remote.deployed = other.deployed;
         remote.playback = input::Playback::after(other.sequence);
         Ok(frames)
     }

@@ -1058,25 +1058,51 @@ pub struct Content {
     pub bots: Bots,
 }
 
-/// Player bots: the factions and loadout profiles they choose from and their skill levels.
+/// Player bots: allies fill teams that have players, heroes a team without, and their skill levels.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Bots {
-    pub factions: Vec<i32>,
-    /// A bot's profile is this prefix, four hex digits of its name index and eight of a counter; the proxy's
-    /// profile cache reads the name back from it.
+    /// A bot's profile is this prefix, four hex digits of its name index (`Bots::name`) and eight of a counter;
+    /// the proxy's profile cache reads the name back from it.
     pub profile_prefix: String,
-    pub names: Vec<String>,
-    pub profiles: Vec<BotProfile>,
+    pub allies: BotAllies,
+    pub heroes: Vec<BotHero>,
     pub difficulties: BotDifficulties,
+}
+
+impl Bots {
+    /// Ally names first, then hero names.
+    pub fn name(&self, index: usize) -> &str {
+        self.allies.names.get(index).unwrap_or_else(|| &self.heroes[index - self.allies.names.len()].look.name)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BotProfile {
-    pub name: String,
-    pub max_per_team: usize,
+pub struct BotAllies {
+    pub names: Vec<String>,
     pub loadouts: Vec<Id>,
+    /// How many allies of one team may share a look.
+    pub max_per_team: usize,
+    pub profiles: Vec<BotLook>,
+}
+
+/// A bot's faction and character in the outfit it wears.
+#[derive(Debug, Deserialize)]
+pub struct BotLook {
+    pub name: String,
+    pub faction: i32,
+    pub character: Id,
+    pub outfit: Id,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotHero {
+    #[serde(flatten)]
+    pub look: BotLook,
+    pub loadout: Id,
+    pub blocked_ability: Id,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1318,7 +1344,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         talents: entry.talents,
         melee_special_damage: entry.melee_special_damage,
     })).collect();
-    let characters = read::<CharacterFile>(&folder.join("characters.json"))?.characters.into_iter().map(|entry| (entry.id, Character {
+    let characters: HashMap<Id, Character> = read::<CharacterFile>(&folder.join("characters.json"))?.characters.into_iter().map(|entry| (entry.id, Character {
         faction: entry.faction,
         female: entry.gender == 0,
         default_outfit: entry.default_outfit.map(|outfit| outfit.id),
@@ -1345,14 +1371,20 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         anyhow::ensure!(abilities.insert(ability.item, ability).is_none(), "{} is described twice", ability.item.to_guid());
     }
     let bots: Bots = read(&folder.join("bots.json"))?;
-    for profile in &bots.profiles {
-        anyhow::ensure!(!profile.loadouts.is_empty() && profile.max_per_team > 0, "bot profile {} has no loadouts", profile.name);
-        for loadout in &profile.loadouts {
-            anyhow::ensure!(loadouts.iter().any(|known: &Loadout| known.id == *loadout), "bot loadout {} is not a preset loadout", loadout.to_guid());
-        }
+    let preset = |loadout: &Id| loadouts.iter().any(|known: &Loadout| known.id == *loadout);
+    let worn = |look: &BotLook| characters.get(&look.character).is_some_and(|character| character.faction == look.faction)
+        && factions.contains_key(&look.faction) && look.outfit != Id::NULL;
+    anyhow::ensure!(!bots.allies.names.is_empty() && !bots.allies.profiles.is_empty() && bots.allies.max_per_team > 0
+        && !bots.allies.loadouts.is_empty() && bots.allies.loadouts.iter().all(preset), "bot allies need names, looks and preset loadouts");
+    for look in bots.allies.profiles.iter().chain(bots.heroes.iter().map(|hero| &hero.look)) {
+        anyhow::ensure!(worn(look), "bot look {} has no character of its faction", look.name);
     }
-    anyhow::ensure!(bots.factions.iter().all(|faction| factions.contains_key(faction)), "a bot faction is unknown");
-    anyhow::ensure!(!bots.names.is_empty() && bots.names.len() <= 0x1_0000, "bots need 1 to 65536 names");
+    for hero in &bots.heroes {
+        anyhow::ensure!(preset(&hero.loadout), "bot hero {}'s loadout is not a preset loadout", hero.look.name);
+        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| ability != hero.blocked_ability),
+            "bot hero {} has no ability left", hero.look.name);
+    }
+    anyhow::ensure!(bots.allies.names.len() + bots.heroes.len() <= 0x1_0000, "bots need at most 65536 names");
     let content = Content {
         maps: maps.maps,
         practice_zone,

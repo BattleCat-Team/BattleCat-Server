@@ -115,6 +115,8 @@ pub struct Remote {
     /// The appearance this client was last sent.
     pub appearance: Appearance,
     pub incarnation: u64,
+    /// Whether this client saw the owner's first spawn complete.
+    pub deployed: bool,
     /// Its deployed abilities by the owner's graph instance, under this client's IDs.
     deployments: HashMap<Id, Deployment>,
     /// Its ultimates by graph instance, under this client's child graph, and whether they stopped.
@@ -196,7 +198,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 

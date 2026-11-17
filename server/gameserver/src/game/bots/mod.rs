@@ -54,15 +54,50 @@ pub fn supported(build: &Build) -> bool {
     build.matchmaking.player_bots
 }
 
-/// Profiles each team already uses, for the original per-team profile limits.
+/// The looks, heroes and names a match's bots already use, for the original per-team limits.
 #[derive(Default)]
 pub struct Roster {
-    profiles: [Vec<usize>; 2],
+    looks: [Vec<usize>; 2],
+    heroes: [Vec<usize>; 2],
+    names: Vec<usize>,
+}
+
+/// What a bot plays: its name index, look and loadout, and the ability it may not choose.
+struct Pick {
+    name: usize,
+    look: &'static content::BotLook,
+    loadout: Id,
+    blocked_ability: Option<Id>,
+}
+
+impl Roster {
+    /// One of the six heroes when `heroes` and the team still lacks one, otherwise an ally.
+    fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
+        let bots = &content::get().bots;
+        let open: Vec<usize> = (0..bots.heroes.len()).filter(|hero| heroes && !self.heroes[team].contains(hero)).collect();
+        if !open.is_empty() {
+            let index = open[brain.pick(open.len())];
+            self.heroes[team].push(index);
+            let hero = &bots.heroes[index];
+            return Ok(Pick { name: bots.allies.names.len() + index, look: &hero.look, loadout: hero.loadout,
+                blocked_ability: Some(hero.blocked_ability) });
+        }
+        let allies = &bots.allies;
+        let looks: Vec<usize> = (0..allies.profiles.len())
+            .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
+        let names: Vec<usize> = (0..allies.names.len()).filter(|name| !self.names.contains(name)).collect();
+        anyhow::ensure!(!looks.is_empty() && !names.is_empty(), "the bot allies have no look or name left");
+        let (look, name) = (looks[brain.pick(looks.len())], names[brain.pick(names.len())]);
+        self.looks[team].push(look);
+        self.names.push(name);
+        Ok(Pick { name, look: &allies.profiles[look], loadout: allies.loadouts[brain.pick(allies.loadouts.len())], blocked_ability: None })
+    }
 }
 
 /// A bot in roster place `index` of `plan`'s match (team `index % 2`, slot `index / 2`, as the proxy
-/// places players), ready and with its faction, character and loadout chosen.
-pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Difficulty, roster: &mut Roster, log: EventLog)
+/// places players), ready and with its faction, character and loadout chosen. `heroes` gives a team
+/// without players the original's hero bots.
+pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Difficulty, heroes: bool, roster: &mut Roster, log: EventLog)
     -> anyhow::Result<Member> {
     let bots = &content::get().bots;
     let team = index % 2;
@@ -72,37 +107,26 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
-    let name = index % bots.names.len();
-    let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
-        profile: format!("{}{name:04x}{:08x}", bots.profile_prefix, conn & 0xffff_ffff),
-        name: bots.names[name].clone() });
-    let world = World { kind: WorldKind::Match, map: plan.map.world };
-    let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),
-        crate::backend::PlayerData::default(), Vec::new()).with_match(plan);
     let mut brain = Brain::new(difficulty.values(), seed);
+    let pick = roster.pick(team, heroes, &mut brain)?;
+    let look = pick.look;
+    let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
+        profile: format!("{}{:04x}{:08x}", bots.profile_prefix, pick.name, conn & 0xffff_ffff),
+        name: bots.name(pick.name).to_owned() });
+    let world = World { kind: WorldKind::Match, map: plan.map.world };
+    let data = crate::backend::PlayerData { outfits: [(look.character, look.outfit)].into(), ..Default::default() };
+    let mut member = Member::new(build, world, IdTable::default(), admission, log, conn, practice::Settings::default(),
+        data, Vec::new()).with_match(plan);
     member.bootstrap()?;
     let now = member.server_clock();
     member.on_player_ready(now).context("a new bot is ready")?;
 
-    let factions: Vec<i32> = bots.factions.iter().copied().filter(|&faction| faction < build.layout.faction_none).collect();
-    let faction = factions[brain.pick(factions.len())];
-    let data = content::get().faction(faction).context("bot faction")?;
-    let ability = data.abilities[brain.pick(data.abilities.len())];
-    let mut characters: Vec<Id> = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
-        .map(|(&id, _)| id).collect();
-    characters.sort_by_key(|id| (id.high, id.low));
-    anyhow::ensure!(!characters.is_empty(), "faction {faction} has no characters");
-    let character = characters[brain.pick(characters.len())];
-    let open: Vec<usize> = (0..bots.profiles.len()).filter(|&profile| roster.profiles[team].iter()
-        .filter(|&&used| used == profile).count() < bots.profiles[profile].max_per_team).collect();
-    let profile = open.get(brain.pick(open.len().max(1))).copied().unwrap_or(0);
-    roster.profiles[team].push(profile);
-    let loadouts = &bots.profiles[profile].loadouts;
-    let loadout = loadouts[brain.pick(loadouts.len())];
-
+    let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
+        .filter(|&ability| Some(ability) != pick.blocked_ability).collect();
+    let ability = abilities[brain.pick(abilities.len())];
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
-    gameplay.player.choose_kit(faction, ability, character);
-    gameplay.on_loadout(build, LoadoutId::Preset(loadout), &mut member.ids)?;
+    gameplay.player.choose_kit(look.faction, ability, look.character);
+    gameplay.on_loadout(build, LoadoutId::Preset(pick.loadout), &mut member.ids)?;
     member.brain = Some(Box::new(brain));
     Ok(member)
 }

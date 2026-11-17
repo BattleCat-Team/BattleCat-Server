@@ -1,79 +1,257 @@
 {
-  "comment": "Player bots that fill open match slots. Profiles, loadouts and difficulty values follow the original player bot data (player_bot_profiles, player_bot_difficulty_profiles); angles are degrees as heading;pitch, times seconds.",
-  "factions": [0, 1, 4, 7, 8, 11],
-  "profilePrefix": "b0700000-0000-4000-8000-",
-  "names": ["Bot Viper", "Bot Ghost", "Bot Raven", "Bot Falcon", "Bot Hunter", "Bot Wolf", "Bot Cobra", "Bot Hawk", "Bot Shadow", "Bot Saber", "Bot Spectre", "Bot Titan"],
-  "profiles": [
-    {
-      "name": "Assault",
-      "maxPerTeam": 5,
-      "loadouts": ["EC556D615F737E2800030008DA78AECE", "EC556D615F737E320003002F9517F25E", "EC556D615F737E3C00030057331C07C1"]
-    },
-    {
-      "name": "Sniper",
-      "maxPerTeam": 1,
-      "loadouts": ["EC556D615F737E56000300C1C922E652", "EC556D615F737E58000300CAFE3EB225"]
-    },
-    {
-      "name": "Shotgun",
-      "maxPerTeam": 2,
-      "loadouts": ["EC556D615F737E4E0003009CC76A1252"]
-    }
+ "comment": "Player bots that fill open match slots, after the original Versus Bots data: allies (bot_vs_ally, player_bot_profiles, player_bot_cosmetic_profiles) fill teams with players, the six heroes (bot_vs_<faction>) a team without players; each look's outfit belongs to its character. Difficulty values follow player_bot_difficulty_profiles; angles are degrees as heading;pitch, times seconds.",
+ "profilePrefix": "b0700000-0000-4000-8000-",
+ "allies": {
+  "names": [
+   "VS BOTS DEV 1",
+   "VS BOTS DEV 2",
+   "VS BOTS DEV 3",
+   "VS BOTS DEV 4",
+   "VS BOTS DEV 5",
+   "VS BOTS DEV 6",
+   "VS BOTS DEV 7",
+   "VS BOTS DEV 8",
+   "VS BOTS DEV 9",
+   "VS BOTS DEV 10",
+   "VS BOTS DEV 11",
+   "VS BOTS DEV 12"
   ],
-  "difficulties": {
-    "weak": {
-      "aimSpring": [7, 45],
-      "aimDamper": [2, 7],
-      "maxAimAngularVelocity": 160,
-      "imperfectTargetDuration": 0.6,
-      "maxAimTime": 3.0,
-      "bestAim": [0.5, 0.25],
-      "worstAim": [15, 10],
-      "anticipation": -1,
-      "shootHesitation": 0.1,
-      "shootReaction": 0.2,
-      "anglesToShoot": [6, 6],
-      "anglesToStopShoot": [20, 20],
-      "combatPauseLikelihood": 1.0,
-      "combatPause": 6,
-      "headAim": 0.2,
-      "minRangeForHeadshot": 5
-    },
-    "medium": {
-      "aimSpring": [80, 80],
-      "aimDamper": [9.8, 9.8],
-      "maxAimAngularVelocity": 180,
-      "imperfectTargetDuration": 0.4,
-      "maxAimTime": 1.5,
-      "bestAim": [0.1, 0.05],
-      "worstAim": [9, 7],
-      "anticipation": 0.4,
-      "shootHesitation": 0,
-      "shootReaction": 0.1,
-      "anglesToShoot": [1.5, 1.5],
-      "anglesToStopShoot": [10, 10],
-      "combatPauseLikelihood": 0.25,
-      "combatPause": 1.5,
-      "headAim": 0.6,
-      "minRangeForHeadshot": 4
-    },
-    "strong": {
-      "aimSpring": [80, 80],
-      "aimDamper": [9.8, 9.8],
-      "maxAimAngularVelocity": 300,
-      "imperfectTargetDuration": 0.2,
-      "maxAimTime": 1.0,
-      "bestAim": [0.05, 0.025],
-      "worstAim": [7, 3],
-      "anticipation": 0.5,
-      "shootHesitation": 0,
-      "shootReaction": 0.1,
-      "anglesToShoot": [1.5, 1.5],
-      "anglesToStopShoot": [5, 5],
-      "combatPauseLikelihood": 0.25,
-      "combatPause": 0.7,
-      "headAim": 0.8,
-      "minRangeForHeadshot": 4
-    }
+  "loadouts": [
+   "EC556D615F737E3C00030057331C07C1",
+   "EC556D615F737E56000300C1C922E652",
+   "EC556D615F737E2800030008DA78AECE",
+   "EC556D615F737E4E0003009CC76A1252",
+   "EC556D615F737E58000300CAFE3EB225",
+   "EC556D615F737E320003002F9517F25E"
+  ],
+  "maxPerTeam": 2,
+  "profiles": [
+   {
+    "name": "GSK Epic",
+    "faction": 11,
+    "character": "EBD6BCB56242C70E0002FB3A98BCDF40",
+    "outfit": "5EEE8DEE64C438710002C0D9B37E68B6"
+   },
+   {
+    "name": "GSK Legendary",
+    "faction": 11,
+    "character": "EBD6BCB5624C114B0002BC7C8CCF252E",
+    "outfit": "E51168FC64BF3C5400061E2B6C528323"
+   },
+   {
+    "name": "Cleaners Epic",
+    "faction": 0,
+    "character": "75CD3A246160DE670002FE2E1349B63B",
+    "outfit": "FF48FE12646D1D6D000306C87B1409F2"
+   },
+   {
+    "name": "Cleaners Legendary",
+    "faction": 0,
+    "character": "C520FEC060392FD700050A06DD0F6C78",
+    "outfit": "FF48FE1263E93F3E0002D4276D548D62"
+   },
+   {
+    "name": "Echelon Epic",
+    "faction": 4,
+    "character": "EBD6BCB562288DAA00079F8D664F099F",
+    "outfit": "FF48FE12646BE68E00030A06DAF8021D"
+   },
+   {
+    "name": "Echelon Legendary",
+    "faction": 4,
+    "character": "EBD6BCB562288DAA00079F8D664F099F",
+    "outfit": "1D0A1898646B814700049681C4BBE061"
+   },
+   {
+    "name": "Phantom Epic",
+    "faction": 8,
+    "character": "C520FEC0621CA74D00031E123A35E938",
+    "outfit": "FF48FE12646BD9080002BFACF28A3948"
+   },
+   {
+    "name": "Phantom Legendary",
+    "faction": 8,
+    "character": "C520FEC0621CA74D00031E146DFA81F2",
+    "outfit": "FF0CDA2A654EA7F500031C48CED763FA"
+   },
+   {
+    "name": "DedSec Legendary",
+    "faction": 1,
+    "character": "4FCD3ABC60EDA4A00003E2E8C4F52761",
+    "outfit": "1D0A18986459169B0004DAB262911F41"
+   },
+   {
+    "name": "Libertad Epic",
+    "faction": 7,
+    "character": "C520FEC0621CA18A00035B9C4A212451",
+    "outfit": "5EEE8DEE64C9677D000304AA66E195FF"
+   },
+   {
+    "name": "Libertad Legendary",
+    "faction": 7,
+    "character": "C520FEC0621CA18A00035B9BD943B6E6",
+    "outfit": "1D0A189864E4FB8C0004E3C7673A9E0C"
+   }
+  ]
+ },
+ "heroes": [
+  {
+   "name": "Robo Kaptan",
+   "faction": 11,
+   "character": "EBD6BCB5624C114F0002BC7DDA8B9B09",
+   "outfit": "821702B764C29973000304C9BA584080",
+   "loadout": "EC556D615F737E2800030008DA78AECE",
+   "blockedAbility": "93D30865621F870E0002BAC0D7BDD89E"
+  },
+  {
+   "name": "Robo Green",
+   "faction": 0,
+   "character": "C520FEC060392FD700050A04DCC42BCE",
+   "outfit": "841B42A264CAA0B20002D6CF80EEBDBB",
+   "loadout": "EC556D615F737E3C00030057331C07C1",
+   "blockedAbility": "2736EF8C61FC79A20002BA8DDD6A19EA"
+  },
+  {
+   "name": "Robo Samir",
+   "faction": 4,
+   "character": "C520FEC0621CAC370002E103CB1681A7",
+   "outfit": "1D0A1898647A07BD0004DC7B45D28734",
+   "loadout": "EC556D615F737E58000300CAFE3EB225",
+   "blockedAbility": "2736EF8C5DA4EE3000032CABA2AE0648"
+  },
+  {
+   "name": "Robo Singa",
+   "faction": 8,
+   "character": "C520FEC0621CA74D00031E123A35E938",
+   "outfit": "585B8F6565F0B4480002C1EA6CDA8C3F",
+   "loadout": "EC556D615F737E320003002F9517F25E",
+   "blockedAbility": "2736EF8C5E72F0C50003224BF99271FD"
+  },
+  {
+   "name": "Robo Jing",
+   "faction": 1,
+   "character": "4FCD3ABC60EDA4A00003E2EA6A2F25A1",
+   "outfit": "FF48FE1264384691000303CFC2450DCD",
+   "loadout": "EC556D615F737E2800030008DA78AECE",
+   "blockedAbility": "93D3086562B5BA440011B9FB1942B98B"
+  },
+  {
+   "name": "Robo Iselda",
+   "faction": 7,
+   "character": "C520FEC0621CA18A00035B9D93A9BD83",
+   "outfit": "1D0A1898646D18550004DA9ABFB3187D",
+   "loadout": "EC556D615F737E320003002F9517F25E",
+   "blockedAbility": "2736EF8C5E3874D00004E7BEEE0A72DB"
   }
+ ],
+ "difficulties": {
+  "weak": {
+   "aimSpring": [
+    7,
+    45
+   ],
+   "aimDamper": [
+    2,
+    7
+   ],
+   "maxAimAngularVelocity": 160,
+   "imperfectTargetDuration": 0.6,
+   "maxAimTime": 3.0,
+   "bestAim": [
+    0.5,
+    0.25
+   ],
+   "worstAim": [
+    15,
+    10
+   ],
+   "anticipation": -1,
+   "shootHesitation": 0.1,
+   "shootReaction": 0.2,
+   "anglesToShoot": [
+    6,
+    6
+   ],
+   "anglesToStopShoot": [
+    20,
+    20
+   ],
+   "combatPauseLikelihood": 1.0,
+   "combatPause": 6,
+   "headAim": 0.2,
+   "minRangeForHeadshot": 5
+  },
+  "medium": {
+   "aimSpring": [
+    80,
+    80
+   ],
+   "aimDamper": [
+    9.8,
+    9.8
+   ],
+   "maxAimAngularVelocity": 180,
+   "imperfectTargetDuration": 0.4,
+   "maxAimTime": 1.5,
+   "bestAim": [
+    0.1,
+    0.05
+   ],
+   "worstAim": [
+    9,
+    7
+   ],
+   "anticipation": 0.4,
+   "shootHesitation": 0,
+   "shootReaction": 0.1,
+   "anglesToShoot": [
+    1.5,
+    1.5
+   ],
+   "anglesToStopShoot": [
+    10,
+    10
+   ],
+   "combatPauseLikelihood": 0.25,
+   "combatPause": 1.5,
+   "headAim": 0.6,
+   "minRangeForHeadshot": 4
+  },
+  "strong": {
+   "aimSpring": [
+    80,
+    80
+   ],
+   "aimDamper": [
+    9.8,
+    9.8
+   ],
+   "maxAimAngularVelocity": 300,
+   "imperfectTargetDuration": 0.2,
+   "maxAimTime": 1.0,
+   "bestAim": [
+    0.05,
+    0.025
+   ],
+   "worstAim": [
+    7,
+    3
+   ],
+   "anticipation": 0.5,
+   "shootHesitation": 0,
+   "shootReaction": 0.1,
+   "anglesToShoot": [
+    1.5,
+    1.5
+   ],
+   "anglesToStopShoot": [
+    5,
+    5
+   ],
+   "combatPauseLikelihood": 0.25,
+   "combatPause": 0.7,
+   "headAim": 0.8,
+   "minRangeForHeadshot": 4
+  }
+ }
 }

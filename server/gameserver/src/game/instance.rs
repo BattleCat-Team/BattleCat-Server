@@ -1603,13 +1603,14 @@ impl Instance {
         let mut shared = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
-            // A soldier created before its owner deploys can keep a broken pose until its first respawn (S2, live under load).
-            if !member.gameplay.as_ref().is_some_and(|practice| practice.spawned()) { continue }
+            // The pre-match lineup shows teammates' soldiers, so they exist from placement on.
+            let Some(gameplay) = member.gameplay.as_ref().filter(|gameplay| gameplay.placed()) else { continue };
+            let deployed = gameplay.spawned();
             let Some(appearance) = member.appearance() else { continue };
             let Some(sequence) = member.relayed.or_else(|| member.input_checkpoint().map(|checkpoint| checkpoint.sequence)) else { continue };
             member.relayed = Some(sequence);
             let player = &member.gameplay.as_ref().expect("playing member").player;
-            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, spawn: player.position, incarnation: player.incarnation,
+            shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, spawn: player.position, incarnation: player.incarnation, deployed,
                 selected_weapon: player.inventory.selected_weapon, team: member.team, state: member.state, ongoing: member.ongoing(),
                 profile: member.admission.player.profile.clone(), name: member.admission.player.name.clone(),
                 pose: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::Pose),
@@ -1631,7 +1632,8 @@ impl Instance {
                 }
                 match seat.member.remotes.get(&other.conn) {
                     None => {}
-                    Some(Some(remote)) if remote.incarnation != other.incarnation => {
+                    // A soldier created before its owner deploys keeps a broken pose until it respawns (S2, live).
+                    Some(Some(remote)) if remote.incarnation != other.incarnation || remote.deployed != other.deployed => {
                         match seat.member.respawn_remote(other) {
                             Ok(frames) => { seat.send(("remote-respawn", frames), log); }
                             Err(error) => log.event("remote-respawn-failed", json!({"conn": seat.member.conn(), "other": other.conn,
@@ -1659,6 +1661,7 @@ impl Instance {
                         frames.extend(other.state.snapshot(seat.member.build, entity, &seat.member.ids));
                         let mut remote = Remote::new(entity, inventory, other.appearance.clone(), other.sequence);
                         remote.incarnation = other.incarnation;
+                        remote.deployed = other.deployed;
                         seat.member.remotes.insert(other.conn, Some(remote));
                         for ongoing in &other.ongoing {
                             match seat.member.render_shown(other.conn, ongoing) {
@@ -2877,8 +2880,10 @@ impl Instance {
         if !super::bots::supported(build) { return; }
         let mut roster = super::bots::Roster::default();
         self.roam = Some(super::bots::roam(build, &plan));
+        // Players fill roster places in order, alternating Alpha and Bravo.
+        let played = |team: usize| (0..plan.roster_size).any(|index| index % 2 == team);
         for index in plan.roster_size..plan.capacity {
-            match super::bots::member(build, plan, index, difficulty, &mut roster, self.log.clone()) {
+            match super::bots::member(build, plan, index, difficulty, !played(index % 2), &mut roster, self.log.clone()) {
                 Ok(mut member) => {
                     self.log.event("bot-joined", json!({"instance": self.id, "conn": member.conn(), "team": member.team,
                         "name": member.admission.player.name}));
@@ -3158,6 +3163,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bots_wear_the_original_versus_looks_and_join_the_pre_match_lineup() {
+        use super::super::{input::Checkpoint, loadout::LoadoutId, match_world};
+        let build = crate::build::season3();
+        let log = log("bot-looks");
+        let plan = match_world::Plan { roster_size: 1, ..match_world::test_plan(build, 1, 0, 0, 12) };
+        let mut member = match_member(1, plan, &log);
+        member.bootstrap().unwrap();
+        member.on_player_ready(0).unwrap();
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.on_loadout(build, LoadoutId::Custom(0), &mut member.ids).unwrap();
+        gameplay.respawn(build, plan.spawn, &mut member.ids, 0).unwrap();
+        gameplay.player.input = Some(Checkpoint { sequence: 1, clock: 0 });
+        let (outgoing, _queue) = channel(65536);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium)));
+        let mut instance = Instance { id: 1, match_flow: Some(match_world::Flow::new(plan, Instant::now())), members: vec![Seat { member, outgoing, slot: 0 }],
+            next_slot: 1, roam: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
+        instance.add_bots();
+        assert_eq!(instance.members.len(), 12);
+        // A bot applies its kit with its first input.
+        for _ in 0..5 { instance.on_tick(); }
+        let bots = &crate::content::get().bots;
+        let mut names = std::collections::HashSet::new();
+        for seat in &instance.members[1..] {
+            let bot = &seat.member;
+            let name = bot.admission.player.name.as_str();
+            assert!(names.insert(name), "{name} plays twice");
+            let looks: Vec<_> = if bot.team == Some(team::Team::Alpha) {
+                assert!(name.starts_with("VS BOTS DEV "), "{name} joins the player's team as an ally");
+                bots.allies.profiles.iter().collect()
+            } else {
+                assert!(name.starts_with("Robo "), "{name} is one of the heroes");
+                bots.heroes.iter().map(|hero| &hero.look).collect()
+            };
+            let appearance = bot.appearance().unwrap();
+            assert!(looks.iter().any(|look| appearance.character == Some(look.character) && appearance.outfit == Some(look.outfit)), "{name} wears its look");
+        }
+        assert_eq!(names.iter().filter(|name| name.starts_with("Robo ")).count(), 6, "the bot team has every hero");
+        let player = &instance.members[0].member;
+        assert!(instance.members[1..].iter().all(|seat| !seat.member.gameplay.as_ref().unwrap().spawned()), "the match has not started");
+        assert!(instance.members[1..].iter().all(|seat| matches!(player.remotes.get(&seat.member.conn()), Some(Some(_)))),
+            "the lineup shows every placed bot before the match starts");
+    }
+
+    #[tokio::test]
     async fn a_respawn_request_during_the_respawn_delay_respawns_when_it_ends() {
         use super::super::{loadout::LoadoutId, match_world};
         use crate::wire::{FrameReader, Message};
@@ -3309,8 +3360,25 @@ mod tests {
                 match_id: members[0].member.match_plan().map(|p| p.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            fn sent(queue: &mut Receiver<Outgoing>) -> Vec<Message> {
+                let mut frames = FrameReader::default();
+                while let Ok((_, data)) = queue.try_recv() { frames.push(&data); }
+                std::iter::from_fn(|| frames.next_frame().unwrap()).map(|f| Message::parse(&f).unwrap()).collect()
+            }
             instance.share();
-            assert!(instance.members.iter().all(|seat| seat.member.remotes.is_empty()), "nobody is shown before deploying");
+            assert!(instance.members.iter().all(|seat| seat.member.remotes.is_empty()), "nobody is shown before placement");
+            for seat in &mut instance.members { seat.member.gameplay.as_mut().unwrap().on_teleport_finished(); }
+            instance.share();
+            for (index, queue) in queues.iter_mut().enumerate() {
+                let member = &instance.members[index].member;
+                let remote = member.remotes[&(2 - index)].as_ref().unwrap();
+                assert!(remote.appearance.character.is_some());
+                assert!(!remote.deployed);
+                assert_eq!(remote.inventory.selected_weapon, 0, "the primary weapon is drawn without a client equip request");
+                let sent = sent(queue);
+                assert!(sent.iter().any(|m| Some(m.opcode) == build.events.create_player), "the pre-match lineup shows placed teammates");
+                assert!(sent.iter().any(|m| m.opcode == build.events.inventory_equip));
+            }
             for seat in &mut instance.members {
                 let member = &mut seat.member;
                 let spawn = member.match_plan().unwrap().spawn;
@@ -3318,15 +3386,8 @@ mod tests {
             }
             instance.share();
             for (index, queue) in queues.iter_mut().enumerate() {
-                let member = &instance.members[index].member;
-                let remote = member.remotes[&(2 - index)].as_ref().unwrap();
-                assert!(remote.appearance.character.is_some());
-                assert_eq!(remote.inventory.selected_weapon, 0, "the primary weapon is drawn without a client equip request");
-                let mut frames = FrameReader::default();
-                while let Ok((_, data)) = queue.try_recv() { frames.push(&data); }
-                let sent = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|f| Message::parse(&f).unwrap()).collect::<Vec<_>>();
-                assert!(sent.iter().any(|m| Some(m.opcode) == build.events.create_player));
-                assert!(sent.iter().any(|m| m.opcode == build.events.inventory_equip));
+                assert!(instance.members[index].member.remotes[&(2 - index)].as_ref().unwrap().deployed);
+                assert!(sent(queue).iter().any(|m| m.opcode == build.events.exit_afterlife), "deploying respawns the soldier");
             }
         }
     }

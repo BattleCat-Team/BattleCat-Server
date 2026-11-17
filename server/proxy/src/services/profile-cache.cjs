@@ -7,6 +7,7 @@ const { Reader, varint, string, packet, nativeUuid } = require("../wire.cjs");
 const { DATA_DIRECTORY } = require("../../../backend/src/build-policy.cjs");
 
 const BOTS = JSON.parse(fs.readFileSync(path.join(DATA_DIRECTORY, "content", "bots.json"), "utf8"));
+const BOT_NAMES = [...BOTS.allies.names, ...BOTS.heroes.map((hero) => hero.name)];
 
 /// Uplay, the typed identity kind of every player.
 const UPLAY = 2;
@@ -51,7 +52,7 @@ function botName(id) {
   if (!id.startsWith(BOTS.profilePrefix)) return undefined;
   const suffix = id.slice(BOTS.profilePrefix.length);
   if (!/^[0-9a-f]{12}$/u.test(suffix)) return undefined;
-  return BOTS.names[parseInt(suffix.slice(0, 4), 16)];
+  return BOT_NAMES[parseInt(suffix.slice(0, 4), 16)];
 }
 
 function sessionOf(issuedTokens, userId) {

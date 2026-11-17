@@ -319,6 +319,11 @@ impl Gameplay {
         self.initial_spawn == InitialSpawn::Completed
     }
 
+    /// Whether the player stands at their match spawn, from the pre-match placement on.
+    pub fn placed(&self) -> bool {
+        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
+    }
+
     /// Whether the player died after their first spawn completed; before it, health is still zero.
     pub fn dead(&self) -> bool {
         self.initial_spawn == InitialSpawn::Completed && !self.player.alive()
