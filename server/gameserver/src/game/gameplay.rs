@@ -547,7 +547,7 @@ impl Gameplay {
         echoes.extend(confirm(build, ids, confirmed));
         echoes.extend(swapped);
         if confirm_ammo {
-            if stations.is_some() { player.inventory.replenish_reserves(); }
+            if stations.is_some() || player.infinite_ammo { player.inventory.replenish_reserves(); }
             echoes.extend(player.inventory.snapshot(build, LOCAL_PLAYER, ids));
         }
         let initializing = plan.is_some() && *initial_spawn != InitialSpawn::Completed;
@@ -628,7 +628,7 @@ impl Gameplay {
     pub fn admin_state(&self) -> serde_json::Value {
         let player = &self.player;
         serde_json::json!({
-            "godmode": player.godmode, "health": player.shown_health(),
+            "godmode": player.godmode, "infiniteAmmo": player.infinite_ammo, "health": player.shown_health(),
             "position": player.position.position, "heading": player.position.angle,
             "matchStarted": self.match_started, "spawnCompleted": self.initial_spawn == InitialSpawn::Completed,
             "phase": format!("{:?}", player.phase),

@@ -875,6 +875,19 @@ impl App {
                         if ui.button("Charge ultimate").on_hover_text("Fills the ultimate meter.").clicked() {
                             commands.push((format!("charge {id}"), format!("Charged the ultimate of {name}")));
                         }
+                    });
+                    // Cheats last until the player leaves this match or Practice session.
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, verb, label, help) in [("godmode", "godmode", "God mode", "Ignores all gameplay damage."),
+                            ("infiniteAmmo", "ammo", "Infinite ammo", "Reserve ammunition refills after every shot and reload.")] {
+                            // Practice always refills reserves.
+                            if verb == "ammo" && !in_match { continue; }
+                            let mut on = practice_state.as_ref().is_some_and(|state| state[key] == true);
+                            if ui.checkbox(&mut on, label).on_hover_text(help).changed() {
+                                let (state, done) = if on { ("on", "Enabled") } else { ("off", "Disabled") };
+                                commands.push((format!("{verb} {id} {state}"), format!("{done} {} for {name}", label.to_lowercase())));
+                            }
+                        }
                         if in_match {
                             let mut unlimited = practice_state.as_ref().is_some_and(|state| state["unlimited"] == true);
                             if ui.checkbox(&mut unlimited, "Unlimited abilities")

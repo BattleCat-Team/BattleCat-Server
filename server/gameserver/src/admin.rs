@@ -38,6 +38,7 @@ const HELP: &[&str] = &[
      f: v:x,y,z b:0|1 s:<text> hex:<bytes>; GUIDs are announced first",
     "health <session|all> <0-100000>",
     "godmode <session|all> <on|off>: ignore gameplay damage",
+    "ammo <session|all> <on|off>: reserve ammunition refills after every shot and reload",
     "fastmatch <session>: shorten pregame phases and set a 60-minute debug match",
     "kill <session|all>: set the player's health to zero",
     "heal <session|all>: restore the faction's full health",

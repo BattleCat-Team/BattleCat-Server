@@ -61,6 +61,8 @@ pub struct Player {
     /// Server-owned health; the client neither predicts nor reports it.
     pub(super) health: f32,
     pub(super) godmode: bool,
+    /// Reserve ammunition refills with every confirmed ammo change, as in Practice.
+    pub(super) infinite_ammo: bool,
     pub(super) aiming: bool,
     pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
@@ -136,7 +138,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -545,6 +547,14 @@ impl Player {
     pub fn choose_kit(&mut self, faction: i32, ability: Id, character: Id) {
         self.faction = Some((faction, ability, 0));
         self.characters.insert(faction, (character, 0));
+    }
+
+    /// Turning it on fills the reserves at once; a spawned player's client learns the counts.
+    pub fn set_infinite_ammo(&mut self, build: &Build, enabled: bool, ids: &IdTable) -> Vec<u8> {
+        self.infinite_ammo = enabled;
+        if !enabled { return Vec::new(); }
+        self.inventory.replenish_reserves();
+        if self.playing().is_ok() { self.inventory.snapshot(build, LOCAL_PLAYER, ids) } else { Vec::new() }
     }
 
     pub fn admin_refill(&mut self, build: &Build, ids: &IdTable) -> anyhow::Result<Vec<u8>> {

@@ -43,6 +43,8 @@ pub enum Command {
     Event { event: String, fields: Vec<Field> },
     Health(i32),
     Godmode(bool),
+    /// Reserve ammunition that never runs out.
+    InfiniteAmmo(bool),
     /// Faction, ability and optionally weapons or gadget (`none` removes it); respawns the player.
     Kit { faction: i32, ability: Option<Id>, primary: Option<Id>, secondary: Option<Id>, gadget: Option<Option<Id>> },
     FastMatch,
@@ -76,6 +78,8 @@ impl Command {
             ("state", []) => Self::State,
             ("godmode", ["on"]) => Self::Godmode(true),
             ("godmode", ["off"]) => Self::Godmode(false),
+            ("ammo", ["on"]) => Self::InfiniteAmmo(true),
+            ("ammo", ["off"]) => Self::InfiniteAmmo(false),
             ("fastmatch", []) => Self::FastMatch,
             ("kit", [faction, options @ ..]) => {
                 let faction = faction.parse().context("kit takes a faction number first")?;
@@ -136,7 +140,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "ammo" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -246,6 +250,7 @@ impl Member {
             Command::Team(_) | Command::TeamSync | Command::Score(..) => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
+            Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),
             Command::Kit { faction, ability, primary, secondary, gadget } => {
                 let content = crate::content::get();
                 let data = content.faction(*faction).with_context(|| format!("unknown faction {faction}"))?;
@@ -387,6 +392,7 @@ mod tests {
         assert_eq!(Command::parse("kill", &[]).unwrap(), Some(Command::Kill));
         assert_eq!(Command::parse("unlimited", &["on"]).unwrap(), Some(Command::Unlimited(true)));
         assert!(Command::parse("unlimited", &["yes"]).is_err());
+        assert_eq!(Command::parse("ammo", &["off"]).unwrap(), Some(Command::InfiniteAmmo(false)));
         assert_eq!(Command::parse("score", &["3", "12"]).unwrap(), Some(Command::Score(3, 12)));
         assert!(Command::parse("score", &["-1", "0"]).is_err());
         assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));
