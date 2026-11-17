@@ -9,6 +9,7 @@ use crate::wire::{Id, IdTable, Reader, Writer};
 pub mod ads;
 mod deployment;
 pub mod ballistic;
+pub mod camera;
 mod equipped;
 pub mod fire;
 mod grenade;

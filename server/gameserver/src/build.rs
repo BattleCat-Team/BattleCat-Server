@@ -39,6 +39,8 @@ pub struct Events {
     pub shield_state: Option<u16>,
     pub pulse_creation: Option<u16>,
     pub validate_targets: Option<u16>,
+    /// `ValidateCameraInfo`'s request and answer (S3 378).
+    pub validate_camera: Option<u16>,
     pub continuous_fire: Option<u16>,
     pub skill_variables: Option<u16>,
     /// A node's output values, sent by the graph's owner (S3 42).

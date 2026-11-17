@@ -602,10 +602,9 @@ impl Abilities {
             let placed = request.arguments.iter().find_map(|argument| skills::ballistic::launch(&argument.text))
                 .map(|(origin, _)| origin).filter(|&origin| skills::ballistic::distance(origin, position) <= 3.).unwrap_or(position);
             let facing = request.arguments.iter().find_map(|argument| skills::ballistic::facing(&argument.text));
-            let spawn = deployed.spawn_position.zip(facing).map(|(spawn, facing)| {
-                (spawn.variable, std::array::from_fn(|axis| placed[axis] + facing[axis] * spawn.distance))
-            });
-            let field = Field::accepted(item_type, deployed, request.instance, spawn.map_or(placed, |(_, at)| at), now);
+            let spawn = deployed.spawn_position.zip(facing)
+                .map(|(spawn, facing)| std::array::from_fn(|axis| placed[axis] + facing[axis] * spawn.distance));
+            let field = Field::accepted(item_type, deployed, request.instance, spawn.unwrap_or(placed), now);
             let mut frames = events::announce(build, ids, &field.resources());
             frames.extend(events::announce(build, ids, &[request.instance]));
             let busy = self.locked(now) || if let Some(charge) = field.charge() {
@@ -620,9 +619,6 @@ impl Abilities {
             }
             // The original receiver acknowledges this predicted instance without starting it again.
             frames.extend(field.start(LOCAL_PLAYER, request.instance, ids, build));
-            if let Some((variable, at)) = spawn {
-                frames.extend(skills::sync_vec3(build, LOCAL_PLAYER, request.instance, variable, at, ids));
-            }
             self.shown.push(Shown::Field(field));
             if field.cooldown_ms().is_some() {
                 self.ability_field = Some(field);

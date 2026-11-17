@@ -519,6 +519,9 @@ pub struct DeployedNpc {
     pub catcher: Option<Catcher>,
     pub flying_turret: Option<FlyingTurret>,
     pub legion: Option<Legion>,
+    /// Server waits in the spawning graph, answered in order once the NPC links. Spiderbot's client passes its
+    /// `SpawnNPC` node only after the first and starts the HUD's time-left bar (`SetSkillUIDuration`) after the second.
+    pub link_waits: Option<[i32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -803,11 +806,12 @@ pub struct DeployedField {
 }
 
 /// The deploy graph's server branch places its object `distance` in front of the user, on the floor, and
-/// syncs the position to networked variable `variable`; the client spawns the object there.
+/// syncs the position to its networked `variables`: Drone Swarm spawns the spike at one and centres the
+/// area and its drone VFX on the other.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnPosition {
-    pub variable: i32,
+    pub variables: [i32; 2],
     pub distance: f32,
 }
 

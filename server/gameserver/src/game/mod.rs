@@ -63,6 +63,11 @@ use loadout::{CustomLoadout, Edit, Selection};
 use gameplay::Gameplay;
 use world::{World, WorldKind};
 
+/// A camera the owner validates sits at the eyes (captured 1.55 m above the feet); movement between the
+/// client's input and this request is allowed for, as for shot origins.
+const CAMERA_HEIGHT: f32 = 1.55;
+const CAMERA_TOLERANCE: f32 = 4.;
+
 pub struct ClientEvent {
     pub stream_type: u16,
     pub frame: Vec<u8>,
@@ -516,6 +521,8 @@ impl Member {
                 Ok(()) => None,
                 Err(error) => self.rejected(event, error),
             }
+        } else if let Some(event_id) = events.validate_camera.filter(|&id| id == opcode) && self.gameplay.is_some() {
+            self.on_camera_info(event, event_id)
         } else if Some(opcode) == events.graph_outputs && self.gameplay.is_some() {
             match skills::NodeOutputs::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(outputs) if self.build.hijack_outputs_node == Some(outputs.node) => {
@@ -577,6 +584,20 @@ impl Member {
         } else {
             None
         }
+    }
+
+    /// The camera must lie at the player's eyes, within the tolerance shots get for their origin.
+    fn on_camera_info(&mut self, event: &ClientEvent, event_id: u16) -> Option<Outgoing> {
+        let info = match skills::camera::CameraInfo::parse(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(info) => info,
+            Err(error) => return self.rejected(event, error),
+        };
+        let feet = self.gameplay.as_ref()?.player.position.position;
+        let valid = skills::ballistic::distance(info.position(), [feet[0], feet[1] + CAMERA_HEIGHT, feet[2]]) <= CAMERA_TOLERANCE;
+        let mut frames = events::announce(self.build, &mut self.ids, &[info.instance]);
+        frames.extend(info.reply(event_id, world::LOCAL_PLAYER, valid, &self.ids));
+        self.log.event("camera-validated", json!({"conn": self.conn, "node": info.node, "valid": valid}));
+        Some(("camera-validated", frames))
     }
 
     fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {

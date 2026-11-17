@@ -92,7 +92,7 @@
       "blast": {
         "minDamage": 90,
         "maxDamage": 140,
-        "minRadius": 0,
+        "minRadius": 2.5,
         "maxRadius": 3
       }
     }

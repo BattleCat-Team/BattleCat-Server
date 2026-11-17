@@ -338,6 +338,9 @@
     <None Include="src\game\skills\ballistic.rs">
       <Filter>src\game\skills</Filter>
     </None>
+    <None Include="src\game\skills\camera.rs">
+      <Filter>src\game\skills</Filter>
+    </None>
     <None Include="src\game\skills\deployment.rs">
       <Filter>src\game\skills</Filter>
     </None>
@@ -1146,6 +1149,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-spiderbot-throw-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-stolas-camera-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-stolas-throw-input.hex">

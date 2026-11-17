@@ -267,6 +267,8 @@ impl Deployment {
                 frames.extend(self.spawn_result(build, actor, ids));
                 if let Some(hunter) = self.hunter {
                     for node in hunter.server_nodes { frames.extend(events::wait_for_source(build, actor, self.instance, node, ids)); }
+                } else if let Some(nodes) = self.npc.link_waits {
+                    for node in nodes { frames.extend(events::wait_for_source(build, actor, self.spawn_instance(), node, ids)); }
                 }
                 frames.extend(self.turret_metadata(build, ids));
                 if let Some(drone) = self.npc.incinerator {
@@ -739,6 +741,7 @@ mod tests {
     use crate::game::{input, world::LOCAL_PLAYER};
     use crate::wire::Message;
 
+
     #[test]
     fn ads_hands_over_after_the_thrown_model_expires_without_stretching_its_flight() {
         let weapon = Id::from_guid("93D30865621F870E0002BAC0D7BDD89E").unwrap();
@@ -1171,7 +1174,8 @@ mod tests {
         let expected = spider.spawn_result(season3(), LOCAL_PLAYER, &ids);
         let at = linked.windows(expected.len()).position(|window| window == expected).expect("the result is sent");
         let result = Message::parse(&linked[at..at + expected.len()]).unwrap();
-        assert!(linked[at + expected.len()..].is_empty(), "the animation commands wait for the client");
+        let waits: Vec<u8> = [2231, 3909].into_iter().flat_map(|node| events::wait_for_source(season3(), LOCAL_PLAYER, child, node, &ids)).collect();
+        assert_eq!(linked[at + expected.len()..], waits, "only the graph's link waits follow; the animation commands wait for the client");
         assert!(!spider.animations_due(spider.linked_at + ANIMATION_DELAY_MS - 1));
         assert!(spider.animations_due(spider.linked_at + ANIMATION_DELAY_MS));
         let mut reader = crate::wire::FrameReader::default();

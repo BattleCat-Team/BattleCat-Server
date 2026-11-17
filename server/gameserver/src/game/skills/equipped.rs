@@ -70,9 +70,14 @@ impl Field {
             WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
             myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}", self.item_type.to_guid());
         let equip = self.field.equip_script;
-        StartRequest { actor, scripts: [self.field.deploy_script, equip, equip], instance,
+        let mut frames = StartRequest { actor, scripts: [self.field.deploy_script, equip, equip], instance,
             arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: self.field.flags, reused_instance: false }.message(ids, build)
+            flags: self.field.flags, reused_instance: false }.message(ids, build);
+        // Observers run the same graph, so they need the server branch's positions too.
+        for variable in self.field.spawn_position.into_iter().flat_map(|spawn| spawn.variables) {
+            frames.extend(super::sync_vec3(build, actor, instance, variable, self.position, ids));
+        }
+        frames
     }
 
     pub fn expired(self, now: u64) -> bool { now >= self.until }

@@ -12,7 +12,7 @@
     "deployScript": "2705146762AFFDA80002FDDA0528629B",
     "flags": 12,
     "durationMs": 20000,
-    "spawnPosition": { "variable": 1, "distance": 0.85 },
+    "spawnPosition": { "variables": [1, 0], "distance": 0.85 },
     "charge": 2000,
     "activation": {
       "deployNode": 15818,

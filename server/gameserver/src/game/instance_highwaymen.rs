@@ -19,10 +19,14 @@ impl Instance {
             let target = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
-                let impact = above(player.position.position, BODY_HEIGHT);
+                if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
+                // Aim at the first body height in clear sight and line of fire: a low sight-only surface
+                // in front of the body must not hide a soldier whose head stands in the open.
+                let map = collision?;
+                let impact = [BODY_HEIGHT, EYE_HEIGHT, 0.6].into_iter().map(|height| above(player.position.position, height))
+                    .find(|&point| !map.blocked(origin, point, Query::Sight) && !map.blocked(origin, point, Query::Shot))?;
                 let range = distance(origin, impact);
-                (player.alive() && player.can_be_tech_targeted(member.build) && range <= turret.range && collision.is_some_and(|map| !map.blocked(origin, impact, Query::Sight)))
-                    .then_some((index, impact, range))
+                (range <= turret.range).then_some((index, impact, range))
             }).min_by(|a, b| a.2.total_cmp(&b.2));
             let tracked = target.map(|(index, point, _)| (self.members[index].member.conn(), point));
             let target_entity = target.and_then(|(index, _, _)| {
