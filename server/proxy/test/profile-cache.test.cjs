@@ -64,6 +64,14 @@ test("a game-server bot's identity returns the name its profile indexes", () => 
   frame.number();
   frame.number();
   assert.deepEqual([frame.number(), frame.string(61)], [2, bot]);
-  assert.equal(frame.string(63), "Bot Raven");
+  assert.equal(frame.string(63), "VS BOTS DEV 3");
+  // Hero names follow the twelve ally names.
+  const hero = new Reader(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-000c00000008"), channel, issued).response);
+  hero.number();
+  hero.number();
+  hero.number();
+  hero.number();
+  hero.string(61);
+  assert.equal(hero.string(63), "Robo Kaptan");
   assert.equal(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-ffff00000007"), channel, issued).event, "profile-cache-profile-unknown");
 });

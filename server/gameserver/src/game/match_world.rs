@@ -71,7 +71,7 @@ impl Plan {
 
     fn teams(&self) -> [TeamLayout<'static>; 2] {
         let capacity = (self.capacity / 2) as i32;
-        [TeamLayout { name: "Alpha", capacity }, TeamLayout { name: "Bravo", capacity }]
+        [TeamLayout { name: "Alpha", capacity, bots: &[] }, TeamLayout { name: "Bravo", capacity, bots: &[] }]
     }
 }
 

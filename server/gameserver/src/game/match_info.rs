@@ -479,7 +479,7 @@ mod tests {
         ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description, LITERAL_NAME, LOCAL_PLAYER, remote,
             outfit, g36.item_type, g36.modifiers[0]]);
         ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
-        let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+        let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
         let rows = [
             ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
                 stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, headshot_kills: 0, savior_kills: 0 }, outfit: Some(outfit), weapon: Some(&g36) },
@@ -506,7 +506,7 @@ mod tests {
             let map = build.matchmaking.maps.iter().find(|m| m.key == "arena").unwrap();
             let mut ids = IdTable::default();
             ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description]);
-            let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+            let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
             for (map, teams, expected) in [(None, teams.as_slice(), pending), (Some(map), teams.as_slice(), selected), (None, &[], clear)] {
                 let message = Message::parse(&lobby(build, &ids, mode, map, teams)).unwrap();
                 assert_eq!(message.opcode, build.events.match_info);
@@ -542,7 +542,7 @@ mod tests {
             let rules = mode.rules.as_ref().unwrap();
             let mut ids = IdTable::default();
             ids.add(&[Id::NULL, mode.id, mode.label, map.id, map.label, map.description]);
-            let teams = [TeamLayout { name: "Alpha", capacity: 2 }, TeamLayout { name: "Bravo", capacity: 2 }];
+            let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
             assert_eq!(Message::parse(&match_definition(build, &ids, mode, Some(map), &teams, rules.score_limit, Id::NULL)).unwrap().body, info);
             assert_eq!(Message::parse(&durations(build, rules)).unwrap().body, table);
             assert_eq!(Message::parse(&initial_scores(build)).unwrap().body, scores);

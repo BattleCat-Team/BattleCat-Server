@@ -179,13 +179,24 @@ pub struct Playlist<'a> {
 pub struct TeamLayout<'a> {
     pub name: &'a str,
     pub capacity: i32,
+    /// Bot configs and their bot counts (`myBotConfigs`); the lobby counts a team's capacity minus its bots
+    /// as player slots (S3 `1c8a850` → `221bd60`).
+    pub bots: &'static [(&'static str, i32)],
 }
+
+/// The original Versus Bots "Bot Team": one bot of each faction's config.
+pub const VERSUS_BOTS: [(&str, i32); 6] = [("bot_vs_gsk", 1), ("bot_vs_cleaner", 1), ("bot_vs_echelon", 1), ("bot_vs_phantom", 1),
+    ("bot_vs_dedsec", 1), ("bot_vs_libertad", 1)];
 
 impl TeamLayout<'_> {
     pub(super) fn write(&self, w: &mut Writer, codec: Codec) {
         w.int(self.capacity);
         if codec == Codec::Season3 { w.string(self.name); }
-        w.empty(); // Native role overrides; the ordinary player role needs none.
+        w.uint(self.bots.len() as u32);
+        for &(config, count) in self.bots {
+            w.string(config);
+            w.int(count);
+        }
     }
 }
 
@@ -334,10 +345,11 @@ pub fn offered(definitions: &[Definition]) -> Vec<Playlist<'_>> {
         playlist.is_versus_bots = definition.screen == 6;
         playlist.auto_balance_teams = !playlist.is_versus_bots;
         playlist.teams = if playlist.is_versus_bots {
-            vec![TeamLayout { name: "Player Team", capacity: definition.maximum_players as i32 }, TeamLayout { name: "Bot Team", capacity: 6 }]
+            vec![TeamLayout { name: "Player Team", capacity: definition.maximum_players as i32, bots: &[] },
+                TeamLayout { name: "Bot Team", capacity: VERSUS_BOTS.len() as i32, bots: &VERSUS_BOTS }]
         } else {
             let capacity = (definition.maximum_players / 2) as i32;
-            vec![TeamLayout { name: "Alpha", capacity }, TeamLayout { name: "Bravo", capacity }]
+            vec![TeamLayout { name: "Alpha", capacity, bots: &[] }, TeamLayout { name: "Bravo", capacity, bots: &[] }]
         };
         playlist.enable_kill_cam_replay = !playlist.is_versus_bots;
         playlist.force_session_creation_timeout_sec = if playlist.is_versus_bots { 60 } else { 30 };
@@ -362,6 +374,18 @@ mod tests {
     use super::*;
     use crate::build::{season2, season3};
     use crate::wire::{Message, Reader};
+
+    #[test]
+    fn the_lobby_counts_each_playlists_player_limit_as_its_slots() {
+        for build in [season2(), season3()] {
+            let definitions = defaults(build);
+            for (definition, list) in definitions.iter().zip(&offered(&definitions)[1..]) {
+                // S3 1c8a850 → 221bd60: the sum of each team's capacity minus its bots.
+                let slots: i32 = list.teams.iter().map(|team| team.capacity - team.bots.iter().map(|(_, count)| count).sum::<i32>()).sum();
+                assert_eq!(slots, definition.maximum_players as i32, "{}", definition.key);
+            }
+        }
+    }
 
     #[test]
     fn offered_menus_match_both_original_playlist_and_item_codecs() {

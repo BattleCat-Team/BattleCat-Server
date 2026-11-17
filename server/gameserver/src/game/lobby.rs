@@ -200,7 +200,7 @@ mod tests {
             assert!(!finished.iter().any(|m| m.opcode == build.events.playlists), "votes do not resend the playlist catalog");
             let mode = build.matchmaking.modes.iter().find(|m| m.id == mode).unwrap();
             let map = build.matchmaking.maps.iter().find(|m| m.id == map).unwrap();
-            let teams = [playlists::TeamLayout { name: "Alpha", capacity: 2 }, playlists::TeamLayout { name: "Bravo", capacity: 2 }];
+            let teams = [playlists::TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, playlists::TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
             let expected = Message::parse(&match_info::lobby(build, &ids, mode, Some(map), &teams)).unwrap();
             assert_eq!(finished.iter().find(|m| m.opcode == build.events.match_info).unwrap().body, expected.body);
             frontend.update(None);
