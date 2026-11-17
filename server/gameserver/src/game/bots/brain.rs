@@ -8,7 +8,7 @@ use crate::build::WeaponCombat;
 use crate::content::{BotDifficulty, Spawn, TargetPart};
 use crate::wire::Id;
 
-use super::super::collision::{Collision, Query};
+use super::super::collision::Collision;
 use super::super::navigation::{Ledge, Ledges, Leg, Navigation};
 use super::record::{self, Action, Ammo, Contact, Mantle, Record, SoldierHit, WeaponUse};
 
@@ -174,6 +174,8 @@ pub struct Brain {
     /// The positions of a mantle or drop in progress, one per record, with the action each record carries.
     traverse: std::collections::VecDeque<([f32; 3], Option<Action>)>,
     navigation_sequence: u32,
+    /// The heading held while a mantle lasts.
+    facing: Option<f32>,
     routed_at: u64,
     progress: ([f32; 3], u64),
     sprinting: bool,
@@ -192,7 +194,7 @@ impl Brain {
     pub fn new(difficulty: BotDifficulty, seed: u64) -> Self {
         Self { difficulty, random: Random(seed | 1), sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
-            turn: [0.; 2], path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, routed_at: 0, progress: ([0.; 3], 0), sprinting: false, chasing: false, target: None, next_round: 0,
+            turn: [0.; 2], path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, progress: ([0.; 3], 0), sprinting: false, chasing: false, target: None, next_round: 0,
             reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new() }
     }
 
@@ -209,6 +211,7 @@ impl Brain {
             self.turn = [0.; 2];
             self.path.clear();
             self.traverse.clear();
+            self.facing = None;
             self.target = None;
             self.dying_sent = false;
             self.reload_until = None;
@@ -331,6 +334,8 @@ impl Brain {
     fn aim(&mut self, dt: f32, now: u64) {
         let difficulty = self.difficulty;
         let desired = match self.target {
+            // A mantling soldier faces the wall it climbs.
+            _ if self.facing.is_some() => [self.facing.unwrap(), 0.],
             Some(mut target) => {
                 if now >= target.error_until {
                     let progress = (now.saturating_sub(target.since) as f32 / 1000. / difficulty.max_aim_time.max(0.01)).min(1.);
@@ -370,6 +375,7 @@ impl Brain {
         };
         let start = self.position;
         if let Some((at, action)) = self.traverse.pop_front() {
+            if self.traverse.is_empty() { self.facing = None; }
             self.position = at;
             self.actions.extend(action);
             let moved = sub(at, start);
@@ -416,11 +422,15 @@ impl Brain {
         let (start, top) = (self.position, ledge.top_centre());
         let wall = away(ledge.foot_centre(), -0.15);
         let approach = ((records as f32 * MANTLE_APPROACH) as usize).max(1);
+        // Clients start a mantle facing the wall; the bot turns to it at once and holds it.
+        self.heading = inward[0].atan2(inward[2]);
+        self.turn = [0.; 2];
+        self.facing = Some(self.heading);
         self.navigation_sequence += 1;
         let mantle = Mantle { foot: ledge.foot.map(|p| away(p, MANTLE_STAND)), top: ledge.foot.map(|p| {
                 let p = away(p, MANTLE_STAND - record::GRIP_DISTANCE);
                 [p[0], top[1], p[2]]
-            }), inward, position: start, facing: [self.heading.sin(), 0., self.heading.cos()] };
+            }), inward, position: start, facing: inward };
         self.traverse.push_back((start, Some(Action::Navigation { sequence: self.navigation_sequence, mantle: Some(mantle) })));
         for step in 1..=records {
             let at = if step <= approach {
@@ -573,11 +583,12 @@ impl Brain {
 }
 
 /// Where a round leaving `eye` along heading and pitch ends: on the target's body when it passes
-/// through it before a wall, otherwise at the wall or its range.
+/// through it before a wall, otherwise at the wall or its range. Shot collision lets rounds through soft
+/// cover, which only some weapons penetrate and with less damage, so a bot's round also stops where sight does.
 fn shoot(eye: [f32; 3], heading: f32, pitch: f32, target: &Target, world: &World) -> ([f32; 3], Option<SoldierHit>) {
     let direction = [heading.sin() * pitch.cos(), pitch.sin(), heading.cos() * pitch.cos()];
     let far = std::array::from_fn(|axis| eye[axis] + direction[axis] * SHOT_RANGE);
-    let wall = world.collision.and_then(|collision| collision.impact(eye, far, Query::Shot));
+    let wall = world.collision.and_then(|collision| collision.obstacle(eye, far));
     let wall_distance = wall.map_or(SHOT_RANGE, |at| distance(eye, at));
     let soldier = world.enemies.iter().find(|soldier| soldier.conn == target.conn && soldier.alive);
     if let Some(soldier) = soldier && let Some(entity) = soldier.entity
@@ -780,7 +791,7 @@ mod arena_tests {
         let (map, navigation, collision) = arena();
         let loading = map.loading.as_ref().unwrap();
         let seeds: Vec<[f32; 3]> = loading.respawns["tdm"].iter().flatten().map(|spawn| spawn.position).collect();
-        let ledges = navigation.ledges(|from, to| !collision.blocked(from, to, Query::Shot));
+        let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
         let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
         println!("{} roam goals", roam.points.len());
         let world = World { enemies: &[], collision: None, navigation: Some(navigation) };
@@ -822,7 +833,7 @@ mod arena_tests {
     #[ignore = "requires the installed data packs"]
     fn every_logged_arena_mantle_has_a_ledge_and_bots_climb_to_the_high_walkway() {
         let (map, navigation, collision) = arena();
-        let ledges = navigation.ledges(|from, to| !collision.blocked(from, to, Query::Shot));
+        let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
         let off = |p: [f32; 3], [a, b]: [[f32; 3]; 2]| {
             let ab = sub(b, a);
             let t = (sub(p, a).iter().zip(ab).map(|(x, y)| x * y).sum::<f32>() / ab.iter().map(|v| v * v).sum::<f32>().max(1e-9)).clamp(0., 1.);
