@@ -178,5 +178,5 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 
 1. Live-test the remaining Season 3 maps; extract Season 2's loading profiles from its own archives.
 2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
-3. Zone Control's round summary. Escort, Domination, Occupy, Hot Shot and Capture the Flag objectives.
+3. Zone Control's round summary. Escort, Occupy, Hot Shot and Capture the Flag objectives; Domination's ranked neutral state, mercy rule and objective XP.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

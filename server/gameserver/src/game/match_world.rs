@@ -47,7 +47,8 @@ impl Plan {
         ensure!(map.modes.contains(&mode.key), "incompatible match map and mode");
         let loading = map.loading.as_ref().context("the map's loading data is not reconstructed")?;
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
-        ensure!(!rules.attack_defend || loading.zone_control.is_some(), "the map's objectives are not reconstructed");
+        ensure!((!rules.attack_defend || loading.zone_control.is_some()) && (!rules.capture_points || loading.domination.is_some()),
+            "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
         let respawns = loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
@@ -255,6 +256,10 @@ impl Flow {
             std::cmp::Ordering::Less => vec![Team::Bravo],
             std::cmp::Ordering::Equal => Vec::new(),
         }
+    }
+
+    pub fn score_limit(&self) -> i32 {
+        self.rules.score_limit
     }
 
     pub fn scores(&self) -> [i32; 2] {

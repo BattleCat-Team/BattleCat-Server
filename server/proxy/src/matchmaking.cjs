@@ -263,7 +263,8 @@ class Matchmaking {
     // Loading profiles stay in the proxy; consoles see which of a map's modes can be allocated.
     const playable = (c, map) => map.modes.filter(mode => {
       const rules = c.modes.find(m => m.key === mode).rules;
-      return map.loading?.spawns[mode] && rules && (!rules.attackDefend || map.loading.zoneControl);
+      return map.loading?.spawns[mode] && rules && (!rules.attackDefend || map.loading.zoneControl)
+        && (!rules.capturePoints || map.loading.domination);
     });
     return { catalogs: CATALOGS.map(c => ({ ...c, playlists: this.playlists ? this.playlists.forBuild(c.build) : c.playlists,
       maps: c.maps.map(({ loading, ...map }) => ({ ...map, playable: playable(c, { ...map, loading }) })) })),

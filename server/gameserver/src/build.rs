@@ -529,6 +529,9 @@ pub struct MatchRules {
     /// Teams take turns attacking; Alpha attacks first.
     #[serde(default)]
     pub attack_defend: bool,
+    /// Both teams capture and hold the map's Domination points, which score for their owner.
+    #[serde(default)]
+    pub capture_points: bool,
     /// Rounds of the match definition.
     #[serde(default = "one_round")]
     pub rounds: i32,
@@ -577,6 +580,8 @@ pub struct MapLoading {
     pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
     /// The phases of the map's `scr_pvp_ctrl2` root.
     pub zone_control: Option<ZoneControl>,
+    /// The capture points `scr_pvp_dom` registers.
+    pub domination: Option<Domination>,
 }
 
 fn one_round() -> i32 { 1 }
@@ -617,6 +622,38 @@ pub struct CaptureZone {
     pub update_ms: u64,
     /// Progress (0-1) each attacker adds per update, up to `max_agents` attackers.
     pub per_agent_progress: f32,
+    pub max_agents: u32,
+}
+
+/// Domination: points A, B and C, each a capture volume with a `Domination` record of `pvpcapturepoints.juice`.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Domination {
+    pub points: Vec<DominationPoint>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DominationPoint {
+    pub volume: Id,
+    pub label: i32,
+    pub floor: f32,
+    pub height: f32,
+    /// The footprint for markers and bots; a polygon or cylinder volume's own outline.
+    pub polygon: Vec<[f32; 2]>,
+    /// A `GenericBoxEntity` volume, which can be tilted: world-to-local rows whose local cube is [-1, 1].
+    #[serde(rename = "box")]
+    pub box_bounds: Option<[[f32; 4]; 3]>,
+    /// `myTimeBetweenCapturePercentUpdates`.
+    pub update_ms: u64,
+    /// `myTimeBetweenScoreUpdates`: an owned point scores 1 for its team on each tick of the shared score timer.
+    pub score_ms: u64,
+    /// Progress per update of one agent: `myInitialPerAgentCapturePercent` for a point never captured,
+    /// `myPerAgentCapturePercent` after.
+    pub initial_per_agent_progress: f32,
+    pub per_agent_progress: f32,
+    /// `myCaptureRateAgentMultiplier`: each further agent, up to `max_agents`, adds this share of one agent's rate.
+    pub agent_multiplier: f32,
     pub max_agents: u32,
 }
 
@@ -806,6 +843,18 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     let zone_count = zones.phases.iter().map(|phase| phase.zones.len() as i32).sum::<i32>();
                     anyhow::ensure!(limit.is_none_or(|limit| limit == 100 * zone_count),
                         "the Zone Control score limit differs from {}'s {zone_count} zones in {}", map.key, path.display());
+                }
+                if let Some(domination) = &loading.domination {
+                    let score_ms = domination.points.first().map(|point| point.score_ms);
+                    anyhow::ensure!(map.modes.iter().any(|m| m == "domination") && loading.spawns.contains_key("domination")
+                        && domination.points.iter().map(|point| point.label).eq(1..=3)
+                        && domination.points.iter().all(|point| (3..=64).contains(&point.polygon.len()) && (1..=10).contains(&point.max_agents)
+                            && point.update_ms > 0 && Some(point.score_ms) == score_ms && point.score_ms > 0
+                            && [point.per_agent_progress, point.initial_per_agent_progress].iter().all(|n| *n > 0. && *n <= 1.)
+                            && (0. ..=1.).contains(&point.agent_multiplier) && point.height > 0.
+                            && point.box_bounds.iter().flatten().flatten().all(|n| n.is_finite())
+                            && point.polygon.iter().flatten().chain([&point.floor, &point.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
+                        "invalid Domination data for {} in {}", map.key, path.display());
                 }
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|

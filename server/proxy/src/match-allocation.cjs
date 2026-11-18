@@ -29,7 +29,9 @@ class MatchAllocations {
     if (!map.loading?.spawns[lobby.mode]) return "Loading data for this map and mode has not been reconstructed";
     const rules = catalog.modes.find(m => m.key === lobby.mode).rules;
     if (!rules) return "Match rules for this mode have not been reconstructed";
-    if (rules.attackDefend && !map.loading.zoneControl) return "Objectives for this map have not been reconstructed";
+    if ((rules.attackDefend && !map.loading.zoneControl) || (rules.capturePoints && !map.loading.domination)) {
+      return "Objectives for this map have not been reconstructed";
+    }
     return null;
   }
 

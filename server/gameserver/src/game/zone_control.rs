@@ -7,19 +7,19 @@ use crate::wire::{Id, IdTable, Writer};
 use super::{team::Team, world::LOCAL_PLAYER};
 
 /// `PvPGameModeTeam`'s None; the twelve teams before it are Alpha, Bravo, Charlie...
-const NO_TEAM: i32 = 12;
+pub(super) const NO_TEAM: i32 = 12;
 /// `PvPGameModeTeamRole`.
 const ATTACKER: i32 = 1;
 const DEFENDER: i32 = 2;
 /// Object-state collections (`21774c0`): interactions (section 3) and capture points (section 21).
 const INTERACTIONS: u32 = 1 << 1;
-const CAPTURE_POINTS: u32 = 1 << 26;
+pub(super) const CAPTURE_POINTS: u32 = 1 << 26;
 /// `BCShared:PvPCapturePointContestedStates`.
-const CONTESTED: i32 = 6;
+pub(super) const CONTESTED: i32 = 6;
 /// Players count inside a zone from this far below its floor (feet sink slightly into its ground) up to its authored
 /// height. The stock banner counts with the client's own volume membership, so a looser bound contests the point on
 /// the server while the client still shows a clean capture.
-const ZONE_BELOW: f32 = 0.5;
+pub(super) const ZONE_BELOW: f32 = 0.5;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct ZoneState {
@@ -284,16 +284,28 @@ fn element(index: usize) -> Id {
 }
 
 fn centre(zone: &CaptureZone) -> [f32; 2] {
-    let n = zone.polygon.len() as f32;
-    [zone.polygon.iter().map(|p| p[0]).sum::<f32>() / n, zone.polygon.iter().map(|p| p[1]).sum::<f32>() / n]
+    polygon_centre(&zone.polygon)
 }
 
-/// A point inside the zone, nearest its centre: the authored polygons are not convex.
 fn anchor(zone: &CaptureZone) -> [f32; 2] {
-    let c = centre(zone);
-    let inside_at = |p: [f32; 2]| inside(zone, [p[0], zone.floor, p[1]]);
+    volume_anchor(&zone.polygon, zone.floor, zone.height)
+}
+
+fn inside(zone: &CaptureZone, feet: [f32; 3]) -> bool {
+    inside_volume(&zone.polygon, zone.floor, zone.height, feet)
+}
+
+pub(super) fn polygon_centre(polygon: &[[f32; 2]]) -> [f32; 2] {
+    let n = polygon.len() as f32;
+    [polygon.iter().map(|p| p[0]).sum::<f32>() / n, polygon.iter().map(|p| p[1]).sum::<f32>() / n]
+}
+
+/// A point inside the volume, nearest its centre: the authored polygons are not convex.
+pub(super) fn volume_anchor(polygon: &[[f32; 2]], floor: f32, height: f32) -> [f32; 2] {
+    let c = polygon_centre(polygon);
+    let inside_at = |p: [f32; 2]| inside_volume(polygon, floor, height, [p[0], floor, p[1]]);
     if inside_at(c) { return c; }
-    zone.polygon.iter().flat_map(|corner| (1..=20).map(move |step| {
+    polygon.iter().flat_map(|corner| (1..=20).map(move |step| {
         let t = step as f32 / 20.;
         [c[0] + (corner[0] - c[0]) * t, c[1] + (corner[1] - c[1]) * t]
     })).filter(|&p| inside_at(p)).min_by(|a, b| {
@@ -302,13 +314,14 @@ fn anchor(zone: &CaptureZone) -> [f32; 2] {
     }).unwrap_or(c)
 }
 
-fn inside(zone: &CaptureZone, feet: [f32; 3]) -> bool {
-    if feet[1] < zone.floor - ZONE_BELOW || feet[1] > zone.floor + zone.height { return false; }
+/// Feet inside the authored polygon, from `ZONE_BELOW` under its floor up to its height.
+pub(super) fn inside_volume(polygon: &[[f32; 2]], floor: f32, height: f32, feet: [f32; 3]) -> bool {
+    if feet[1] < floor - ZONE_BELOW || feet[1] > floor + height { return false; }
     // Even-odd ray cast in X/Z.
     let (x, z) = (feet[0], feet[2]);
     let mut hit = false;
-    let mut previous = zone.polygon[zone.polygon.len() - 1];
-    for &corner in &zone.polygon {
+    let mut previous = polygon[polygon.len() - 1];
+    for &corner in polygon {
         if (corner[1] > z) != (previous[1] > z) && x < (previous[0] - corner[0]) * (z - corner[1]) / (previous[1] - corner[1]) + corner[0] {
             hit = !hit;
         }
