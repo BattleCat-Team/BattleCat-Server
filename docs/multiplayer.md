@@ -105,13 +105,12 @@ prevents an assignment. Season 3 has loading data for all 33 maps
 team spawns for the mode and the mode has rules: TDM on every TDM map and Zone Control on the linear maps
 except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
 
-Zone Control (`game/zone_control.rs`) plays one round: Alpha attacks, Bravo defends. Roles precede the spawn doors;
-the defenders' first doors open at PlayerPreparation, the attackers' at InGame, later phases' with their phase.
-Attackers inside a zone of the current phase with no defender raise its progress at the zone's authored rate (up to
-three attackers); progress never falls. Capturing every zone of a phase starts the next phase and its respawn
-sectors; capturing the last phase ends the round as an attacker win, and the defenders win when time runs out. The
-side swap of the original second round, overtime and the capture time bonus are not implemented
-([protocol](protocol.md#zone-control)).
+Zone Control (`game/zone_control.rs`) plays two rounds. Alpha attacks first. Roles precede the spawn doors.
+Defender doors open at PlayerPreparation, attacker doors at InGame, and later doors open with their phase.
+Up to three attackers raise a zone's progress at its authored rate while no defender occupies it. Capturing every
+zone in a phase opens the next phase and enables its respawn sectors. Captures extend the round, and objective
+activity can keep a round alive in overtime. The second attack has the first team's score or clear time to beat.
+See the [Zone Control protocol notes](protocol.md#zone-control).
 
 Gameplay reuses equipment, movement, abilities and remote-player replication.
 Match players receive their authored spawn in WorldInfo before PlayerReady;
@@ -156,7 +155,7 @@ the native duration table and score limit. TDM's authored values include ten
 seconds each for loadout selection and map intro, 30 seconds of faction selection,
 a five-second countdown, ten minutes of play and a 100-point
 target. MatchInfo, zeroed team scores and durations precede the active clock;
-all loaded members receive the same clock with periodic synchronization.
+all loaded members receive clock updates on state transitions and when the timer changes.
 
 The panel lists active matches with teams and each member's loading/ready/playing
 state. Game-server reports renew a 60-second lease; loading has a total
@@ -179,5 +178,5 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 
 1. Live-test the remaining Season 3 maps; extract Season 2's loading profiles from its own archives.
 2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
-3. Zone Control's second round with sides swapped, overtime and capture time bonus; Escort, Domination, Occupy, Hot Shot and Capture the Flag objectives.
+3. Zone Control's round summary. Escort, Domination, Occupy, Hot Shot and Capture the Flag objectives.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

@@ -285,7 +285,7 @@
 268	80	c2s?	-	ser=266c090	{call 25ca110@16(s,o) {call 25c9bf0@32(s,o) f32@32 f32@36 f32@40 f32@44 } {call 25c9bf0@48(s,o) f32@48 f32@52 f32@56 f32@60 } {call 25c9bf0@64(s,o) f32@64 f32@68 f32@72 f32@76 } }
 269	24	c2s?	-	ser=266c0a0	bool@16
 270	32	c2s?	-	ser=266c0b0	{call 261b670@16(s,o) count@?&((char *)a1 + 8) ?call:25ca110((__int64)a2, v4) {call 1d1c30@16 } ?call:25ca110((__int64)a2, v16) }
-271	224	c2s?	-	ser=266c0c0	{call 261a6d0@16(s,o) count@?&v18 struct@?v5 {call 26690e0@16 ?call:1d5bfe0(v14, v14 + v7 - v8) ?call:1d5bfe0(v8, v12 + v8) } ?call:2617bd0(&v10[64 * v9], v7 - v11) struct@?v15 } int@?i int@216
+271	224	s2c	sub_r1803700	ser=266c0c0	counted round records (i64 duration, i64 elapsed, counted winner enums, counted scores), int[12]@168 int@216
 272	56	c2s?	-	ser=266c1a0	int@16 u64@24 u64@32 u64@40 bool@48
 273	192	c2s?	-	ser=266c240	u64@?((char *)a1 + 16)
 274	32	c2s?	-	ser=266c2a0	u64@16 bool@24
@@ -507,7 +507,7 @@
 483	40	c2s?	-	ser=22482c0	id@16 int@32
 484	40	-	-	-
 485	16	c2s?	-	ser=2248440
-486	32	-	-	-
+486	32	s2c	sub_r17ffd90	ser=2248450	float@16 float@20 bool@24 bool@25
 487	72	c2s?	-	ser=22484f0	struct@16(vtable?)
 488	216	c2s?	-	ser=2248500	int@16 bool@208
 489	32	c2s?	-	ser=22485b0	{call 21d29c0@16(s,o) count@?&v17 struct@?v5 {call 1843640@16 ?call:1674760(v17, v16) ?call:1674760(v9 + 80LL * v7, v13) } ?call:1afe0a0(&v10[80 * v7], v11 - v7) ?call:2620a70(v12) struct@?v14 }

@@ -120,7 +120,11 @@
         "respawnDelayMs": 5000,
         "forcedRespawnDelayMs": 10000,
         "attackDefend": true,
-          "rounds": 2
+        "captureBonusMs": 90000,
+        "overtimeDepletionMs": 5000,
+        "overtimeMaxActiveMs": 180000,
+        "betweenRoundsMs": 8000,
+        "rounds": 2
       }
     },
     {

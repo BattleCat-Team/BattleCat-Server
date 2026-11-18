@@ -6,6 +6,7 @@ use crate::build::{Build, Codec, MatchMap, MatchMode};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::playlists::{LocText, TeamLayout, PRACTICE_MAP, PRACTICE_MODE};
+use super::team::Team;
 
 /// Native PvPGameModeStates values this server uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +148,15 @@ pub(super) fn match_clock(build: &Build, snapshot: &super::match_world::Snapshot
     state_message(build, snapshot.state, snapshot.duration, snapshot.duration.saturating_sub(snapshot.elapsed), Duration::ZERO)
 }
 
+pub(super) fn game_mode_overtime(build: &Build, overtime: Option<super::match_world::OvertimeSnapshot>) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_overtime else { return Vec::new() };
+    let mut w = Writer::default();
+    w.float(overtime.map_or(-1., |meter| meter.progress));
+    w.float(overtime.map_or(0., |meter| meter.depletion_rate));
+    w.boolean(overtime.is_some());
+    w.boolean(overtime.is_some_and(|meter| meter.paused));
+    w.into_message(opcode)
+}
 fn state_message(build: &Build, state: GameModeState, duration: Duration, remaining: Duration, offset: Duration) -> Vec<u8> {
     let milliseconds = |time: Duration| i64::try_from(time.as_millis()).expect("state time");
     let mut w = Writer::default();
@@ -156,6 +166,30 @@ fn state_message(build: &Build, state: GameModeState, duration: Duration, remain
     w.i64(milliseconds(offset));
     w.boolean(false);
     w.into_message(build.events.game_mode_state)
+}
+
+pub(super) fn round_info(build: &Build, completed: &[super::match_world::RoundResult], current: Option<Duration>) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_round else { return Vec::new() };
+    let mut w = Writer::default();
+    w.uint((completed.len() + usize::from(current.is_some())) as u32);
+    let mut wins = [0; 12];
+    for round in completed {
+        write_round(&mut w, round.duration, round.elapsed, Some(round.winner), round.scores);
+        wins[round.winner as usize] += 1;
+    }
+    if let Some(duration) = current { write_round(&mut w, duration, Duration::ZERO, None, [0; 2]); }
+    for wins in wins { w.int(wins); }
+    w.int(0);
+    w.into_message(opcode)
+}
+
+fn write_round(w: &mut Writer<'_>, duration: Duration, elapsed: Duration, winner: Option<Team>, scores: [i32; 2]) {
+    w.i64(duration.as_millis() as i64);
+    w.i64(elapsed.as_millis() as i64);
+    w.uint(u32::from(winner.is_some()));
+    if let Some(winner) = winner { w.int(winner as i32); }
+    w.uint(12);
+    for slot in 0..12 { w.int(scores.get(slot).copied().unwrap_or(0)); }
 }
 
 pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<u8> {
@@ -551,10 +585,40 @@ mod tests {
             for (state, elapsed, expected) in [(GameModeState::FactionAndLoadoutSelection, 0, selection),
                 (GameModeState::RoundStart, 0, countdown), (GameModeState::InGame, 5000, playing)] {
                 let snapshot = super::super::match_world::Snapshot { state,
-                    duration: Duration::from_millis(rules.state_durations_ms[state as usize]), elapsed: Duration::from_millis(elapsed) };
+                    duration: Duration::from_millis(rules.state_durations_ms[state as usize]), elapsed: Duration::from_millis(elapsed),
+                    overtime: None };
                 assert_eq!(Message::parse(&match_clock(build, &snapshot)).unwrap().body, expected);
             }
         }
+    }
+
+    #[test]
+    fn overtime_matches_the_native_codec_in_each_meter_state() {
+        use super::super::match_world::OvertimeSnapshot;
+        for (meter, body) in [
+            (Some(OvertimeSnapshot { progress: 1., depletion_rate: 0.2, paused: true }), fixture!("season3-overtime-held-raw")),
+            (Some(OvertimeSnapshot { progress: 0.75, depletion_rate: 0.2, paused: false }), fixture!("season3-overtime-draining-raw")),
+            (None, fixture!("season3-overtime-clear-raw")),
+        ] {
+            let frame = game_mode_overtime(season3(), meter);
+            let message = Message::parse(&frame).unwrap();
+            assert_eq!(message.opcode, 486);
+            assert_eq!(message.body, body);
+            assert!(game_mode_overtime(season2(), meter).is_empty());
+        }
+    }
+
+    #[test]
+    fn round_info_matches_the_native_codec_with_one_completed_round() {
+        use super::super::match_world::RoundResult;
+        let completed = [RoundResult {
+            duration: Duration::from_secs(270), elapsed: Duration::from_secs(72), winner: Team::Bravo, scores: [100, 0],
+        }];
+        let frame = round_info(season3(), &completed, Some(Duration::from_secs(180)));
+        let message = Message::parse(&frame).unwrap();
+        assert_eq!(message.opcode, 271);
+        assert_eq!(message.body, fixture!("season3-round-info-raw"));
+        assert!(round_info(season2(), &completed, None).is_empty());
     }
 
     #[test]

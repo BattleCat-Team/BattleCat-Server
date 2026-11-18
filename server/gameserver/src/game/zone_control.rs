@@ -1,6 +1,4 @@
-//! Zone Control (`scr_pvp_ctrl2`): Alpha attacks, Bravo defends. The attackers capture every zone of the
-//! current phase to open the next; capturing the last phase wins, the defenders win when time runs out.
-//! Each captured zone scores one point for the attackers (`UseCaptureCountInsteadofScore`).
+//! Zone Control (`scr_pvp_ctrl2`): teams alternate attacks and capture every zone in a phase to open the next.
 
 use std::time::{Duration, Instant};
 
@@ -16,25 +14,26 @@ const DEFENDER: i32 = 2;
 /// Object-state collections (`21774c0`): interactions (section 3) and capture points (section 21).
 const INTERACTIONS: u32 = 1 << 1;
 const CAPTURE_POINTS: u32 = 1 << 26;
-/// `BCShared:PvPCapturePointContestedStates`; the Zone Control HUD shows any non-zero state as contested.
+/// `BCShared:PvPCapturePointContestedStates`.
 const CONTESTED: i32 = 6;
-/// Players count inside a zone from below its floor (feet on slopes) up to this far above its authored height.
-const ZONE_BELOW: f32 = 1.5;
-const ZONE_ABOVE: f32 = 3.;
-/// Progress updates reach clients at most this often.
-const SEND_INTERVAL: Duration = Duration::from_millis(250);
+/// Players count inside a zone from this far below its floor (feet sink slightly into its ground) up to its authored
+/// height. The stock banner counts with the client's own volume membership, so a looser bound contests the point on
+/// the server while the client still shows a clean capture.
+const ZONE_BELOW: f32 = 0.5;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct ZoneState {
     progress: f32,
     captured: bool,
-    attackers: u32,
-    defenders: u32,
+    has_attackers: bool,
+    contested: bool,
 }
 
 /// What changed in one update.
 #[derive(Debug, Default, PartialEq)]
 pub struct Update {
+    /// Attackers are on an uncaptured zone, including a contested one.
+    pub objective_active: bool,
     /// Zones captured in this update.
     pub captured: u32,
     /// The attackers' score changed: the summed capture progress of every zone, in percentage points.
@@ -49,21 +48,36 @@ pub struct ZoneControl {
     data: &'static Data,
     phase: usize,
     zones: Vec<Vec<ZoneState>>,
-    next_update: Option<Instant>,
-    sent: Option<Instant>,
+    last_tick: Option<Instant>,
+    /// Point states changed since they were last sent.
     dirty: bool,
     /// Door states every client has: defenders' first doors open at PlayerPreparation, every other phase's at InGame
     /// or when the phase starts.
     defenders_out: bool,
     attackers_out: bool,
     reported_score: i32,
+    /// The attacking team: Alpha in the first round, Bravo in the second.
+    attacker: Team,
 }
 
 impl ZoneControl {
     pub fn new(data: &'static Data) -> Self {
         Self { zones: data.phases.iter().map(|phase| vec![ZoneState::default(); phase.zones.len()]).collect(), data, phase: 0,
-            next_update: None, sent: None, dirty: true, defenders_out: false, attackers_out: false,
-            reported_score: 0 }
+            last_tick: None, dirty: true, defenders_out: false, attackers_out: false,
+            reported_score: 0, attacker: Team::Alpha }
+    }
+
+    pub fn attacker(&self) -> Team {
+        self.attacker
+    }
+
+    fn defender(&self) -> Team {
+        match self.attacker { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+    }
+
+    /// Resets capture progress and the server's spawn-door schedule for the next attacking team.
+    pub fn start_round(&mut self, attacker: Team) {
+        *self = Self { attacker, ..Self::new(self.data) };
     }
 
     /// The current phase, for its spawn sectors.
@@ -73,11 +87,22 @@ impl ZoneControl {
 
     /// The respawn sector of `team` in the current phase: attacker and defender waves alternate (sectors 3, 4, 5...).
     pub fn respawn_sector(&self, team: Team) -> usize {
-        2 * self.phase() + team as usize
+        2 * self.phase() + usize::from(team != self.attacker)
+    }
+
+    /// A spot inside each zone of the current phase that is not yet captured: where bots attack and defend.
+    pub fn objectives(&self) -> Vec<[f32; 3]> {
+        let Some(phase) = self.data.phases.get(self.phase) else { return Vec::new() };
+        phase.zones.iter().zip(&self.zones[self.phase]).filter(|(_, state)| !state.captured)
+            .map(|(zone, _)| { let spot = anchor(zone); [spot[0], zone.floor, spot[1]] }).collect()
     }
 
     pub fn open_defenders(&mut self) {
         self.defenders_out = true;
+    }
+
+    pub fn preparation_started(&self) -> bool {
+        self.defenders_out
     }
 
     pub fn open_attackers(&mut self) {
@@ -85,46 +110,47 @@ impl ZoneControl {
         self.dirty = true;
     }
 
-    /// Advances capture progress at the zones' update rate from the living soldiers' feet.
+    /// Advances capture progress at the zones' authored rate from the living soldiers' feet.
+    ///
+    /// Progress accrues on every server tick in proportion to the elapsed time. The stock Control2 marker
+    /// animates a point only for 0.1 s after each progress change, so updates at the authored 100 ms rate,
+    /// quantised to server ticks, leave gaps in which the icon flashes back.
     pub fn tick(&mut self, now: Instant, soldiers: &[(Team, [f32; 3])]) -> Update {
         let mut update = Update::default();
         if self.phase >= self.data.phases.len() || !self.attackers_out { return update; }
         let zones = &self.data.phases[self.phase].zones;
-        let interval = Duration::from_millis(zones[0].update_ms);
-        let next = *self.next_update.get_or_insert(now + interval);
-        if now >= next {
-            self.next_update = Some(next + interval);
-            for (zone, state) in zones.iter().zip(&mut self.zones[self.phase]) {
-                if state.captured { continue; }
-                let count = |team| soldiers.iter().filter(|(t, feet)| *t == team && inside(zone, *feet)).count() as u32;
-                let (attackers, defenders) = (count(Team::Alpha), count(Team::Bravo));
-                if (attackers, defenders) != (state.attackers, state.defenders) { self.dirty = true; }
-                (state.attackers, state.defenders) = (attackers, defenders);
-                // Defenders stop the capture without reversing it (`myPerAgentRecapturePercent` 0, no decay).
-                if attackers == 0 || defenders > 0 { continue; }
-                state.progress = (state.progress + zone.per_agent_progress * attackers.min(zone.max_agents) as f32).min(1.);
-                self.dirty = true;
-                if state.progress >= 1. {
-                    state.captured = true;
-                    update.captured += 1;
-                }
+        let (attacker, defender) = (self.attacker, self.defender());
+        let elapsed = self.last_tick.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        for (zone, state) in zones.iter().zip(&mut self.zones[self.phase]) {
+            if state.captured { continue; }
+            let count = |team| soldiers.iter().filter(|(t, feet)| *t == team && inside(zone, *feet)).count() as u32;
+            let (attackers, defenders) = (count(attacker), count(defender));
+            let has_attackers = attackers > 0;
+            let contested = has_attackers && defenders > 0;
+            if has_attackers != state.has_attackers || contested != state.contested { self.dirty = true; }
+            state.has_attackers = has_attackers;
+            state.contested = contested;
+            update.objective_active |= has_attackers;
+            // Defenders stop the capture without reversing it (`myPerAgentRecapturePercent` 0, no decay).
+            if elapsed.is_zero() || attackers == 0 || defenders > 0 { continue; }
+            let updates = elapsed.as_secs_f32() * 1000. / zone.update_ms as f32;
+            state.progress = (state.progress + zone.per_agent_progress * attackers.min(zone.max_agents) as f32 * updates).min(1.);
+            self.dirty = true;
+            if state.progress >= 1. {
+                state.captured = true;
+                update.captured += 1;
             }
-            if self.zones[self.phase].iter().all(|state| state.captured) {
-                self.phase += 1;
-                self.next_update = None;
-                if self.phase < self.data.phases.len() { update.opened_phase = Some(self.phase); }
-            }
+        }
+        if self.zones[self.phase].iter().all(|state| state.captured) {
+            self.phase += 1;
+            if self.phase < self.data.phases.len() { update.opened_phase = Some(self.phase); }
         }
         let score = self.score();
         if score != self.reported_score {
             self.reported_score = score;
             update.score = Some(score);
         }
-        if self.dirty && self.sent.is_none_or(|sent| now.duration_since(sent) >= SEND_INTERVAL || update.captured > 0) {
-            self.dirty = false;
-            self.sent = Some(now);
-            update.points_changed = true;
-        }
+        update.points_changed = std::mem::take(&mut self.dirty);
         update
     }
 
@@ -146,10 +172,10 @@ impl ZoneControl {
     }
 
     /// Alpha attacks and Bravo defends; other native teams have no role.
-    pub fn roles(build: &Build) -> Vec<u8> {
+    pub fn roles(&self, build: &Build) -> Vec<u8> {
         let Some(opcode) = build.events.team_roles else { return Vec::new() };
         let mut w = Writer::default();
-        write_roles(&mut w);
+        write_roles(&mut w, self.attacker);
         w.into_message(opcode)
     }
 
@@ -174,7 +200,7 @@ impl ZoneControl {
         open
     }
 
-    /// The capture points of the phases reached so far (`2176310` records); the current phase's are active.
+    /// The capture points of all phases (`2176310` records); the current phase's uncaptured points are active.
     pub fn points(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         self.write_points(&mut w);
@@ -184,34 +210,36 @@ impl ZoneControl {
     fn write_points(&self, w: &mut Writer<'_>) {
         w.int(0);
         w.uint(CAPTURE_POINTS);
-        let count = self.all_zones().count();
-        w.uint(u32::try_from(count).expect("zone count"));
+        // Every zone is always listed: the objective strip draws a later phase's inactive zones with their padlocks.
+        w.uint(u32::try_from(self.all_zones().count()).expect("zone count"));
         for (index, (phase, zone, state)) in self.all_zones().enumerate() {
-            // Every point stays active until captured; points of later phases (and all before play) are locked.
-            let active = !state.captured;
-            let locked = state.captured || phase > self.phase || !self.attackers_out;
-            let capturing = !locked && state.attackers > 0;
-            let contested = capturing && state.defenders > 0;
+            let future = phase > self.phase;
+            // A point of the current phase stays active until captured; all are locked before play.
+            let active = !future && !state.captured;
+            let locked = future || state.captured || !self.attackers_out;
+            let capturing = !locked && state.has_attackers;
+            let contested = capturing && state.contested;
             let centre = centre(zone);
             w.id(element(index));
             w.id(zone.volume);
             for value in [centre[0], zone.floor, centre[1]] { w.float(value); }
             w.boolean(active);
-            // The defenders own every point; the HUD shows a captured point by its end of activity.
-            w.int(Team::Bravo as i32);
-            w.int(if capturing { Team::Alpha as i32 } else { NO_TEAM });
-            // The teams that may capture: a 12-bit set holding Alpha.
+            // The stock objective strip uses ownership to decide whether an active point is already taken.
+            w.int(self.defender() as i32);
+            w.int(if capturing && !contested { self.attacker as i32 } else { NO_TEAM });
+            // The teams that may capture: a 12-bit set holding the attacker.
             w.uint(12);
-            w.raw(&[1, 0]);
+            w.raw(&[1 << self.attacker as u8, 0]);
             w.boolean(contested);
             w.boolean(locked);
-            // The HUD marks an inactive point without progress as captured.
-            let progress = if state.captured { 0. } else { state.progress };
-            w.float(progress);
+            // The replicated progress is what the defenders still hold: it drains from 1 as the attackers capture.
+            // The HUD shows an inactive point at 0 as captured and one above 0 with its padlock.
+            w.float(1. - state.progress);
             w.int(zone.label);
-            w.int(((progress * zone.segments as f32) as i32).min(zone.segments));
+            w.int(((state.progress * zone.segments as f32) as i32).min(zone.segments));
             w.int(NO_TEAM);
             w.int(NO_TEAM);
+            // The native Zone Control marker tests this field for nonzero; the captor already names the attack.
             w.int(if contested { CONTESTED } else { 0 });
             w.int(zone.segments);
         }
@@ -224,9 +252,9 @@ impl ZoneControl {
     }
 }
 
-fn write_roles(w: &mut Writer<'_>) {
+fn write_roles(w: &mut Writer<'_>, attacker: Team) {
     for team in 0..12 {
-        w.int(match team { 0 => ATTACKER, 1 => DEFENDER, _ => 0 });
+        w.int(match team { 0 | 1 => if team == attacker as i32 { ATTACKER } else { DEFENDER }, _ => 0 });
     }
     w.boolean(false);
 }
@@ -260,8 +288,22 @@ fn centre(zone: &CaptureZone) -> [f32; 2] {
     [zone.polygon.iter().map(|p| p[0]).sum::<f32>() / n, zone.polygon.iter().map(|p| p[1]).sum::<f32>() / n]
 }
 
+/// A point inside the zone, nearest its centre: the authored polygons are not convex.
+fn anchor(zone: &CaptureZone) -> [f32; 2] {
+    let c = centre(zone);
+    let inside_at = |p: [f32; 2]| inside(zone, [p[0], zone.floor, p[1]]);
+    if inside_at(c) { return c; }
+    zone.polygon.iter().flat_map(|corner| (1..=20).map(move |step| {
+        let t = step as f32 / 20.;
+        [c[0] + (corner[0] - c[0]) * t, c[1] + (corner[1] - c[1]) * t]
+    })).filter(|&p| inside_at(p)).min_by(|a, b| {
+        let d = |p: &[f32; 2]| (p[0] - c[0]).hypot(p[1] - c[1]);
+        d(a).total_cmp(&d(b))
+    }).unwrap_or(c)
+}
+
 fn inside(zone: &CaptureZone, feet: [f32; 3]) -> bool {
-    if feet[1] < zone.floor - ZONE_BELOW || feet[1] > zone.floor + zone.height + ZONE_ABOVE { return false; }
+    if feet[1] < zone.floor - ZONE_BELOW || feet[1] > zone.floor + zone.height { return false; }
     // Even-odd ray cast in X/Z.
     let (x, z) = (feet[0], feet[2]);
     let mut hit = false;
@@ -319,6 +361,27 @@ mod tests {
         assert_eq!((opened, zc.phase(), zc.respawn_sector(Team::Bravo)), (Some(1), 1, 3));
     }
 
+    #[test]
+    fn contest_transitions_are_sent_without_waiting_for_a_progress_update() {
+        let data = esperanza();
+        let mut zc = ZoneControl::new(data);
+        zc.open_attackers();
+        let a = feet(&data.phases[0].zones[0]);
+        let start = Instant::now();
+        let contest = [(Team::Alpha, a), (Team::Bravo, a)];
+        let attack = [(Team::Alpha, a)];
+        assert!(zc.tick(start, &attack).points_changed);
+        assert!(zc.tick(start + Duration::from_millis(20), &contest).points_changed);
+        assert!(zc.zones[0][0].contested);
+        assert_eq!(zc.zones[0][0].progress, 0.);
+        assert!(zc.tick(start + Duration::from_millis(40), &attack).points_changed);
+        assert!(!zc.zones[0][0].contested);
+        // Progress accrues for the 60 ms the attacker held the zone alone after the contest.
+        assert!(zc.tick(start + Duration::from_millis(100), &attack).points_changed);
+        let expected = data.phases[0].zones[0].per_agent_progress * 0.8;
+        assert!((zc.zones[0][0].progress - expected).abs() < 1e-6, "{}", zc.zones[0][0].progress);
+    }
+
     /// Raw-ID bodies after the first capture, for the original decoders (`build/check-zone-control-codec.py`).
     fn raw_bodies() -> [Vec<u8>; 3] {
         let data = esperanza();
@@ -328,10 +391,10 @@ mod tests {
         let a = feet(&data.phases[0].zones[0]);
         let mut now = Instant::now();
         while zc.zones[0][0].progress < 0.3 { now += Duration::from_millis(100); zc.tick(now, &[(Team::Alpha, a), (Team::Alpha, a)]); }
-        zc.zones[0][1].attackers = 1;
-        zc.zones[0][1].defenders = 1;
+        zc.zones[0][1].has_attackers = true;
+        zc.zones[0][1].contested = true;
         let (mut roles, mut doors, mut points) = (Writer::default(), Writer::default(), Writer::default());
-        write_roles(&mut roles);
+        write_roles(&mut roles, Team::Alpha);
         write_doors(&mut doors, &zc.open_doors());
         zc.write_points(&mut points);
         [roles.into_bytes(), doors.into_bytes(), points.into_bytes()]
@@ -364,6 +427,6 @@ mod tests {
         zc.open_attackers();
         assert!(!zc.points(build, &ids).is_empty());
         assert!(!zc.doors(build, &ids).is_empty());
-        assert_eq!(ZoneControl::roles(build).len() > 0, build.events.team_roles.is_some());
+        assert_eq!(zc.roles(build).len() > 0, build.events.team_roles.is_some());
     }
 }

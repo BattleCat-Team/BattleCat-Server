@@ -28,6 +28,8 @@ pub struct Plan {
     pub roster_size: usize,
     pub rules: &'static crate::build::MatchRules,
     pub team: Team,
+    /// The player's place within its team's initial spawns.
+    pub slot: usize,
     pub spawn: Spawn,
     pub respawns: &'static [Vec<Spawn>],
 }
@@ -51,7 +53,12 @@ impl Plan {
         let respawns = loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
             .context("the mode's respawn sectors are not reconstructed")?;
         Ok(Self { id, map, mode, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
-            team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, spawn, respawns })
+            team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
+    }
+
+    /// The initial spawn of place `slot` for the side that attacks (`attacking`) or defends in a round of an attack/defend mode.
+    pub fn round_spawn(&self, attacking: bool, slot: usize) -> Spawn {
+        self.loading.spawns[&self.mode.key][usize::from(!attacking)][slot]
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
@@ -88,44 +95,160 @@ pub(super) struct Flow {
     expected: usize,
     state: GameModeState,
     since: Instant,
-    sent: Option<Instant>,
+    /// The current state changed without a phase change and must be sent. There is no periodic resend: each
+    /// message restarts the client's countdown from its arrival, and a later arrival raises the time left, which
+    /// the HUD announces as "Time Extended".
+    resend: bool,
     /// Alpha and Bravo.
     scores: [i32; 2],
     /// The InGame phase's length; the host can change the time left.
     game_duration: Duration,
+    /// The InGame length of each round; a host's time-left change lasts for the round it was made in.
+    round_duration: Duration,
     fast: bool,
+    /// Zero-based round of a multi-round attack/defend match; Alpha attacks in even rounds.
+    round: i32,
+    /// How long the first side took to clear every zone, if it did.
+    first_clear_time: Option<Duration>,
+    second_clear_time: Option<Duration>,
+    completed_rounds: Vec<RoundResult>,
+    last_capture_activity: Option<Instant>,
+    overtime: Option<Overtime>,
+}
+
+pub(super) struct RoundResult {
+    pub duration: Duration,
+    pub elapsed: Duration,
+    pub winner: Team,
+    pub scores: [i32; 2],
+}
+
+struct Overtime {
+    updated: Instant,
+    remaining: Duration,
+    paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct OvertimeSnapshot {
+    pub progress: f32,
+    pub depletion_rate: f32,
+    pub paused: bool,
 }
 
 pub(super) struct Snapshot {
     pub state: GameModeState,
     pub duration: Duration,
     pub elapsed: Duration,
+    pub overtime: Option<OvertimeSnapshot>,
 }
 
 impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
-        Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, sent: None,
-            scores: [0; 2], fast: false, game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
+        Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, resend: true,
+            scores: [0; 2], fast: false, round: 0, first_clear_time: None, second_clear_time: None,
+            completed_rounds: Vec::new(),
+            last_capture_activity: None, overtime: None,
+            game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
+            round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
     }
 
     pub fn fast_start(&mut self) {
         self.fast = true;
         self.game_duration = Duration::from_secs(3600);
-        self.sent = None;
+        self.round_duration = self.game_duration;
+        self.resend = true;
     }
 
     /// Gives the running match `left` from now on.
     pub fn set_time_left(&mut self, now: Instant, left: Duration) -> anyhow::Result<Snapshot> {
         anyhow::ensure!(self.state == GameModeState::InGame, "the match has not started");
         self.game_duration = now.duration_since(self.since) + left;
-        self.sent = Some(now);
+        self.overtime = None;
         Ok(self.current(now))
     }
 
-    /// The team with the higher score; none on a draw. In attack/defend modes Alpha wins only at the score limit.
+    pub fn capture_bonus_ms(&self) -> u64 {
+        self.rules.capture_bonus_ms
+    }
+
+    /// Adds `by` to the running round, as a capture bonus does.
+    pub fn extend(&mut self, now: Instant, by: Duration) -> Snapshot {
+        let duration = self.game_duration.max(now.duration_since(self.since)) + by;
+        self.game_duration = self.time_to_beat().map_or(duration, |limit| duration.min(limit));
+        if now.duration_since(self.since) < self.game_duration { self.overtime = None; }
+        self.current(now)
+    }
+
+    fn time_to_beat(&self) -> Option<Duration> {
+        if self.round > 0 { self.first_clear_time } else { None }
+    }
+
+    pub fn observe_objective(&mut self, now: Instant, active: bool) {
+        if active { self.last_capture_activity = Some(now); }
+    }
+
+    fn overtime_keeps_round_open(&mut self, now: Instant, elapsed: Duration) -> bool {
+        if self.rules.overtime_depletion_ms == 0 || self.time_to_beat().is_some_and(|limit| elapsed >= limit) {
+            return false;
+        }
+        let Some(activity) = self.last_capture_activity else { return false; };
+        let force_depletion = self.since + self.game_duration + Duration::from_millis(self.rules.overtime_max_active_ms);
+        let paused = activity == now && now < force_depletion;
+        if self.overtime.is_none() {
+            // scr_pvp_ctrl2 accepts capture, contest or deadlock within three seconds of expiry.
+            if now.duration_since(activity) >= Duration::from_secs(3) { return false; }
+            self.overtime = Some(Overtime {
+                updated: self.since + self.game_duration,
+                remaining: Duration::from_millis(self.rules.overtime_depletion_ms),
+                paused,
+            });
+            self.resend = true;
+        }
+        let overtime = self.overtime.as_mut().expect("overtime started");
+        let drain_from = if overtime.paused { overtime.updated.max(force_depletion) } else { overtime.updated };
+        overtime.remaining = overtime.remaining.saturating_sub(now.saturating_duration_since(drain_from));
+        overtime.updated = now;
+        if overtime.paused != paused {
+            overtime.paused = paused;
+            self.resend = true;
+        }
+        !overtime.remaining.is_zero()
+    }
+
+    pub fn attacker(&self) -> Team {
+        if self.round % 2 == 0 { Team::Alpha } else { Team::Bravo }
+    }
+
+    pub fn attack_won(&self) -> bool {
+        let score = self.scores[self.attacker() as usize];
+        score >= self.rules.score_limit || (self.round > 0 && score > self.scores[Team::Alpha as usize])
+    }
+
+    pub fn round(&self) -> i32 {
+        self.round
+    }
+
+    pub fn round_info(&self, build: &Build) -> Vec<u8> {
+        if !self.rules.attack_defend { return Vec::new(); }
+        let current = (self.completed_rounds.len() == self.round as usize).then_some(self.game_duration);
+        match_info::round_info(build, &self.completed_rounds, current)
+    }
+
+    /// The round being played is the match's last.
+    pub fn final_round(&self) -> bool {
+        !self.rules.attack_defend || self.round + 1 >= self.rules.rounds
+    }
+
+    /// Equal partial scores draw. When both attacks reach the limit, compare their clear times.
     pub fn winners(&self) -> Vec<Team> {
-        if self.rules.attack_defend {
+        if self.rules.attack_defend && self.rules.rounds == 1 {
             return vec![if self.scores[0] >= self.rules.score_limit { Team::Alpha } else { Team::Bravo }];
+        }
+        if let Some(limit) = self.time_to_beat().filter(|_| self.scores == [self.rules.score_limit; 2]) {
+            return if self.second_clear_time.is_some_and(|took| took < limit) { vec![Team::Bravo] }
+                else if self.second_clear_time == Some(limit) { Vec::new() }
+                else { vec![Team::Alpha] };
         }
         match self.scores[0].cmp(&self.scores[1]) {
             std::cmp::Ordering::Greater => vec![Team::Alpha],
@@ -156,12 +279,17 @@ impl Flow {
     pub fn depart(&mut self) { self.expected = self.expected.saturating_sub(1); }
 
     pub fn current(&self, now: Instant) -> Snapshot {
-        Snapshot { state: self.state, duration: self.duration(self.state), elapsed: now.duration_since(self.since) }
+        let overtime = self.overtime.as_ref().map(|overtime| {
+            let full = Duration::from_millis(self.rules.overtime_depletion_ms).as_secs_f32();
+            OvertimeSnapshot { progress: overtime.remaining.as_secs_f32() / full, depletion_rate: 1. / full, paused: overtime.paused }
+        });
+        Snapshot { state: self.state, duration: self.duration(self.state), elapsed: now.duration_since(self.since), overtime }
     }
 
     fn duration(&self, state: GameModeState) -> Duration {
         match state {
             GameModeState::InGame => self.game_duration,
+            GameModeState::RoundEnd if !self.final_round() => Duration::from_millis(self.rules.between_rounds_ms),
             // The PC clients show this phase as a "[Dev] Map Selection" screen; it is passed
             // through, because leaving it restores physics disabled by WaitingForPlayers.
             GameModeState::LoadoutSelection => Duration::ZERO,
@@ -177,9 +305,29 @@ impl Flow {
         // The match ends when its time runs out or a team reaches the score limit.
         if self.state == GameModeState::InGame {
             let elapsed = now.duration_since(self.since);
-            if elapsed >= self.game_duration || self.scores.iter().any(|&score| score >= self.rules.score_limit) {
+            let score_reached = if self.rules.attack_defend {
+                self.attack_won()
+            } else {
+                self.scores.iter().any(|&score| score >= self.rules.score_limit)
+            };
+            let time_expired = elapsed >= self.game_duration || self.time_to_beat().is_some_and(|limit| elapsed >= limit);
+            if score_reached || (time_expired && !self.overtime_keeps_round_open(now, elapsed)) {
                 self.state = GameModeState::PostRoundLogic;
-                self.since += elapsed.min(self.game_duration);
+                if self.rules.attack_defend && self.scores[self.attacker() as usize] >= self.rules.score_limit {
+                    if self.round == 0 { self.first_clear_time = Some(elapsed); }
+                    else { self.second_clear_time = Some(elapsed); }
+                }
+                let took = if score_reached || self.overtime.is_some() { elapsed } else { elapsed.min(self.game_duration) };
+                if self.rules.attack_defend {
+                    let winner = if self.scores[self.attacker() as usize] >= self.rules.score_limit {
+                        self.attacker()
+                    } else {
+                        match self.attacker() { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+                    };
+                    self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner, scores: self.scores });
+                }
+                self.since += took;
+                self.overtime = None;
                 snapshots.push(self.current(now));
             }
         }
@@ -202,6 +350,14 @@ impl Flow {
                 GameModeState::RoundStart => GameModeState::PlayerPreparation,
                 GameModeState::PlayerPreparation => GameModeState::InGame,
                 GameModeState::PostRoundLogic => GameModeState::RoundEnd,
+                GameModeState::RoundEnd if !self.final_round() => {
+                    self.round += 1;
+                    self.scores[self.attacker() as usize] = 0;
+                    self.game_duration = self.time_to_beat().map_or(self.round_duration, |limit| self.round_duration.min(limit));
+                    self.last_capture_activity = None;
+                    self.overtime = None;
+                    GameModeState::FactionAndLoadoutSelection
+                }
                 GameModeState::RoundEnd => GameModeState::PostGamePreVictory,
                 GameModeState::PostGamePreVictory => GameModeState::PostGameVictory,
                 GameModeState::PostGameVictory => GameModeState::PostGamePlayerPresentation,
@@ -211,11 +367,10 @@ impl Flow {
             };
             snapshots.push(self.current(now));
         }
-        if snapshots.is_empty() {
-            if self.sent.is_some_and(|sent| now.duration_since(sent) < Duration::from_secs(5)) { return snapshots; }
+        if snapshots.is_empty() && self.resend {
             snapshots.push(self.current(now));
         }
-        self.sent = Some(now);
+        self.resend = false;
         snapshots
     }
 }
@@ -261,6 +416,109 @@ mod tests {
         }
     }
 
+    fn zone_plan() -> Plan {
+        let placement = Placement { id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
+            capacity: 2, roster_size: 2, team: 0, slot: 0 };
+        Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
+    }
+
+    #[test]
+    fn zone_control_swaps_attackers_in_round_two_and_the_better_attack_wins() {
+        let now = Instant::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        flow.fast_start();
+        flow.game_duration = Duration::from_secs(100);
+        let mut at = now;
+        let mut run_until = |flow: &mut Flow, target: GameModeState| {
+            while flow.state != target { at += Duration::from_millis(50); flow.tick(at, 2); }
+        };
+        run_until(&mut flow, GameModeState::InGame);
+        assert_eq!((flow.attacker(), flow.round(), flow.final_round()), (Team::Alpha, 0, false));
+        flow.set_scores([150, 0]);
+        run_until(&mut flow, GameModeState::PostRoundLogic);
+        run_until(&mut flow, GameModeState::RoundEnd);
+        assert_eq!(flow.duration(GameModeState::RoundEnd), Duration::from_secs(8));
+        run_until(&mut flow, GameModeState::RoundStart);
+        assert_eq!((flow.attacker(), flow.round(), flow.scores(), flow.final_round()), (Team::Bravo, 1, [150, 0], true));
+        run_until(&mut flow, GameModeState::InGame);
+        flow.set_scores([150, 150]);
+        assert!(!flow.attack_won());
+        assert!(flow.winners().is_empty());
+        flow.set_scores([150, 151]);
+        assert!(flow.attack_won());
+        run_until(&mut flow, GameModeState::PostRoundLogic);
+        assert_eq!((flow.winners(), flow.scores()), (vec![Team::Bravo], [150, 151]));
+    }
+
+    #[test]
+    fn zone_control_caps_the_second_round_at_the_first_clear_time() {
+        let now = Instant::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        flow.state = GameModeState::InGame;
+        flow.set_scores([500, 0]);
+        flow.tick(now + Duration::from_secs(100), 2);
+        let second_start = now + Duration::from_millis(158_510);
+        assert_eq!(flow.tick(second_start, 2).last().unwrap().state, GameModeState::InGame);
+        assert_eq!(flow.current(second_start).duration, Duration::from_secs(100));
+        let deadline = second_start + Duration::from_secs(100);
+        assert_eq!(flow.extend(deadline - Duration::from_secs(5), Duration::from_secs(90)).duration, Duration::from_secs(100));
+        flow.set_scores([500, 480]);
+        flow.observe_objective(deadline, true);
+        assert_eq!(flow.tick(deadline, 2)[0].state, GameModeState::PostRoundLogic);
+        assert_eq!(flow.winners(), vec![Team::Alpha]);
+    }
+
+    #[test]
+    fn a_capture_bonus_extends_the_running_round() {
+        let now = Instant::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        assert_eq!(flow.capture_bonus_ms(), 90_000);
+        let before = flow.game_duration;
+        flow.extend(now, Duration::from_millis(flow.capture_bonus_ms()));
+        assert_eq!(flow.game_duration, before + Duration::from_secs(90));
+    }
+
+    #[test]
+    fn zone_control_overtime_depletes_only_while_no_attacker_is_on_an_objective() {
+        let now = Instant::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        flow.tick(now, 2);
+        let start = now + Duration::from_millis(60_020);
+        flow.tick(start, 2);
+        assert!(flow.in_game());
+        let deadline = flow.since + Duration::from_secs(180);
+        let mut step = |time, active| {
+            flow.observe_objective(time, active);
+            flow.tick(time, 2).into_iter().next()
+        };
+        step(deadline - Duration::from_secs(2), true);
+        let start = step(deadline, false).unwrap();
+        assert_eq!(start.overtime, Some(OvertimeSnapshot { progress: 1., depletion_rate: 0.2, paused: false }));
+        assert!(step(deadline + Duration::from_secs(2), false).is_none());
+        let held = step(deadline + Duration::from_secs(2), true).unwrap();
+        assert_eq!(held.overtime, Some(OvertimeSnapshot { progress: 0.6, depletion_rate: 0.2, paused: true }));
+        let resumed = step(deadline + Duration::from_secs(10), false).unwrap();
+        assert_eq!(resumed.overtime, Some(OvertimeSnapshot { progress: 0.6, depletion_rate: 0.2, paused: false }));
+        assert!(step(deadline + Duration::from_secs(12), false).is_none());
+        let end = step(deadline + Duration::from_secs(13), false).unwrap();
+        assert_eq!(end.state, GameModeState::PostRoundLogic);
+        assert_eq!(end.overtime, None);
+    }
+
+    #[test]
+    fn a_capture_in_overtime_restores_the_round_clock_and_clears_the_meter() {
+        let now = Instant::now();
+        let mut flow = Flow::new(zone_plan(), now);
+        flow.state = GameModeState::InGame;
+        let expired = now + Duration::from_secs(180);
+        flow.observe_objective(expired, true);
+        assert!(flow.tick(expired, 2)[0].overtime.unwrap().paused);
+        let capture = expired + Duration::from_secs(12);
+        let snapshot = flow.extend(capture, Duration::from_secs(90));
+        assert_eq!(snapshot.duration - snapshot.elapsed, Duration::from_secs(90));
+        assert_eq!(snapshot.overtime, None);
+    }
+
     #[test]
     fn the_frozen_roster_runs_every_native_pregame_phase_with_its_authored_clock() {
         for build in [season2(), season3()] {
@@ -291,8 +549,7 @@ mod tests {
                 [GameModeState::PlayerPreparation, GameModeState::InGame], "zero-duration phases still have native side effects");
             assert_eq!(phases[0].duration, Duration::ZERO);
             assert_eq!((phases[1].duration, phases[1].elapsed), (Duration::from_secs(600), Duration::ZERO));
-            let synced = flow.tick(start + Duration::from_millis(50010), 2);
-            assert_eq!(synced[0].elapsed, Duration::from_secs(5), "periodic synchronization does not restart the clock");
+            assert!(flow.tick(start + Duration::from_millis(50010), 2).is_empty(), "an unchanged clock is not resent");
             assert_eq!(plan.rules.score_limit, 100);
             let changed = flow.set_time_left(start + Duration::from_millis(50010), Duration::from_secs(1200)).unwrap();
             assert_eq!((changed.duration, changed.elapsed), (Duration::from_secs(1205), Duration::from_secs(5)), "the host extends the running match");
@@ -332,7 +589,8 @@ mod tests {
             assert_eq!(ended.iter().chain(&rest).map(|s| s.state).collect::<Vec<_>>(), [GameModeState::PostRoundLogic,
                 GameModeState::RoundEnd, GameModeState::PostGamePreVictory, GameModeState::PostGameVictory,
                 GameModeState::PostGamePlayerPresentation, GameModeState::PostGameResults, GameModeState::PostGameCleanUp]);
-            assert_eq!(flow.tick(end + Duration::from_secs(120), 1).last().unwrap().state, GameModeState::PostGameCleanUp,
+            assert!(flow.tick(end + Duration::from_secs(120), 1).is_empty());
+            assert_eq!(flow.current(end + Duration::from_secs(120)).state, GameModeState::PostGameCleanUp,
                 "the match stays cleaned up while the clients leave");
         }
     }

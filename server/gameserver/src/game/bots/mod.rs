@@ -103,7 +103,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     let team = index % 2;
     let spawn = plan.loading.spawns.get(&plan.mode.key).context("the mode's initial spawns are not reconstructed")?[team]
         .get(index / 2).copied().context("the bot's slot has no spawn")?;
-    let plan = Plan { team: if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo }, spawn, ..plan };
+    let plan = Plan { team: if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo }, slot: index / 2, spawn, ..plan };
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
@@ -138,6 +138,30 @@ pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
     let seeds: Vec<[f32; 3]> = plan.respawns.iter().flatten().map(|spawn| spawn.position).collect();
     Roam::new(navigation.spread(&seeds, brain::ROAM_SPACING, &ledges), ledges)
+}
+
+/// The roam goals of a match, which take seconds to spread over a map: built on a thread while the match starts,
+/// during which the bots stand still.
+pub struct LazyRoam {
+    ready: Option<Roam>,
+    pending: Option<std::sync::mpsc::Receiver<Roam>>,
+}
+
+impl LazyRoam {
+    pub fn start(build: &'static Build, plan: Plan) -> Self {
+        let (sender, pending) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = sender.send(roam(build, &plan)); });
+        Self { ready: None, pending: Some(pending) }
+    }
+
+    /// The goals once built.
+    pub fn get(&mut self) -> Option<&mut Roam> {
+        if let Some(pending) = &self.pending && let Ok(roam) = pending.try_recv() {
+            self.ready = Some(roam);
+            self.pending = None;
+        }
+        self.ready.as_mut()
+    }
 }
 
 /// What a bot sees this tick: every other soldier with its team, feet and life.

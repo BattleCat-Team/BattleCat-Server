@@ -123,6 +123,8 @@ pub struct Events {
     pub object_state: u16,
     /// `PvPGameModeTeamRole` (None, Attacker, Defender) of each of the twelve native teams.
     pub team_roles: Option<u16>,
+    pub game_mode_overtime: Option<u16>,
+    pub game_mode_round: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub throw_confirmation: u16,
@@ -524,12 +526,24 @@ pub struct MatchRules {
     /// A dead player respawns after this delay without asking: `myIndividualRespawnDelay` plus
     /// the additional `myIndividualForcedRespawnDelay` (pvprespawnsettings.fruit).
     pub forced_respawn_delay_ms: u64,
-    /// Alpha attacks and wins only by reaching the score limit; Bravo defends and wins otherwise.
+    /// Teams take turns attacking; Alpha attacks first.
     #[serde(default)]
     pub attack_defend: bool,
     /// Rounds of the match definition.
     #[serde(default = "one_round")]
     pub rounds: i32,
+    /// Time added to the round for each captured zone: `Control2_CaptureBonusTime`.
+    #[serde(default)]
+    pub capture_bonus_ms: u64,
+    /// Time for the overtime meter to empty without capture activity.
+    #[serde(default)]
+    pub overtime_depletion_ms: u64,
+    /// Overtime starts depleting after this long even if attackers stay on a zone.
+    #[serde(default)]
+    pub overtime_max_active_ms: u64,
+    /// Scripted RoundEnd duration before the next round's faction selection.
+    #[serde(default)]
+    pub between_rounds_ms: u64,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]

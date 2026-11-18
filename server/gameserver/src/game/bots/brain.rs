@@ -73,6 +73,8 @@ const CROWD_RADIUS: f32 = 25.;
 /// a teammate this close.
 const FLANK_ANGLE: f32 = 50. * PI / 180.;
 const ELBOW_ROOM: f32 = 6.;
+/// Bots wander this far around an objective's spot.
+const OBJECTIVE_SPREAD: f32 = 5.;
 const ROUTE_REFRESH_MS: u64 = 1000;
 const STUCK_MS: u64 = 2500;
 
@@ -134,13 +136,20 @@ pub struct Roam {
     ledges: Ledges,
     /// The goal each bot heads for, by connection.
     claims: std::collections::HashMap<usize, [f32; 3]>,
+    /// Objective areas (a mode's capture zones) that bots without a target head for, as a spot inside each.
+    objectives: Vec<[f32; 3]>,
 }
 
 impl Roam {
     pub fn new(points: Vec<[f32; 3]>, ledges: Ledges) -> Self {
         let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
         let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
-        Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default() }
+        Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(), objectives: Vec::new() }
+    }
+
+    /// Sets the areas that bots contest or defend; none sends them roaming.
+    pub fn set_objectives(&mut self, objectives: Vec<[f32; 3]>) {
+        self.objectives = objectives;
     }
 
     /// Claims the goal nearest to `point` that no other bot heads for nearby.
@@ -552,12 +561,21 @@ impl Brain {
             }
             None => {
                 if !self.path.is_empty() || roam.points.is_empty() { return; }
-                let goal = self.choose_waypoint(me.conn, world, roam);
+                let goal = self.choose_objective(me.conn, roam).unwrap_or_else(|| self.choose_waypoint(me.conn, world, roam));
                 self.path = navigation.route_over(&roam.ledges, self.position, goal);
                 self.sprinting = true;
                 self.routed_at = now;
             }
         }
+    }
+
+    /// A spot in the least crowded objective area, where attackers capture and defenders hold.
+    fn choose_objective(&mut self, conn: usize, roam: &mut Roam) -> Option<[f32; 3]> {
+        let objective = roam.objectives.iter().copied()
+            .min_by(|&a, &b| (distance(a, self.position) + roam.crowd(a, conn)).total_cmp(&(distance(b, self.position) + roam.crowd(b, conn))))?;
+        let angle = self.random.unit() * 2. * PI;
+        let radius = self.random.unit() * OBJECTIVE_SPREAD;
+        Some(roam.claim_near(conn, [objective[0] + angle.sin() * radius, objective[1], objective[2] + angle.cos() * radius]))
     }
 
     /// The cheapest goal, or one near a living enemy when the bot goes looking for one; both away from

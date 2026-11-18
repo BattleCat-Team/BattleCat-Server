@@ -363,7 +363,7 @@ struct Instance {
     members: Vec<Seat>,
     next_slot: u64,
     /// The bots' shared roam goals once bots fill the match.
-    roam: Option<super::bots::Roam>,
+    roam: Option<super::bots::LazyRoam>,
     /// Zone Control's phases and capture progress.
     zone_control: Option<super::zone_control::ZoneControl>,
     tick: Duration,
@@ -500,14 +500,23 @@ impl Instance {
         };
         if !was_ready && member.ready && let Some(flow) = &self.match_flow {
             let (_, frames) = member.match_state(&flow.current(Instant::now()));
-            reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
+            let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
+            reply.extend(flow.round_info(member.build));
+            reply.extend(frames);
+            if self.zone_control.is_some() && flow.scores() != [0, 0] {
+                reply.extend(super::match_info::team_scores(member.build, flow.scores()));
+            }
         }
         // Roles before any door: the spawn barriers compare the local player's role with their own.
         if !was_ready && member.ready && let Some(zones) = &self.zone_control {
             let mut frames = super::events::announce(member.build, &mut member.ids, &zones.ids());
-            frames.extend(super::zone_control::ZoneControl::roles(member.build));
+            frames.extend(zones.roles(member.build));
             frames.extend(zones.doors(member.build, &member.ids));
-            frames.extend(zones.points(member.build, &member.ids));
+            // Publishing points during WaitingForPlayers can leave the first client's HUD without volume listeners.
+            // The player-preparation transition publishes the initial points to everyone already in the world.
+            if zones.preparation_started() {
+                frames.extend(zones.points(member.build, &member.ids));
+            }
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
         if !was_ready && member.ready && member.world.kind == WorldKind::Menu {
@@ -1454,11 +1463,53 @@ impl Instance {
         self.sync_match_roster(false);
     }
 
+    fn second_round(&self) -> bool {
+        self.zone_control.is_some() && self.match_flow.as_ref().is_some_and(|flow| flow.round() > 0)
+    }
+
+    /// Resets capture progress, swaps team roles and moves players to the new side's initial spawn for faction selection.
+    fn start_round(&mut self) {
+        let flow = self.match_flow.as_ref().expect("a match world");
+        let (attacker, scores) = (flow.attacker(), flow.scores());
+        let zones = self.zone_control.as_mut().expect("zone control");
+        zones.start_round(attacker);
+        let zones = &*zones;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { continue };
+            let (now, conn, build) = (member.server_clock(), member.conn(), member.build);
+            let spawn = plan.round_spawn(team == attacker, plan.slot);
+            let gameplay = member.gameplay.as_mut().expect("a match member plays");
+            let respawned = gameplay.respawn(build, spawn, &mut member.ids, now);
+            let announce = member.ready && member.brain.is_none();
+            match respawned {
+                Ok(frames) => { seat.send(("round-respawn", frames), &self.log); }
+                Err(error) => self.log.event("round-respawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
+            }
+            if announce {
+                let mut frames = flow.round_info(build);
+                frames.extend(zones.roles(build));
+                seat.send(("round-roles", frames), &self.log);
+            }
+        }
+        self.send_scores(scores);
+        self.send_zones(true);
+    }
+
     /// Opens the defenders' first spawn doors for player preparation, the attackers' when play starts.
     fn open_spawns(&mut self, attackers: bool) {
         let Some(zones) = &mut self.zone_control else { return };
         if attackers { zones.open_attackers(); } else { zones.open_defenders(); }
         self.send_zones(true);
+    }
+
+    fn send_round_info(&mut self) {
+        let Some(flow) = &self.match_flow else { return };
+        for seat in &mut self.members {
+            if !seat.member.ready || seat.member.brain.is_some() { continue; }
+            let frames = flow.round_info(seat.member.build);
+            if !frames.is_empty() { seat.send(("round-info", frames), &self.log); }
+        }
     }
 
     /// Advances capture progress from the living soldiers; captured zones score for the attackers.
@@ -1470,14 +1521,28 @@ impl Instance {
             Some((seat.member.team?, gameplay.player.position.position))
         }).collect();
         let update = zones.tick(now, &soldiers);
-        let phase = zones.phase();
+        let (phase, attacker) = (zones.phase(), zones.attacker());
+        self.match_flow.as_mut().expect("a match world").observe_objective(now, update.objective_active);
+        if let Some(roam) = self.roam.as_mut().and_then(|roam| roam.get()) { roam.set_objectives(zones.objectives()); }
         if let Some(score) = update.score {
             let flow = self.match_flow.as_mut().expect("a match world");
-            flow.set_scores([score, 0]);
-            self.send_scores([score, 0]);
+            let mut scores = flow.scores();
+            scores[attacker as usize] = score;
+            flow.set_scores(scores);
+            self.send_scores(scores);
         }
         if update.captured > 0 {
             self.log.event("zone-captured", json!({"instance": self.id, "zones": update.captured, "phase": phase}));
+            let flow = self.match_flow.as_mut().expect("a match world");
+            let bonus = Duration::from_millis(flow.capture_bonus_ms()) * update.captured;
+            if !bonus.is_zero() && !flow.attack_won() {
+                let snapshot = flow.extend(now, bonus);
+                for seat in &mut self.members {
+                    if !seat.member.ready { continue; }
+                    let frames = seat.member.match_state(&snapshot);
+                    seat.send(frames, &self.log);
+                }
+            }
         }
         if update.points_changed || update.opened_phase.is_some() { self.send_zones(update.opened_phase.is_some()); }
     }
@@ -2936,7 +3001,7 @@ impl Instance {
         let (build, Some(plan)) = (first.build, first.match_plan()) else { return };
         if !super::bots::supported(build) { return; }
         let mut roster = super::bots::Roster::default();
-        self.roam = Some(super::bots::roam(build, &plan));
+        self.roam = Some(super::bots::LazyRoam::start(build, plan));
         // Players fill roster places in order, alternating Alpha and Bravo.
         let played = |team: usize| (0..plan.roster_size).any(|index| index % 2 == team);
         for index in plan.roster_size..plan.capacity {
@@ -2966,7 +3031,7 @@ impl Instance {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
-            let roam = self.roam.as_mut().expect("bots roam their match");
+            let Some(roam) = self.roam.as_mut().expect("bots roam their match").get() else { return };
             let event = seat.member.bot_input(&snapshots, |from, to| collision.is_none_or(|collision| in_sight(collision, from, to)), roam);
             if let Some(event) = event {
                 let conn = seat.member.conn();
@@ -3012,15 +3077,20 @@ impl Instance {
         self.sync_match_roster(false);
         let loaded = self.members.iter().filter(|seat| seat.member.ready && seat.member.brain.is_none()).count();
         let now = Instant::now();
-        // The flow repeats its current state every few seconds; only an entered state starts its scene.
+        self.capture_zones(now);
+        // Only an entered state starts its scene. The flow can also resend a state when its timer changes.
         let mut previous = self.match_flow.as_ref().map(|flow| flow.current(now).state);
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(now, loaded));
         for snapshot in snapshots {
             let entered = previous.replace(snapshot.state) != Some(snapshot.state);
             match snapshot.state {
+                super::match_info::GameModeState::FactionAndLoadoutSelection if entered && self.second_round() => self.start_round(),
                 super::match_info::GameModeState::PlayerPreparation if entered => self.open_spawns(false),
                 super::match_info::GameModeState::InGame if entered => self.open_spawns(true),
-                super::match_info::GameModeState::PostRoundLogic if entered => self.send_results(),
+                super::match_info::GameModeState::PostRoundLogic if entered => {
+                    self.send_round_info();
+                    if self.match_flow.as_ref().is_some_and(|flow| flow.final_round()) { self.send_results(); }
+                }
                 super::match_info::GameModeState::PostGameVictory if entered => self.prepare_mvp(),
                 super::match_info::GameModeState::PostGameResults if entered => self.hide_mvp(),
                 _ => {}
@@ -3033,7 +3103,6 @@ impl Instance {
             // The stage streams in with the presentation state, so the cutscene follows it.
             if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
         }
-        self.capture_zones(now);
         self.run_bots();
         self.force_respawns();
         self.teleport_strikes();

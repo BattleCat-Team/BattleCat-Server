@@ -145,6 +145,7 @@ pub struct Member {
     latency: Arc<plausibility::Latency>,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    overtime_active: bool,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
@@ -218,7 +219,8 @@ impl Member {
             }
             practice
         });
-        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
+            latency: Arc::default(), in_game_since: None, overtime_active: false, session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
@@ -259,7 +261,13 @@ impl Member {
             match_info::GameModeState::InGame => "match-in-game",
             _ => "match-state",
         };
-        (label, match_info::match_clock(self.build, snapshot))
+        let mut frames = match_info::match_clock(self.build, snapshot);
+        let active = snapshot.overtime.is_some();
+        let was_active = std::mem::replace(&mut self.overtime_active, active);
+        if active || was_active {
+            frames.extend(match_info::game_mode_overtime(self.build, snapshot.overtime));
+        }
+        (label, frames)
     }
 
     /// Where this player's S3 input positions are measured from.
@@ -838,7 +846,7 @@ mod tests {
             assert!(member.handle(&completed, 0).is_none(), "completion before a server spawn is ignored");
             member.on_player_ready(0).unwrap();
             member.match_state(&match_world::Snapshot { state: match_info::GameModeState::InGame,
-                duration: Duration::from_secs(600), elapsed: Duration::from_secs(1) });
+                duration: Duration::from_secs(600), elapsed: Duration::from_secs(1), overtime: None });
             member.gameplay.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut member.ids).unwrap().unwrap();
             assert!(member.handle(&completed, 0).is_none(), "an automatic loadout alone does not request the initial spawn");
             assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());
