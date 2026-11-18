@@ -39,7 +39,7 @@ pub fn practice_ids() -> [Id; 2] {
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
     definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, mode_name: LocText::EMPTY,
-        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, rounds: 1, playlist: Id::NULL,
+        map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, rounds: 1, rounds_to_win: 1, playlist: Id::NULL,
         icons: ["", ""] })
 }
 
@@ -74,6 +74,7 @@ fn played<'a>(mode: &'a MatchMode, map: Option<&'a MatchMap>, teams: &'a [TeamLa
         map_name: map.map_or(LocText::EMPTY, |m| LocText { guid: m.label, text: &m.name, line_version: m.label_version }),
         map_description: map.map_or(LocText::EMPTY, |m| LocText { guid: m.description, text: "", line_version: m.description_version }),
         teams, score_limit, rounds: mode.rules.as_ref().map_or(1, |rules| rules.rounds),
+        rounds_to_win: mode.rules.as_ref().map_or(1, |rules| rules.rounds_to_win),
         icons: [mode.icon_sprite.as_deref().unwrap_or(""), mode.large_icon_sprite.as_deref().unwrap_or("")],
     }
 }
@@ -88,6 +89,7 @@ struct Definition<'a> {
     teams: &'a [TeamLayout<'a>],
     score_limit: i32,
     rounds: i32,
+    rounds_to_win: i32,
     /// Sprite strings the MatchInfo handler (`1cd89b0`) loads into the HUD mode icons.
     icons: [&'a str; 2],
     playlist: Id,
@@ -115,7 +117,7 @@ fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>) {
     // Round settings (definition +248): the HUD shows Escort and Zone Control's score layout only with two rounds.
     w.boolean(false);
     w.int(info.rounds);
-    w.int(1);
+    w.int(info.rounds_to_win);
     w.id(info.map);
     info.map_name.write(w);
     info.map_description.write(w);
@@ -174,8 +176,8 @@ pub(super) fn round_info(build: &Build, completed: &[super::match_world::RoundRe
     w.uint((completed.len() + usize::from(current.is_some())) as u32);
     let mut wins = [0; 12];
     for round in completed {
-        write_round(&mut w, round.duration, round.elapsed, Some(round.winner), round.scores);
-        wins[round.winner as usize] += 1;
+        write_round(&mut w, round.duration, round.elapsed, round.winner, round.scores);
+        if let Some(winner) = round.winner { wins[winner as usize] += 1; }
     }
     if let Some(duration) = current { write_round(&mut w, duration, Duration::ZERO, None, [0; 2]); }
     for wins in wins { w.int(wins); }
@@ -612,7 +614,7 @@ mod tests {
     fn round_info_matches_the_native_codec_with_one_completed_round() {
         use super::super::match_world::RoundResult;
         let completed = [RoundResult {
-            duration: Duration::from_secs(270), elapsed: Duration::from_secs(72), winner: Team::Bravo, scores: [100, 0],
+            duration: Duration::from_secs(270), elapsed: Duration::from_secs(72), winner: Some(Team::Bravo), scores: [100, 0],
         }];
         let frame = round_info(season3(), &completed, Some(Duration::from_secs(180)));
         let message = Message::parse(&frame).unwrap();

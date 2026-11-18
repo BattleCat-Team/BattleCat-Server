@@ -532,9 +532,18 @@ pub struct MatchRules {
     /// Both teams capture and hold the map's Domination points, which score for their owner.
     #[serde(default)]
     pub capture_points: bool,
-    /// Rounds of the match definition.
+    /// Rounds of the match definition: the most a match plays.
     #[serde(default = "one_round")]
     pub rounds: i32,
+    /// Round wins that end the match (`SetRoundBasedGameMode`).
+    #[serde(default = "one_round")]
+    pub rounds_to_win: i32,
+    /// Team Elimination: one life per round; a knockout wins the round, expiry draws it, and this many draws end the match.
+    #[serde(default)]
+    pub elimination_draws: Option<i32>,
+    /// FactionAndLoadoutSelection after the first round (`mySubsequentTimeInState`), when it differs.
+    #[serde(default)]
+    pub later_selection_ms: Option<u64>,
     /// Time added to the round for each captured zone: `Control2_CaptureBonusTime`.
     #[serde(default)]
     pub capture_bonus_ms: u64,
@@ -580,6 +589,8 @@ pub struct MapLoading {
     pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
     /// The phases of the map's `scr_pvp_ctrl2` root.
     pub zone_control: Option<ZoneControl>,
+    /// The `scr_pvp_SKM` root's objective.
+    pub team_elimination: Option<TeamElimination>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
 }
@@ -623,6 +634,13 @@ pub struct CaptureZone {
     /// Progress (0-1) each attacker adds per update, up to `max_agents` attackers.
     pub per_agent_progress: f32,
     pub max_agents: u32,
+}
+
+/// Team Elimination: the trophy spawns at the root's `SKM_Mid` volume (pin 154).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamElimination {
+    pub trophy: [f32; 3],
 }
 
 /// Domination: points A, B and C, each a capture volume with a `Domination` record of `pvpcapturepoints.juice`.
@@ -807,7 +825,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
             if let Some(rules) = &mode.rules {
                 anyhow::ensure!(rules.state_durations_ms[0] == 0 && rules.score_limit > 0
                     && rules.state_durations_ms.iter().all(|n| *n <= 7 * 24 * 3600 * 1000)
-                    && [4, 8, 9, 11].iter().all(|&i| rules.state_durations_ms[i] > 0),
+                    && [4, 8, 9, 11].iter().all(|&i| rules.state_durations_ms[i] > 0)
+                    && (1..=rules.rounds).contains(&rules.rounds_to_win) && rules.rounds <= 32
+                    && rules.elimination_draws.is_none_or(|draws| draws > 0 && !rules.attack_defend),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }

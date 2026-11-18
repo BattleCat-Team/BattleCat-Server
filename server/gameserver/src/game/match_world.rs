@@ -51,8 +51,11 @@ impl Plan {
             "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
-        let respawns = loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
-            .context("the mode's respawn sectors are not reconstructed")?;
+        // Team Elimination players have one life per round and respawn only at their initial spawns.
+        let respawns = if rules.elimination_draws.is_some() { &[][..] } else {
+            loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
+                .context("the mode's respawn sectors are not reconstructed")?
+        };
         Ok(Self { id, map, mode, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
@@ -113,6 +116,10 @@ pub(super) struct Flow {
     first_clear_time: Option<Duration>,
     second_clear_time: Option<Duration>,
     completed_rounds: Vec<RoundResult>,
+    /// Team Elimination: drawn rounds, and how the running round ended by knockout (a winner, or none when both
+    /// teams fell together).
+    draws: i32,
+    knockout: Option<Option<Team>>,
     last_capture_activity: Option<Instant>,
     overtime: Option<Overtime>,
 }
@@ -120,7 +127,8 @@ pub(super) struct Flow {
 pub(super) struct RoundResult {
     pub duration: Duration,
     pub elapsed: Duration,
-    pub winner: Team,
+    /// None for a draw.
+    pub winner: Option<Team>,
     pub scores: [i32; 2],
 }
 
@@ -148,7 +156,7 @@ impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, resend: true,
             scores: [0; 2], fast: false, round: 0, first_clear_time: None, second_clear_time: None,
-            completed_rounds: Vec::new(),
+            completed_rounds: Vec::new(), draws: 0, knockout: None,
             last_capture_activity: None, overtime: None,
             game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
             round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
@@ -230,14 +238,28 @@ impl Flow {
         self.round
     }
 
+    /// One life per round: a knockout wins the round and expiry draws it.
+    pub fn elimination(&self) -> bool {
+        self.rules.elimination_draws.is_some()
+    }
+
+    /// Ends the running round by knockout: `winner` is the team left standing, none when both fell together.
+    pub fn knock_out(&mut self, winner: Option<Team>) {
+        if self.state == GameModeState::InGame && self.knockout.is_none() { self.knockout = Some(winner); }
+    }
+
     pub fn round_info(&self, build: &Build) -> Vec<u8> {
-        if !self.rules.attack_defend { return Vec::new(); }
+        if self.rules.rounds < 2 { return Vec::new(); }
         let current = (self.completed_rounds.len() == self.round as usize).then_some(self.game_duration);
         match_info::round_info(build, &self.completed_rounds, current)
     }
 
-    /// The round being played is the match's last.
+    /// The round being played is the match's last. A Team Elimination round decides this once it ends.
     pub fn final_round(&self) -> bool {
+        if let Some(draws) = self.rules.elimination_draws {
+            return self.scores.iter().any(|&wins| wins >= self.rules.rounds_to_win) || self.draws >= draws
+                || self.round + 1 >= self.rules.rounds;
+        }
         !self.rules.attack_defend || self.round + 1 >= self.rules.rounds
     }
 
@@ -299,6 +321,8 @@ impl Flow {
             // through, because leaving it restores physics disabled by WaitingForPlayers.
             GameModeState::LoadoutSelection => Duration::ZERO,
             GameModeState::FactionAndLoadoutSelection if self.fast => Duration::from_secs(3),
+            GameModeState::FactionAndLoadoutSelection if self.round > 0 && let Some(later) = self.rules.later_selection_ms =>
+                Duration::from_millis(later),
             GameModeState::MapIntro | GameModeState::PreGamePlayerPresentation | GameModeState::RoundStart | GameModeState::PlayerPreparation
                 if self.fast => Duration::from_millis(250),
             _ => Duration::from_millis(self.rules.state_durations_ms[state as usize]),
@@ -310,7 +334,9 @@ impl Flow {
         // The match ends when its time runs out or a team reaches the score limit.
         if self.state == GameModeState::InGame {
             let elapsed = now.duration_since(self.since);
-            let score_reached = if self.rules.attack_defend {
+            let score_reached = if self.elimination() {
+                self.knockout.is_some()
+            } else if self.rules.attack_defend {
                 self.attack_won()
             } else {
                 self.scores.iter().any(|&score| score >= self.rules.score_limit)
@@ -323,13 +349,21 @@ impl Flow {
                     else { self.second_clear_time = Some(elapsed); }
                 }
                 let took = if score_reached || self.overtime.is_some() { elapsed } else { elapsed.min(self.game_duration) };
-                if self.rules.attack_defend {
+                if self.elimination() {
+                    // Expiry with both teams standing is a draw; team scores count round wins.
+                    let winner = self.knockout.flatten();
+                    match winner {
+                        Some(team) => self.scores[team as usize] += 1,
+                        None => self.draws += 1,
+                    }
+                    self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner, scores: self.scores });
+                } else if self.rules.attack_defend {
                     let winner = if self.scores[self.attacker() as usize] >= self.rules.score_limit {
                         self.attacker()
                     } else {
                         match self.attacker() { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
                     };
-                    self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner, scores: self.scores });
+                    self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner: Some(winner), scores: self.scores });
                 }
                 self.since += took;
                 self.overtime = None;
@@ -357,7 +391,8 @@ impl Flow {
                 GameModeState::PostRoundLogic => GameModeState::RoundEnd,
                 GameModeState::RoundEnd if !self.final_round() => {
                     self.round += 1;
-                    self.scores[self.attacker() as usize] = 0;
+                    if self.rules.attack_defend { self.scores[self.attacker() as usize] = 0; }
+                    self.knockout = None;
                     self.game_duration = self.time_to_beat().map_or(self.round_duration, |limit| self.round_duration.min(limit));
                     self.last_capture_activity = None;
                     self.overtime = None;
@@ -471,6 +506,59 @@ mod tests {
         flow.observe_objective(deadline, true);
         assert_eq!(flow.tick(deadline, 2)[0].state, GameModeState::PostRoundLogic);
         assert_eq!(flow.winners(), vec![Team::Alpha]);
+    }
+
+    fn elimination_flow() -> (Flow, Instant) {
+        let placement = Placement { id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
+            mode: "team-elimination".into(), capacity: 2, roster_size: 2, team: 0, slot: 0 };
+        let now = Instant::now();
+        let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
+        flow.fast_start();
+        flow.game_duration = Duration::from_secs(90);
+        flow.round_duration = flow.game_duration;
+        (flow, now)
+    }
+
+    fn play_until(flow: &mut Flow, at: &mut Instant, target: GameModeState) {
+        while flow.state != target { *at += Duration::from_millis(50); flow.tick(*at, 2); }
+    }
+
+    #[test]
+    fn team_elimination_rounds_end_by_knockout_or_draw_and_four_wins_end_the_match() {
+        let (mut flow, mut at) = elimination_flow();
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        flow.knock_out(Some(Team::Bravo));
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        assert_eq!((flow.scores(), flow.final_round()), ([0, 1], false));
+        // Expiry with both teams standing draws the round.
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        assert_eq!(flow.round(), 1);
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        assert_eq!((flow.scores(), flow.draws, flow.completed_rounds[1].winner), ([0, 1], 1, None));
+        for _ in 0..3 {
+            play_until(&mut flow, &mut at, GameModeState::InGame);
+            flow.knock_out(Some(Team::Alpha));
+            play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        }
+        assert_eq!((flow.scores(), flow.final_round()), ([3, 1], false));
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        flow.knock_out(Some(Team::Alpha));
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        assert!(flow.final_round());
+        play_until(&mut flow, &mut at, GameModeState::PostGamePreVictory);
+        assert_eq!(flow.winners(), vec![Team::Alpha]);
+    }
+
+    #[test]
+    fn three_drawn_rounds_end_team_elimination_with_the_round_wins_deciding() {
+        let (mut flow, mut at) = elimination_flow();
+        for _ in 0..3 {
+            play_until(&mut flow, &mut at, GameModeState::InGame);
+            play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        }
+        assert!(flow.final_round());
+        assert!(flow.winners().is_empty(), "no round wins: a draw");
+        assert_eq!(flow.duration(GameModeState::RoundEnd), Duration::from_secs(5));
     }
 
     #[test]

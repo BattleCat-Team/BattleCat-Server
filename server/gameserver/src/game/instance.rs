@@ -507,7 +507,7 @@ impl Instance {
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
             reply.extend(frames);
-            if (self.zone_control.is_some() || self.domination.is_some()) && flow.scores() != [0, 0] {
+            if (self.zone_control.is_some() || self.domination.is_some() || flow.elimination()) && flow.scores() != [0, 0] {
                 reply.extend(super::match_info::team_scores(member.build, flow.scores()));
             }
         }
@@ -1472,17 +1472,19 @@ impl Instance {
         self.sync_match_roster(false);
     }
 
-    fn second_round(&self) -> bool {
-        self.zone_control.is_some() && self.match_flow.as_ref().is_some_and(|flow| flow.round() > 0)
+    fn later_round(&self) -> bool {
+        self.match_flow.as_ref().is_some_and(|flow| flow.round() > 0 && (self.zone_control.is_some() || flow.elimination()))
     }
 
-    /// Resets capture progress, swaps team roles and moves players to the new side's initial spawn for faction selection.
+    /// Moves every player to their initial spawn for the next round's faction selection, alive. Zone Control also
+    /// resets capture progress and swaps the attacking side.
     fn start_round(&mut self) {
         let flow = self.match_flow.as_ref().expect("a match world");
-        let (attacker, scores) = (flow.attacker(), flow.scores());
-        let zones = self.zone_control.as_mut().expect("zone control");
-        zones.start_round(attacker);
-        let zones = &*zones;
+        let (scores, zone_control) = (flow.scores(), self.zone_control.is_some());
+        // Team Elimination keeps each team on its own side; Alpha takes the first initial sector.
+        let attacker = if zone_control { flow.attacker() } else { team::Team::Alpha };
+        if let Some(zones) = self.zone_control.as_mut() { zones.start_round(attacker); }
+        let zones = self.zone_control.as_ref();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { continue };
@@ -1497,12 +1499,33 @@ impl Instance {
             }
             if announce {
                 let mut frames = flow.round_info(build);
-                frames.extend(zones.roles(build));
+                if let Some(zones) = zones { frames.extend(zones.roles(build)); }
                 seat.send(("round-roles", frames), &self.log);
             }
         }
         self.send_scores(scores);
-        self.send_zones(true);
+        if zone_control { self.send_zones(true); }
+    }
+
+    /// A Team Elimination round ends when every player of a team is down.
+    fn check_knockout(&mut self) {
+        let Some(flow) = self.match_flow.as_mut().filter(|flow| flow.elimination() && flow.in_game()) else { return };
+        let mut standing = [(0, 0); 2];
+        for seat in &self.members {
+            let (Some(team), Some(gameplay)) = (seat.member.team, seat.member.gameplay.as_ref()) else { continue };
+            let entry = &mut standing[team as usize];
+            entry.0 += 1;
+            if gameplay.player.alive() { entry.1 += 1; }
+        }
+        let down = |(players, alive): (i32, i32)| players > 0 && alive == 0;
+        let winner = match (down(standing[0]), down(standing[1])) {
+            (false, false) => return,
+            (true, true) => None,
+            (true, false) => Some(team::Team::Bravo),
+            (false, true) => Some(team::Team::Alpha),
+        };
+        flow.knock_out(winner);
+        self.log.event("round-knockout", json!({"instance": self.id, "winner": winner, "round": flow.round()}));
     }
 
     /// Opens the defenders' first spawn doors for player preparation, the attackers' when play starts.
@@ -1890,11 +1913,15 @@ impl Instance {
                 gameplay.died_at = Some(now);
                 // Deaths without a damage source (admin kill, falling) leave mines too.
                 let mut frames = gameplay.player.abilities.clear_mines(member.build, &member.ids);
-                frames.extend(super::events::respawn_timer(member.build, now, plan.rules, &member.ids));
+                // Team Elimination players stay down until the next round.
+                if plan.rules.elimination_draws.is_none() {
+                    frames.extend(super::events::respawn_timer(member.build, now, plan.rules, &member.ids));
+                }
                 self.members[index].send(("respawn-timer", frames), &self.log);
                 self.show(index);
                 continue;
             };
+            if plan.rules.elimination_draws.is_some() { continue; }
             let requested = gameplay.respawn_requested;
             let delay = if requested { plan.rules.respawn_delay_ms } else { plan.rules.forced_respawn_delay_ms };
             if now < died_at + delay { continue; }
@@ -3128,16 +3155,19 @@ impl Instance {
         let now = Instant::now();
         self.capture_zones(now);
         self.hold_points(now);
+        self.check_knockout();
         // Only an entered state starts its scene. The flow can also resend a state when its timer changes.
         let mut previous = self.match_flow.as_ref().map(|flow| flow.current(now).state);
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(now, loaded));
         for snapshot in snapshots {
             let entered = previous.replace(snapshot.state) != Some(snapshot.state);
             match snapshot.state {
-                super::match_info::GameModeState::FactionAndLoadoutSelection if entered && self.second_round() => self.start_round(),
+                super::match_info::GameModeState::FactionAndLoadoutSelection if entered && self.later_round() => self.start_round(),
                 super::match_info::GameModeState::PlayerPreparation if entered => self.open_spawns(false),
                 super::match_info::GameModeState::InGame if entered => self.open_spawns(true),
                 super::match_info::GameModeState::PostRoundLogic if entered => {
+                    // Team Elimination's scores are its round wins, which change as each round ends.
+                    if let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.elimination()) { self.send_scores(flow.scores()); }
                     self.send_round_info();
                     if self.match_flow.as_ref().is_some_and(|flow| flow.final_round()) { self.send_results(); }
                 }
