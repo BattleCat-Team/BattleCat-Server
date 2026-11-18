@@ -17,6 +17,9 @@ pub struct Entry {
     /// `DoesAgentRequireRespawnForEquipmentChange` reads it (record +260) and announces such changes;
     /// without an entry it assumes they wait.
     pub equipment_needs_respawn: bool,
+    /// In a one-life mode, whether the player is out until the next round (record +217, read by
+    /// `OrganizedPvP:GetPvPPlayerIsRespawnRestricted`); None in modes that respawn.
+    pub respawn_restricted: Option<bool>,
 }
 
 /// A player's match totals; the client assigns them rather than adding them (S3 263bcd0).
@@ -41,9 +44,11 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     let mut w = Writer::with_ids(ids);
     let Stats { kills, deaths, damage, damage_received, assists, .. } = entry.stats;
     let stats = (kills, deaths, damage, damage_received) != (0, 0, 0, 0);
-    // Name, presence, team, departure, account identity and the equipment respawn flag; 0x100 adds the scoreboard's
-    // assists (record +228, S3 `26502c0` stat 28), 0x40000 the statistics.
-    w.u64(0x201f | if assists > 0 { 0x100 } else { 0 } | if stats { 0x4_0000 } else { 0 });
+    // Name, presence, team, departure, account identity and the equipment respawn flag; 0x20 adds the respawn
+    // restriction, 0x100 the scoreboard's assists (record +228, S3 `26502c0` stat 28), 0x40000 the statistics.
+    // Fields follow the native serializer's order (S3 `266ca10`).
+    w.u64(0x201f | if entry.respawn_restricted.is_some() { 0x20 } else { 0 } | if assists > 0 { 0x100 } else { 0 }
+        | if stats { 0x4_0000 } else { 0 });
     w.id(entry.entity);
     LocText { guid: LITERAL_NAME, text: &entry.name, line_version: 0 }.write(&mut w);
     w.int(0); // Present, rather than the constructor's Missing state (3).
@@ -51,6 +56,7 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     w.boolean(departed);
     w.byte(2); // Native account identity represented as text.
     w.string(&entry.profile);
+    if let Some(restricted) = entry.respawn_restricted { w.boolean(restricted); }
     if assists > 0 { w.int(assists); }
     w.boolean(entry.equipment_needs_respawn);
     if stats {
@@ -101,7 +107,7 @@ mod tests {
     #[test]
     fn present_and_departed_players_match_both_native_codecs_and_validators() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, present, left) in [(season2(), fixture!("season2-match-player-present"), fixture!("season2-match-player-left")),
             (season3(), fixture!("season3-match-player-present"), fixture!("season3-match-player-left"))] {
@@ -114,10 +120,29 @@ mod tests {
     }
 
     #[test]
+    fn the_respawn_restriction_follows_the_account_identity() {
+        // The raw-ID forms decode natively with record +217 clear and set (build/check-zone-control-codec.py).
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
+        for (restricted, expected) in [(None, fixture!("season3-match-player-present-raw")),
+            (Some(true), fixture!("season3-match-player-restricted-raw"))] {
+            let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
+                name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true,
+                respawn_restricted: restricted };
+            let body = Message::parse(&message(season3(), &entry, false, &ids)).unwrap().body;
+            // The mask, then the entity and name IDs as indices 1 and 2.
+            assert_eq!(&body[2..4], [1, 2]);
+            let mut raw = Writer::default();
+            raw.raw_id(LOCAL_PLAYER);
+            raw.raw_id(LITERAL_NAME);
+            assert_eq!([&body[..2], &raw.into_bytes(), &body[4..]].concat(), expected);
+        }
+    }
+
+    #[test]
     fn assists_follow_the_identity_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
             name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { assists: 3, ..Stats::default() },
-            equipment_needs_respawn: true };
+            equipment_needs_respawn: true, respawn_restricted: None };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for (build, expected) in [(season2(), fixture!("season2-match-player-assists")), (season3(), fixture!("season3-match-player-assists"))] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, expected);
@@ -127,7 +152,7 @@ mod tests {
     #[test]
     fn a_changed_score_follows_the_entry_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
-            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true };
+            name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats::default(), equipment_needs_respawn: true, respawn_restricted: None };
         let scored = Entry { stats: Stats { score: 1234, ..Stats::default() }, ..entry.clone() };
         for build in [season2(), season3()] {
             let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
@@ -149,7 +174,7 @@ mod tests {
     fn match_statistics_follow_the_identity_in_both_builds() {
         let entry = Entry { entity: LOCAL_PLAYER, profile: "12345678-1234-5678-9012-345678901234".into(),
             name: "MatchPlayer".into(), team: Some(Team::Bravo), stats: Stats { kills: 3, deaths: 1, damage: 287, damage_received: 100, ..Stats::default() },
-            equipment_needs_respawn: true };
+            equipment_needs_respawn: true, respawn_restricted: None };
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, LITERAL_NAME]);
         for build in [season2(), season3()] {
             assert_eq!(Message::parse(&message(build, &entry, false, &ids)).unwrap().body, fixture!("match-player-stats-raw"));

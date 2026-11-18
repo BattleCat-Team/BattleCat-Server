@@ -598,17 +598,22 @@ impl Instance {
     }
 
     fn sync_match_roster(&mut self, resend: bool) {
-        let roster = self.members.iter().map(|seat| (seat.member.conn(), seat.slot,
-            seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
-            seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.equipment_needs_respawn()))).collect::<Vec<_>>();
+        let roster = self.members.iter().map(|seat| {
+            let gameplay = seat.member.gameplay.as_ref();
+            // One-life players are out from their death until the next round respawns them.
+            let respawn_restricted = seat.member.match_plan().filter(|plan| plan.rules.elimination_draws.is_some())
+                .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead()));
+            (seat.member.conn(), seat.slot, seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
+                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted)
+        }).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
-                .map(|(conn, slot, player, team, stats, equipment_needs_respawn)| super::match_roster::Entry {
+                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
                     profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
-                    equipment_needs_respawn: *equipment_needs_respawn,
+                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted,
                 }).collect();
             let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
