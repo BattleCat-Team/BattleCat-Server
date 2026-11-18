@@ -314,6 +314,11 @@ pub(super) fn volume_anchor(polygon: &[[f32; 2]], floor: f32, height: f32) -> [f
     }).unwrap_or(c)
 }
 
+/// A point inside a `GenericBoxEntity`, given as world-to-local rows whose local cube is [-1, 1].
+pub(super) fn inside_box(rows: &[[f32; 4]; 3], point: [f32; 3]) -> bool {
+    rows.iter().all(|row| (row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]).abs() <= 1.)
+}
+
 /// Feet inside the authored polygon, from `ZONE_BELOW` under its floor up to its height.
 pub(super) fn inside_volume(polygon: &[[f32; 2]], floor: f32, height: f32, feet: [f32; 3]) -> bool {
     if feet[1] < floor - ZONE_BELOW || feet[1] > floor + height { return false; }
@@ -441,5 +446,23 @@ mod tests {
         assert!(!zc.points(build, &ids).is_empty());
         assert!(!zc.doors(build, &ids).is_empty());
         assert_eq!(zc.roles(build).len() > 0, build.events.team_roles.is_some());
+    }
+
+    /// A kill box spans the entity matrix's [-0.5, 0.5] cube: at twice that size, the large boxes over 28 maps' skies
+    /// would hold their spawns.
+    #[test]
+    fn kill_volumes_spare_every_spawn_and_cover_killstar_temples_water() {
+        for build in [crate::build::season2(), season3()] {
+            for map in &build.matchmaking.maps {
+                let Some(loading) = &map.loading else { continue };
+                let spawns = loading.spawns.values().flatten().flatten().chain(loading.respawns.values().flatten().flatten());
+                for spawn in spawns {
+                    assert!(!loading.kill_volumes.iter().any(|rows| inside_box(rows, spawn.position)), "{} {:?}", map.key, spawn.position);
+                }
+            }
+        }
+        let killstar = season3().matchmaking.maps.iter().find(|map| map.key == "killstar-temple").unwrap().loading.as_ref().unwrap();
+        assert!(killstar.kill_volumes.iter().any(|rows| inside_box(rows, [770., 3., -770.])));
+        assert!(!killstar.kill_volumes.iter().any(|rows| inside_box(rows, [770., 9., -770.])));
     }
 }

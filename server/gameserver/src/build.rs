@@ -579,6 +579,8 @@ pub struct MapLoading {
     pub environment: Id,
     pub time_of_day: u32,
     pub stream_tags: Vec<u16>,
+    /// The `GenericBoxEntity` of each `scr_LT_killVolume` script: world-to-local rows whose local cube is [-1, 1].
+    pub kill_volumes: Vec<[[f32; 4]; 3]>,
     pub navmesh_states: Vec<NavMeshState>,
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
     /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
@@ -840,7 +842,8 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                 anyhow::ensure!(loading.environment != Id::NULL && loading.time_of_day < 86400 && !loading.stream_tags.is_empty()
                     && loading.stream_tags.len() <= 128 && loading.stream_tags.iter().all(|n| *n < 4096)
                     && !loading.navmesh_states.is_empty() && loading.navmesh_states.len() <= 32
-                    && loading.navmesh_states.iter().all(|n| n.id > 0) && !loading.spawns.is_empty(),
+                    && loading.navmesh_states.iter().all(|n| n.id > 0) && !loading.spawns.is_empty()
+                    && !loading.kill_volumes.is_empty() && loading.kill_volumes.iter().flatten().flatten().all(|n| n.is_finite()),
                     "invalid map loading data for {} in {}", map.key, path.display());
                 anyhow::ensure!(!loading.player_presentation_transforms.is_empty()
                     && loading.player_presentation_transforms.len() <= 8192

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::build::{Build, Domination as Data, DominationPoint};
 use crate::wire::{Id, IdTable, Writer};
 use super::{team::{self, Team}, world::LOCAL_PLAYER};
-use super::zone_control::{CAPTURE_POINTS, CONTESTED, ZONE_BELOW, inside_volume, volume_anchor};
+use super::zone_control::{CAPTURE_POINTS, CONTESTED, ZONE_BELOW, inside_box, inside_volume, volume_anchor};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct PointState {
@@ -194,8 +194,7 @@ fn inside(point: &DominationPoint, feet: [f32; 3]) -> bool {
     match &point.box_bounds {
         // The authored box, whose local cube is [-1, 1] on every axis. As with polygons, feet that sink up to
         // `ZONE_BELOW` under its bottom still count.
-        Some(rows) => [feet, [feet[0], feet[1] + ZONE_BELOW, feet[2]]].iter().any(|p|
-            rows.iter().all(|row| (row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3]).abs() <= 1.)),
+        Some(rows) => [feet, [feet[0], feet[1] + ZONE_BELOW, feet[2]]].into_iter().any(|p| inside_box(rows, p)),
         None => inside_volume(&point.polygon, point.floor, point.height, feet),
     }
 }

@@ -1941,6 +1941,20 @@ impl Instance {
         }
     }
 
+    /// `scr_LT_killVolume`: a living soldier whose feet enter one of the map's kill boxes dies, without kill credit.
+    fn kill_volumes(&mut self) {
+        for index in 0..self.members.len() {
+            let member = &self.members[index].member;
+            let Some(plan) = member.match_plan() else { continue; };
+            let player = &member.gameplay.as_ref().expect("a match member plays").player;
+            let feet = player.position.position;
+            if !player.alive() || !plan.loading.kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, feet)) { continue; }
+            self.log.event("kill-volume", json!({"instance": self.id, "conn": member.conn(), "position": feet}));
+            self.damage_player(index, index, Id::NULL, PlayerHit { origin: feet, impact: feet, part: TargetPart::Body,
+                amount: f32::INFINITY, rewind: 0, melee: false, hard_headed: false });
+        }
+    }
+
     /// Proximity Heal: living players with the talent heal living friendly players, themselves
     /// included, inside their cylinder (vertically centred on the healer, a server assumption).
     fn proximity_heal(&mut self) {
@@ -3190,6 +3204,7 @@ impl Instance {
         }
         self.run_bots();
         self.force_respawns();
+        self.kill_volumes();
         self.teleport_strikes();
         self.lockout();
         self.device_views();
