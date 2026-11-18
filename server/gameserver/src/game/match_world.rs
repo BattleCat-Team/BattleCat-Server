@@ -60,9 +60,9 @@ impl Plan {
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
 
-    /// The initial spawn of place `slot` for the side that attacks (`attacking`) or defends in a round of an attack/defend mode.
-    pub fn round_spawn(&self, attacking: bool, slot: usize) -> Spawn {
-        self.loading.spawns[&self.mode.key][usize::from(!attacking)][slot]
+    /// The initial spawn in a team's assigned sector for the round.
+    pub fn round_spawn(&self, first_sector: bool, slot: usize) -> Spawn {
+        self.loading.spawns[&self.mode.key][usize::from(!first_sector)][slot]
     }
 
     /// The playlist MatchInfo names. The client looks it up in its catalog for the team layout and, in S3's
@@ -263,10 +263,16 @@ impl Flow {
         match_info::round_info(build, &self.completed_rounds, current)
     }
 
+    /// The running draw count when the round that just ended was a Team Elimination draw.
+    pub fn elimination_draw_count(&self) -> Option<i32> {
+        let round = self.completed_rounds.last()?;
+        (self.elimination() && round.winner.is_none()).then_some(self.draws)
+    }
+
     /// The round being played is the match's last. A Team Elimination round decides this once it ends.
     pub fn final_round(&self) -> bool {
-        if let Some(draws) = self.rules.elimination_draws {
-            return self.scores.iter().any(|&wins| wins >= self.rules.rounds_to_win) || self.draws >= draws
+        if self.elimination() {
+            return self.scores.iter().any(|&wins| wins >= self.rules.rounds_to_win) || self.elimination_draw_limit_reached()
                 || self.round + 1 >= self.rules.rounds;
         }
         !self.rules.attack_defend || self.round + 1 >= self.rules.rounds
@@ -274,6 +280,7 @@ impl Flow {
 
     /// Equal partial scores draw. When both attacks reach the limit, compare their clear times.
     pub fn winners(&self) -> Vec<Team> {
+        if self.elimination_draw_limit_reached() { return Vec::new(); }
         if self.rules.attack_defend && self.rules.rounds == 1 {
             return vec![if self.scores[0] >= self.rules.score_limit { Team::Alpha } else { Team::Bravo }];
         }
@@ -287,6 +294,10 @@ impl Flow {
             std::cmp::Ordering::Less => vec![Team::Bravo],
             std::cmp::Ordering::Equal => Vec::new(),
         }
+    }
+
+    pub fn elimination_draw_limit_reached(&self) -> bool {
+        self.rules.elimination_draws.is_some_and(|limit| self.draws >= limit)
     }
 
     pub fn score_limit(&self) -> i32 {
@@ -583,14 +594,18 @@ mod tests {
     }
 
     #[test]
-    fn three_drawn_rounds_end_team_elimination_with_the_round_wins_deciding() {
+    fn three_drawn_rounds_draw_team_elimination_even_with_a_round_leader() {
         let (mut flow, mut at) = elimination_flow();
-        for _ in 0..3 {
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        flow.knock_out(Some(Team::Bravo));
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        for draws in 1..=3 {
             play_until(&mut flow, &mut at, GameModeState::InGame);
             play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+            assert_eq!(flow.final_round(), draws == 3);
         }
-        assert!(flow.final_round());
-        assert!(flow.winners().is_empty(), "no round wins: a draw");
+        assert_eq!(flow.scores(), [0, 1]);
+        assert!(flow.winners().is_empty());
         assert_eq!(flow.duration(GameModeState::RoundEnd), Duration::from_secs(5));
     }
 

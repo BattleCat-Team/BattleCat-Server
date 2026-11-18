@@ -155,7 +155,7 @@ impl Roam {
     /// Claims the goal nearest to `point` that no other bot heads for nearby.
     fn claim_near(&mut self, conn: usize, point: [f32; 3]) -> [f32; 3] {
         let cost = |goal: [f32; 3]| distance(goal, point) + self.crowd(goal, conn);
-        let goal = self.points.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b))).expect("goals exist");
+        let goal = self.points.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b))).unwrap_or(point);
         self.claims.insert(conn, goal);
         goal
     }

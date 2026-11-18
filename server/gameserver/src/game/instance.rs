@@ -503,7 +503,16 @@ impl Instance {
             Input::Join { .. } => unreachable!("joins are handled above"),
         };
         if !was_ready && member.ready && let Some(flow) = &self.match_flow {
-            let (_, frames) = member.match_state(&flow.current(Instant::now()));
+            let snapshot = flow.current(Instant::now());
+            if flow.elimination() {
+                use super::match_info::GameModeState::*;
+                let plan = member.match_plan().expect("a match member has a plan");
+                let wait = matches!(snapshot.state, InGame | PostRoundLogic | RoundEnd | PostGamePreVictory
+                    | PostGameVictory | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp);
+                let spawn = plan.round_spawn(member.team == Some(flow.attacker()), plan.slot);
+                member.gameplay.as_mut().expect("a match member plays").elimination_spawn(spawn, wait);
+            }
+            let (_, frames) = member.match_state(&snapshot);
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
             reply.extend(frames);
@@ -600,9 +609,9 @@ impl Instance {
     fn sync_match_roster(&mut self, resend: bool) {
         let roster = self.members.iter().map(|seat| {
             let gameplay = seat.member.gameplay.as_ref();
-            // One-life players are out from their death until the next round respawns them.
+            // One-life players are out after death or while waiting to join the next round.
             let respawn_restricted = seat.member.match_plan().filter(|plan| plan.rules.elimination_draws.is_some())
-                .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead()));
+                .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead() || gameplay.waiting_for_round()));
             (seat.member.conn(), seat.slot, seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
                 gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted)
         }).collect::<Vec<_>>();
@@ -1482,25 +1491,26 @@ impl Instance {
     }
 
     /// Moves every player to their initial spawn for the next round's faction selection, alive. Zone Control also
-    /// resets capture progress and swaps the attacking side.
+    /// resets capture progress. Both modes swap initial sectors between rounds.
     fn start_round(&mut self) {
         let flow = self.match_flow.as_ref().expect("a match world");
         let (scores, zone_control) = (flow.scores(), self.zone_control.is_some());
-        // Team Elimination keeps each team on its own side; Alpha takes the first initial sector.
-        let attacker = if zone_control { flow.attacker() } else { team::Team::Alpha };
+        let attacker = flow.attacker();
         if let Some(zones) = self.zone_control.as_mut() { zones.start_round(attacker); }
         let zones = self.zone_control.as_ref();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { continue };
             let (now, conn, build) = (member.server_clock(), member.conn(), member.build);
+            let announce = member.ready && member.brain.is_none();
             let spawn = plan.round_spawn(team == attacker, plan.slot);
             let gameplay = member.gameplay.as_mut().expect("a match member plays");
-            let respawned = gameplay.respawn(build, spawn, &mut member.ids, now);
-            let announce = member.ready && member.brain.is_none();
-            match respawned {
-                Ok(frames) => { seat.send(("round-respawn", frames), &self.log); }
-                Err(error) => self.log.event("round-respawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
+            if flow.elimination() { gameplay.elimination_spawn(spawn, false); }
+            if !flow.elimination() || gameplay.spawned() {
+                match gameplay.respawn(build, spawn, &mut member.ids, now) {
+                    Ok(frames) => { seat.send(("round-respawn", frames), &self.log); }
+                    Err(error) => self.log.event("round-respawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
+                }
             }
             if announce {
                 let mut frames = flow.round_info(build);
@@ -1516,14 +1526,21 @@ impl Instance {
     fn check_knockout(&mut self) {
         let Some(flow) = self.match_flow.as_mut().filter(|flow| flow.elimination() && flow.in_game()) else { return };
         let mut standing = [(0, 0); 2];
+        let mut knocked_out = [None; 2];
         for seat in &self.members {
             let (Some(team), Some(gameplay)) = (seat.member.team, seat.member.gameplay.as_ref()) else { continue };
+            if !gameplay.spawned() { continue; }
             let entry = &mut standing[team as usize];
             entry.0 += 1;
-            if gameplay.player.alive() { entry.1 += 1; }
+            if gameplay.player.alive() {
+                entry.1 += 1;
+            } else if gameplay.died_at.is_none() {
+                // force_respawns stamps deaths after knockout checks.
+                knocked_out[team as usize] = Some(seat.member.conn());
+            }
         }
-        let down = |(players, alive): (i32, i32)| players > 0 && alive == 0;
-        let winner = match (down(standing[0]), down(standing[1])) {
+        if standing.iter().any(|&(players, _)| players == 0) { return; }
+        let winner = match (standing[0].1 == 0, standing[1].1 == 0) {
             (false, false) => return,
             (true, true) => None,
             (true, false) => Some(team::Team::Bravo),
@@ -1531,6 +1548,18 @@ impl Instance {
         };
         flow.knock_out(winner);
         self.log.event("round-knockout", json!({"instance": self.id, "winner": winner, "round": flow.round()}));
+        if let Some(team) = winner {
+            let victim = knocked_out[1 - team as usize];
+            self.notify_elimination(|member| {
+                use super::match_info::EliminationNotice::*;
+                let agent = victim.and_then(|conn| {
+                    if conn == member.conn() { Some(LOCAL_PLAYER) } else {
+                        member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
+                    }
+                });
+                agent.map_or(RoundEnd, Knockout)
+            });
+        }
     }
 
     /// Opens the defenders' first spawn doors for player preparation, the attackers' when play starts.
@@ -1554,6 +1583,15 @@ impl Instance {
         }
     }
 
+    fn notify_elimination(&self, notice: impl Fn(&Member) -> super::match_info::EliminationNotice) {
+        for seat in &self.members {
+            let member = &seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let frames = super::match_info::elimination_notification(member.build, &member.ids, notice(member));
+            seat.send(("elimination-notification", frames), &self.log);
+        }
+    }
+
     /// Advances capture progress from the living soldiers; captured zones score for the attackers.
     fn capture_zones(&mut self, now: Instant) {
         let Some(zones) = &mut self.zone_control else { return };
@@ -1565,7 +1603,7 @@ impl Instance {
         let update = zones.tick(now, &soldiers);
         let (phase, attacker) = (zones.phase(), zones.attacker());
         self.match_flow.as_mut().expect("a match world").observe_objective(now, update.objective_active);
-        if let Some(roam) = self.roam.as_mut().and_then(|roam| roam.get()) { roam.set_objectives(zones.objectives()); }
+        if let Some(roam) = &mut self.roam { roam.get().set_objectives(zones.objectives()); }
         if let Some(score) = update.score {
             let flow = self.match_flow.as_mut().expect("a match world");
             let mut scores = flow.scores();
@@ -1598,7 +1636,7 @@ impl Instance {
             Some((seat.member.team?, gameplay.player.position.position))
         }).collect();
         let update = points.tick(now, &soldiers);
-        if let Some(roam) = self.roam.as_mut().and_then(|roam| roam.get()) { roam.set_objectives(points.objectives()); }
+        if let Some(roam) = &mut self.roam { roam.get().set_objectives(points.objectives()); }
         for (label, team) in &update.captured {
             self.log.event("point-captured", json!({"instance": self.id, "label": label, "team": team}));
         }
@@ -1888,6 +1926,8 @@ impl Instance {
     fn choose_respawn(&mut self, index: usize) {
         let member = &self.members[index].member;
         let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
+        // One-life rounds only have initial sectors. The admin spawn uses the current round's spawn.
+        if plan.rules.elimination_draws.is_some() { return; }
         let enemies: Vec<[f32; 3]> = self.members.iter().filter(|seat| seat.member.team.is_some_and(|other| other != team))
             .filter_map(|seat| seat.member.gameplay.as_ref()).filter(|gameplay| gameplay.player.alive())
             .map(|gameplay| gameplay.player.position.position).collect();
@@ -3112,7 +3152,7 @@ impl Instance {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
-            let Some(roam) = self.roam.as_mut().expect("bots roam their match").get() else { return };
+            let roam = self.roam.as_mut().expect("bots roam their match").get();
             let event = seat.member.bot_input(&snapshots, |from, to| collision.is_none_or(|collision| in_sight(collision, from, to)), roam);
             if let Some(event) = event {
                 let conn = seat.member.conn();
@@ -3174,6 +3214,12 @@ impl Instance {
                     // Team Elimination's scores are its round wins, which change as each round ends.
                     if let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.elimination()) { self.send_scores(flow.scores()); }
                     self.send_round_info();
+                    if let Some(flow) = &self.match_flow && let Some(draws) = flow.elimination_draw_count() {
+                        use super::match_info::EliminationNotice::*;
+                        self.notify_elimination(|_| DrawCount(draws));
+                        let match_draw = flow.elimination_draw_limit_reached();
+                        self.notify_elimination(|_| if match_draw { MatchDraw } else { RoundEnd });
+                    }
                     if self.match_flow.as_ref().is_some_and(|flow| flow.final_round()) { self.send_results(); }
                 }
                 super::match_info::GameModeState::PostGameVictory if entered => self.prepare_mvp(),
@@ -3468,6 +3514,140 @@ mod tests {
         assert!(!instance.members[0].member.gameplay.as_ref().unwrap().dead());
         instance.force_respawns();
         assert!(!instance.members[0].member.gameplay.as_ref().unwrap().respawn_requested);
+    }
+
+    #[tokio::test]
+    async fn eliminated_players_and_late_arrivals_wait_for_the_next_round_and_switch_sides() {
+        use super::super::{loadout::LoadoutId, match_world};
+        use crate::wire::Message;
+        let build = crate::build::season3();
+        let log = log("one-life-respawn");
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
+            id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
+            mode: "team-elimination".into(), capacity: 2, roster_size: 2, team: 0, slot: 0,
+        }).unwrap();
+        let mut member = match_member(1, plan, &log);
+        member.bootstrap().unwrap();
+        member.started -= Duration::from_secs(60);
+        member.on_player_ready(0).unwrap();
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.on_loadout(build, LoadoutId::Custom(0), &mut member.ids).unwrap();
+        gameplay.respawn(build, plan.spawn, &mut member.ids, 0).unwrap();
+        gameplay.player.health = 0.;
+        gameplay.died_at = Some(0);
+        let (outgoing, mut queue) = channel(64);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let now = Instant::now();
+        let mut flow = match_world::Flow::new(plan, now);
+        flow.fast_start();
+        flow.tick(now, 2);
+        let in_game = now + Duration::from_secs(5);
+        flow.tick(in_game, 2);
+        assert!(flow.in_game());
+        let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, domination: None, tick: Duration::from_millis(33), status, log,
+            instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+
+        let mut body = fixture!("practice-spawn-raw");
+        body[23] = 0;
+        let frame = crate::wire::message(build.events.exit_afterlife, &body);
+        instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame } });
+        instance.force_respawns();
+        let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
+        assert!(gameplay.dead());
+        assert!(!gameplay.respawn_requested);
+        assert!(std::iter::from_fn(|| queue.try_recv().ok()).all(|(label, _)| label != "exit-afterlife"));
+
+        let late_plan = match_world::Plan { team: team::Team::Bravo, spawn: plan.round_spawn(false, plan.slot), ..plan };
+        let mut late = match_member(2, late_plan, &instance.log);
+        late.bootstrap().unwrap();
+        let (outgoing, _late_queue) = channel(64);
+        instance.members.push(Seat { member: late, outgoing, slot: 1 });
+        let frame = crate::wire::message(build.events.client_player_ready, &[]);
+        instance.handle(Input::Client { conn: 2, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
+        let late = &mut instance.members[1].member;
+        let gameplay = late.gameplay.as_mut().unwrap();
+        assert!(gameplay.waiting_for_round());
+        gameplay.on_loadout(build, LoadoutId::Custom(0), &mut late.ids).unwrap();
+        assert!(!gameplay.player.alive());
+        assert!(!gameplay.placed());
+        instance.check_knockout();
+        assert!(instance.match_flow.as_mut().unwrap().tick(in_game, 2).is_empty());
+
+        let flow = instance.match_flow.as_mut().unwrap();
+        flow.knock_out(Some(team::Team::Bravo));
+        flow.tick(in_game, 2);
+        flow.tick(in_game + Duration::from_secs(12), 2);
+        assert_eq!(flow.round(), 1);
+        instance.start_round();
+        let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
+        assert!(gameplay.player.alive());
+        assert_eq!(gameplay.player.position.position, plan.round_spawn(false, plan.slot).position);
+        assert_ne!(gameplay.player.position.position, plan.spawn.position);
+        let late = instance.members[1].member.gameplay.as_ref().unwrap();
+        assert!(!late.waiting_for_round());
+        assert!(!late.spawned(), "the late arrival follows the first-spawn lifecycle");
+        assert_eq!(late.player.phase, super::super::player::Phase::Playing);
+        assert_eq!(late.spawn.position, plan.spawn.position);
+    }
+
+    #[tokio::test]
+    async fn elimination_fill_bot_counts_for_knockout_and_respawns_only_in_the_next_round() {
+        use super::super::{bots, loadout::LoadoutId, match_world};
+        let build = crate::build::season3();
+        let log = log("one-life-bot");
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
+            id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
+            mode: "team-elimination".into(), capacity: 4, roster_size: 3, team: 0, slot: 0,
+        }).unwrap();
+        let bravo = match_world::Plan { team: team::Team::Bravo, spawn: plan.round_spawn(false, 0), ..plan };
+        let bot = bots::member(build, plan, 3, bots::Difficulty::Medium, false, &mut bots::Roster::default(), log.clone()).unwrap();
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for (slot, mut member) in [match_member(1, plan, &log), match_member(2, bravo, &log), bot].into_iter().enumerate() {
+            if member.brain.is_none() {
+                member.bootstrap().unwrap();
+                member.on_player_ready(0).unwrap();
+                member.gameplay.as_mut().unwrap().on_loadout(build, LoadoutId::Custom(0), &mut member.ids).unwrap();
+            }
+            member.started -= Duration::from_secs(60);
+            let spawn = member.match_plan().unwrap().spawn;
+            member.gameplay.as_mut().unwrap().respawn(build, spawn, &mut member.ids, 0).unwrap();
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: slot as u64 });
+        }
+        let now = Instant::now();
+        let mut flow = match_world::Flow::new(plan, now);
+        flow.fast_start();
+        flow.tick(now, 3);
+        let in_game = now + Duration::from_secs(5);
+        flow.tick(in_game, 3);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: Some(flow), members, next_slot: 3, roam: None, zone_control: None,
+            domination: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+
+        instance.members[1].member.gameplay.as_mut().unwrap().player.health = 0.;
+        instance.check_knockout();
+        assert!(instance.match_flow.as_mut().unwrap().tick(in_game, 3).is_empty(), "the Bravo bot is still alive");
+        let gameplay = instance.members[2].member.gameplay.as_mut().unwrap();
+        gameplay.player.health = 0.;
+        gameplay.died_at = Some(0);
+        gameplay.respawn_requested = true;
+        instance.force_respawns();
+        assert!(instance.members[2].member.gameplay.as_ref().unwrap().dead());
+
+        instance.check_knockout();
+        let flow = instance.match_flow.as_mut().unwrap();
+        flow.tick(in_game, 3);
+        assert_eq!(flow.scores(), [1, 0]);
+        flow.tick(in_game + Duration::from_secs(12), 3);
+        instance.start_round();
+        let gameplay = instance.members[2].member.gameplay.as_ref().unwrap();
+        assert!(gameplay.player.alive());
+        assert_eq!(gameplay.player.position.position, plan.round_spawn(true, 1).position);
     }
 
     /// A wall from x = 5 to 6 between z = -10 and 10, `height` metres high above the floor at y = 0.

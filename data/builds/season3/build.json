@@ -62,6 +62,7 @@
     "teamRoles": 488,
     "gameModeOvertime": 486,
     "gameModeRound": 271,
+    "gameModeNotification": 471,
     "objectRemoval": 401,
     "throwConfirmation": 547,
     "skillStart": 40,

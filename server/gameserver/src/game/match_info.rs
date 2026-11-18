@@ -194,6 +194,29 @@ fn write_round(w: &mut Writer<'_>, duration: Duration, elapsed: Duration, winner
     for slot in 0..12 { w.int(scores.get(slot).copied().unwrap_or(0)); }
 }
 
+pub(super) enum EliminationNotice {
+    MatchDraw,
+    RoundEnd,
+    DrawCount(i32),
+    Knockout(Id),
+}
+
+pub(super) fn elimination_notification(build: &Build, ids: &IdTable, notice: EliminationNotice) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let (kind, agent, value) = match notice {
+        EliminationNotice::MatchDraw => (36, Id::NULL, 0),
+        EliminationNotice::RoundEnd => (38, Id::NULL, 0),
+        EliminationNotice::DrawCount(draws) => (48, Id::NULL, draws),
+        EliminationNotice::Knockout(agent) => (75, agent, 0),
+    };
+    let mut w = Writer::with_ids(ids);
+    w.int(kind);
+    w.id(agent);
+    w.id(Id::NULL); // Entity
+    w.int(value);
+    w.into_message(opcode)
+}
+
 pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<u8> {
     let mut w = Writer::default();
     for value in rules.state_durations_ms { w.i64(value as i64); }
@@ -621,6 +644,27 @@ mod tests {
         assert_eq!(message.opcode, 271);
         assert_eq!(message.body, fixture!("season3-round-info-raw"));
         assert!(round_info(season2(), &completed, None).is_empty());
+    }
+
+    #[test]
+    fn elimination_notifications_use_live_id_indices_and_signed_values() {
+        use EliminationNotice::*;
+        let build = season3();
+        let mut ids = IdTable::default();
+        let agent = super::super::world::LOCAL_PLAYER;
+        ids.add(&[Id::NULL, agent]);
+        for (notice, body) in [
+            (DrawCount(2), &[96, 0, 0, 4][..]),
+            (MatchDraw, &[72, 0, 0, 0][..]),
+            (RoundEnd, &[76, 0, 0, 0][..]),
+            (Knockout(agent), &[150, 1, 1, 0, 0][..]),
+        ] {
+            let frame = elimination_notification(build, &ids, notice);
+            let message = Message::parse(&frame).unwrap();
+            assert_eq!(message.opcode, 471);
+            assert_eq!(message.body, body);
+        }
+        assert!(elimination_notification(season2(), &ids, DrawCount(2)).is_empty());
     }
 
     #[test]

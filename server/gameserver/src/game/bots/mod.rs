@@ -136,14 +136,14 @@ pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
     let collision = super::collision::for_map(build, plan.map);
     let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
-    let seeds: Vec<[f32; 3]> = plan.respawns.iter().flatten().map(|spawn| spawn.position).collect();
+    let sectors = if plan.rules.elimination_draws.is_some() { &plan.loading.spawns[&plan.mode.key][..] } else { plan.respawns };
+    let seeds: Vec<[f32; 3]> = sectors.iter().flatten().map(|spawn| spawn.position).collect();
     Roam::new(navigation.spread(&seeds, brain::ROAM_SPACING, &ledges), ledges)
 }
 
-/// The roam goals of a match, which take seconds to spread over a map: built on a thread while the match starts,
-/// during which the bots stand still.
+/// The roam goals of a match, built on a thread while bots finish their spawn and lineup.
 pub struct LazyRoam {
-    ready: Option<Roam>,
+    roam: Roam,
     pending: Option<std::sync::mpsc::Receiver<Roam>>,
 }
 
@@ -151,16 +151,16 @@ impl LazyRoam {
     pub fn start(build: &'static Build, plan: Plan) -> Self {
         let (sender, pending) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = sender.send(roam(build, &plan)); });
-        Self { ready: None, pending: Some(pending) }
+        Self { roam: Roam::new(Vec::new(), Ledges::default()), pending: Some(pending) }
     }
 
-    /// The goals once built.
-    pub fn get(&mut self) -> Option<&mut Roam> {
+    /// Bots can send input while the goals are still being built.
+    pub fn get(&mut self) -> &mut Roam {
         if let Some(pending) = &self.pending && let Ok(roam) = pending.try_recv() {
-            self.ready = Some(roam);
+            self.roam = roam;
             self.pending = None;
         }
-        self.ready.as_mut()
+        &mut self.roam
     }
 }
 

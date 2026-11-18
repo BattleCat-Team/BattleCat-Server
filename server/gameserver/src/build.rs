@@ -125,6 +125,7 @@ pub struct Events {
     pub team_roles: Option<u16>,
     pub game_mode_overtime: Option<u16>,
     pub game_mode_round: Option<u16>,
+    pub game_mode_notification: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub throw_confirmation: u16,
