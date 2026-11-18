@@ -92,6 +92,7 @@ pub struct Gameplay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InitialSpawn {
+    WaitingForRound,
     WaitingForCharacter,
     Placing,
     Placed,
@@ -263,7 +264,7 @@ impl Gameplay {
             return Ok(None);
         }
         let Some(granted) = self.player.select(build, loadout, ids)? else { return Ok(None) };
-        if self.player.phase == Phase::Playing {
+        if self.player.phase == Phase::Playing || self.waiting_for_round() {
             return Ok(Some(granted));
         }
         self.player.phase = Phase::Playing;
@@ -317,6 +318,21 @@ impl Gameplay {
     /// Whether the player's first spawn completed; Practice starts spawned.
     pub fn spawned(&self) -> bool {
         self.initial_spawn == InitialSpawn::Completed
+    }
+
+    pub(super) fn waiting_for_round(&self) -> bool {
+        self.initial_spawn == InitialSpawn::WaitingForRound
+    }
+
+    /// Assigns the authored sector for a one-life round and releases queued kit selections.
+    pub(super) fn elimination_spawn(&mut self, spawn: content::Spawn, wait: bool) {
+        self.spawn = spawn;
+        if wait {
+            self.initial_spawn = InitialSpawn::WaitingForRound;
+        } else if !self.spawned() {
+            self.initial_spawn = InitialSpawn::WaitingForCharacter;
+            if self.player.loadout.is_some() { self.player.phase = Phase::Playing; }
+        }
     }
 
     /// Whether the player stands at their match spawn, from the pre-match placement on.

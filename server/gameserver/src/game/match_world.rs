@@ -47,8 +47,8 @@ impl Plan {
         ensure!(map.modes.contains(&mode.key), "incompatible match map and mode");
         let loading = map.loading.as_ref().context("the map's loading data is not reconstructed")?;
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
-        ensure!((!rules.attack_defend || loading.zone_control.is_some()) && (!rules.capture_points || loading.domination.is_some()),
-            "the map's objectives are not reconstructed");
+        ensure!((!rules.attack_defend || loading.zone_control.is_some()) && (!rules.capture_points || loading.domination.is_some())
+            && (rules.trophy.is_none() || loading.team_elimination.is_some()), "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
         // Team Elimination players have one life per round and respawn only at their initial spawns.
@@ -60,9 +60,9 @@ impl Plan {
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
 
-    /// The initial spawn of place `slot` for the side that attacks (`attacking`) or defends in a round of an attack/defend mode.
-    pub fn round_spawn(&self, attacking: bool, slot: usize) -> Spawn {
-        self.loading.spawns[&self.mode.key][usize::from(!attacking)][slot]
+    /// The initial spawn in a team's assigned sector for the round.
+    pub fn round_spawn(&self, first_sector: bool, slot: usize) -> Spawn {
+        self.loading.spawns[&self.mode.key][usize::from(!first_sector)][slot]
     }
 
     /// The playlist MatchInfo names. The client looks it up in its catalog for the team layout and, in S3's
@@ -129,8 +129,34 @@ pub(super) struct Flow {
     /// teams fell together).
     draws: i32,
     knockout: Option<Option<Team>>,
+    trophy: Option<Trophy>,
     last_capture_activity: Option<Instant>,
     overtime: Option<Overtime>,
+}
+
+/// Team Elimination's trophy in the running round.
+struct Trophy {
+    rules: &'static crate::build::TrophyRules,
+    position: [f32; 3],
+    stage: TrophyStage,
+    /// The running (or just ended) round was won by touching the trophy.
+    won: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrophyStage {
+    Hidden,
+    Warned,
+    /// The trophy stands on every client.
+    Out,
+    /// Taken, or removed when its round ended.
+    Gone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrophyStep {
+    Warning,
+    Spawn,
 }
 
 pub(super) struct RoundResult {
@@ -166,6 +192,8 @@ impl Flow {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, resend: true,
             scores: [0; 2], fast: false, round: 0, first_clear_time: None, second_clear_time: None,
             completed_rounds: Vec::new(), draws: 0, knockout: None,
+            trophy: plan.rules.trophy.as_ref().map(|rules| Trophy { rules, stage: TrophyStage::Hidden, won: false,
+                position: plan.loading.team_elimination.as_ref().expect("admitted with a trophy position").trophy }),
             last_capture_activity: None, overtime: None,
             game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
             round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
@@ -257,16 +285,64 @@ impl Flow {
         if self.state == GameModeState::InGame && self.knockout.is_none() { self.knockout = Some(winner); }
     }
 
+    /// Advances the running round's trophy timer: the warning, then the trophy itself.
+    pub fn trophy_step(&mut self, now: Instant) -> Option<TrophyStep> {
+        let open = self.round_open();
+        let elapsed = now.duration_since(self.since);
+        let trophy = self.trophy.as_mut().filter(|_| open)?;
+        let spawn = Duration::from_millis(trophy.rules.spawn_ms);
+        let warning = spawn.saturating_sub(Duration::from_millis(trophy.rules.warning_ms));
+        let (stage, step) = match trophy.stage {
+            TrophyStage::Hidden | TrophyStage::Warned if elapsed >= spawn => (TrophyStage::Out, TrophyStep::Spawn),
+            TrophyStage::Hidden if elapsed >= warning => (TrophyStage::Warned, TrophyStep::Warning),
+            _ => return None,
+        };
+        trophy.stage = stage;
+        Some(step)
+    }
+
+    /// The standing trophy's position and pickup radius.
+    pub fn trophy_out(&self) -> Option<([f32; 3], f32)> {
+        self.trophy.as_ref().filter(|trophy| trophy.stage == TrophyStage::Out).map(|trophy| (trophy.position, trophy.rules.radius))
+    }
+
+    /// `team` touched the standing trophy and wins the round.
+    pub fn take_trophy(&mut self, team: Team) {
+        if !self.round_open() { return; }
+        let Some(trophy) = self.trophy.as_mut().filter(|trophy| trophy.stage == TrophyStage::Out) else { return };
+        trophy.stage = TrophyStage::Gone;
+        trophy.won = true;
+        self.knockout = Some(Some(team));
+    }
+
+    /// Removes a standing trophy whose round ended another way; true if it stood.
+    pub fn clear_trophy(&mut self) -> bool {
+        let Some(trophy) = self.trophy.as_mut().filter(|trophy| trophy.stage == TrophyStage::Out) else { return false };
+        trophy.stage = TrophyStage::Gone;
+        true
+    }
+
+    /// The round that just ended was won by the trophy.
+    pub fn won_by_trophy(&self) -> bool {
+        self.trophy.as_ref().is_some_and(|trophy| trophy.won)
+    }
+
     pub fn round_info(&self, build: &Build) -> Vec<u8> {
         if self.rules.rounds < 2 { return Vec::new(); }
         let current = (self.completed_rounds.len() == self.round as usize).then_some(self.game_duration);
         match_info::round_info(build, &self.completed_rounds, current)
     }
 
+    /// The running draw count when the round that just ended was a Team Elimination draw.
+    pub fn elimination_draw_count(&self) -> Option<i32> {
+        let round = self.completed_rounds.last()?;
+        (self.elimination() && round.winner.is_none()).then_some(self.draws)
+    }
+
     /// The round being played is the match's last. A Team Elimination round decides this once it ends.
     pub fn final_round(&self) -> bool {
-        if let Some(draws) = self.rules.elimination_draws {
-            return self.scores.iter().any(|&wins| wins >= self.rules.rounds_to_win) || self.draws >= draws
+        if self.elimination() {
+            return self.scores.iter().any(|&wins| wins >= self.rules.rounds_to_win) || self.elimination_draw_limit_reached()
                 || self.round + 1 >= self.rules.rounds;
         }
         !self.rules.attack_defend || self.round + 1 >= self.rules.rounds
@@ -274,6 +350,7 @@ impl Flow {
 
     /// Equal partial scores draw. When both attacks reach the limit, compare their clear times.
     pub fn winners(&self) -> Vec<Team> {
+        if self.elimination_draw_limit_reached() { return Vec::new(); }
         if self.rules.attack_defend && self.rules.rounds == 1 {
             return vec![if self.scores[0] >= self.rules.score_limit { Team::Alpha } else { Team::Bravo }];
         }
@@ -289,6 +366,10 @@ impl Flow {
         }
     }
 
+    pub fn elimination_draw_limit_reached(&self) -> bool {
+        self.rules.elimination_draws.is_some_and(|limit| self.draws >= limit)
+    }
+
     pub fn score_limit(&self) -> i32 {
         self.rules.score_limit
     }
@@ -299,6 +380,11 @@ impl Flow {
 
     pub fn in_game(&self) -> bool {
         self.state == GameModeState::InGame
+    }
+
+    /// InGame, and no knockout or trophy has decided the round yet.
+    pub fn round_open(&self) -> bool {
+        self.in_game() && self.knockout.is_none()
     }
 
     pub fn set_scores(&mut self, scores: [i32; 2]) {
@@ -402,6 +488,10 @@ impl Flow {
                     self.round += 1;
                     if self.rules.attack_defend { self.scores[self.attacker() as usize] = 0; }
                     self.knockout = None;
+                    if let Some(trophy) = &mut self.trophy {
+                        trophy.stage = TrophyStage::Hidden;
+                        trophy.won = false;
+                    }
                     self.game_duration = self.time_to_beat().map_or(self.round_duration, |limit| self.round_duration.min(limit));
                     self.last_capture_activity = None;
                     self.overtime = None;
@@ -583,14 +673,48 @@ mod tests {
     }
 
     #[test]
-    fn three_drawn_rounds_end_team_elimination_with_the_round_wins_deciding() {
+    fn the_trophy_warns_appears_and_wins_the_round_for_its_taker() {
         let (mut flow, mut at) = elimination_flow();
-        for _ in 0..3 {
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        let start = flow.since;
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(54)), None);
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(55)), Some(TrophyStep::Warning));
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(60)), None);
+        assert_eq!(flow.trophy_out(), None);
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(65)), Some(TrophyStep::Spawn));
+        let air_space = season3().matchmaking.maps.iter().find(|map| map.key == "air-space").unwrap();
+        let trophy = air_space.loading.as_ref().unwrap().team_elimination.as_ref().unwrap().trophy;
+        assert_eq!(flow.trophy_out(), Some((trophy, 2.)));
+        flow.take_trophy(Team::Bravo);
+        assert!(!flow.round_open() && flow.trophy_out().is_none() && flow.won_by_trophy());
+        at = start + Duration::from_secs(65);
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        assert_eq!((flow.scores(), flow.completed_rounds[0].winner), ([0, 1], Some(Team::Bravo)));
+        // The next round starts without a trophy, and a knockout leaves a standing one to be cleared.
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        assert!(!flow.won_by_trophy() && flow.trophy_out().is_none());
+        let start = flow.since;
+        // A round already past the spawn time skips the warning.
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(65)), Some(TrophyStep::Spawn));
+        flow.knock_out(Some(Team::Alpha));
+        assert_eq!(flow.trophy_step(start + Duration::from_secs(66)), None);
+        flow.take_trophy(Team::Bravo);
+        assert!(!flow.won_by_trophy() && flow.clear_trophy() && !flow.clear_trophy());
+    }
+
+    #[test]
+    fn three_drawn_rounds_draw_team_elimination_even_with_a_round_leader() {
+        let (mut flow, mut at) = elimination_flow();
+        play_until(&mut flow, &mut at, GameModeState::InGame);
+        flow.knock_out(Some(Team::Bravo));
+        play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+        for draws in 1..=3 {
             play_until(&mut flow, &mut at, GameModeState::InGame);
             play_until(&mut flow, &mut at, GameModeState::PostRoundLogic);
+            assert_eq!(flow.final_round(), draws == 3);
         }
-        assert!(flow.final_round());
-        assert!(flow.winners().is_empty(), "no round wins: a draw");
+        assert_eq!(flow.scores(), [0, 1]);
+        assert!(flow.winners().is_empty());
         assert_eq!(flow.duration(GameModeState::RoundEnd), Duration::from_secs(5));
     }
 

@@ -43,6 +43,7 @@ mod world_info;
 mod world_layers;
 mod zone_control;
 mod domination;
+mod trophy;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -746,6 +747,9 @@ impl Member {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
                 let reply = match &mut self.gameplay {
+                    Some(gameplay) if gameplay.plan.is_some_and(|plan| plan.rules.elimination_draws.is_some()) => {
+                        return self.rejected(event, anyhow::anyhow!("the player respawns at the next round"));
+                    }
                     // Practice offers a respawn at any time; a match only after the mode's respawn delay.
                     Some(practice) if practice.plan.as_ref().is_some_and(|plan| practice.died_at
                         .is_none_or(|died_at| server_clock < died_at + plan.rules.respawn_delay_ms)) => {

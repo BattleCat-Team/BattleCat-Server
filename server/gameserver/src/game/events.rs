@@ -435,7 +435,7 @@ mod tests {
     fn the_respawn_timer_stamps_its_delays_with_the_game_clock_it_sets() {
         let rules = crate::build::MatchRules { state_durations_ms: [0; 22], score_limit: 100, kill_score: 1,
             respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800, attack_defend: false, capture_points: false, rounds: 1, rounds_to_win: 1, elimination_draws: None, later_selection_ms: None, capture_bonus_ms: 0,
-            overtime_depletion_ms: 0, overtime_max_active_ms: 0, between_rounds_ms: 0 };
+            overtime_depletion_ms: 0, overtime_max_active_ms: 0, between_rounds_ms: 0, trophy: None };
         // S2 331/478 and S3 334/480 have the same layouts (`1a79360`/`1a567a0`, `217d0c0`/`2177f80`).
         for (build, clock_event, timer_event) in [(season2(), 331, 478), (season3(), 334, 480)] {
             let mut reader = crate::wire::FrameReader::default();
