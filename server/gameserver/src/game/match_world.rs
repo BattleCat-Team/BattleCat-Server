@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::time::{Duration, Instant};
 
 use crate::{build::{Build, Codec, MapLoading, MatchMap, MatchMode}, content::Spawn, wire::Id};
-use super::{match_info::{self, GameModeState}, playlists::TeamLayout, team::Team};
+use super::{match_info::{self, GameModeState}, playlists::{Definition, DefinitionItem, TeamLayout}, team::Team};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -63,6 +63,15 @@ impl Plan {
     /// The initial spawn of place `slot` for the side that attacks (`attacking`) or defends in a round of an attack/defend mode.
     pub fn round_spawn(&self, attacking: bool, slot: usize) -> Spawn {
         self.loading.spawns[&self.mode.key][usize::from(!attacking)][slot]
+    }
+
+    /// The playlist MatchInfo names. The client looks it up in its catalog for the team layout and, in S3's
+    /// post-game handler (`1cd2c20`), dereferences the result without a null check, so a match whose playlist
+    /// the menu did not offer must supply it.
+    pub fn playlist(&self) -> Definition {
+        Definition { key: self.mode.key.clone(), id: self.mode.playlist, name: self.mode.name.clone(), label: self.mode.label,
+            label_version: self.mode.label_version, screen: 3, minimum_players: 2, maximum_players: self.capacity as u32,
+            items: vec![DefinitionItem { name: self.map.name.clone(), map: self.map.id, mode: self.mode.id }] }
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
@@ -437,6 +446,30 @@ mod tests {
                 let null = ids.index(Id::NULL).unwrap() as u8;
                 assert_eq!(info.body.last(), Some(&null), "the trailing playlist is none");
             }
+        }
+    }
+
+    #[test]
+    fn the_match_catalog_contains_the_playlist_matchinfo_names() {
+        for build in [season2(), season3()] {
+            let plan = test_plan(build, 1, 0, 0, 12);
+            let world = crate::game::world::World { kind: crate::game::world::WorldKind::Match, map: plan.map.world };
+            let identity = crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "P".into() };
+            let (ids, frames) = world.bootstrap_match(build, &crate::tickets::MatchmakingToken::fixed("t"),
+                &Default::default(), plan, Some(plan.team), &identity).unwrap();
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let catalog = std::iter::from_fn(|| reader.next_frame().unwrap())
+                .map(|frame| crate::wire::Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.playlists).expect("a match catalog");
+            // Practice Zone first, then the match playlist's UID.
+            let mut r = crate::wire::Reader::new(&catalog.body);
+            assert_eq!(r.varint().unwrap(), 2);
+            let offered = plan.playlist();
+            let lists = crate::game::playlists::offered(std::slice::from_ref(&offered));
+            assert_eq!(lists[1].uid, plan.mode.playlist);
+            assert!(ids.index(plan.mode.playlist).is_some());
+            assert_eq!(lists[1].teams.iter().map(|team| team.capacity).sum::<i32>(), 12);
         }
     }
 

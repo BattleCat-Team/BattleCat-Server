@@ -85,14 +85,14 @@ impl World {
             time_of_day: Some(plan.loading.time_of_day),
             identity: Some(identity),
             ..self.player(build) };
-        self.bootstrap_player(build, token, profile, player, &[], Some(plan))
+        self.bootstrap_player(build, token, profile, player, &[plan.playlist()], Some(plan))
     }
 
     fn bootstrap_player(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData, player: LocalPlayer<'_>,
         definitions: &[playlists::Definition], plan: Option<super::match_world::Plan>)
         -> anyhow::Result<(IdTable, Vec<u8>)> {
         let menu = self.kind == WorldKind::Menu;
-        let playlists = menu.then(|| playlists::offered(definitions));
+        let playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));
         let loadouts: Vec<_> = (0..build.custom_loadouts.count).map(|index| profile.loadouts.get(&index).cloned()
             .unwrap_or_else(|| CustomLoadout::new(&build.custom_loadouts.default))).collect();
         let mut wanted = world_info::ids(build, self.map, &player);
