@@ -537,6 +537,14 @@ impl Instance {
             frames.extend(points.points(member.build, &member.ids));
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
+        if !was_ready && member.ready && let Some(flow) = &self.match_flow && let Some((position, _)) = flow.trophy_out() {
+            let snapshot = flow.current(Instant::now());
+            let seconds_left = snapshot.duration.saturating_sub(snapshot.elapsed).as_secs() as u32;
+            let mut frames = super::events::announce(member.build, &mut member.ids, &super::trophy::ids(flow.round()));
+            frames.extend(super::trophy::spawn(member.build, position, &member.ids));
+            frames.extend(super::trophy::dynamic_prop(member.build, true, seconds_left, &member.ids));
+            reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
+        }
         if !was_ready && member.ready && member.world.kind == WorldKind::Menu {
             let frames = member.lobby.frames(member.build, &mut member.ids, &member.playlists);
             if let Some((_, reply)) = &mut reply { reply.extend(frames); } else { reply = Some(("lobby-update", frames)); }
@@ -1552,13 +1560,70 @@ impl Instance {
             let victim = knocked_out[1 - team as usize];
             self.notify_elimination(|member| {
                 use super::match_info::EliminationNotice::*;
-                let agent = victim.and_then(|conn| {
-                    if conn == member.conn() { Some(LOCAL_PLAYER) } else {
-                        member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
-                    }
-                });
-                agent.map_or(RoundEnd, Knockout)
+                victim.and_then(|conn| agent_in_view(member, conn)).map_or(RoundEnd, Knockout)
             });
+        }
+    }
+
+    /// Team Elimination's trophy: the warning and the trophy itself at their round times. A living soldier within its
+    /// radius wins the round; a trophy still standing when its round ends some other way goes.
+    fn trophy(&mut self, now: Instant) {
+        use super::match_info::EliminationNotice::*;
+        let Some(flow) = self.match_flow.as_mut() else { return };
+        match flow.trophy_step(now) {
+            Some(super::match_world::TrophyStep::Warning) => self.notify_elimination(|_| TrophyWarning),
+            Some(super::match_world::TrophyStep::Spawn) => {
+                self.notify_elimination(|_| TrophySpawn);
+                self.show_trophy(now);
+            }
+            None => {}
+        }
+        let flow = self.match_flow.as_mut().expect("a match world");
+        let Some((trophy, radius)) = flow.trophy_out() else { return };
+        if !flow.round_open() {
+            if flow.clear_trophy() { self.hide_trophy(); }
+            return;
+        }
+        let carrier = self.members.iter().find_map(|seat| {
+            let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.spawned() && gameplay.player.alive())?;
+            let [x, y, z] = gameplay.player.position.position;
+            let (dx, dz) = (x - trophy[0], z - trophy[2]);
+            // A cylinder of the trophy radius, as tall as it is wide, around the trophy's base.
+            (dx * dx + dz * dz <= radius * radius && (y - trophy[1]).abs() <= radius).then_some((seat.member.team?, seat.member.conn()))
+        });
+        let Some((team, carrier)) = carrier else { return };
+        flow.take_trophy(team);
+        self.log.event("trophy-taken", json!({"instance": self.id, "team": team, "conn": carrier, "round": flow.round()}));
+        self.notify_elimination(|member| agent_in_view(member, carrier).map_or(RoundEnd, RoundEndTrophy));
+        self.hide_trophy();
+    }
+
+    fn show_trophy(&mut self, now: Instant) {
+        let flow = self.match_flow.as_ref().expect("a match world");
+        let (Some((position, _)), round) = (flow.trophy_out(), flow.round()) else { return };
+        let snapshot = flow.current(now);
+        let seconds_left = snapshot.duration.saturating_sub(snapshot.elapsed).as_secs() as u32;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let mut frames = super::events::announce(member.build, &mut member.ids, &super::trophy::ids(round));
+            frames.extend(super::trophy::spawn(member.build, position, &member.ids));
+            frames.extend(super::trophy::dynamic_prop(member.build, true, seconds_left, &member.ids));
+            frames.extend(super::trophy::show_marker(member.build, LOCAL_PLAYER, round, position, &member.ids));
+            seat.send(("trophy", frames), &self.log);
+        }
+    }
+
+    fn hide_trophy(&mut self) {
+        let round = self.match_flow.as_ref().expect("a match world").round();
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let mut frames = super::events::announce(member.build, &mut member.ids, &super::trophy::ids(round));
+            frames.extend(super::trophy::remove(member.build, &member.ids));
+            frames.extend(super::trophy::dynamic_prop(member.build, false, 0, &member.ids));
+            frames.extend(super::trophy::hide_marker(member.build, LOCAL_PLAYER, round, &member.ids));
+            seat.send(("trophy-gone", frames), &self.log);
         }
     }
 
@@ -3201,6 +3266,7 @@ impl Instance {
         self.capture_zones(now);
         self.hold_points(now);
         self.check_knockout();
+        self.trophy(now);
         // Only an entered state starts its scene. The flow can also resend a state when its timer changes.
         let mut previous = self.match_flow.as_ref().map(|flow| flow.current(now).state);
         let snapshots = self.match_flow.as_mut().map_or_else(Vec::new, |flow| flow.tick(now, loaded));
@@ -3219,6 +3285,9 @@ impl Instance {
                         self.notify_elimination(|_| DrawCount(draws));
                         let match_draw = flow.elimination_draw_limit_reached();
                         self.notify_elimination(|_| if match_draw { MatchDraw } else { RoundEnd });
+                    }
+                    if self.match_flow.as_ref().is_some_and(|flow| flow.final_round() && flow.won_by_trophy()) {
+                        self.notify_elimination(|_| super::match_info::EliminationNotice::WinFromTrophy);
                     }
                     if self.match_flow.as_ref().is_some_and(|flow| flow.final_round()) { self.send_results(); }
                 }
@@ -3286,6 +3355,12 @@ fn respawn_point(sectors: &[Vec<crate::content::Spawn>], enemies: &[[f32; 3]], r
         safe[random(safe.len())]
     };
     sector[random(sector.len())]
+}
+
+/// The agent of connection `conn` in `member`'s ID table: its own player or a created remote.
+fn agent_in_view(member: &Member, conn: usize) -> Option<Id> {
+    if conn == member.conn() { return Some(LOCAL_PLAYER); }
+    member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
 }
 
 fn random_index(len: usize) -> usize {

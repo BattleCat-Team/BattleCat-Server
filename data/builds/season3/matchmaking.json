@@ -262,7 +262,8 @@
         "roundsToWin": 4,
         "eliminationDraws": 3,
         "laterSelectionMs": 15000,
-        "betweenRoundsMs": 5000
+        "betweenRoundsMs": 5000,
+        "trophy": {"spawnMs": 65000, "warningMs": 10000, "radius": 2.0}
       }
     }
   ],

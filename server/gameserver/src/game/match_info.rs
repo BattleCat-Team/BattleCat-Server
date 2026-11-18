@@ -199,6 +199,12 @@ pub(super) enum EliminationNotice {
     RoundEnd,
     DrawCount(i32),
     Knockout(Id),
+    TrophyWarning,
+    TrophySpawn,
+    /// The trophy's carrier won the round.
+    RoundEndTrophy(Id),
+    /// The match's last round ended by trophy.
+    WinFromTrophy,
 }
 
 pub(super) fn elimination_notification(build: &Build, ids: &IdTable, notice: EliminationNotice) -> Vec<u8> {
@@ -208,6 +214,10 @@ pub(super) fn elimination_notification(build: &Build, ids: &IdTable, notice: Eli
         EliminationNotice::RoundEnd => (38, Id::NULL, 0),
         EliminationNotice::DrawCount(draws) => (48, Id::NULL, draws),
         EliminationNotice::Knockout(agent) => (75, agent, 0),
+        EliminationNotice::TrophyWarning => (60, Id::NULL, 0),
+        EliminationNotice::TrophySpawn => (73, Id::NULL, 0),
+        EliminationNotice::RoundEndTrophy(agent) => (76, agent, 0),
+        EliminationNotice::WinFromTrophy => (37, Id::NULL, 0),
     };
     let mut w = Writer::with_ids(ids);
     w.int(kind);

@@ -126,6 +126,9 @@ pub struct Events {
     pub game_mode_overtime: Option<u16>,
     pub game_mode_round: Option<u16>,
     pub game_mode_notification: Option<u16>,
+    /// The game mode's dynamic props (S3 469, `BCShared_GameModeDynamicPropManagerNetworkEvent`): the props players
+    /// can collect, which the mode HUDs list with `GetGameModeDynamicPropsNode`.
+    pub game_mode_dynamic_props: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub throw_confirmation: u16,
@@ -557,6 +560,20 @@ pub struct MatchRules {
     /// Scripted RoundEnd duration before the next round's faction selection.
     #[serde(default)]
     pub between_rounds_ms: u64,
+    /// Team Elimination's trophy, which wins the round for the team that touches it.
+    #[serde(default)]
+    pub trophy: Option<TrophyRules>,
+}
+
+/// `pvp_gamemodes_dictionnary` attributes `TeamElimination_TrophyTimer` and `TeamElimination_TrophyRadius`;
+/// `scr_pvp_tdm` warns `warning_ms` before the trophy appears.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TrophyRules {
+    /// Round time before the trophy appears.
+    pub spawn_ms: u64,
+    pub warning_ms: u64,
+    pub radius: f32,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]

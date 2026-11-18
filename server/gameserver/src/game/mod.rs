@@ -43,6 +43,7 @@ mod world_info;
 mod world_layers;
 mod zone_control;
 mod domination;
+mod trophy;
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -254,6 +254,9 @@
     <None Include="src\game\data_storage.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\domination.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\events.rs">
       <Filter>src\game</Filter>
     </None>
@@ -387,6 +390,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\team.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\trophy.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\world.rs">
@@ -923,6 +929,9 @@
     <None Include="test\fixtures\season3-cherry-bomb-throw-input.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-domination-points-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-equip-player-card.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1076,7 +1085,13 @@
     <None Include="test\fixtures\season3-match-player-left.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-match-player-present-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-match-player-present.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-match-player-restricted-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-match-results.hex">
@@ -1091,6 +1106,15 @@
     <None Include="test\fixtures\season3-mine-pickup-interaction-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-mode-dynamic-props-empty-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-mode-notification-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-mode-ui-notification-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">
       <Filter>test\fixtures</Filter>
     </None>
@@ -1101,6 +1125,15 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-outfit-inventory.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-overtime-clear-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-overtime-draining-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-overtime-held-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-own-shield-shot-input.hex">
@@ -1146,6 +1179,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-remote-barrier-create-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-round-info-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-sensor-targets.hex">
@@ -1251,6 +1287,15 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-team-roles-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-trophy-dynamic-prop-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-trophy-prop-remove-raw.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-trophy-prop-spawn-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-turret-alert-combat-raw.hex">

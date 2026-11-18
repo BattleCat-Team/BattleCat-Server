@@ -63,6 +63,7 @@
     "gameModeOvertime": 486,
     "gameModeRound": 271,
     "gameModeNotification": 471,
+    "gameModeDynamicProps": 469,
     "objectRemoval": 401,
     "throwConfirmation": 547,
     "skillStart": 40,
