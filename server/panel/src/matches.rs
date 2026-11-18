@@ -29,7 +29,7 @@ pub(crate) struct Catalog {
 pub(crate) struct Mode { pub key: String, pub name: String }
 
 #[derive(Deserialize)]
-pub(crate) struct Map { pub key: String, pub name: String, pub modes: Vec<String> }
+pub(crate) struct Map { pub key: String, pub name: String, pub modes: Vec<String>, #[serde(default)] pub playable: Vec<String> }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,15 +299,20 @@ impl Matches {
                     let mode = catalog.modes.iter().find(|mode| mode.key == self.mode).expect("selected mode");
                     ui.label("Game mode");
                     egui::ComboBox::from_id_salt("match-mode").width(220.0).selected_text(&mode.name).show_ui(ui, |ui| {
-                        for mode in &catalog.modes { ui.selectable_value(&mut self.mode, mode.key.clone(), &mode.name); }
+                        for mode in &catalog.modes {
+                            let maps = catalog.maps.iter().filter(|map| map.playable.contains(&mode.key)).count();
+                            ui.selectable_value(&mut self.mode, mode.key.clone(), format!("{} · {maps} maps", mode.name));
+                        }
                     });
                     ui.end_row();
                     let maps: Vec<_> = catalog.maps.iter().filter(|map| map.modes.contains(&self.mode)).collect();
                     if !maps.iter().any(|map| map.key == self.map) { self.map.clone_from(&maps[0].key); }
                     let map = maps.iter().find(|map| map.key == self.map).expect("selected map");
+                    let mode_key = self.mode.clone();
+                    let name = |map: &Map| if map.playable.contains(&mode_key) { map.name.clone() } else { format!("{} · no data", map.name) };
                     ui.label("Map");
-                    egui::ComboBox::from_id_salt("match-map").width(220.0).selected_text(&map.name).show_ui(ui, |ui| {
-                        for map in maps { ui.selectable_value(&mut self.map, map.key.clone(), &map.name); }
+                    egui::ComboBox::from_id_salt("match-map").width(220.0).selected_text(name(map)).show_ui(ui, |ui| {
+                        for map in &maps { ui.selectable_value(&mut self.map, map.key.clone(), name(map)); }
                     });
                     ui.end_row();
                     ui.label("Player limit");
