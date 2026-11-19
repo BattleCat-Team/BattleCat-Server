@@ -64,7 +64,7 @@ test("a game-server bot's identity returns the name its profile indexes", () => 
   frame.number();
   frame.number();
   assert.deepEqual([frame.number(), frame.string(61)], [2, bot]);
-  assert.equal(frame.string(63), "VS BOTS DEV 3");
+  assert.equal(frame.string(63), "BattleCat Bot 3");
   // Hero names follow the twelve ally names.
   const hero = new Reader(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-000c00000008"), channel, issued).response);
   hero.number();
