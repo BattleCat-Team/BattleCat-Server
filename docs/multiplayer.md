@@ -102,8 +102,8 @@ streaming-tag indices, navigation states and six initial placements per team
 and reconstructed mode. Missing loading data is reported in the panel and
 prevents an assignment. Season 3 has loading data for all 33 maps
 ([how it is extracted](assets.md#map-loading-profiles)); Season 2 only for Arena. A pair can start when its map has
-team spawns and the mode's required objectives. TDM can start on every TDM map, Escort on the linear maps, and
-Zone Control on the linear maps except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
+team spawns and the mode's required objectives. Playlists, lobby pools and votes use only playable pairs; a preset playlist without one starts disabled, and the
+host's lobby editor can still target any compatible pair for lobby and voting tests.
 
 Zone Control (`game/zone_control.rs`) plays two rounds. Alpha attacks first. Roles precede the spawn doors.
 Defender doors open at PlayerPreparation, attacker doors at InGame, and later doors open with their phase.
