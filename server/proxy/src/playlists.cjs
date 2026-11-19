@@ -2,7 +2,7 @@
 // The proxy owns host playlist policy; native map and mode identities stay in build data.
 const fs = require("node:fs");
 const { randomBytes, createHash } = require("node:crypto");
-const { CATALOGS } = require("./match-catalog.cjs");
+const { CATALOGS, playableModes } = require("./match-catalog.cjs");
 
 const LIMIT = 64;
 const keyPattern = /^[a-z0-9-]{1,32}$/u;
@@ -78,8 +78,13 @@ class Playlists {
       if (stored.enabled !== undefined && !/^(true|false)$/iu.test(stored.enabled)) throw Error(`${key}: invalid Enabled`);
       const modes = stored.modes === undefined ? preset?.modes : stored.modes.split(",").map(s => s.trim());
       const maps = stored.maps === undefined ? preset?.maps : stored.maps.split(",").map(s => s.trim());
+      // A playlist can be queued while one of its map and mode pairs can be played; presets without one start disabled.
+      const playable = Array.isArray(modes) && Array.isArray(maps) && maps.some(mapKey => {
+        const map = catalog.maps.find(m => m.key === mapKey);
+        return map && playableModes(catalog, map).some(mode => modes.includes(mode));
+      });
       const list = { key, id: stored.id ?? preset?.id, name: stored.name ?? preset?.name,
-        enabled: stored.enabled?.toLowerCase() !== "false", modes, maps,
+        enabled: stored.enabled === undefined ? playable : stored.enabled.toLowerCase() !== "false", playable, modes, maps,
         minimumPlayers: number("minimumplayers", preset?.minimumPlayers), maximumPlayers: number("maximumplayers", preset?.maximumPlayers),
         screen: number("screen", preset?.screen ?? 3), preset: !!preset };
       if (!/^[0-9A-F]{32}$/u.test(list.id ?? "") || /^0+$/u.test(list.id) ||
@@ -103,7 +108,7 @@ class Playlists {
   }
 
   menu(build) {
-    return this.forBuild(build).filter(p => p.enabled).map(p => this.definition(build, p));
+    return this.forBuild(build).filter(p => p.enabled && p.playable).map(p => this.definition(build, p));
   }
 
   definition(build, playlist) {
@@ -111,7 +116,9 @@ class Playlists {
     return { ...playlist,
       items: playlist.maps.flatMap(key => {
         const map = catalog.maps.find(m => m.key === key);
-        return playlist.modes.filter(mode => map.modes.includes(mode)).map(key => ({ map: map.id,
+        // The same pairs, in the same order, as Matchmaking.pool: votes name an item by its index.
+        const playable = playableModes(catalog, map);
+        return playlist.modes.filter(mode => playable.includes(mode)).map(key => ({ map: map.id,
           mode: catalog.modes.find(m => m.key === key).id, name: map.name }));
       }) };
   }

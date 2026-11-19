@@ -16257,6 +16257,18 @@
       "maximumPlayers": 12
     },
     {
+      "key": "team-elimination",
+      "name": "Team Elimination",
+      "id": "00000000000000145245564956414C31",
+      "label": "DAE14A1E5BD8A02200031760F17C37B3",
+      "labelVersion": 2,
+      "screen": 3,
+      "modes": ["team-elimination"],
+      "maps": ["arena", "air-space", "bell-tower", "broadcast-center", "broadway-emporium", "brooklyn", "echelon-hq", "liberty-island", "mayday", "mykonos", "nudle", "rockefeller-center", "waterfront", "west-end"],
+      "minimumPlayers": 2,
+      "maximumPlayers": 12
+    },
+    {
       "key": "bomb",
       "name": "Bomb!",
       "id": "00000000000000115245564956414C31",

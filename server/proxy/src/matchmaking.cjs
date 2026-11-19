@@ -2,7 +2,7 @@
 // Channel-owned waiting lobbies and server-authoritative map ballots.
 const { randomUUID, randomInt } = require("node:crypto");
 const { packet, varint } = require("./wire.cjs");
-const { CATALOGS, nativeGuid, objectivesReady } = require("./match-catalog.cjs");
+const { CATALOGS, nativeGuid, playableModes } = require("./match-catalog.cjs");
 
 const { Ballot, candidates } = require("./ballot.cjs");
 
@@ -51,7 +51,8 @@ class Matchmaking {
     if (this.lobbies.size >= this.limit) throw Error("Lobby limit reached");
     const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, expires: this.clock() + this.lobbyMs, members: new Map() };
     lobby.definition = playlist ? this.playlists.definition(build, playlist) : null;
-    lobby.ballot = new Ballot(choices ?? this.pool(build, [map], [mode]), playlist ? this.pool(build, playlist.maps, playlist.modes) : this.pool(build, [map], [mode]), this.choose);
+    const own = this.pool(build, [map], [mode], true);
+    lobby.ballot = new Ballot(choices ?? own, playlist ? this.pool(build, playlist.maps, playlist.modes) : own, this.choose);
     this.lobbies.set(lobby.id, lobby);
     return lobby;
   }
@@ -66,12 +67,13 @@ class Matchmaking {
       if (JSON.stringify(existing.search) !== JSON.stringify(search)) throw Error("Close the current search before changing playlists");
       return playerCount(this.lobbies.get(existing.lobby).members.size);
     }
-    const offered = this.playlists.forBuild(claims.appBuildId).filter(p => p.enabled);
+    const offered = this.playlists.forBuild(claims.appBuildId).filter(p => p.enabled && p.playable);
     const selected = playlists.map(playlist => offered.find(p => nativeGuid(p.id).equals(playlist.id)));
     if (!selected.length || selected.some(p => !p) || new Set(selected).size !== selected.length)
       throw Error("Unsupported playlists");
+    const playable = lobby => playableModes(catalog, catalog.maps.find(m => m.key === lobby.map)).includes(lobby.mode);
     const accepts = lobby => lobby.playlist ? selected.some(p => p.id === lobby.playlist.id && p.revision === lobby.playlist.revision) :
-      selected.some(p => p.screen !== 6 && p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
+      playable(lobby) && selected.some(p => p.screen !== 6 && p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
     if ([...this.members.values()].some(member => member.build === claims.appBuildId && member.profile === claims.profileId))
       throw Error("Profile is already queued");
     if (this.members.size >= this.limit) throw Error("Queued player limit reached");
@@ -127,7 +129,8 @@ class Matchmaking {
       if (!lobby.members.size) {
         lobby.playlist = null;
         lobby.definition = null;
-        lobby.ballot = new Ballot(this.pool(lobby.build, [lobby.map], [lobby.mode]), this.pool(lobby.build, [lobby.map], [lobby.mode]), this.choose);
+        const own = this.pool(lobby.build, [lobby.map], [lobby.mode], true);
+        lobby.ballot = new Ballot(own, own, this.choose);
       }
       this.notify(lobby);
     }
@@ -146,7 +149,7 @@ class Matchmaking {
     if (lobby.map !== map || lobby.mode !== mode) {
       let choice = lobby.ballot.pool.find(item => item.map === map && item.mode === mode);
       if (!choice) {
-        choice = this.pool(lobby.build, [map], [mode])[0];
+        choice = this.pool(lobby.build, [map], [mode], true)[0];
         if (lobby.definition) {
           if (lobby.definition.items.length >= 256) throw Error("Playlist item limit reached");
           choice.itemIndex = lobby.definition.items.length;
@@ -190,9 +193,11 @@ class Matchmaking {
     }
   }
 
-  pool(build, maps, modes) {
+  /** The playable map and mode pairs of `maps` × `modes`; with `any`, every compatible pair (the host's lobby editor). */
+  pool(build, maps, modes, any = false) {
     const catalog = this.catalog(build);
-    return maps.flatMap(map => modes.filter(mode => catalog.maps.find(m => m.key === map).modes.includes(mode))
+    const hosts = map => any ? map.modes : playableModes(catalog, map);
+    return maps.flatMap(map => modes.filter(mode => hosts(catalog.maps.find(m => m.key === map)).includes(mode))
       .map(mode => ({ map, mode, random: false, mapId: catalog.maps.find(m => m.key === map).id, modeId: catalog.modes.find(m => m.key === mode).id })))
       .map((item, itemIndex) => ({ ...item, itemIndex }));
   }
@@ -261,12 +266,8 @@ class Matchmaking {
   snapshot() {
     this.prune();
     // Loading profiles stay in the proxy; consoles see which of a map's modes can be allocated.
-    const playable = (c, map) => map.modes.filter(mode => {
-      const rules = c.modes.find(m => m.key === mode).rules;
-      return map.loading?.spawns[mode] && rules && objectivesReady(rules, map.loading);
-    });
     return { catalogs: CATALOGS.map(c => ({ ...c, playlists: this.playlists ? this.playlists.forBuild(c.build) : c.playlists,
-      maps: c.maps.map(({ loading, ...map }) => ({ ...map, playable: playable(c, { ...map, loading }) })) })),
+      maps: c.maps.map(map => { const { loading, ...shown } = map; return { ...shown, playable: playableModes(c, map) }; }) })),
       lobbies: [...this.lobbies.values()].map(lobby => this.view(lobby)) };
   }
 }

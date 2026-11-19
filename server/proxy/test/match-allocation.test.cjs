@@ -92,7 +92,7 @@ test("automatic handoff allows winner publication; unsupported maps remain in th
   f.advance(1999); f.allocator.tick(); assert.equal(f.matches.size, 0);
   f.advance(1); f.allocator.tick(); assert.equal(f.matches.size, 2);
   const g = setup(); g.join(); g.join();
-  g.maker.edit(g.lobby.id, "domination", "echelon-hq", 12);
+  g.maker.edit(g.lobby.id, "capture-the-flag", "arena", 12);
   assert.match(g.allocator.reason(g.lobby), /not been reconstructed/);
   g.advance(3000); g.allocator.tick(); assert.equal(g.matches.size, 0);
 });

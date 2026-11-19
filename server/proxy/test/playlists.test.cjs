@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { Playlists } = require("../src/playlists.cjs");
 const { Matchmaking } = require("../src/matchmaking.cjs");
-const { nativeGuid } = require("../src/match-catalog.cjs");
+const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
 
 function setup(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-playlists-"));
@@ -78,7 +78,7 @@ test("playlist revisions isolate new searches while existing rosters and repeat 
 test("mixed pools sample compatible pairs and keep build-specific native map identities", t => {
   const { store } = setup(t);
   const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
-  const custom = store.save("main_1963", { ...tdm, key: "custom-1", revision: null, modes: ["tdm","occupy"], maps: ["arena"], maximumPlayers: 2 });
+  const custom = store.save("main_1963", { ...tdm, key: "custom-1", revision: null, modes: ["tdm","occupy"], maps: ["air-space"], maximumPlayers: 2 });
   const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000 });
   const modes = [];
   for (let i=0;i<2;i++) {
@@ -90,8 +90,21 @@ test("mixed pools sample compatible pairs and keep build-specific native map ide
     maker.leave(channel);
   }
   assert(modes.every(mode => ["tdm", "occupy"].includes(mode)));
-  const id = build => store.menu(build).flatMap(p=>p.items).find(i=>i.name==="Times Square").map;
-  assert.notEqual(id("s02_65"),id("main_1963"));
+  for (const catalog of CATALOGS)
+    assert(store.menu(catalog.build).flatMap(p => p.items).every(item => catalog.maps.some(m => m.id === item.map && m.name === item.name)));
+});
+
+test("playlists offer only playable pairs and presets without any start disabled", t => {
+  const { store } = setup(t);
+  const s3 = store.forBuild("main_1963");
+  for (const key of ["tdm", "domination", "occupy", "escort", "zone-control", "hot-shot", "team-elimination"]) {
+    const playlist = s3.find(p => p.key === key);
+    assert(playlist.enabled && playlist.playable && playlist.maximumPlayers === 12, key);
+  }
+  for (const key of ["capture-the-flag", "bomb", "tilt", "defuse"]) assert(!s3.find(p => p.key === key).enabled, key);
+  const moshpit = store.menu("main_1963").find(p => p.key === "arena-moshpit");
+  const catalog = CATALOGS.find(c => c.build === "main_1963");
+  assert(moshpit.items.every(item => !["capture-the-flag"].includes(catalog.modes.find(m => m.id === item.mode).key)));
 });
 
 test("Season 3 PvE searches keep six human slots and cannot enter a host's PvP lobby", t => {
