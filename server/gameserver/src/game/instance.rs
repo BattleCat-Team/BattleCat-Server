@@ -85,8 +85,8 @@ pub struct Instances {
     limit: usize,
     tick_rate: u32,
     hit_checks: HitChecks,
-    /// Fill a match's open slots with bots of this difficulty.
-    bots: Option<super::bots::Difficulty>,
+    /// Fill a match's open slots with bots using this difficulty preset.
+    bots: Option<super::bots::Preset>,
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
 }
@@ -116,7 +116,7 @@ impl Instances {
             running: Mutex::new(HashMap::new()) }
     }
 
-    pub fn with_bots(mut self, bots: Option<super::bots::Difficulty>) -> Self {
+    pub fn with_bots(mut self, bots: Option<super::bots::Preset>) -> Self {
         self.bots = bots;
         self
     }
@@ -3651,7 +3651,7 @@ mod tests {
         let (outgoing, _queue) = channel(4096);
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Strong)));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Strong.into())));
         let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
             next_slot: 1, roam: None, zone_control: None, domination: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
         instance.add_bots();
@@ -3693,7 +3693,7 @@ mod tests {
         let (outgoing, _queue) = channel(65536);
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium)));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium.into())));
         let mut instance = Instance { id: 1, match_flow: Some(match_world::Flow::new(plan, Instant::now())), members: vec![Seat { member, outgoing, slot: 0 }],
             next_slot: 1, roam: None, zone_control: None, domination: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
         instance.add_bots();

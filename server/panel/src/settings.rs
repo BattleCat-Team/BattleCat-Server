@@ -229,9 +229,9 @@ impl Form {
             }.to_owned(),
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
-            bots: match text("Bots", "Off").to_ascii_lowercase().as_str() {
-                "off" => "Off", "weak" => "Weak", "medium" => "Medium", "strong" => "Strong",
-                _ => return Err("[Matches] Bots must be Off, Weak, Medium or Strong".to_owned()),
+            bots: match text("Bots", "Random").to_ascii_lowercase().as_str() {
+                "off" => "Off", "weak" => "Weak", "medium" => "Medium", "strong" => "Strong", "random" => "Random",
+                _ => return Err("[Matches] Bots must be Off, Weak, Medium, Strong or Random".to_owned()),
             }.to_owned(),
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),

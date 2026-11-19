@@ -34,12 +34,26 @@ const INPUT_STREAM: u16 = 4;
 /// Clients send their agent reports on this stream.
 const AGENT_STREAM: u16 = 3;
 
-/// The host's bot setting (server.ini [Matches] Bots).
+/// An individual bot's skill tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difficulty {
     Weak,
     Medium,
     Strong,
+}
+
+/// The host's bot setting (`server.ini [Matches] Bots`): either one fixed difficulty for every bot
+/// or `Random`, which mixes difficulties while capping each team at one `Strong` bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Fixed(Difficulty),
+    Random,
+}
+
+impl From<Difficulty> for Preset {
+    fn from(difficulty: Difficulty) -> Self {
+        Self::Fixed(difficulty)
+    }
 }
 
 impl Difficulty {
@@ -58,12 +72,13 @@ pub fn supported(build: &Build) -> bool {
     build.matchmaking.player_bots
 }
 
-/// The looks, heroes and names a match's bots already use, for the original per-team limits.
+/// The looks, heroes, names and strong-bot counts a match's bots already use, for per-team limits.
 #[derive(Default)]
 pub struct Roster {
     looks: [Vec<usize>; 2],
     heroes: [Vec<usize>; 2],
     names: Vec<usize>,
+    strong: [usize; 2],
 }
 
 /// What a bot plays: its name index, look and loadout, and the ability it may not choose.
@@ -75,6 +90,33 @@ struct Pick {
 }
 
 impl Roster {
+    /// Picks a bot's difficulty for `team`: fixed for explicit presets, or random with at most one `Strong` bot per team.
+    pub fn difficulty(&mut self, preset: Preset, team: usize, seed: u64) -> Difficulty {
+        match preset {
+            Preset::Fixed(difficulty) => difficulty,
+            Preset::Random => {
+                let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                let mixed = x ^ (x >> 31);
+                if self.strong[team] < 1 {
+                    match mixed % 3 {
+                        0 => Difficulty::Weak,
+                        1 => Difficulty::Medium,
+                        _ => {
+                            self.strong[team] += 1;
+                            Difficulty::Strong
+                        }
+                    }
+                } else if mixed % 2 == 0 {
+                    Difficulty::Weak
+                } else {
+                    Difficulty::Medium
+                }
+            }
+        }
+    }
+
     /// One of the six heroes when `heroes` and the team still lacks one, otherwise an ally.
     /// Every bot on both teams takes a unique BattleCat Bot name.
     fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
@@ -105,7 +147,7 @@ impl Roster {
 /// A bot in roster place `index` of `plan`'s match (team `index % 2`, slot `index / 2`, as the proxy
 /// places players), ready and with its faction, character and loadout chosen. `heroes` gives a team
 /// without players the original's hero bots.
-pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Difficulty, heroes: bool, roster: &mut Roster, log: EventLog)
+pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into<Preset>, heroes: bool, roster: &mut Roster, log: EventLog)
     -> anyhow::Result<Member> {
     let bots = &content::get().bots;
     let team = index % 2;
@@ -115,6 +157,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
+    let difficulty = roster.difficulty(preset.into(), team, seed);
     let mut brain = Brain::new(difficulty, seed);
     let pick = roster.pick(team, heroes, &mut brain)?;
     let look = pick.look;
@@ -240,5 +283,41 @@ impl Member {
             events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::reload_report(super::world::LOCAL_PLAYER, clip, reserve)));
         }
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_preset_mixes_difficulties_with_at_most_one_strong_bot_per_team() {
+        let mut saw_weak = false;
+        let mut saw_medium = false;
+        let mut saw_strong = false;
+        let mut both_teams_got_strong = false;
+        for match_seed in 0..50u64 {
+            let mut roster = Roster::default();
+            let mut strong_counts = [0usize; 2];
+            for slot in 0..12u64 {
+                let team = (slot % 2) as usize;
+                let d = roster.difficulty(Preset::Random, team, match_seed * 100 + slot);
+                match d {
+                    Difficulty::Weak => saw_weak = true,
+                    Difficulty::Medium => saw_medium = true,
+                    Difficulty::Strong => {
+                        saw_strong = true;
+                        strong_counts[team] += 1;
+                    }
+                }
+            }
+            assert!(strong_counts[0] <= 1, "team 0 had {} strong bots", strong_counts[0]);
+            assert!(strong_counts[1] <= 1, "team 1 had {} strong bots", strong_counts[1]);
+            if strong_counts[0] == 1 && strong_counts[1] == 1 {
+                both_teams_got_strong = true;
+            }
+        }
+        assert!(saw_weak && saw_medium && saw_strong && both_teams_got_strong,
+            "expected all difficulties and independent per-team strong cap");
     }
 }

@@ -24,8 +24,8 @@ pub struct Config {
     /// World ticks per second.
     pub tick_rate: u32,
     pub hit_checks: HitChecks,
-    /// Bots fill open match slots at this difficulty.
-    pub bots: Option<crate::game::bots::Difficulty>,
+    /// Bots fill open match slots using this difficulty preset.
+    pub bots: Option<crate::game::bots::Preset>,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -75,14 +75,15 @@ fn hit_checks(text: Option<&str>) -> anyhow::Result<HitChecks> {
     }
 }
 
-fn bots(text: Option<&str>) -> anyhow::Result<Option<crate::game::bots::Difficulty>> {
-    use crate::game::bots::Difficulty;
+fn bots(text: Option<&str>) -> anyhow::Result<Option<crate::game::bots::Preset>> {
+    use crate::game::bots::{Difficulty, Preset};
     match text.map(str::to_ascii_lowercase).as_deref() {
         Some("off") => Ok(None),
-        Some("weak") => Ok(Some(Difficulty::Weak)),
-        Some("medium") => Ok(Some(Difficulty::Medium)),
-        Some("strong") => Ok(Some(Difficulty::Strong)),
-        _ => anyhow::bail!("XD_MATCH_BOTS must be Off, Weak, Medium or Strong; start the server with Start-Server.bat"),
+        Some("weak") => Ok(Some(Preset::Fixed(Difficulty::Weak))),
+        Some("medium") => Ok(Some(Preset::Fixed(Difficulty::Medium))),
+        Some("strong") => Ok(Some(Preset::Fixed(Difficulty::Strong))),
+        Some("random") => Ok(Some(Preset::Random)),
+        _ => anyhow::bail!("XD_MATCH_BOTS must be Off, Weak, Medium, Strong or Random; start the server with Start-Server.bat"),
     }
 }
 

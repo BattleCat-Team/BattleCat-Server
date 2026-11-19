@@ -89,8 +89,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   const votingSeconds = whole("VotingSeconds", "XD_MATCH_VOTING_SECONDS", 25, 5, 120);
   const lobbyMinutes = whole("LobbyMinutes", "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440);
-  const bots = String(value("Bots", "XD_MATCH_BOTS", "Off")).toLowerCase();
-  if (!["off", "weak", "medium", "strong"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium' or 'Strong'");
+  const bots = String(value("Bots", "XD_MATCH_BOTS", "Random")).toLowerCase();
+  if (!["off", "weak", "medium", "strong", "random"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium', 'Strong' or 'Random'");
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {

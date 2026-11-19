@@ -21,7 +21,7 @@ function integer(env, name, fallback, minimum, maximum) {
 
 function botsEnabled(text) {
   const setting = text.toLowerCase();
-  if (!["off", "weak", "medium", "strong"].includes(setting)) throw Error("XD_MATCH_BOTS must be Off, Weak, Medium or Strong");
+  if (!["off", "weak", "medium", "strong", "random"].includes(setting)) throw Error("XD_MATCH_BOTS must be Off, Weak, Medium, Strong or Random");
   return setting !== "off";
 }
 

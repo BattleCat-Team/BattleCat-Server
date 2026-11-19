@@ -627,15 +627,20 @@ impl Brain {
         let fighting = self.target.is_some_and(|target| target.seen_at + 100 >= clock) || clock < self.last_round + shoot_sprint_delay;
         let sprint = self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
 
-        // Trigger slide-cancels and corner jumps on Strong difficulty when clear of ledges.
-        if self.tier == super::Difficulty::Strong && self.slide_left == 0 && self.jump_step == 0 && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
-            if clock >= self.next_jump_at && self.speed >= RUN_SPEED * 0.8 && self.approaching_corner(floor_start) {
+        // Trigger slide-cancels and corner jumps on Medium (occasionally) and Strong (frequently, including in combat) when clear of ledges.
+        if self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0 && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
+            let corner_chance = if self.tier == super::Difficulty::Strong { 1.0 } else { 0.35 };
+            let slide_chance = if self.tier == super::Difficulty::Strong { 0.09 } else { 0.025 };
+            if clock >= self.next_jump_at && self.speed >= RUN_SPEED * 0.8 && self.approaching_corner(floor_start) && self.random.chance(corner_chance) {
                 if sprint && self.speed >= 6.0 && clock >= self.next_slide_at && self.random.chance(0.5) {
                     self.start_slide(clock, true);
                 } else {
                     self.start_jump(clock);
                 }
-            } else if sprint && self.speed >= 6.0 && ahead >= 5.5 && clock >= self.next_slide_at && self.random.chance(0.08) {
+            } else if sprint && self.speed >= 6.0 && ahead >= 5.5 && clock >= self.next_slide_at && self.random.chance(slide_chance) {
+                self.start_slide(clock, true);
+            } else if self.tier == super::Difficulty::Strong && fighting && ahead >= 2.2 && self.speed >= STRAFE_SPEED * 0.8
+                && clock >= self.next_slide_at && self.random.chance(0.05) {
                 self.start_slide(clock, true);
             }
         }
@@ -916,9 +921,18 @@ impl Brain {
                         }
                     }
                     self.path = navigation.route(floor_pos, goal).into_iter().map(Leg::Walk).collect();
-                    if self.tier == super::Difficulty::Strong && !self.path.is_empty() && now >= self.next_jump_at
-                        && self.clear_of_ledges(floor_pos, 3.0) && self.random.chance(0.25) {
-                        self.start_jump(now);
+                    if self.tier == super::Difficulty::Strong && !self.path.is_empty() && self.clear_of_ledges(floor_pos, 3.0) {
+                        let path_len: f32 = self.path.iter().scan(floor_pos, |at, leg| {
+                            let end = leg.end();
+                            let len = distance(*at, end);
+                            *at = end;
+                            Some(len)
+                        }).sum();
+                        if now >= self.next_slide_at && path_len >= 1.8 && self.random.chance(0.40) {
+                            self.start_slide(now, true);
+                        } else if now >= self.next_jump_at && self.random.chance(0.40) {
+                            self.start_jump(now);
+                        }
                     }
                 }
             }
@@ -1065,14 +1079,16 @@ impl Brain {
         self.next_round = clock + (60_000. / rpm).ceil() as u64;
         self.last_round = clock;
         // Bots ADS when grounded and engaging beyond close hipfire range (except shotguns), so their
-        // difficulty aim profile governs accuracy instead of massive hipfire cones.
+        // difficulty aim profile governs accuracy instead of massive hipfire cones. Strong bots also
+        // stay ADS through jump-shots (with a modest air spread penalty).
         let range = distance(eye, target.position);
-        let ads = self.jump_step == 0 && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 6.5;
+        let air_ads = self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
+        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 6.5;
         let cone = if ads {
             let (base, grow) = match self.tier {
                 super::Difficulty::Weak => (1.2, 1.0),
                 super::Difficulty::Medium => (0.7, 0.7),
-                super::Difficulty::Strong => (0.35, 0.45),
+                super::Difficulty::Strong => (0.35 + if air_ads { 0.45 } else { 0. }, 0.45),
             };
             (base + grow * self.spread_blend).to_radians()
         } else {
@@ -1475,6 +1491,33 @@ mod tests {
         }
         assert!(slides > 0 && jumps > 0 && max_y > 0.4, "strong bot should slide-cancel: slides={slides} jumps={jumps} max_y={max_y}");
         assert!(max_slide_dist <= MAX_SLIDE_DISTANCE + 0.15, "slide exceeded game-data max ({MAX_SLIDE_DISTANCE} m): {max_slide_dist}");
+    }
+
+    #[test]
+    fn a_strong_bot_slide_cancels_and_jumps_while_shooting() {
+        let build = crate::build::season3();
+        let (&item_type, combat) = build.combat.weapons.iter().find(|(_, w)| w.bullets_per_round == 1 && w.rpm > 400.).unwrap();
+        let navigation = floor();
+        let mut roam = Roam::new(vec![[0., 0., 25.], [0., 0., -25.]], Ledges::default());
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 11.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
+        let (mut slides, mut jumps, mut shots) = (0, 0, 0);
+        for tick in 0..300u64 {
+            let mut actor = me(1000 + tick * 33);
+            actor.weapon = Some(Held { item: Id { low: 1, high: 1 }, item_type, clip: 30, reserve: 120, capacity: 30, combat });
+            for record in brain.think(&actor, &world, &mut roam) {
+                for action in &record.actions {
+                    match action {
+                        Action::Locomotion { kind: SLIDE_START, .. } => slides += 1,
+                        Action::Locomotion { kind: JUMP_START, .. } => jumps += 1,
+                        Action::Weapon(use_) if !use_.pellets.is_empty() => shots += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(slides > 0 && jumps > 0 && shots > 0, "strong bot should slide-cancel and jump while shooting: slides={slides} jumps={jumps} shots={shots}");
     }
 
     #[test]
