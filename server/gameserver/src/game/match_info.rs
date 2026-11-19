@@ -219,12 +219,51 @@ pub(super) fn elimination_notification(build: &Build, ids: &IdTable, notice: Eli
         EliminationNotice::RoundEndTrophy(agent) => (76, agent, 0),
         EliminationNotice::WinFromTrophy => (37, Id::NULL, 0),
     };
+    notification(opcode, ids, kind, agent, Id::NULL, value)
+}
+
+/// Event 471: a `GameModeEventNotificationType` (`pvpgamemodeeventnotifications.fruit`, ordinal), agent, entity and
+/// value.
+fn notification(opcode: u16, ids: &IdTable, kind: i32, agent: Id, entity: Id, value: i32) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.int(kind);
     w.id(agent);
-    w.id(Id::NULL); // Entity
+    w.id(entity);
     w.int(value);
     w.into_message(opcode)
+}
+
+/// Hot Shot's notifications (`TrophyHunter_*`), which its HUD lists and voices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HotShotNotice {
+    /// A soldier dropped bounties: the soldier.
+    BountyDropped(Id),
+    /// The soldier became the Hot Shot.
+    Assigned(Id),
+    /// The Hot Shot died or left.
+    Defeated(Id),
+    /// The next soldier in line for the Hot Shot.
+    OnDeck(Id),
+    /// An enemy bounty collected, worth `value` points.
+    Secured(Id, i32),
+    /// An allied bounty denied.
+    Denied(Id),
+    /// The match runs on in streak overtime (`Linear_Overtime`).
+    Overtime,
+}
+
+pub(super) fn hot_shot_notification(build: &Build, ids: &IdTable, notice: HotShotNotice) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let (kind, agent, value) = match notice {
+        HotShotNotice::BountyDropped(agent) => (0, agent, 0),
+        HotShotNotice::Assigned(agent) => (1, agent, 0),
+        HotShotNotice::Defeated(agent) => (2, agent, 0),
+        HotShotNotice::OnDeck(agent) => (4, agent, 0),
+        HotShotNotice::Secured(agent, value) => (5, agent, value),
+        HotShotNotice::Denied(agent) => (6, agent, 0),
+        HotShotNotice::Overtime => (28, Id::NULL, 0),
+    };
+    notification(opcode, ids, kind, agent, Id::NULL, value)
 }
 
 pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<u8> {

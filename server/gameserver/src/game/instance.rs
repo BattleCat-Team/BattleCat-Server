@@ -185,8 +185,9 @@ impl Instances {
         let domination = member.match_plan().filter(|p| p.rules.capture_points)
             .and_then(|p| p.loading.domination.as_ref()).map(super::domination::Domination::new);
         let occupy = member.match_plan().and_then(|p| Some(super::occupy::Occupy::new(p.loading.occupy.as_ref()?, p.rules.occupy?)));
+        let hot_shot = member.match_plan().and_then(|p| p.rules.hot_shot.as_ref()).map(super::hot_shot::HotShot::new);
         let mut instance = Instance { id, match_flow, members: vec![Seat { member, outgoing, slot: 0 }], next_slot: 1, roam: None, zone_control,
-            domination, occupy, escort,
+            domination, occupy, hot_shot, escort,
             tick: Duration::from_secs(1) / self.tick_rate, status, log, instances: self.clone() };
         instance.add_bots();
         tokio::spawn(instance.run(queue));
@@ -381,6 +382,7 @@ struct Instance {
     zone_control: Option<super::zone_control::ZoneControl>,
     domination: Option<super::domination::Domination>,
     occupy: Option<super::occupy::Occupy>,
+    hot_shot: Option<super::hot_shot::HotShot>,
     escort: Option<super::escort::Escort>,
     tick: Duration,
     status: Arc<Mutex<Status>>,
@@ -536,7 +538,8 @@ impl Instance {
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
             reply.extend(frames);
-            if (self.zone_control.is_some() || self.domination.is_some() || self.occupy.is_some() || self.escort.is_some() || flow.elimination())
+            if (self.zone_control.is_some() || self.domination.is_some() || self.occupy.is_some() || self.hot_shot.is_some()
+                || self.escort.is_some() || flow.elimination())
                 && flow.scores() != [0, 0] {
                 reply.extend(super::match_info::team_scores(member.build, flow.scores()));
             }
@@ -591,6 +594,13 @@ impl Instance {
             frames.extend(points.points(member.build, &member.ids));
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
+        if !was_ready && member.ready && let Some(hot_shot) = &self.hot_shot {
+            let seconds_left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(Instant::now()));
+            let mut frames = hot_shot.show(member.build, hot_shot.bounties(), seconds_left, &mut member.ids);
+            let view: &Member = member;
+            frames.extend(hot_shot.tracked(view.build, &view.ids, |conn| agent_in_view(view, conn)));
+            reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
+        }
         if !was_ready && member.ready && let Some(occupy) = &self.occupy && occupy.published() {
             let mut frames = super::events::announce(member.build, &mut member.ids, &occupy.ids());
             frames.extend(occupy.points(member.build, &member.ids));
@@ -598,8 +608,7 @@ impl Instance {
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
         if !was_ready && member.ready && let Some(flow) = &self.match_flow && let Some((position, _)) = flow.trophy_out() {
-            let snapshot = flow.current(Instant::now());
-            let seconds_left = snapshot.duration.saturating_sub(snapshot.elapsed).as_secs() as u32;
+            let seconds_left = flow.seconds_left(Instant::now());
             let mut frames = super::events::announce(member.build, &mut member.ids, &super::trophy::ids(flow.round()));
             frames.extend(super::trophy::spawn(member.build, position, &member.ids));
             frames.extend(super::trophy::dynamic_prop(member.build, true, seconds_left, &member.ids));
@@ -611,7 +620,7 @@ impl Instance {
         }
         if let Some(reply) = reply && !seat.send(reply, &self.log) {
             let left = self.members.remove(index);
-            self.forget(left.member.conn());
+            self.forget(left.member.conn(), departure(&left.member));
             return;
         }
         if let Some((previous, body, origin)) = relayed {
@@ -1525,6 +1534,7 @@ impl Instance {
                 for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
                 self.sync_match_roster(true);
                 self.report_death(shooter, victim, weapon, &hit, incarnation, position);
+                self.drop_bounties(victim_conn, self.members[victim].member.team, None, position);
             }
             return;
         }
@@ -1534,7 +1544,8 @@ impl Instance {
             self.members[shooter].member.team.zip(shooter_pos).and_then(|(team, killer_feet)| {
                 self.domination.as_ref().and_then(|dom| dom.kill_bonus(team, killer_feet, position))
                     .or_else(|| self.occupy.as_ref()?.kill_bonus(team, killer_feet, position))
-            })
+            }).or_else(|| self.hot_shot.as_ref()?.hot_shot().filter(|&(conn, _)| conn == victim_conn)
+                .map(|_| score_feedback::ObjectiveBonus::HotShot))
         } else { None };
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
@@ -1578,6 +1589,7 @@ impl Instance {
             self.score_kill(shooter);
             self.sync_match_roster(true);
             self.report_death(shooter, victim, weapon, &hit, incarnation, position);
+            self.drop_bounties(victim_conn, self.members[victim].member.team, Some(shooter_conn), position);
         }
     }
 
@@ -1811,8 +1823,7 @@ impl Instance {
     fn show_trophy(&mut self, now: Instant) {
         let flow = self.match_flow.as_ref().expect("a match world");
         let (Some((position, _)), round) = (flow.trophy_out(), flow.round()) else { return };
-        let snapshot = flow.current(now);
-        let seconds_left = snapshot.duration.saturating_sub(snapshot.elapsed).as_secs() as u32;
+        let seconds_left = flow.seconds_left(now);
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.brain.is_some() { continue; }
@@ -2005,6 +2016,188 @@ impl Instance {
             if !member.ready || member.brain.is_some() { continue; }
             let frames = occupy.secondary_timer(member.build);
             if !frames.is_empty() { seat.send(("occupy-timer", frames), &self.log); }
+        }
+    }
+
+    /// Living match soldiers: connection, team and feet.
+    fn living_soldiers(&self) -> Vec<(usize, team::Team, [f32; 3])> {
+        self.members.iter().filter_map(|seat| {
+            let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
+            Some((seat.member.conn(), seat.member.team?, gameplay.player.position.position))
+        }).collect()
+    }
+
+    /// Hot Shot: a soldier killed during play, or leaving it alive, drops bounties where they stood.
+    fn drop_bounties(&mut self, victim_conn: usize, team: Option<team::Team>, killer: Option<usize>, feet: [f32; 3]) {
+        use super::match_info::HotShotNotice;
+        if self.hot_shot.is_none() || !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
+        let Some(team) = team else { return };
+        let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().expect("a match world").scores());
+        let hot_shot = self.hot_shot.as_mut().expect("a Hot Shot match");
+        let drop = hot_shot.died(Instant::now(), victim_conn, team, feet, killer, &soldiers, scores);
+        let seconds_left = self.match_flow.as_ref().expect("a match world").seconds_left(Instant::now());
+        self.log.event("bounties-dropped", json!({"instance": self.id, "conn": victim_conn, "count": drop.bounties.len(),
+            "hotShot": drop.defeated, "position": feet}));
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let mut frames = self.hot_shot.as_ref().expect("a Hot Shot match").show(member.build, &drop.bounties, seconds_left, &mut member.ids);
+            if let Some(agent) = agent_in_view(member, victim_conn) {
+                frames.extend(super::match_info::hot_shot_notification(member.build, &member.ids, HotShotNotice::BountyDropped(agent)));
+            }
+            seat.send(("bounties-dropped", frames), &self.log);
+        }
+        self.hot_shot_changed(drop.defeated.then_some(victim_conn), drop.update);
+    }
+
+    /// Hot Shot: living soldiers collect the bounties they reach; the Hot Shot scores each interval.
+    fn collect_bounties(&mut self, now: Instant) {
+        if self.hot_shot.is_none() || !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
+        // The Hot Shot's status graph starts once the client has processed its rule, a tick after it.
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let Some(mut status) = gameplay.hot_shot.filter(|status| status.graph.is_none()) else { continue };
+            let frames = status.start_graph(member.build, LOCAL_PLAYER, gameplay.player.inventory.instance(), &mut member.ids);
+            gameplay.hot_shot = Some(status);
+            seat.send(("hot-shot-graph", frames), &self.log);
+        }
+        let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().expect("a match world").scores());
+        let update = self.hot_shot.as_mut().expect("a Hot Shot match").tick(now, &soldiers, scores);
+        if let Some(roam) = &mut self.roam { roam.get().set_objectives(self.hot_shot.as_ref().expect("a Hot Shot match").objectives()); }
+        self.hot_shot_changed(None, update);
+        // Streak overtime: an expired match goes on while the Hot Shot's team does not lead.
+        let (flow, hot_shot) = (self.match_flow.as_mut().expect("a match world"), self.hot_shot.as_mut().expect("a Hot Shot match"));
+        flow.hold_expiry(hot_shot.holds_overtime(flow.scores()));
+        if flow.streak_overtime() && !hot_shot.in_overtime() {
+            hot_shot.start_overtime();
+            self.log.event("hot-shot-overtime", json!({"instance": self.id}));
+            for seat in &self.members {
+                let member = &seat.member;
+                if !member.ready || member.brain.is_some() { continue; }
+                let frames = super::match_info::hot_shot_notification(member.build, &member.ids, super::match_info::HotShotNotice::Overtime);
+                seat.send(("hot-shot-overtime", frames), &self.log);
+            }
+        }
+    }
+
+    /// Presents a Hot Shot update: collected bounties, team score, held counts and the Hot Shot's role.
+    fn hot_shot_changed(&mut self, defeated: Option<usize>, update: super::hot_shot::Update) {
+        use super::{hot_shot::{HotShot, Pickup}, match_info::HotShotNotice, score_feedback::Kind};
+        let Some(rules) = self.hot_shot.as_ref().map(|hot_shot| hot_shot.rules()) else { return };
+        if !update.collected.is_empty() {
+            let bounties: Vec<_> = update.collected.iter().map(|&(bounty, _)| bounty).collect();
+            for seat in &mut self.members {
+                let member = &mut seat.member;
+                if !member.ready || member.brain.is_some() { continue; }
+                let mut frames = HotShot::hide(member.build, &bounties, &member.ids);
+                for &(_, pickup) in &update.collected {
+                    let notice = match pickup {
+                        Pickup::Secured { collector, points, .. } => agent_in_view(member, collector).map(|agent| HotShotNotice::Secured(agent, points)),
+                        Pickup::Denied { collector } => agent_in_view(member, collector).map(HotShotNotice::Denied),
+                    };
+                    if let Some(notice) = notice { frames.extend(super::match_info::hot_shot_notification(member.build, &member.ids, notice)); }
+                }
+                seat.send(("bounties-collected", frames), &self.log);
+            }
+            for &(bounty, pickup) in &update.collected {
+                self.log.event("bounty-collected", json!({"instance": self.id, "pickup": format!("{pickup:?}"), "team": bounty.team}));
+                match pickup {
+                    Pickup::Secured { collector, assist, .. } => {
+                        self.credit_bounty(collector, Kind::BountyPickUp, bounty.prop, rules.pickup_charge);
+                        if let Some(killer) = assist { self.credit_bounty(killer, Kind::PickUpAssist, bounty.prop, 0); }
+                    }
+                    Pickup::Denied { collector } => self.credit_bounty(collector, Kind::BountyDenied, bounty.prop, 0),
+                }
+            }
+        }
+        if update.score != [0, 0] {
+            let flow = self.match_flow.as_mut().expect("a match world");
+            let (limit, scores) = (flow.score_limit(), flow.scores());
+            let scores = [0, 1].map(|team| (scores[team] + update.score[team]).min(limit));
+            flow.set_scores(scores);
+            self.send_scores(scores);
+        }
+        for &(conn, held) in &update.held { self.send_held(conn, held, rules.metadata.held); }
+        if let Some(conn) = defeated {
+            self.notify_hot_shot(conn, HotShotNotice::Defeated);
+            self.set_hot_shot_status(conn, None);
+        }
+        if let Some(conn) = update.assigned {
+            self.log.event("hot-shot-assigned", json!({"instance": self.id, "conn": conn}));
+            self.set_hot_shot_status(conn, Some(rules.status));
+            self.notify_hot_shot(conn, HotShotNotice::Assigned);
+        }
+        if defeated.is_some() || update.assigned.is_some() { self.send_hot_shot(); }
+        if let Some(conn) = update.on_deck { self.notify_hot_shot(conn, HotShotNotice::OnDeck); }
+        if let Some(conn) = update.crowned { self.credit_bounty(conn, Kind::HotShot, LOCAL_PLAYER, 0); }
+        if !update.collected.is_empty() || update.crowned.is_some() { self.sync_match_roster(false); }
+    }
+
+    /// A Hot Shot score event, with the mode's Ultra charge when it has one.
+    fn credit_bounty(&mut self, conn: usize, kind: score_feedback::Kind, target: Id, charge: i32) {
+        self.credit_objective(conn, kind, target);
+        if charge == 0 { return; }
+        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return };
+        let member = &mut seat.member;
+        let Some(gameplay) = member.gameplay.as_mut() else { return };
+        let frames = gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
+            super::abilities::ChargeEvent::Objective(charge), &member.ids);
+        if !frames.is_empty() { seat.send(("bounty-charge", frames), &self.log); }
+    }
+
+    /// A soldier's enemy bounties this life, on their agent in every world that has it.
+    fn send_held(&mut self, conn: usize, held: i32, metadata: i32) {
+        for seat in &mut self.members {
+            let member = &seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let Some(agent) = agent_in_view(member, conn) else { continue };
+            let frames = super::events::metadata_sync(member.build, agent, &[(metadata, super::events::MetaValue::Int(held))], &member.ids);
+            seat.send(("bounties-held", frames), &self.log);
+        }
+    }
+
+    fn notify_hot_shot(&self, conn: usize, notice: fn(Id) -> super::match_info::HotShotNotice) {
+        for seat in &self.members {
+            let member = &seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let Some(agent) = agent_in_view(member, conn) else { continue };
+            seat.send(("hot-shot-notification", super::match_info::hot_shot_notification(member.build, &member.ids, notice(agent))), &self.log);
+        }
+    }
+
+    /// Starts the Hot Shot's status on `conn` (shown to everyone who sees them) or ends it.
+    fn set_hot_shot_status(&mut self, conn: usize, status: Option<crate::content::SelfStatus>) {
+        use super::{remote_player::Shown, skills::UserStatus};
+        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return };
+        let member = &mut seat.member;
+        let (now, build) = (member.server_clock(), member.build);
+        let Some(gameplay) = member.gameplay.as_mut() else { return };
+        let frames = match status {
+            Some(kind) => {
+                let status = UserStatus { kind, rule: gameplay.player.inventory.instance(), item: Id::NULL, refill_ms: 0, graph: None,
+                    remaining_ms: HOT_SHOT_STATUS_MS, until: now + HOT_SHOT_STATUS_MS };
+                gameplay.hot_shot = Some(status);
+                member.shown.push(Shown::Status(status));
+                status.activate(build, LOCAL_PLAYER, &mut member.ids)
+            }
+            None => {
+                let Some(status) = gameplay.hot_shot.take() else { return };
+                member.shown.push(Shown::StatusEnded { rule: status.rule });
+                status.end(build, LOCAL_PLAYER, &member.ids)
+            }
+        };
+        seat.send(("hot-shot-status", frames), &self.log);
+    }
+
+    /// The Hot Shot as every world's tracked entity.
+    fn send_hot_shot(&mut self) {
+        let Some(hot_shot) = &self.hot_shot else { return };
+        for seat in &mut self.members {
+            let member = &seat.member;
+            if !member.ready || member.brain.is_some() { continue; }
+            let frames = hot_shot.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn));
+            seat.send(("hot-shot-tracked", frames), &self.log);
         }
     }
 
@@ -2346,6 +2539,12 @@ impl Instance {
                 self.send_escort("escort-tracked", |escort, member| {
                     escort.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn))
                 });
+            }
+            self.send_hot_shot();
+            // Soldiers that just became visible carry their collected points.
+            if let Some(hot_shot) = &self.hot_shot {
+                let metadata = hot_shot.rules().metadata.held;
+                for (conn, held) in hot_shot.held_counts() { self.send_held(conn, held, metadata); }
             }
         }
     }
@@ -3625,8 +3824,22 @@ impl Instance {
         }
     }
 
-    fn forget(&mut self, conn: usize) {
+    /// `departed`: the team and feet of a member who left alive.
+    fn forget(&mut self, conn: usize, departed: Option<(team::Team, [f32; 3])>) {
         if let Some(flow) = &mut self.match_flow { flow.depart(); }
+        if self.hot_shot.is_some() {
+            match departed {
+                Some((team, feet)) if self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) => {
+                    self.drop_bounties(conn, Some(team), None, feet);
+                }
+                _ => {
+                    let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().map_or([0; 2], |flow| flow.scores()));
+                    let hot_shot = self.hot_shot.as_mut().expect("a Hot Shot match");
+                    let left = hot_shot.left(Instant::now(), conn, &soldiers, scores);
+                    self.hot_shot_changed(left.defeated.then_some(conn), left.update);
+                }
+            }
+        }
         let log = &self.log;
         for seat in &mut self.members {
             if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
@@ -3650,12 +3863,12 @@ impl Instance {
                 seat.member.tick(clock).is_none_or(|reply| seat.send(reply, log))
             };
             if !stays {
-                left.push(seat.member.conn());
+                left.push((seat.member.conn(), departure(&seat.member)));
             }
             stays
         });
-        for conn in left {
-            self.forget(conn);
+        for (conn, departed) in left {
+            self.forget(conn, departed);
         }
         // Bots play only with players.
         if self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
@@ -3665,6 +3878,7 @@ impl Instance {
         self.capture_zones(now);
         self.hold_points(now);
         self.occupy_hill(now);
+        self.collect_bounties(now);
         self.push_payload(now);
         self.check_knockout();
         self.trophy(now);
@@ -3760,6 +3974,15 @@ fn respawn_point(sectors: &[Vec<crate::content::Spawn>], enemies: &[[f32; 3]], r
 }
 
 /// The agent of connection `conn` in `member`'s ID table: its own player or a created remote.
+/// A member's team and feet when they leave a match alive.
+fn departure(member: &Member) -> Option<(team::Team, [f32; 3])> {
+    let player = &member.gameplay.as_ref()?.player;
+    Some((member.team?, player.position.position)).filter(|_| player.alive())
+}
+
+/// The Hot Shot's status lasts until the role ends, which outlasts any match.
+const HOT_SHOT_STATUS_MS: u64 = 3_600_000;
+
 fn agent_in_view(member: &Member, conn: usize) -> Option<Id> {
     if conn == member.conn() { return Some(LOCAL_PLAYER); }
     member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
@@ -3843,7 +4066,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
                 joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
-                next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+                next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             let frame = crate::wire::message(build.events.client_player_ready, &[]);
             instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2,
                 message: Message::parse(&frame).unwrap(), frame } });
@@ -3888,7 +4111,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: Some(escort),
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: Some(escort),
             tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let frame = crate::wire::message(build.events.client_player_ready, &[]);
         instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
@@ -3917,6 +4140,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_hot_shot_player_receives_the_bounties_scores_and_hot_shot() {
+        use super::super::{hot_shot::HotShot, match_info::GameModeState, match_world};
+        use crate::wire::{FrameReader, Message};
+
+        let build = crate::build::season3();
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 10 }, match_world::Placement {
+            id: "00000000-0000-0000-0000-00000000000a".into(), map: "mayday".into(),
+            mode: "hot-shot".into(), capacity: 4, roster_size: 3, team: 0, slot: 1,
+        }).unwrap();
+        let log = log("late-hot-shot");
+        let mut member = match_member(1, plan, &log);
+        member.bootstrap().unwrap();
+        let (outgoing, mut queue) = channel(64);
+        let now = Instant::now();
+        let start = now - Duration::from_secs(70);
+        let wait = Duration::from_millis(plan.rules.state_durations_ms[GameModeState::WaitingForPlayers as usize]);
+        let mut flow = match_world::Flow::new(plan, start - wait);
+        flow.fast_start();
+        flow.tick(start, 2);
+        flow.tick(start + Duration::from_secs(5), 2);
+        assert!(flow.in_game());
+        flow.set_scores([3, 0]);
+        let mut hot_shot = HotShot::new(plan.rules.hot_shot.as_ref().unwrap());
+        hot_shot.died(now, 3, team::Team::Bravo, [371., 3.7, 391.8], Some(2), &[], [3, 0]);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: Some(hot_shot), escort: None,
+            tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        let frame = crate::wire::message(build.events.client_player_ready, &[]);
+        instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
+
+        let mut frames = FrameReader::default();
+        while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
+        let messages: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap())
+            .map(|frame| Message::parse(&frame).unwrap()).collect();
+        for opcode in [build.events.object_state, build.events.team_scores] {
+            assert!(messages.iter().any(|msg| msg.opcode == opcode), "opcode {opcode}");
+        }
+        for opcode in [build.events.game_mode_dynamic_props, build.events.metadata_sync, build.events.tracked_entities] {
+            assert!(messages.iter().any(|msg| msg.opcode == opcode.unwrap()), "opcode {opcode:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_bot_fills_the_open_slot_spawns_and_shoots_the_player_it_sees() {
         use super::super::{input::Checkpoint, loadout::LoadoutId, match_world};
         let build = crate::build::season3();
@@ -3942,7 +4210,7 @@ mod tests {
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Strong.into())));
         let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
         instance.add_bots();
         assert_eq!(instance.members.len(), 2, "one bot fills the second slot");
         let bot = &instance.members[1].member;
@@ -3984,7 +4252,7 @@ mod tests {
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium.into())));
         let mut instance = Instance { id: 1, match_flow: Some(match_world::Flow::new(plan, Instant::now())), members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
         instance.add_bots();
         assert_eq!(instance.members.len(), 12);
         // A bot applies its kit with its first input.
@@ -4030,7 +4298,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let mut sent = || {
             let mut frames = FrameReader::default();
             while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
@@ -4089,7 +4357,7 @@ mod tests {
         flow.tick(in_game, 2);
         assert!(flow.in_game());
         let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log,
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log,
             instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
 
         let mut body = fixture!("practice-spawn-raw");
@@ -4170,7 +4438,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: Some(flow), members, next_slot: 3, roam: None, zone_control: None,
-            domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
 
         instance.members[1].member.gameplay.as_mut().unwrap().player.health = 0.;
         instance.check_knockout();
@@ -4295,7 +4563,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2], joining: Vec::new(),
                 match_id: members[0].member.match_plan().map(|p| p.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             fn sent(queue: &mut Receiver<Outgoing>) -> Vec<Message> {
                 let mut frames = FrameReader::default();
@@ -4372,7 +4640,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: kind, build: "test", members: vec![1, 2], joining: Vec::new(),
                 match_id: Some(Id { low: 0, high: 1 }), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.sync_match_roster(false);
             for (index, queue) in queues.iter_mut().enumerate() {
@@ -4393,7 +4661,7 @@ mod tests {
                 entry(&instance.members[index].member, &sent[0], if index == 1 { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER } },
                     "Player1", team::Team::Alpha, false);
             }
-            instance.members.remove(1); instance.forget(2);
+            instance.members.remove(1); instance.forget(2, None);
             let departed = packets(&mut queues[0], build.events.match_player); assert_eq!(departed.len(), 1);
             entry(&instance.members[0].member, &departed[0], Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER }, "Player1", team::Team::Alpha, true);
             instance.sync_match_roster(false);
@@ -4495,7 +4763,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1, 2, 3], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.share();
         let Some(Mechanic::DeployedNpc(remedio)) = crate::content::get().ability(Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap()).unwrap().mechanic else { panic!("El Remedio") };
@@ -4547,7 +4815,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "season3", members: vec![1, 2, 3, 4], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.share();
         for queue in &mut queues { while queue.try_recv().is_ok() {} }
@@ -4610,7 +4878,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let healing = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().proximity_healing;
         let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
@@ -4679,7 +4947,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.area_heal();
         let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
         assert_eq!(gameplay.area_healing.len(), 2, "Remedio does not mask Biovida");
@@ -4725,7 +4993,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.area_heal();
         let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
         assert_eq!(gameplay.player.health, 100.);
@@ -4763,7 +5031,7 @@ mod tests {
             super::super::skills::Grenade::ability(&request, thrown, items::BIOVIDA_BOOST, request.input_clock, now.saturating_sub(10)));
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3, 4], joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let healing = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().area_healing.first().copied();
         let health = |instance: &Instance, index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.health;
@@ -4846,7 +5114,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member, outgoing, slot: 0 }],
-            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(),
+            next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(),
             instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.area_heal();
         let mut frames = FrameReader::default();
@@ -4916,7 +5184,7 @@ mod tests {
         let ids: Vec<usize> = positions.iter().map(|position| position.0).collect();
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: ids, joining: Vec::new(),
             match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let instance = Instance { id: 1, match_flow: None, members, next_slot: 8, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+        let instance = Instance { id: 1, match_flow: None, members, next_slot: 8, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         (instance, queues)
     }
@@ -5404,7 +5672,7 @@ mod tests {
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2], joining: Vec::new(), match_id: None, profiles: HashMap::new(),
                 load: 0.0, slowest_tick: Duration::ZERO }));
             let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: first, outgoing: owner, slot: 0 },
-                Seat { member: second, outgoing: observer, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+                Seat { member: second, outgoing: observer, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share(); messages(&mut owner_queue); messages(&mut observer_queue);
             for assigned in [Some(Team::Alpha), Some(Team::Bravo), None, Some(Team::Alpha)] {
@@ -5470,7 +5738,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3, 4],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             for queue in &mut queues {
@@ -5558,7 +5826,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2], joining: Vec::new(), match_id: None, profiles: HashMap::new(),
             load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
-            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let events = &crate::build::season3().events;
         instance.share();
@@ -5582,7 +5850,7 @@ mod tests {
         assert!(opcodes(&mut second_queue).is_empty(), "a change is sent once");
         // A member who leaves disappears from the other's view.
         drop(instance.members.remove(0));
-        instance.forget(1);
+        instance.forget(1, None);
         assert_eq!(opcodes(&mut second_queue), [events.remove_entity, events.set_team, events.teammates, events.match_player]);
     }
 
@@ -5597,7 +5865,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0., slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: owner, outgoing: first, slot: 0 }],
-            next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+            next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let send = |instance: &mut Instance, frame: Vec<u8>| {
             let event = ClientEvent { stream_type: 4, message: Message::parse(&frame).unwrap(), frame };
             instance.handle(Input::Client { conn: 1, event });
@@ -5643,7 +5911,7 @@ mod tests {
             sender.gameplay.as_mut().unwrap().player.inventory.selected_weapon = 1;
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2], joining: vec![], match_id: None, profiles: HashMap::new(),
                 load: 0., slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             let (_, frames) = queues[1].try_recv().unwrap();
@@ -5710,7 +5978,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "test", members: vec![1, 2, 3],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
                 log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
             for queue in &mut queues { opcodes(queue); }
@@ -5845,7 +6113,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: "season3", members: vec![1, 2], joining: Vec::new(), match_id: None, profiles: HashMap::new(),
             load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: None, members: vec![Seat { member: playing(1, &log), outgoing: first, slot: 0 },
-            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33), status,
+            Seat { member: playing(2, &log), outgoing: second, slot: 1 }], next_slot: 2, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status,
             log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         let events = &crate::build::season3().events;
         // The first member holds the frag preset, which the captured throw uses.
@@ -5980,7 +6248,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3, 4],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 5, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 5, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
                 status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             equip_gsk_skill(&mut instance.members[0].member, item, 1, 1000);
             equip_gsk_skill(&mut instance.members[3].member, item, 1, 1000);
@@ -6165,7 +6433,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
                 status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             equip_gsk_skill(&mut instance.members[0].member, ads_id, 1, 1000);
             instance.share();
@@ -6387,7 +6655,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3, 4, 5],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 6, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 6, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
             status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.share();
         let barrier = crate::content::get().faction(8).unwrap();
@@ -6476,7 +6744,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
             status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.share();
         let target = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
@@ -6569,7 +6837,7 @@ mod tests {
         }
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
             joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
             status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
         instance.share();
         let bravo = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
@@ -6616,7 +6884,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 3, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
                 status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             instance.share();
 
@@ -6713,7 +6981,7 @@ mod tests {
             }
             let status = Arc::new(Mutex::new(Status { world: WorldKind::Practice, build: &build.name, members: vec![1, 2, 3],
                 joining: Vec::new(), match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, escort: None, tick: Duration::from_millis(33),
+            let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 4, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
                 status, log: log.clone(), instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
             {
                 let g1 = instance.members[1].member.gameplay.as_mut().unwrap();

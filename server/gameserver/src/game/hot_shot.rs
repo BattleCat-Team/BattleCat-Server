@@ -1,0 +1,385 @@
+//! Hot Shot (`scr_pvp_gm_012`, `GameMode_012`): a killed soldier drops bounties (`GM_012_Token`) where they fell.
+//!
+//! An enemy bounty scores `bounty_value` for the collector's team; a teammate's bounty can be picked up to deny it,
+//! which scores nothing. The points a soldier collects in one life count toward the Hot Shot
+//! (`GameMode_100_TotalTagPickedup`): while nobody is the Hot Shot, the soldier holding the most, at least
+//! `hot_shot_streak`, becomes it (`SetHighValueTarget`). The Hot Shot's pickups score `hot_shot_multiplier` times as
+//! much, the Hot Shot drops `hot_shot_bounties` instead of `player_bounties`, and keeps the role until death or leaving.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::build::{Build, HotShotRules};
+use crate::wire::{Id, IdTable, Writer};
+use super::team::Team;
+use super::world::LOCAL_PLAYER;
+
+/// A living soldier whose feet come this close to a bounty collects it (server policy; the native collection volume
+/// is server-side).
+const PICKUP_RADIUS: f32 = 1.5;
+const PICKUP_HEIGHT: f32 = 2.;
+/// Spacing of the bounties one soldier drops (server policy).
+const SPREAD: f32 = 1.;
+/// `ScoreData HighValueTarget.myInterval`: the Hot Shot scores once per interval.
+const CROWN_INTERVAL: Duration = Duration::from_secs(5);
+/// Session-scoped bounty props.
+const FIRST_BOUNTY: u64 = 0xB_0000_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounty {
+    pub prop: Id,
+    pub position: [f32; 3],
+    /// The team of the soldier who dropped it.
+    pub team: Team,
+    /// The soldier's killer, who earns a pickup assist when a teammate of theirs collects it.
+    killer: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pickup {
+    /// An enemy bounty: the collector's team scores `points`.
+    Secured { collector: usize, points: i32, assist: Option<usize> },
+    /// An allied bounty, denied to the other team.
+    Denied { collector: usize },
+}
+
+/// What one tick or event changed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Update {
+    pub collected: Vec<(Bounty, Pickup)>,
+    pub score: [i32; 2],
+    /// Soldiers whose collected points this life changed.
+    pub held: Vec<(usize, i32)>,
+    /// The soldier who became the Hot Shot.
+    pub assigned: Option<usize>,
+    /// The soldier now next in line, when that changed.
+    pub on_deck: Option<usize>,
+    /// The Hot Shot completed another `CROWN_INTERVAL`.
+    pub crowned: Option<usize>,
+}
+
+/// A soldier's death or departure.
+#[derive(Debug, Default, PartialEq)]
+pub struct Drop {
+    pub bounties: Vec<Bounty>,
+    /// The soldier was the Hot Shot.
+    pub defeated: bool,
+    pub update: Update,
+}
+
+pub struct HotShot {
+    rules: &'static HotShotRules,
+    bounties: Vec<Bounty>,
+    next_bounty: u64,
+    /// Points each soldier collected in their current life (`GameMode_100_TotalTagPickedup`).
+    held: HashMap<usize, i32>,
+    hot_shot: Option<(usize, Team)>,
+    on_deck: Option<usize>,
+    next_crown: Option<Instant>,
+    /// Streak overtime: nobody new becomes the Hot Shot or goes on deck (`IsInOvertime`).
+    overtime: bool,
+}
+
+impl HotShot {
+    pub fn new(rules: &'static HotShotRules) -> Self {
+        Self { rules, bounties: Vec::new(), next_bounty: 0, held: HashMap::new(), hot_shot: None, on_deck: None, next_crown: None,
+            overtime: false }
+    }
+
+    pub fn rules(&self) -> &'static HotShotRules { self.rules }
+
+    pub fn bounties(&self) -> &[Bounty] { &self.bounties }
+
+    /// Where bots go: every bounty, to collect or deny it.
+    pub fn objectives(&self) -> Vec<super::bots::Objective> {
+        self.bounties.iter().map(|bounty| super::bots::Objective { spot: bounty.position, held_by: None, captor: None, contested: false })
+            .collect()
+    }
+
+    pub fn hot_shot(&self) -> Option<(usize, Team)> { self.hot_shot }
+
+    /// An expired match goes on while the Hot Shot's team does not lead (`scr_pvp_gm_012` "Stop Overtime Streak");
+    /// the Hot Shot's death or their team taking the lead ends it.
+    pub fn holds_overtime(&self, scores: [i32; 2]) -> bool {
+        self.hot_shot.is_some_and(|(_, team)| scores[team as usize] <= scores[1 - team as usize])
+    }
+
+    pub fn in_overtime(&self) -> bool { self.overtime }
+
+    pub fn start_overtime(&mut self) {
+        self.overtime = true;
+    }
+
+    /// Every soldier's collected points this life.
+    pub fn held_counts(&self) -> Vec<(usize, i32)> {
+        self.held.iter().map(|(&conn, &held)| (conn, held)).collect()
+    }
+
+    pub fn held(&self, conn: usize) -> i32 {
+        self.held.get(&conn).copied().unwrap_or(0)
+    }
+
+    /// Collects the bounties that living soldiers (connection, team, feet) reach, in drop order; the nearest soldier
+    /// takes each. `scores` decides a tie for the Hot Shot.
+    pub fn tick(&mut self, now: Instant, soldiers: &[(usize, Team, [f32; 3])], scores: [i32; 2]) -> Update {
+        let mut update = Update::default();
+        let mut index = 0;
+        while index < self.bounties.len() {
+            let bounty = self.bounties[index];
+            let collector = soldiers.iter().filter(|&&(_, team, feet)| (team != bounty.team || self.rules.denials)
+                && reaches(feet, bounty.position))
+                .min_by(|a, b| horizontal(a.2, bounty.position).total_cmp(&horizontal(b.2, bounty.position)));
+            let Some(&(conn, team, _)) = collector else { index += 1; continue };
+            self.bounties.remove(index);
+            let pickup = if team == bounty.team {
+                Pickup::Denied { collector: conn }
+            } else {
+                let multiplier = if self.hot_shot.is_some_and(|(hot_shot, _)| hot_shot == conn) { self.rules.hot_shot_multiplier } else { 1 };
+                let points = self.rules.bounty_value * multiplier;
+                update.score[team as usize] += points;
+                // `scr_pvp_gm_012` adds the bounty's value times the multiplier; the HUD shows the change.
+                let held = self.held.entry(conn).or_default();
+                *held += points;
+                update.held.retain(|&(known, _)| known != conn);
+                update.held.push((conn, *held));
+                // The killer of an enemy is on the collector's team.
+                Pickup::Secured { collector: conn, points, assist: bounty.killer.filter(|&killer| killer != conn) }
+            };
+            update.collected.push((bounty, pickup));
+            if matches!(pickup, Pickup::Secured { .. }) { self.reassess(now, soldiers, scores, &mut update); }
+        }
+        if let (Some((hot_shot, _)), Some(next)) = (self.hot_shot, self.next_crown) && now >= next {
+            self.next_crown = Some(next + CROWN_INTERVAL);
+            update.crowned = Some(hot_shot);
+        }
+        update
+    }
+
+    /// `victim` of `team` died at `feet`, killed by `killer`: they drop their bounties and their held count resets.
+    /// `soldiers` are those still alive, for the next Hot Shot.
+    pub fn died(&mut self, now: Instant, victim: usize, team: Team, feet: [f32; 3], killer: Option<usize>,
+        soldiers: &[(usize, Team, [f32; 3])], scores: [i32; 2]) -> Drop {
+        let defeated = self.hot_shot.is_some_and(|(hot_shot, _)| hot_shot == victim);
+        let count = if defeated { self.rules.hot_shot_bounties } else { self.rules.player_bounties };
+        let bounties: Vec<Bounty> = (0..count).map(|index| {
+            let position = spread(feet, index, count);
+            let prop = Id { low: FIRST_BOUNTY | (self.next_bounty & 0xFFFF_FFFF), ..LOCAL_PLAYER };
+            self.next_bounty += 1;
+            Bounty { prop, position, team, killer }
+        }).collect();
+        self.bounties.extend_from_slice(&bounties);
+        let held = self.held.remove(&victim).is_some_and(|held| held != 0);
+        let mut drop = self.left(now, victim, soldiers, scores);
+        if held { drop.update.held.push((victim, 0)); }
+        Drop { bounties, ..drop }
+    }
+
+    /// A soldier who leaves stops counting; a Hot Shot who leaves loses the role.
+    pub fn left(&mut self, now: Instant, conn: usize, soldiers: &[(usize, Team, [f32; 3])], scores: [i32; 2]) -> Drop {
+        let defeated = self.hot_shot.is_some_and(|(hot_shot, _)| hot_shot == conn);
+        self.held.remove(&conn);
+        if self.on_deck == Some(conn) { self.on_deck = None; }
+        if defeated {
+            self.hot_shot = None;
+            self.next_crown = None;
+        }
+        let mut update = Update::default();
+        self.reassess(now, soldiers, scores, &mut update);
+        Drop { bounties: Vec::new(), defeated, update }
+    }
+
+    /// Without a Hot Shot, the soldier holding the most bounties, at least the streak, becomes it; a tie goes to the
+    /// trailing team. With one, the soldier next in line is on deck.
+    fn reassess(&mut self, now: Instant, soldiers: &[(usize, Team, [f32; 3])], scores: [i32; 2], update: &mut Update) {
+        if self.overtime { return; }
+        let candidates = |exclude: Option<usize>| {
+            let eligible: Vec<(usize, Team, i32)> = soldiers.iter().filter(|&&(conn, _, _)| Some(conn) != exclude)
+                .map(|&(conn, team, _)| (conn, team, self.held(conn))).filter(|&(_, _, held)| held >= self.rules.hot_shot_streak).collect();
+            let most = eligible.iter().map(|&(_, _, held)| held).max()?;
+            let leaders: Vec<_> = eligible.into_iter().filter(|&(_, _, held)| held == most).collect();
+            let trailing = (scores[0] != scores[1]).then(|| if scores[0] < scores[1] { Team::Alpha } else { Team::Bravo });
+            leaders.iter().find(|&&(_, team, _)| Some(team) == trailing).or(leaders.first()).map(|&(conn, team, _)| (conn, team))
+        };
+        match self.hot_shot {
+            None => if let Some(chosen) = candidates(None) {
+                self.hot_shot = Some(chosen);
+                self.next_crown = Some(now + CROWN_INTERVAL);
+                if self.on_deck == Some(chosen.0) { self.on_deck = None; }
+                update.assigned = Some(chosen.0);
+            },
+            Some((hot_shot, _)) => {
+                let next = candidates(Some(hot_shot)).map(|(conn, _)| conn);
+                if next != self.on_deck {
+                    self.on_deck = next;
+                    update.on_deck = next;
+                }
+            }
+        }
+    }
+
+    /// The bounties as script props, as collectable game-mode props that last `seconds_left`, the match's time left,
+    /// and with the value and source team their prop graph reads.
+    pub fn show(&self, build: &Build, bounties: &[Bounty], seconds_left: u32, ids: &mut IdTable) -> Vec<u8> {
+        use super::events::{metadata_sync, MetaValue};
+        if bounties.is_empty() { return Vec::new(); }
+        let props: Vec<Id> = bounties.iter().map(|bounty| bounty.prop).collect();
+        let mut frames = super::events::announce(build, ids, &props);
+        let spawns: Vec<(Id, [f32; 3])> = bounties.iter().map(|bounty| (bounty.prop, bounty.position)).collect();
+        frames.extend(super::trophy::spawn_props(build, &self.rules.bounty_prop, &spawns, ids));
+        frames.extend(super::trophy::dynamic_props(build, &props, true, seconds_left, ids));
+        let metadata = self.rules.metadata;
+        for bounty in bounties {
+            frames.extend(metadata_sync(build, bounty.prop, &[(metadata.value, MetaValue::Int(self.rules.bounty_value)),
+                (metadata.source_team, MetaValue::Int(bounty.team as i32))], ids));
+        }
+        frames
+    }
+
+    pub fn hide(build: &Build, bounties: &[Bounty], ids: &IdTable) -> Vec<u8> {
+        if bounties.is_empty() { return Vec::new(); }
+        let props: Vec<Id> = bounties.iter().map(|bounty| bounty.prop).filter(|&prop| ids.index(prop).is_some()).collect();
+        if props.is_empty() { return Vec::new(); }
+        let mut frames = super::trophy::remove_props(build, &props, ids);
+        frames.extend(super::trophy::dynamic_props(build, &props, false, 0, ids));
+        frames
+    }
+
+    /// The Hot Shot as the mode's tracked entity (S3 489), which the minimap marks; none clears it. `agent` names the
+    /// Hot Shot in the recipient's world.
+    pub fn tracked(&self, build: &Build, ids: &IdTable, agent: impl Fn(usize) -> Option<Id>) -> Vec<u8> {
+        let Some(opcode) = build.events.tracked_entities else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        match self.hot_shot.and_then(|(conn, team)| Some((agent(conn)?, team))) {
+            Some((entity, team)) => {
+                w.uint(1);
+                w.id(entity);
+                w.int(team as i32);
+                // `AddPvPTrackedEntityNode` with no radius or height, and no agents at it.
+                w.float(0.);
+                w.float(0.);
+                w.uint(0);
+                w.uint(0);
+                w.uint(0);
+            }
+            None => w.uint(0),
+        }
+        w.into_message(opcode)
+    }
+}
+
+fn reaches(feet: [f32; 3], bounty: [f32; 3]) -> bool {
+    horizontal(feet, bounty) <= PICKUP_RADIUS && (feet[1] - bounty[1]).abs() <= PICKUP_HEIGHT
+}
+
+fn horizontal(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// The first bounty lies at the feet, the others on a circle around them.
+fn spread(feet: [f32; 3], index: usize, count: usize) -> [f32; 3] {
+    if index == 0 { return feet; }
+    let angle = std::f32::consts::TAU * (index - 1) as f32 / (count - 1) as f32;
+    [feet[0] + SPREAD * angle.cos(), feet[1], feet[2] + SPREAD * angle.sin()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> &'static HotShotRules {
+        crate::build::season3().matchmaking.modes.iter().find(|mode| mode.key == "hot-shot")
+            .and_then(|mode| mode.rules.as_ref()?.hot_shot.as_ref()).expect("Hot Shot rules")
+    }
+
+    #[test]
+    fn the_rules_follow_the_client_data() {
+        let rules = rules();
+        assert_eq!((rules.bounty_value, rules.hot_shot_multiplier, rules.player_bounties, rules.hot_shot_bounties,
+            rules.hot_shot_streak, rules.denials), (1, 3, 1, 3, 3, true));
+        assert_eq!(super::super::trophy::prop_spawn_type(&rules.bounty_prop) as i32, -1_857_983_798, "scr_pvp_gm_012's PropSpawnTypeId");
+    }
+
+    #[test]
+    fn bounties_score_for_enemies_and_deny_for_allies() {
+        let now = Instant::now();
+        let mut mode = HotShot::new(rules());
+        let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [10., 0., 0.])];
+        let drop = mode.died(now, 3, Team::Bravo, [0.5, 0., 0.], Some(1), &alive, [0, 0]);
+        assert_eq!(drop.bounties.len(), 1);
+        let update = mode.tick(now, &alive, [0, 0]);
+        assert_eq!(update.collected[0].1, Pickup::Secured { collector: 1, points: 1, assist: None }, "the killer collects it");
+        assert_eq!((update.score, update.held), ([1, 0], vec![(1, 1)]));
+
+        mode.died(now, 4, Team::Bravo, [10., 0., 0.5], Some(1), &alive, [1, 0]);
+        let update = mode.tick(now, &alive, [1, 0]);
+        assert_eq!(update.collected[0].1, Pickup::Denied { collector: 2 }, "a teammate denies it");
+        assert_eq!(update.score, [0, 0]);
+        assert!(mode.bounties().is_empty());
+    }
+
+    #[test]
+    fn a_teammate_collecting_a_kill_gives_the_killer_an_assist() {
+        let now = Instant::now();
+        let mut mode = HotShot::new(rules());
+        let alive = [(1, Team::Alpha, [20., 0., 0.]), (5, Team::Alpha, [0.; 3])];
+        mode.died(now, 3, Team::Bravo, [0.; 3], Some(1), &alive, [0, 0]);
+        let update = mode.tick(now, &alive, [0, 0]);
+        assert_eq!(update.collected[0].1, Pickup::Secured { collector: 5, points: 1, assist: Some(1) });
+    }
+
+    #[test]
+    fn the_third_bounty_makes_the_hot_shot_who_scores_triple_and_drops_three() {
+        let now = Instant::now();
+        let mut mode = HotShot::new(rules());
+        let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [50., 0., 0.])];
+        for round in 0..3 {
+            mode.died(now, 3, Team::Bravo, [0.; 3], Some(1), &alive, [round, 0]);
+            let update = mode.tick(now, &alive, [round, 0]);
+            assert_eq!(update.assigned, (round == 2).then_some(1));
+        }
+        assert_eq!(mode.hot_shot(), Some((1, Team::Alpha)));
+        mode.died(now, 3, Team::Bravo, [0.; 3], Some(1), &alive, [3, 0]);
+        let update = mode.tick(now, &alive, [3, 0]);
+        assert_eq!((update.score, update.held), ([3, 0], vec![(1, 6)]), "the Hot Shot's pickup counts its tripled value");
+        assert_eq!(mode.tick(now + CROWN_INTERVAL, &alive, [6, 0]).crowned, Some(1));
+
+        let drop = mode.died(now, 1, Team::Alpha, [0.; 3], Some(2), &alive[1..], [6, 0]);
+        assert!(drop.defeated);
+        assert_eq!((drop.bounties.len(), drop.update.held.clone()), (3, vec![(1, 0)]));
+        assert_eq!(mode.hot_shot(), None);
+        let update = mode.tick(now, &[(2, Team::Bravo, [0.; 3])], [6, 0]);
+        assert_eq!((update.score, update.collected.len()), ([0, 3], 3), "each bounty is worth its value to a regular soldier");
+    }
+
+    #[test]
+    fn overtime_holds_for_a_hot_shot_whose_team_does_not_lead_and_assigns_nobody_new() {
+        let now = Instant::now();
+        let mut mode = HotShot::new(rules());
+        assert!(!mode.holds_overtime([0, 0]), "no Hot Shot");
+        mode.held.extend([(1, 3), (2, 5)]);
+        let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [50., 0., 0.])];
+        mode.reassess(now, &alive, [0, 0], &mut Update::default());
+        assert_eq!(mode.hot_shot(), Some((2, Team::Bravo)));
+        assert!(mode.holds_overtime([10, 10]) && mode.holds_overtime([10, 9]));
+        assert!(!mode.holds_overtime([9, 10]), "the Hot Shot's team leads");
+        mode.start_overtime();
+        let drop = mode.died(now, 2, Team::Bravo, [50., 0., 0.], Some(1), &alive[..1], [10, 10]);
+        assert!(drop.defeated && drop.update.assigned.is_none(), "no new Hot Shot in overtime");
+        assert!(!mode.holds_overtime([10, 10]));
+    }
+
+    #[test]
+    fn a_tie_for_hot_shot_goes_to_the_trailing_team() {
+        let now = Instant::now();
+        let mut mode = HotShot::new(rules());
+        mode.held.extend([(1, 3), (2, 3)]);
+        let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [50., 0., 0.])];
+        let mut update = Update::default();
+        mode.reassess(now, &alive, [10, 4], &mut update);
+        assert_eq!(update.assigned, Some(2));
+        let mut update = Update::default();
+        mode.held.insert(1, 4);
+        mode.reassess(now, &alive, [10, 4], &mut update);
+        assert_eq!((update.assigned, update.on_deck), (None, Some(1)), "the Hot Shot keeps the role; the leader is on deck");
+    }
+}

@@ -2,6 +2,7 @@
 
 mod abilities;
 mod actions;
+pub mod bots;
 mod agent_state;
 pub mod admin;
 mod clock;
@@ -36,19 +37,20 @@ mod practice_targets;
 mod remote_player;
 mod talents;
 mod team;
-mod skills;
+pub(crate) mod skills;
 pub mod world;
 mod world_info;
 mod world_layers;
 mod zone_control;
 mod domination;
 mod occupy;
+mod hot_shot;
 mod escort;
 mod trophy;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde_json::json;
@@ -67,6 +69,12 @@ use remote_player::{Remote, Shown};
 use loadout::{CustomLoadout, Edit, Selection};
 use gameplay::Gameplay;
 use world::{World, WorldKind};
+
+/// A camera the owner validates sits at the eyes (captured 1.55 m above the feet); movement between the
+/// client's input and this request is allowed for, as for shot origins.
+const CAMERA_HEIGHT: f32 = 1.55;
+const CAMERA_TOLERANCE: f32 = 4.;
+const ESCORT_SELECTION_RESEND_MS: u64 = 1000;
 
 pub struct ClientEvent {
     pub stream_type: u16,
@@ -103,6 +111,8 @@ pub struct Shared {
     sequence: i32,
     spawn: crate::content::Spawn,
     incarnation: u64,
+    /// Whether their first spawn completed.
+    deployed: bool,
     selected_weapon: usize,
     team: Option<team::Team>,
     /// Their agent state bits: which are known, and their values.
@@ -141,6 +151,9 @@ pub struct Member {
     latency: Arc<plausibility::Latency>,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
+    overtime_active: bool,
+    /// Next selection resend for an Escort late joiner who has yet to deploy.
+    escort_join_selection_at: Option<u64>,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
@@ -162,8 +175,8 @@ pub struct Member {
     sensor: Sensor,
     /// One pool for all other players' deployed NPCs in this client's world.
     remote_npcs: npc::Handles,
-    /// The MVP cutscene playing during post-game player presentation.
-    mvp_cutscene: Option<Id>,
+    /// The MVP's stand-in and its cutscene from the victory screen until the results.
+    mvp_stand_in: Option<(Id, Id)>,
     /// The agent state bits this player reported: which are known, and their values.
     state: AgentState,
     state_incarnation: u64,
@@ -171,6 +184,8 @@ pub struct Member {
     shown: Vec<Shown>,
     /// The player's owned store items and equipped cosmetics (backend), sent once the player is ready.
     player: PlayerData,
+    /// A bot's decisions; the server writes its input instead of a connection.
+    brain: Option<Box<bots::Brain>>,
     log: EventLog,
     conn: usize,
 }
@@ -212,9 +227,10 @@ impl Member {
             }
             practice
         });
-        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(), latency: Arc::default(), in_game_since: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_cutscene: None, state: AgentState::default(), state_incarnation: 0,
-            shown: Vec::new(), player, log, conn }
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
+            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            shown: Vec::new(), player, brain: None, log, conn }
     }
 
     pub fn conn(&self) -> usize {
@@ -242,18 +258,25 @@ impl Member {
     fn match_plan(&self) -> Option<match_world::Plan> { self.gameplay.as_ref()?.plan }
 
     fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
+        use match_info::GameModeState::*;
+        let playing = snapshot.state == InGame;
+        if self.escort_join_selection_at.is_some() && playing { return ("match-state", Vec::new()); }
+        self.escort_join_selection_at = None;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
-        gameplay.selection_open = matches!(snapshot.state, match_info::GameModeState::WaitingForPlayers
-            | match_info::GameModeState::LoadoutSelection
-            | match_info::GameModeState::FactionAndLoadoutSelection);
-        let playing = snapshot.state == match_info::GameModeState::InGame;
+        gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
         gameplay.match_started = playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
         let label = match snapshot.state {
             match_info::GameModeState::InGame => "match-in-game",
             _ => "match-state",
         };
-        (label, match_info::match_clock(self.build, snapshot))
+        let mut frames = match_info::match_clock(self.build, snapshot);
+        let active = snapshot.overtime.is_some();
+        let was_active = std::mem::replace(&mut self.overtime_active, active);
+        if active || was_active {
+            frames.extend(match_info::game_mode_overtime(self.build, snapshot.overtime));
+        }
+        (label, frames)
     }
 
     fn escort_join_selection(&self) -> match_world::Snapshot {
@@ -351,6 +374,7 @@ impl Member {
             ..ExitAfterlife::spawn(remote.entity, other.spawn) }.message(self.build, &self.ids));
         remote.appearance = other.appearance.clone();
         remote.incarnation = other.incarnation;
+        remote.deployed = other.deployed;
         remote.playback = input::Playback::after(other.sequence);
         Ok(frames)
     }
@@ -375,6 +399,9 @@ impl Member {
             let mut shown = practice.player.abilities.ongoing(now);
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
+            }
+            if let Some(status) = practice.hot_shot {
+                shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
             }
             shown
         })
@@ -416,6 +443,9 @@ impl Member {
         match agent_state::report(&event.message.body, world::LOCAL_PLAYER) {
             Ok(Some(state)) => {
                 self.state.merge(state);
+                if let Some(gameplay) = self.gameplay.as_mut() {
+                    gameplay.player.aiming = self.state.is_aiming();
+                }
                 self.shown.push(Shown::State(state));
             }
             Ok(None) => {}
@@ -431,7 +461,13 @@ impl Member {
 
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
-        let frames = self.gameplay.as_mut()?.tick(self.build, &mut self.ids, server_clock);
+        let gameplay = self.gameplay.as_mut()?;
+        let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        // The client can receive the first selection state before its world UI is listening.
+        if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {
+            self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
+            frames.extend(match_info::match_clock(self.build, &self.escort_join_selection()));
+        }
         if !frames.is_empty() {
             return Some((self.gameplay_label("practice-tick", "match-tick"), frames));
         }
@@ -521,10 +557,12 @@ impl Member {
             });
             match result { Ok(()) => None, Err(error) => self.rejected(event, error) }
         } else if Some(opcode) == events.validate_targets && let Some(gameplay) = self.gameplay.as_mut() {
-            match gameplay.on_hijack_targets(self.build, &event.message.body) {
+            match gameplay.on_hijack_targets(self.build, &event.message.body, server_clock) {
                 Ok(()) => None,
                 Err(error) => self.rejected(event, error),
             }
+        } else if let Some(event_id) = events.validate_camera.filter(|&id| id == opcode) && self.gameplay.is_some() {
+            self.on_camera_info(event, event_id)
         } else if Some(opcode) == events.graph_outputs && self.gameplay.is_some() {
             match skills::NodeOutputs::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(outputs) if self.build.hijack_outputs_node == Some(outputs.node) => {
@@ -550,12 +588,12 @@ impl Member {
                 Ok(request) => {
                     let player = &mut self.gameplay.as_mut()?.player;
                     if player.phase != player::Phase::Playing || player.health <= 0. { return None; }
-                    let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock);
+                    let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock, player.aiming);
                     (!frames.is_empty()).then_some(("skill-node-finished", frames))
                 }
                 Err(error) => self.rejected(event, error),
             }
-        } else if Some(opcode) == events.skill_interaction && self.gameplay.is_some() {
+        } else if opcode == events.skill_interaction && self.gameplay.is_some() {
             match skills::Interaction::parse(&event.message.body, world::LOCAL_PLAYER) {
                 Ok(interaction) => {
                     let player = &mut self.gameplay.as_mut()?.player;
@@ -586,6 +624,20 @@ impl Member {
         } else {
             None
         }
+    }
+
+    /// The camera must lie at the player's eyes, within the tolerance shots get for their origin.
+    fn on_camera_info(&mut self, event: &ClientEvent, event_id: u16) -> Option<Outgoing> {
+        let info = match skills::camera::CameraInfo::parse(&event.message.body, world::LOCAL_PLAYER) {
+            Ok(info) => info,
+            Err(error) => return self.rejected(event, error),
+        };
+        let feet = self.gameplay.as_ref()?.player.position.position;
+        let valid = skills::ballistic::distance(info.position(), [feet[0], feet[1] + CAMERA_HEIGHT, feet[2]]) <= CAMERA_TOLERANCE;
+        let mut frames = events::announce(self.build, &mut self.ids, &[info.instance]);
+        frames.extend(info.reply(event_id, world::LOCAL_PLAYER, valid, &self.ids));
+        self.log.event("camera-validated", json!({"conn": self.conn, "node": info.node, "valid": valid}));
+        Some(("camera-validated", frames))
     }
 
     fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
@@ -652,7 +704,10 @@ impl Member {
     }
 
     fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
-        if self.ready { return None; }
+        if self.ready {
+            // A menu reload can clear the server-ready confirmation after the first reply.
+            return (self.world.kind == WorldKind::Menu).then(|| ("enter-world", events::enter_world(self.build)));
+        }
         let (label, enter_world) = match &mut self.gameplay {
             Some(gameplay) => (if self.world.kind == WorldKind::Match { "match-enter-world" } else { "practice-enter-world" },
                 gameplay.on_player_ready(self.build, &self.ids, server_clock)?),
@@ -715,6 +770,9 @@ impl Member {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
                 let reply = match &mut self.gameplay {
+                    Some(gameplay) if gameplay.plan.is_some_and(|plan| plan.rules.elimination_draws.is_some()) => {
+                        return self.rejected(event, anyhow::anyhow!("the player respawns at the next round"));
+                    }
                     // Practice offers a respawn at any time; a match only after the mode's respawn delay.
                     Some(practice) if practice.plan.as_ref().is_some_and(|plan| practice.died_at
                         .is_none_or(|died_at| server_clock < died_at + plan.rules.respawn_delay_ms)) => {
@@ -778,9 +836,13 @@ mod tests {
             let folder = std::env::temp_dir().join(format!("battlecat-menu-ready-{}-{}", std::process::id(), build.name));
             let mut member = Member::new(build, world, ids, Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
                 EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), PlayerData::default(), playlists::defaults(build));
-            assert!(member.on_player_ready(0).is_some());
+            member.player.owned.push(Id { low: 7, high: 8 });
+            let (_, initial) = member.on_player_ready(0).unwrap();
+            assert!(initial.len() > events::enter_world(build).len());
             assert!(member.ready);
-            assert!(member.on_player_ready(1).is_none());
+            let (label, frames) = member.on_player_ready(1).unwrap();
+            assert_eq!(label, "enter-world");
+            assert_eq!(frames, events::enter_world(build), "retry acknowledges entry without repeating initialization");
         }
     }
 

@@ -44,8 +44,9 @@ const MIN_RUN_SPEED: f32 = 2.5;
 /// The former owner's client creates a hijacked device again this long after removing it.
 const VIEW_CHANGE_DELAY_MS: u64 = 250;
 
+/// An event that charges the Ultra; `Objective` carries a game mode's own charge (`ultimate_settings.juice`).
 #[derive(Debug, Clone, Copy)]
-pub enum ChargeEvent { Kill, DamageAssist, KillAssist, SkillDestroyed }
+pub enum ChargeEvent { Kill, DamageAssist, KillAssist, SkillDestroyed, Objective(i32) }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ActiveGrenade {
@@ -248,6 +249,7 @@ impl Abilities {
             ChargeEvent::DamageAssist => rules.damage_assist,
             ChargeEvent::KillAssist => rules.kill_assist,
             ChargeEvent::SkillDestroyed => rules.skill_destroyed,
+            ChargeEvent::Objective(amount) => amount,
         };
         let charge = self.ultimate_charge.saturating_add(amount).min(maximum);
         if charge == self.ultimate_charge { return Vec::new(); }

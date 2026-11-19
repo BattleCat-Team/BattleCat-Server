@@ -22,13 +22,17 @@ const SAVIOR_BLOCKING: i32 = 20;
 const OFFENSIVE: i32 = 3;
 const DEFENSIVE: i32 = 4;
 const OBJECTIVE_BONUS_SCORE: i32 = 50;
+/// Hot Shot's kill bonus (`score_bonus.juice` "High Value Target", bonus 8, 100).
+const HIGH_VALUE_TARGET: i32 = 8;
+const HIGH_VALUE_TARGET_SCORE: i32 = 100;
 
 /// A kill's objective bonus. The game data names the bonuses but not their rules (server policy): a kill in a point
-/// the killer's team owns defends it, a kill in any other point attacks it.
+/// the killer's team owns defends it, a kill in any other point attacks it. Killing the Hot Shot has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectiveBonus {
     Offensive,
     Defensive,
+    HotShot,
 }
 
 /// The score event type a popup lists.
@@ -57,6 +61,12 @@ pub enum Kind {
     PayloadCheckpointAssist,
     PayloadRetreatInitiated,
     PayloadRetreatStopped,
+    /// Hot Shot's events: an enemy bounty, the killer's assist when a teammate collects it, an allied bounty denied,
+    /// and each interval as the Hot Shot.
+    BountyPickUp,
+    PickUpAssist,
+    BountyDenied,
+    HotShot,
 }
 
 impl Kind {
@@ -86,6 +96,10 @@ impl Kind {
             Kind::PayloadCheckpointAssist => 41,
             Kind::PayloadRetreatInitiated => 42,
             Kind::PayloadRetreatStopped => 43,
+            Kind::BountyPickUp => 44,
+            Kind::PickUpAssist => 45,
+            Kind::BountyDenied => 46,
+            Kind::HotShot => 47,
         }
     }
 
@@ -105,6 +119,9 @@ impl Kind {
             Kind::PayloadReachedCheckpoint => 500,
             Kind::PayloadCheckpointAssist => 100,
             Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 200,
+            Kind::BountyPickUp | Kind::BountyDenied => 50,
+            Kind::PickUpAssist => 25,
+            Kind::HotShot => 10,
         }
     }
 
@@ -114,7 +131,8 @@ impl Kind {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
-                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 1.,
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
+                | Kind::BountyDenied | Kind::HotShot => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -126,24 +144,26 @@ impl Kind {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
-                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => (SAVIOR, 50),
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
+                | Kind::BountyDenied | Kind::HotShot => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
     }
 }
 
-/// `BCShared_ScoreEventTypeBonus` of an objective bonus.
-fn objective_bonus(bonus: ObjectiveBonus) -> i32 {
+/// `BCShared_ScoreEventTypeBonus` of an objective bonus and its score.
+fn objective_bonus(bonus: ObjectiveBonus) -> (i32, i32) {
     match bonus {
-        ObjectiveBonus::Offensive => OFFENSIVE,
-        ObjectiveBonus::Defensive => DEFENSIVE,
+        ObjectiveBonus::Offensive => (OFFENSIVE, OBJECTIVE_BONUS_SCORE),
+        ObjectiveBonus::Defensive => (DEFENSIVE, OBJECTIVE_BONUS_SCORE),
+        ObjectiveBonus::HotShot => (HIGH_VALUE_TARGET, HIGH_VALUE_TARGET_SCORE),
     }
 }
 
 /// A kill's objective bonus score.
 pub fn objective_score(bonus: Option<ObjectiveBonus>) -> i32 {
-    if bonus.is_some() { OBJECTIVE_BONUS_SCORE } else { 0 }
+    bonus.map_or(0, |bonus| objective_bonus(bonus).1)
 }
 
 /// The Kill Streak bonus of a life's `streak`th kill.
@@ -171,7 +191,7 @@ impl Record {
         let streak = streak_bonus(self.streak);
         (streak > 0).then_some((KILL_STREAK, streak)).into_iter()
             .chain(self.savior.then_some(kind.savior()))
-            .chain(self.objective.map(|bonus| (objective_bonus(bonus), OBJECTIVE_BONUS_SCORE)))
+            .chain(self.objective.map(objective_bonus))
             .chain(self.kill_assist.then_some((KILL_ASSIST, 0))).collect()
     }
 

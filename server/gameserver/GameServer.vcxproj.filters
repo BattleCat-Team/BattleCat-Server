@@ -257,9 +257,6 @@
     <None Include="src\game\domination.rs">
       <Filter>src\game</Filter>
     </None>
-    <None Include="src\game\occupy.rs">
-      <Filter>src\game</Filter>
-    </None>
     <None Include="src\game\escort.rs">
       <Filter>src\game</Filter>
     </None>
@@ -267,6 +264,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\gameplay.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\hot_shot.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\input.rs">
@@ -321,6 +321,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\object_state.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\occupy.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\pathing.rs">

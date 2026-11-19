@@ -587,6 +587,46 @@ pub struct MatchRules {
     /// Occupy (`scr_pvp_hdp`): a single rotating capture zone with an unlock countdown and a score tick.
     #[serde(default)]
     pub occupy: Option<OccupyRules>,
+    /// Hot Shot (`scr_pvp_gm_012`): killed soldiers drop bounties that score for the team that collects them.
+    #[serde(default)]
+    pub hot_shot: Option<HotShotRules>,
+}
+
+/// `scr_pvp_gm_012` and its `pvp_gamemodes_dictionnary` HotShot attributes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HotShotRules {
+    /// The `DynamicPropSpawnInfo` of a bounty, which `HotShot_TokenProp` selects.
+    pub bounty_prop: String,
+    /// `HotShot_ValueForStandardToken`: team score of an enemy bounty.
+    pub bounty_value: i32,
+    /// `GM012_HVTMultiplier`: the Hot Shot's pickups score this many times the bounty value.
+    pub hot_shot_multiplier: i32,
+    /// `HotShot_PlayerMaxBountiesDropped`.
+    pub player_bounties: usize,
+    /// `HotShot_HotShotMaxBountiesDropped`.
+    pub hot_shot_bounties: usize,
+    /// `HotShot_HVTMinRequiredStreak`: enemy bounties a life needs to become the Hot Shot.
+    pub hot_shot_streak: i32,
+    /// `HotShot_DenialsEnabled`: an allied bounty can be picked up to deny it.
+    pub denials: bool,
+    /// `ultimate_settings.juice` Hotshot `TrophyPickedUp`.
+    pub pickup_charge: i32,
+    /// The Hot Shot's status (`Adrenaline`): movement and reload bonuses, trails and the Hot Shot screen.
+    pub status: crate::content::SelfStatus,
+    /// Network IDs of the replicated `_bc_metadata.juice` variables the mode sets.
+    pub metadata: HotShotMetadata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HotShotMetadata {
+    /// `GameMode_100_TotalTagPickedup` on a soldier: the points collected this life, which the HUD shows.
+    pub held: i32,
+    /// `GameMode_100_EnemyTagPickedup` on a bounty: its value.
+    pub value: i32,
+    /// `GameMode_100_TagSourceTeam` on a bounty: the team of the soldier who dropped it, which colors it.
+    pub source_team: i32,
 }
 
 /// `scr_pvp_hdp` and `GameMode_101CapturePointSettings` rules.
@@ -995,7 +1035,12 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     && rules.escort.as_ref().is_none_or(|escort| rules.attack_defend && escort.speed > 0. && escort.radius > 0.
                         && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.))
                     && rules.occupy.as_ref().is_none_or(|occupy| !rules.attack_defend && !rules.capture_points
-                        && occupy.rotation_ms > occupy.lock_ms && occupy.lock_ms > 0 && occupy.score_ms > 0),
+                        && occupy.rotation_ms > occupy.lock_ms && occupy.lock_ms > 0 && occupy.score_ms > 0)
+                    && rules.hot_shot.as_ref().is_none_or(|hot_shot| !rules.attack_defend && !rules.capture_points
+                        && rules.occupy.is_none() && rules.kill_score == 0 && hot_shot.bounty_value > 0
+                        && hot_shot.hot_shot_multiplier > 0 && (1..=5).contains(&hot_shot.player_bounties)
+                        && (1..=5).contains(&hot_shot.hot_shot_bounties) && hot_shot.hot_shot_streak > 0
+                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty()),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
