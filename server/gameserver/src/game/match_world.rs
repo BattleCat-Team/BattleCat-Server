@@ -49,6 +49,7 @@ impl Plan {
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
         let attack_objective = if rules.escort.is_some() { loading.escort.is_some() } else { loading.zone_control.is_some() };
         ensure!((!rules.attack_defend || attack_objective) && (!rules.capture_points || loading.domination.is_some())
+            && (rules.occupy.is_none() || loading.occupy.is_some())
             && (rules.trophy.is_none() || loading.team_elimination.is_some()), "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
@@ -133,6 +134,8 @@ pub(super) struct Flow {
     trophy: Option<Trophy>,
     last_capture_activity: Option<Instant>,
     overtime: Option<Overtime>,
+    /// When the InGame match timer was paused (Occupy pauses while the active hill is held uncontested).
+    paused_at: Option<Instant>,
 }
 
 /// Team Elimination's trophy in the running round.
@@ -185,6 +188,7 @@ pub(super) struct Snapshot {
     pub state: GameModeState,
     pub duration: Duration,
     pub elapsed: Duration,
+    pub paused: bool,
     pub overtime: Option<OvertimeSnapshot>,
 }
 
@@ -195,7 +199,7 @@ impl Flow {
             completed_rounds: Vec::new(), draws: 0, knockout: None,
             trophy: plan.rules.trophy.as_ref().map(|rules| Trophy { rules, stage: TrophyStage::Hidden, won: false,
                 position: plan.loading.team_elimination.as_ref().expect("admitted with a trophy position").trophy }),
-            last_capture_activity: None, overtime: None,
+            last_capture_activity: None, overtime: None, paused_at: None,
             game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
             round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
     }
@@ -210,9 +214,30 @@ impl Flow {
     /// Gives the running match `left` from now on.
     pub fn set_time_left(&mut self, now: Instant, left: Duration) -> anyhow::Result<Snapshot> {
         anyhow::ensure!(self.state == GameModeState::InGame, "the match has not started");
-        self.game_duration = now.duration_since(self.since) + left;
+        self.game_duration = self.in_game_elapsed(now) + left;
         self.overtime = None;
         Ok(self.current(now))
+    }
+
+    /// Pauses or resumes the InGame match timer (Occupy pauses while a team holds the active hill uncontested).
+    pub fn set_paused(&mut self, now: Instant, paused: bool) {
+        if self.state != GameModeState::InGame { return; }
+        match (self.paused_at, paused) {
+            (None, true) => {
+                self.paused_at = Some(now);
+                self.resend = true;
+            }
+            (Some(at), false) => {
+                self.since += now.saturating_duration_since(at);
+                self.paused_at = None;
+                self.resend = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn in_game_elapsed(&self, now: Instant) -> Duration {
+        self.paused_at.unwrap_or(now).saturating_duration_since(self.since)
     }
 
     pub fn capture_bonus_ms(&self) -> u64 {
@@ -407,7 +432,9 @@ impl Flow {
             let full = Duration::from_millis(self.rules.overtime_depletion_ms).as_secs_f32();
             OvertimeSnapshot { progress: overtime.remaining.as_secs_f32() / full, depletion_rate: 1. / full, paused: overtime.paused }
         });
-        Snapshot { state: self.state, duration: self.duration(self.state), elapsed: now.duration_since(self.since), overtime }
+        let paused = self.state == GameModeState::InGame && self.paused_at.is_some();
+        let elapsed = if self.state == GameModeState::InGame { self.in_game_elapsed(now) } else { now.duration_since(self.since) };
+        Snapshot { state: self.state, duration: self.duration(self.state), elapsed, paused, overtime }
     }
 
     fn duration(&self, state: GameModeState) -> Duration {
@@ -430,7 +457,7 @@ impl Flow {
         let mut snapshots = Vec::new();
         // The match ends when its time runs out or a team reaches the score limit.
         if self.state == GameModeState::InGame {
-            let elapsed = now.duration_since(self.since);
+            let elapsed = self.in_game_elapsed(now);
             let score_reached = if self.elimination() {
                 self.knockout.is_some()
             } else if self.rules.attack_defend {
@@ -438,7 +465,8 @@ impl Flow {
             } else {
                 self.scores.iter().any(|&score| score >= self.rules.score_limit)
             };
-            let time_expired = elapsed >= self.game_duration || self.time_to_beat().is_some_and(|limit| elapsed >= limit);
+            let time_expired = self.paused_at.is_none()
+                && (elapsed >= self.game_duration || self.time_to_beat().is_some_and(|limit| elapsed >= limit));
             if score_reached || (time_expired && !self.overtime_keeps_round_open(now, elapsed)) {
                 self.state = GameModeState::PostRoundLogic;
                 if self.rules.attack_defend && self.scores[self.attacker() as usize] >= self.rules.score_limit {
@@ -462,7 +490,7 @@ impl Flow {
                     };
                     self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner: Some(winner), scores: self.scores });
                 }
-                self.since += took;
+                self.since = if self.paused_at.take().is_some() { now } else { self.since + took };
                 self.overtime = None;
                 snapshots.push(self.current(now));
             }

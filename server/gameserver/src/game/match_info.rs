@@ -143,11 +143,11 @@ fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>) {
 /// GameModeState: state, duration, remaining/played milliseconds (ZigZag), paused.
 /// Zero duration disables the timer. Repeated states retain played time, so duration = played + remaining.
 pub fn game_mode_state(build: &Build, state: GameModeState, duration: Duration, played: Duration) -> Vec<u8> {
-    state_message(build, state, duration, duration.saturating_sub(played), played)
+    state_message(build, state, duration, duration.saturating_sub(played), played, false)
 }
 
 pub(super) fn match_clock(build: &Build, snapshot: &super::match_world::Snapshot) -> Vec<u8> {
-    state_message(build, snapshot.state, snapshot.duration, snapshot.duration.saturating_sub(snapshot.elapsed), Duration::ZERO)
+    state_message(build, snapshot.state, snapshot.duration, snapshot.duration.saturating_sub(snapshot.elapsed), Duration::ZERO, snapshot.paused)
 }
 
 pub(super) fn game_mode_overtime(build: &Build, overtime: Option<super::match_world::OvertimeSnapshot>) -> Vec<u8> {
@@ -159,14 +159,14 @@ pub(super) fn game_mode_overtime(build: &Build, overtime: Option<super::match_wo
     w.boolean(overtime.is_some_and(|meter| meter.paused));
     w.into_message(opcode)
 }
-fn state_message(build: &Build, state: GameModeState, duration: Duration, remaining: Duration, offset: Duration) -> Vec<u8> {
+fn state_message(build: &Build, state: GameModeState, duration: Duration, remaining: Duration, offset: Duration, paused: bool) -> Vec<u8> {
     let milliseconds = |time: Duration| i64::try_from(time.as_millis()).expect("state time");
     let mut w = Writer::default();
     w.int(state as i32);
     w.i64(milliseconds(duration));
     w.i64(milliseconds(remaining));
     w.i64(milliseconds(offset));
-    w.boolean(false);
+    w.boolean(paused);
     w.into_message(build.events.game_mode_state)
 }
 
@@ -625,7 +625,7 @@ mod tests {
                 (GameModeState::RoundStart, 0, countdown), (GameModeState::InGame, 5000, playing)] {
                 let snapshot = super::super::match_world::Snapshot { state,
                     duration: Duration::from_millis(rules.state_durations_ms[state as usize]), elapsed: Duration::from_millis(elapsed),
-                    overtime: None };
+                    paused: false, overtime: None };
                 assert_eq!(Message::parse(&match_clock(build, &snapshot)).unwrap().body, expected);
             }
         }

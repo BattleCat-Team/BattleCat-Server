@@ -73,7 +73,9 @@ const CATALOGS = BUILDS.map(readCatalog);
 
 function objectivesReady(rules, loading) {
   const attackObjective = rules.escort ? loading.escort : loading.zoneControl;
-  return (!rules.attackDefend || Boolean(attackObjective)) && (!rules.capturePoints || Boolean(loading.domination));
+  return (!rules.attackDefend || Boolean(attackObjective))
+    && (!rules.capturePoints || Boolean(loading.domination))
+    && (!rules.occupy || Boolean(loading.occupy));
 }
 
 module.exports = { CATALOGS, nativeGuid, objectivesReady };

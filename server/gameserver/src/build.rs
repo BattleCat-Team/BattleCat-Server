@@ -124,6 +124,10 @@ pub struct Events {
     /// `PvPGameModeTeamRole` (None, Attacker, Defender) of each of the twelve native teams.
     pub team_roles: Option<u16>,
     pub game_mode_overtime: Option<u16>,
+    /// The secondary countdown timer (S3 487, `OrganizedPvP:GetPvPSecondaryTimerInfo`), used by Occupy for zone
+    /// unlock and expiration countdowns.
+    #[serde(default)]
+    pub game_mode_secondary_timer: Option<u16>,
     pub game_mode_round: Option<u16>,
     pub game_mode_notification: Option<u16>,
     /// The game mode's dynamic props (S3 469, `BCShared_GameModeDynamicPropManagerNetworkEvent`): the props players
@@ -580,6 +584,21 @@ pub struct MatchRules {
     /// Escort's payload: the attackers push it along the map's path.
     #[serde(default)]
     pub escort: Option<EscortRules>,
+    /// Occupy (`scr_pvp_hdp`): a single rotating capture zone with an unlock countdown and a score tick.
+    #[serde(default)]
+    pub occupy: Option<OccupyRules>,
+}
+
+/// `scr_pvp_hdp` and `GameMode_101CapturePointSettings` rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OccupyRules {
+    /// `rotationTime`: how long each hill remains active and unlocked before rotating (60 s).
+    pub rotation_ms: u64,
+    /// `lockTime`: how long the opening hill stays locked at InGame, and how early the next hill previews locked (10 s).
+    pub lock_ms: u64,
+    /// `myTimeBetweenScoreUpdates`: interval between +1 team score ticks while held uncontested (1 s).
+    pub score_ms: u64,
 }
 
 /// `pvp_gamemodes_dictionnary` Escort attributes.
@@ -645,6 +664,8 @@ pub struct MapLoading {
     pub team_elimination: Option<TeamElimination>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
+    /// The rotating hills of the map's `scr_pvp_HDP` root.
+    pub occupy: Option<Occupy>,
     /// The payload path and checkpoints of the map's `scr_pvp_ESC` root.
     pub escort: Option<Escort>,
 }
@@ -768,6 +789,30 @@ pub struct DominationPoint {
     /// `myCaptureRateAgentMultiplier`: each further agent, up to `max_agents`, adds this share of one agent's rate.
     pub agent_multiplier: f32,
     pub max_agents: u32,
+}
+
+/// Occupy (`scr_pvp_hdp`): ordered hills (root pin 171) and each hill's eligible respawn sectors (pins 180-184).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Occupy {
+    pub hills: Vec<OccupyHill>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccupyHill {
+    pub volume: Id,
+    pub label: i32,
+    pub floor: f32,
+    pub height: f32,
+    /// The footprint for markers and bots; a polygon or cylinder volume's own outline.
+    pub polygon: Vec<[f32; 2]>,
+    /// A `GenericBoxEntity` volume, which can be tilted: world-to-local rows whose local cube is [-1, 1].
+    #[serde(rename = "box")]
+    pub box_bounds: Option<[[f32; 4]; 3]>,
+    /// Indices into `respawns["occupy"]` eligible while this hill is active.
+    #[serde(default)]
+    pub respawn_sectors: Vec<usize>,
 }
 
 /// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that
@@ -948,7 +993,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     && (1..=rules.rounds).contains(&rules.rounds_to_win) && rules.rounds <= 32
                     && rules.elimination_draws.is_none_or(|draws| draws > 0 && !rules.attack_defend)
                     && rules.escort.as_ref().is_none_or(|escort| rules.attack_defend && escort.speed > 0. && escort.radius > 0.
-                        && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.)),
+                        && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.))
+                    && rules.occupy.as_ref().is_none_or(|occupy| !rules.attack_defend && !rules.capture_points
+                        && occupy.rotation_ms > occupy.lock_ms && occupy.lock_ms > 0 && occupy.score_ms > 0),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
@@ -1011,6 +1058,16 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                             && point.box_bounds.iter().flatten().flatten().all(|n| n.is_finite())
                             && point.polygon.iter().flatten().chain([&point.floor, &point.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
                         "invalid Domination data for {} in {}", map.key, path.display());
+                }
+                if let Some(occupy) = &loading.occupy {
+                    let sector_count = loading.respawns.get("occupy").map_or(0, Vec::len);
+                    anyhow::ensure!(map.modes.iter().any(|m| m == "occupy") && loading.spawns.contains_key("occupy")
+                        && (2..=16).contains(&occupy.hills.len())
+                        && occupy.hills.iter().all(|hill| hill.volume != Id::NULL && (3..=64).contains(&hill.polygon.len())
+                            && hill.height > 0. && hill.box_bounds.iter().flatten().flatten().all(|n| n.is_finite())
+                            && hill.polygon.iter().flatten().chain([&hill.floor, &hill.height]).all(|n| n.is_finite() && n.abs() < 100000.)
+                            && hill.respawn_sectors.iter().all(|&index| index < sector_count)),
+                        "invalid Occupy data for {} in {}", map.key, path.display());
                 }
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|

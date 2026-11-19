@@ -61,6 +61,7 @@
     "objectState": 43,
     "teamRoles": 488,
     "gameModeOvertime": 486,
+    "gameModeSecondaryTimer": 487,
     "gameModeRound": 271,
     "gameModeNotification": 471,
     "gameModeDynamicProps": 469,

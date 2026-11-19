@@ -110,6 +110,19 @@ test("Escort is playable with its own objectives on Jorvik", () => {
   assert.equal(match.map, "jorvik");
 });
 
+test("Occupy is playable with its own objectives on Air & Space", () => {
+  const f = setup();
+  f.join();
+  f.join();
+  f.maker.edit(f.lobby.id, "occupy", "air-space", 12);
+  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
+  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
+  assert(catalog.maps.find(map => map.key === "air-space").playable.includes("occupy"));
+  const match = f.allocator.start(f.lobby.id);
+  assert.equal(match.mode, "occupy");
+  assert.equal(match.map, "air-space");
+});
+
 test("match leases track gameplay, reject foreign reports and release empty or abandoned matches", () => {
   const f = setup(), a = f.join(), b = f.join();
   f.maker.finishVoting(f.lobby.id);
