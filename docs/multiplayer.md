@@ -102,8 +102,8 @@ streaming-tag indices, navigation states and six initial placements per team
 and reconstructed mode. Missing loading data is reported in the panel and
 prevents an assignment. Season 3 has loading data for all 33 maps
 ([how it is extracted](assets.md#map-loading-profiles)); Season 2 only for Arena. A pair can start when its map has
-team spawns for the mode and the mode has rules: TDM on every TDM map and Zone Control on the linear maps
-except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
+team spawns and the mode's required objectives. TDM can start on every TDM map, Escort on the linear maps, and
+Zone Control on the linear maps except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
 
 Zone Control (`game/zone_control.rs`) plays two rounds. Alpha attacks first. Roles precede the spawn doors.
 Defender doors open at PlayerPreparation, attacker doors at InGame, and later doors open with their phase.
@@ -111,6 +111,8 @@ Up to three attackers raise a zone's progress at its authored rate while no defe
 zone in a phase opens the next phase and enables its respawn sectors. Captures extend the round, and objective
 activity can keep a round alive in overtime. The second attack has the first team's score or clear time to beat.
 See the [Zone Control protocol notes](protocol.md#zone-control).
+
+Escort (`game/escort.rs`) uses the same two-round attack/defend flow. The attackers push the payload NPC along the map's baked spline; defenders at it stop it, and after 20 s without an attacker it rolls back to the last reached checkpoint. Checkpoints hold the payload, add round time, open their gates and move both teams' spawns forward. A team's score is its best progress in thousandths. See the [Escort protocol notes](protocol.md#escort).
 
 Gameplay reuses equipment, movement, abilities and remote-player replication.
 Match players receive their authored spawn in WorldInfo before PlayerReady;
@@ -178,5 +180,5 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 
 1. Live-test the remaining Season 3 maps; extract Season 2's loading profiles from its own archives.
 2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
-3. Zone Control's round summary. Escort, Occupy, Hot Shot and Capture the Flag objectives; Domination's ranked neutral state, mercy rule and objective XP. Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match ends.
+3. Zone Control's round summary. Occupy, Hot Shot and Capture the Flag objectives; Escort's escort score events, payload interaction and bots; Domination's ranked neutral state, mercy rule and objective XP. Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match ends.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

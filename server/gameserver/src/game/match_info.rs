@@ -296,7 +296,7 @@ const fn line(low: u64, high: u64, text: &'static str, line_version: u32) -> Loc
     LocText { guid: Id { low, high }, text, line_version }
 }
 
-static HIGHLIGHT_RULES: [HighlightRule; 11] = [
+static HIGHLIGHT_RULES: [HighlightRule; 12] = [
     HighlightRule { kind: 1, name: line(0x77CAF2155FDA4FB9, 0x00021FCABFBEC4B5, "Damage", 3), value: |s| s.damage as f32,
         threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::OverallBest, 515), (Variant::TeamBest, 415),
             (Variant::OverallSecond, 315), (Variant::OverallThird, 215), (Variant::Fallback, 115)] },
@@ -322,6 +322,8 @@ static HIGHLIGHT_RULES: [HighlightRule; 11] = [
         threshold: Some(4.), lower_is_better: false, variants: &[(Variant::OverallBest, 545), (Variant::TeamBest, 445)] },
     HighlightRule { kind: 31, name: line(0x02F480B96537D402, 0x0003CE8E349FE22E, "Savior Kills", 4), value: |s| s.savior_kills as f32,
         threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 520)] },
+    HighlightRule { kind: 36, name: line(0x77CAF2155FDA4FFC, 0x00036AF36C80EF7A, "Escorting Time", 4), value: |s| s.escorting as f32,
+        threshold: Some(60.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::Fallback, 180)] },
 ];
 
 /// `Participated` (type 116, priority 0): every player who earned nothing else.
@@ -380,6 +382,7 @@ const DEATHS: usize = 5;
 const KILLS: usize = 11;
 const PVP_SCORE: usize = 26;
 const GENERAL_ASSISTS: usize = 28;
+const ESCORTING_TIME: usize = 38;
 const RESULT_STATS: usize = 59;
 
 /// Players best first: most kills, then most damage, then fewest deaths. The best player is the MVP once they killed.
@@ -456,7 +459,8 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
     w.id(Id::NULL);
     let mut stats = [0.; RESULT_STATS];
     for (index, value) in [(DAMAGE_DONE, row.stats.damage), (DAMAGE_RECEIVED, row.stats.damage_received),
-        (DEATHS, row.stats.deaths), (KILLS, row.stats.kills), (PVP_SCORE, row.stats.score), (GENERAL_ASSISTS, row.stats.assists)] {
+        (DEATHS, row.stats.deaths), (KILLS, row.stats.kills), (PVP_SCORE, row.stats.score), (GENERAL_ASSISTS, row.stats.assists),
+        (ESCORTING_TIME, row.stats.escorting)] {
         stats[index] = value as f32;
     }
     for value in stats { w.float(value); }
@@ -553,7 +557,7 @@ mod tests {
         let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
         let rows = [
             ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
-                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, headshot_kills: 0, savior_kills: 0 }, outfit: Some(outfit), weapon: Some(&g36) },
+                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, headshot_kills: 0, savior_kills: 0, escorting: 0 }, outfit: Some(outfit), weapon: Some(&g36) },
             ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo,
                 stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, outfit: None, weapon: None },
         ];

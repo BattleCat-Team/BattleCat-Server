@@ -2,7 +2,7 @@
 // Channel-owned waiting lobbies and server-authoritative map ballots.
 const { randomUUID, randomInt } = require("node:crypto");
 const { packet, varint } = require("./wire.cjs");
-const { CATALOGS, nativeGuid } = require("./match-catalog.cjs");
+const { CATALOGS, nativeGuid, objectivesReady } = require("./match-catalog.cjs");
 
 const { Ballot, candidates } = require("./ballot.cjs");
 
@@ -263,8 +263,7 @@ class Matchmaking {
     // Loading profiles stay in the proxy; consoles see which of a map's modes can be allocated.
     const playable = (c, map) => map.modes.filter(mode => {
       const rules = c.modes.find(m => m.key === mode).rules;
-      return map.loading?.spawns[mode] && rules && (!rules.attackDefend || map.loading.zoneControl)
-        && (!rules.capturePoints || map.loading.domination);
+      return map.loading?.spawns[mode] && rules && objectivesReady(rules, map.loading);
     });
     return { catalogs: CATALOGS.map(c => ({ ...c, playlists: this.playlists ? this.playlists.forBuild(c.build) : c.playlists,
       maps: c.maps.map(({ loading, ...map }) => ({ ...map, playable: playable(c, { ...map, loading }) })) })),

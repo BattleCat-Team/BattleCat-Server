@@ -50,6 +50,13 @@ pub enum Kind {
     ClearAssist,
     ReCapturing,
     Contesting,
+    /// Escort's events: one each second at the payload, a checkpoint's reward and assist, and the roll-back.
+    EscortingPayload,
+    DefendingPayload,
+    PayloadReachedCheckpoint,
+    PayloadCheckpointAssist,
+    PayloadRetreatInitiated,
+    PayloadRetreatStopped,
 }
 
 impl Kind {
@@ -73,6 +80,12 @@ impl Kind {
             Kind::ClearAssist => 34,
             Kind::ReCapturing => 35,
             Kind::Contesting => 36,
+            Kind::EscortingPayload => 38,
+            Kind::DefendingPayload => 39,
+            Kind::PayloadReachedCheckpoint => 40,
+            Kind::PayloadCheckpointAssist => 41,
+            Kind::PayloadRetreatInitiated => 42,
+            Kind::PayloadRetreatStopped => 43,
         }
     }
 
@@ -88,6 +101,10 @@ impl Kind {
             Kind::Capturing | Kind::Clearing | Kind::ReCapturing => 25,
             Kind::Captured | Kind::Cleared => 100,
             Kind::CaptureAssist | Kind::ClearAssist | Kind::Contesting => 50,
+            Kind::EscortingPayload | Kind::DefendingPayload => 50,
+            Kind::PayloadReachedCheckpoint => 500,
+            Kind::PayloadCheckpointAssist => 100,
+            Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 200,
         }
     }
 
@@ -95,7 +112,9 @@ impl Kind {
     fn interval(self) -> f32 {
         match self {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
-                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting => 1.,
+                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
+                | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -105,7 +124,9 @@ impl Kind {
     pub fn savior(self) -> (i32, i32) {
         match self {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
-                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting => (SAVIOR, 50),
+                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
+                | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }

@@ -38,6 +38,8 @@ pub struct Stats {
     pub headshot_kills: i32,
     /// Kills of enemies who had just damaged a teammate.
     pub savior_kills: i32,
+    /// Seconds spent pushing Escort's payload forward.
+    pub escorting: i32,
 }
 
 pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> Vec<u8> {

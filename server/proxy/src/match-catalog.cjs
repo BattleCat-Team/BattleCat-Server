@@ -70,4 +70,10 @@ function readCatalog(build) {
 }
 
 const CATALOGS = BUILDS.map(readCatalog);
-module.exports = { CATALOGS, nativeGuid };
+
+function objectivesReady(rules, loading) {
+  const attackObjective = rules.escort ? loading.escort : loading.zoneControl;
+  return (!rules.attackDefend || Boolean(attackObjective)) && (!rules.capturePoints || Boolean(loading.domination));
+}
+
+module.exports = { CATALOGS, nativeGuid, objectivesReady };

@@ -174,10 +174,7 @@ impl ZoneControl {
 
     /// Alpha attacks and Bravo defends; other native teams have no role.
     pub fn roles(&self, build: &Build) -> Vec<u8> {
-        let Some(opcode) = build.events.team_roles else { return Vec::new() };
-        let mut w = Writer::default();
-        write_roles(&mut w, self.attacker);
-        w.into_message(opcode)
+        roles(build, self.attacker)
     }
 
     /// Opens the doors of every spawn area in use: a positive state pulses the prop's authored door graph.
@@ -253,6 +250,14 @@ impl ZoneControl {
     }
 }
 
+/// The attack/defend roles (S3 488) with `attacker` attacking.
+pub(super) fn roles(build: &Build, attacker: Team) -> Vec<u8> {
+    let Some(opcode) = build.events.team_roles else { return Vec::new() };
+    let mut w = Writer::default();
+    write_roles(&mut w, attacker);
+    w.into_message(opcode)
+}
+
 fn write_roles(w: &mut Writer<'_>, attacker: Team) {
     for team in 0..12 {
         w.int(match team { 0 | 1 => if team == attacker as i32 { ATTACKER } else { DEFENDER }, _ => 0 });
@@ -260,16 +265,22 @@ fn write_roles(w: &mut Writer<'_>, attacker: Team) {
     w.boolean(false);
 }
 
-fn write_doors(w: &mut Writer<'_>, open: &[Id]) {
+pub(super) fn write_doors(w: &mut Writer<'_>, open: &[Id]) {
+    let records: Vec<_> = open.iter().map(|&prop| (prop, 1)).collect();
+    write_interactions(w, &records);
+}
+
+/// Interactions with their states: a positive state pulses the prop's authored door graph.
+pub(super) fn write_interactions(w: &mut Writer<'_>, records: &[(Id, i32)]) {
     w.int(0); // Persistent state group.
     w.uint(INTERACTIONS);
-    w.uint(u32::try_from(open.len()).expect("door count"));
-    for &prop in open {
+    w.uint(u32::try_from(records.len()).expect("door count"));
+    for &(prop, state) in records {
         // Interaction (`2176940`): prop, player owner, component byte; then state, three flags, deadline, participants.
         w.id(prop);
         w.id(Id::NULL);
         w.byte(0);
-        w.int(1);
+        w.int(state);
         w.boolean(false);
         w.boolean(false);
         w.boolean(false);

@@ -97,6 +97,19 @@ test("automatic handoff allows winner publication; unsupported maps remain in th
   g.advance(3000); g.allocator.tick(); assert.equal(g.matches.size, 0);
 });
 
+test("Escort is playable with its own objectives on Jorvik", () => {
+  const f = setup();
+  f.join();
+  f.join();
+  f.maker.edit(f.lobby.id, "escort", "jorvik", 12);
+  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
+  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
+  assert(catalog.maps.find(map => map.key === "jorvik").playable.includes("escort"));
+  const match = f.allocator.start(f.lobby.id);
+  assert.equal(match.mode, "escort");
+  assert.equal(match.map, "jorvik");
+});
+
 test("match leases track gameplay, reject foreign reports and release empty or abandoned matches", () => {
   const f = setup(), a = f.join(), b = f.join();
   f.maker.finishVoting(f.lobby.id);

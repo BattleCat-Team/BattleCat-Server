@@ -129,6 +129,20 @@ pub struct Events {
     /// The game mode's dynamic props (S3 469, `BCShared_GameModeDynamicPropManagerNetworkEvent`): the props players
     /// can collect, which the mode HUDs list with `GetGameModeDynamicPropsNode`.
     pub game_mode_dynamic_props: Option<u16>,
+    /// Game mode countdown timers (S3 472, `BCShared_GameModeReplicatedTimerNetworkEvent`), such as Escort's time to beat.
+    pub game_mode_timers: Option<u16>,
+    /// Escort's checkpoint volumes (S3 468, `BCShared_GameModeCheckpointVolumeDataNetworkEvent`).
+    pub game_mode_checkpoints: Option<u16>,
+    /// Game mode tracked entities (S3 489, `BCShared_PvPGameModeTrackedEntityNetworkEvent`): the payload and who
+    /// stands at it.
+    pub tracked_entities: Option<u16>,
+    /// The game mode's tracked path (S3 490, `BCShared_PvPGameModeTrackedPathNetworkEvent`).
+    pub tracked_path: Option<u16>,
+    /// Puts an NPC on a baked spline (S3 398, `RShared_NPCSplineNetworkEvent`), changes its speed (399) or its
+    /// progress (400).
+    pub npc_spline: Option<u16>,
+    pub npc_spline_speed: Option<u16>,
+    pub npc_spline_progress: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub throw_confirmation: u16,
@@ -563,6 +577,24 @@ pub struct MatchRules {
     /// Team Elimination's trophy, which wins the round for the team that touches it.
     #[serde(default)]
     pub trophy: Option<TrophyRules>,
+    /// Escort's payload: the attackers push it along the map's path.
+    #[serde(default)]
+    pub escort: Option<EscortRules>,
+}
+
+/// `pvp_gamemodes_dictionnary` Escort attributes.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EscortRules {
+    /// `Escort_Speed`, metres per second with one attacker.
+    pub speed: f32,
+    /// `Escort_SpeedMultiplier2P` and `Escort_SpeedMultiplier3P`: two, and three or more attackers.
+    pub speed_multipliers: [f32; 2],
+    /// `Escort_Radius` and `Escort_Height`: the cylinder around the payload where soldiers escort or block it.
+    pub radius: f32,
+    pub height: f32,
+    /// `Escort_MoveBackDelay`: the payload rolls back after this long without an attacker at it.
+    pub move_back_delay_ms: u64,
 }
 
 /// `pvp_gamemodes_dictionnary` attributes `TeamElimination_TrophyTimer` and `TeamElimination_TrophyRadius`;
@@ -613,9 +645,52 @@ pub struct MapLoading {
     pub team_elimination: Option<TeamElimination>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
+    /// The payload path and checkpoints of the map's `scr_pvp_ESC` root.
+    pub escort: Option<Escort>,
+}
+
+/// Escort (`scr_pvp_esc`): the payload NPC follows the baked spline from its start; checkpoints along it add time and
+/// move the spawns forward. The path's end is the destination.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Escort {
+    /// The baked `SplinePath` (root pin 209), which the client's NPC follower moves the payload along.
+    pub spline: Id,
+    /// The payload NPC template (pin 220, `npc_payload` by default).
+    pub template: Id,
+    /// Doors of the opening spawn areas (pins 222 and 223).
+    pub attacker_doors: Vec<Id>,
+    pub defender_doors: Vec<Id>,
+    /// The spline sampled into world points, at most a metre apart.
+    pub path: Vec<[f32; 3]>,
+    pub checkpoints: Vec<EscortCheckpoint>,
+}
+
+/// A `scr_pvp_ESC_Checkpoint` script and its volume's `VolumeModifier_GameModeCheckpoint`.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EscortCheckpoint {
+    pub volume: Id,
+    /// Metres along the path.
+    pub distance: f32,
+    /// The payload waits here this long before it moves on.
+    pub waiting_ms: u64,
+    /// Round time added when the payload arrives (pin 106).
+    pub bonus_ms: u64,
+    /// `isLastCheckpoint`: the destination.
+    pub last: bool,
+    /// Interactive props that open when the payload arrives (pin 105).
+    pub props: Vec<Id>,
+    /// Doors of the spawn areas the checkpoint activates (pins 113 and 114).
+    pub attacker_doors: Vec<Id>,
+    pub defender_doors: Vec<Id>,
 }
 
 fn one_round() -> i32 { 1 }
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
+}
 
 /// Zone Control: the attackers capture every zone of a phase to open the next one.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -871,7 +946,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     && rules.state_durations_ms.iter().all(|n| *n <= 7 * 24 * 3600 * 1000)
                     && [4, 8, 9, 11].iter().all(|&i| rules.state_durations_ms[i] > 0)
                     && (1..=rules.rounds).contains(&rules.rounds_to_win) && rules.rounds <= 32
-                    && rules.elimination_draws.is_none_or(|draws| draws > 0 && !rules.attack_defend),
+                    && rules.elimination_draws.is_none_or(|draws| draws > 0 && !rules.attack_defend)
+                    && rules.escort.as_ref().is_none_or(|escort| rules.attack_defend && escort.speed > 0. && escort.radius > 0.
+                        && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.)),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
@@ -908,6 +985,20 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     let zone_count = zones.phases.iter().map(|phase| phase.zones.len() as i32).sum::<i32>();
                     anyhow::ensure!(limit.is_none_or(|limit| limit == 100 * zone_count),
                         "the Zone Control score limit differs from {}'s {zone_count} zones in {}", map.key, path.display());
+                }
+                if let Some(escort) = &loading.escort {
+                    let length = escort.path.windows(2).map(|leg| distance(leg[0], leg[1])).sum::<f32>();
+                    let checkpoints = &escort.checkpoints;
+                    // Every checkpoint before the destination starts a spawn phase with an attacker and a defender sector.
+                    let phases = 1 + checkpoints.iter().filter(|checkpoint| !checkpoint.last).count();
+                    anyhow::ensure!(map.modes.iter().any(|m| m == "escort") && loading.spawns.contains_key("escort")
+                        && loading.respawns.get("escort").map_or(0, Vec::len) == 2 * phases
+                        && (2..=4096).contains(&escort.path.len()) && escort.path.iter().flatten().all(|n| n.is_finite() && n.abs() < 100000.)
+                        && escort.spline != Id::NULL && escort.template != Id::NULL && (1..=8).contains(&checkpoints.len())
+                        && checkpoints.windows(2).all(|pair| pair[0].distance < pair[1].distance)
+                        && checkpoints.iter().all(|c| c.distance > 0. && c.distance <= length + 1. && c.waiting_ms <= 60_000 && c.bonus_ms <= 600_000)
+                        && checkpoints.iter().rev().skip(1).all(|c| !c.last),
+                        "invalid Escort data for {} in {}", map.key, path.display());
                 }
                 if let Some(domination) = &loading.domination {
                     let score_ms = domination.points.first().map(|point| point.score_ms);

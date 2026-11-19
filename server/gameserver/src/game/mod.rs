@@ -43,11 +43,12 @@ mod world_info;
 mod world_layers;
 mod zone_control;
 mod domination;
+mod escort;
 mod trophy;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde_json::json;
@@ -71,6 +72,7 @@ use world::{World, WorldKind};
 /// client's input and this request is allowed for, as for shot origins.
 const CAMERA_HEIGHT: f32 = 1.55;
 const CAMERA_TOLERANCE: f32 = 4.;
+const ESCORT_SELECTION_RESEND_MS: u64 = 1000;
 
 pub struct ClientEvent {
     pub stream_type: u16,
@@ -148,6 +150,8 @@ pub struct Member {
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
     overtime_active: bool,
+    /// Next selection resend for an Escort late joiner who has yet to deploy.
+    escort_join_selection_at: Option<u64>,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
@@ -222,7 +226,7 @@ impl Member {
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
-            latency: Arc::default(), in_game_since: None, overtime_active: false, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
@@ -252,11 +256,12 @@ impl Member {
     fn match_plan(&self) -> Option<match_world::Plan> { self.gameplay.as_ref()?.plan }
 
     fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
+        use match_info::GameModeState::*;
+        let playing = snapshot.state == InGame;
+        if self.escort_join_selection_at.is_some() && playing { return ("match-state", Vec::new()); }
+        self.escort_join_selection_at = None;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
-        gameplay.selection_open = matches!(snapshot.state, match_info::GameModeState::WaitingForPlayers
-            | match_info::GameModeState::LoadoutSelection
-            | match_info::GameModeState::FactionAndLoadoutSelection);
-        let playing = snapshot.state == match_info::GameModeState::InGame;
+        gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
         gameplay.match_started = playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
         let label = match snapshot.state {
@@ -270,6 +275,13 @@ impl Member {
             frames.extend(match_info::game_mode_overtime(self.build, snapshot.overtime));
         }
         (label, frames)
+    }
+
+    fn escort_join_selection(&self) -> match_world::Snapshot {
+        let state = match_info::GameModeState::FactionAndLoadoutSelection;
+        let plan = self.match_plan().expect("an Escort member has a match plan");
+        match_world::Snapshot { state, duration: Duration::from_millis(plan.rules.state_durations_ms[state as usize]),
+            elapsed: Duration::ZERO, overtime: None }
     }
 
     /// Where this player's S3 input positions are measured from.
@@ -444,7 +456,13 @@ impl Member {
 
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
-        let frames = self.gameplay.as_mut()?.tick(self.build, &mut self.ids, server_clock);
+        let gameplay = self.gameplay.as_mut()?;
+        let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        // The client can receive the first selection state before its world UI is listening.
+        if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {
+            self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
+            frames.extend(match_info::match_clock(self.build, &self.escort_join_selection()));
+        }
         if !frames.is_empty() {
             return Some((self.gameplay_label("practice-tick", "match-tick"), frames));
         }

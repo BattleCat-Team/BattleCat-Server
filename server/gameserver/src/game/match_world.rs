@@ -47,7 +47,8 @@ impl Plan {
         ensure!(map.modes.contains(&mode.key), "incompatible match map and mode");
         let loading = map.loading.as_ref().context("the map's loading data is not reconstructed")?;
         let rules = mode.rules.as_ref().context("the match clock is not reconstructed")?;
-        ensure!((!rules.attack_defend || loading.zone_control.is_some()) && (!rules.capture_points || loading.domination.is_some())
+        let attack_objective = if rules.escort.is_some() { loading.escort.is_some() } else { loading.zone_control.is_some() };
+        ensure!((!rules.attack_defend || attack_objective) && (!rules.capture_points || loading.domination.is_some())
             && (rules.trophy.is_none() || loading.team_elimination.is_some()), "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
@@ -226,7 +227,8 @@ impl Flow {
         self.current(now)
     }
 
-    fn time_to_beat(&self) -> Option<Duration> {
+    /// The first attack's clear time, which the second attack must beat.
+    pub fn time_to_beat(&self) -> Option<Duration> {
         if self.round > 0 { self.first_clear_time } else { None }
     }
 
@@ -453,7 +455,7 @@ impl Flow {
                     }
                     self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner, scores: self.scores });
                 } else if self.rules.attack_defend {
-                    let winner = if self.scores[self.attacker() as usize] >= self.rules.score_limit {
+                    let winner = if score_reached {
                         self.attacker()
                     } else {
                         match self.attacker() { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
@@ -611,6 +613,7 @@ mod tests {
         assert!(flow.attack_won());
         run_until(&mut flow, GameModeState::PostRoundLogic);
         assert_eq!((flow.winners(), flow.scores()), (vec![Team::Bravo], [150, 151]));
+        assert_eq!(flow.completed_rounds[1].winner, Some(Team::Bravo));
     }
 
     #[test]

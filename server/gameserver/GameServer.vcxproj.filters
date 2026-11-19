@@ -257,6 +257,9 @@
     <None Include="src\game\domination.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\escort.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\events.rs">
       <Filter>src\game</Filter>
     </None>

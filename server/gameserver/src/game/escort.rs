@@ -1,0 +1,574 @@
+//! Escort (`scr_pvp_esc`): the attackers push the payload NPC along the map's path. Defenders at the payload stop it;
+//! left alone long enough it rolls back, but never behind a checkpoint it reached. Checkpoints hold the payload,
+//! add round time and move both teams' spawns forward; the path's end delivers it.
+//!
+//! The client moves the payload itself: its NPC movement controller follows the baked spline at the replicated speed
+//! (`RShared_NPCSplineNetworkEvent` and its speed and progress updates). The HUD reads the payload's progress along
+//! that spline, the attackers at it from the tracked entity, and the checkpoints from their volume data.
+
+use std::time::{Duration, Instant};
+
+use crate::build::{Build, Escort as Data, EscortRules};
+use crate::content::Spawn;
+use crate::wire::{Id, IdTable, Writer};
+use super::{npc::Npc, score_feedback::Kind, team::Team, world::LOCAL_PLAYER};
+
+/// The payload agent, session-scoped below the dynamic NPC handles.
+pub const PAYLOAD: Id = Id { low: 0x7F00_0000, ..LOCAL_PLAYER };
+/// The HUD scales the attackers' score by this: a team score is its best payload progress in thousandths.
+const SCORE_SCALE: f32 = 1000.;
+/// While the payload moves, its position and progress are resent this often to correct the client's follower.
+const RESYNC: Duration = Duration::from_millis(500);
+
+/// What changed in one update.
+#[derive(Debug, Default, PartialEq)]
+pub struct Update {
+    /// Attackers are at the payload, including while defenders contest it.
+    pub objective_active: bool,
+    /// The checkpoint the payload just reached, by index.
+    pub reached: Option<usize>,
+    /// The payload arrived at the end of its path.
+    pub delivered: bool,
+    /// The attackers' score changed.
+    pub score: Option<i32>,
+    /// The payload's speed changed, or it needs a position correction.
+    pub motion: bool,
+    /// The payload's new speed, when it changed.
+    pub speed: Option<f32>,
+    /// The soldiers at the payload changed.
+    pub occupants: bool,
+    /// Score events for players (connections). Each `EscortingPayload` is a second of escorting.
+    pub events: Vec<(usize, Kind)>,
+}
+
+pub struct Escort {
+    data: &'static Data,
+    rules: &'static EscortRules,
+    /// Path length and each sampled point's distance along it.
+    length: f32,
+    stations: Vec<f32>,
+    attacker: Team,
+    /// Metres along the path, and the furthest the payload got this round.
+    distance: f32,
+    best: f32,
+    /// Checkpoints the payload has reached.
+    reached: usize,
+    /// The payload waits at a reached checkpoint until then.
+    hold_until: Option<Instant>,
+    /// When an attacker last stood at the payload; play start counts as one.
+    last_escort: Option<Instant>,
+    /// Signed metres per second; negative rolls back.
+    speed: f32,
+    last_tick: Option<Instant>,
+    last_sync: Option<Instant>,
+    /// Connections of the attackers and defenders at the payload.
+    attackers: Vec<usize>,
+    defenders: Vec<usize>,
+    defenders_out: bool,
+    attackers_out: bool,
+    reported_score: i32,
+    /// The payload exists in every client's world; later rounds put it back on its spline.
+    created: bool,
+    /// Seconds toward the next Escorting Payload event of each attacker, and Defending Payload of each defender.
+    escorting: Vec<(usize, f32)>,
+    defending: Vec<(usize, f32)>,
+    /// Attackers who escorted since the last checkpoint: those away from the payload when it arrives earn the assist.
+    assisting: Vec<usize>,
+}
+
+impl Escort {
+    pub fn new(data: &'static Data, rules: &'static EscortRules) -> Self {
+        let mut stations = vec![0.];
+        for leg in data.path.windows(2) { stations.push(stations.last().expect("first station") + distance(leg[0], leg[1])); }
+        Self { data, rules, length: *stations.last().expect("a path"), stations, attacker: Team::Alpha, distance: 0., best: 0.,
+            reached: 0, hold_until: None, last_escort: None, speed: 0., last_tick: None, last_sync: None, attackers: Vec::new(),
+            defenders: Vec::new(), defenders_out: false, attackers_out: false, reported_score: 0, created: false,
+            escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new() }
+    }
+
+    pub fn attacker(&self) -> Team {
+        self.attacker
+    }
+
+    fn defender(&self) -> Team {
+        match self.attacker { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+    }
+
+    /// Puts the payload back at the start for the next attacking team.
+    pub fn start_round(&mut self, attacker: Team) {
+        *self = Self { attacker, created: self.created, ..Self::new(self.data, self.rules) };
+    }
+
+    /// Player preparation: the defenders' doors open. True when the payload must be created, the first time.
+    pub fn open_defenders(&mut self) -> bool {
+        self.defenders_out = true;
+        !std::mem::replace(&mut self.created, true)
+    }
+
+    pub fn preparation_started(&self) -> bool {
+        self.defenders_out
+    }
+
+    /// Play starts: the attackers' doors open and the roll-back delay begins.
+    pub fn open_attackers(&mut self, now: Instant) {
+        self.attackers_out = true;
+        self.last_escort = Some(now);
+    }
+
+    /// Spawn phase: the checkpoints reached before the destination.
+    pub fn phase(&self) -> usize {
+        self.data.checkpoints[..self.reached].iter().filter(|checkpoint| !checkpoint.last).count()
+    }
+
+    /// The respawn sector of `team`: attacker and defender waves alternate per phase (sectors 3, 4, 5...).
+    pub fn respawn_sector(&self, team: Team) -> usize {
+        2 * self.phase() + usize::from(team != self.attacker)
+    }
+
+    pub fn position(&self) -> [f32; 3] {
+        self.point_at(self.distance)
+    }
+
+    fn point_at(&self, at: f32) -> [f32; 3] {
+        let i = self.stations.partition_point(|&station| station <= at).clamp(1, self.stations.len() - 1);
+        let (a, b) = (self.data.path[i - 1], self.data.path[i]);
+        let leg = self.stations[i] - self.stations[i - 1];
+        let t = if leg > 0. { ((at - self.stations[i - 1]) / leg).clamp(0., 1.) } else { 0. };
+        std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t)
+    }
+
+    fn heading(&self) -> f32 {
+        let (a, b) = (self.point_at(self.distance), self.point_at((self.distance + 1.).min(self.length)));
+        (b[0] - a[0]).atan2(b[2] - a[2])
+    }
+
+    fn progress(&self) -> f32 {
+        self.distance / self.length
+    }
+
+    /// Metres along the path.
+    pub fn distance(&self) -> f32 {
+        self.distance
+    }
+
+    pub fn delivered(&self) -> bool {
+        self.distance >= self.length
+    }
+
+    /// The payload for bots: both teams go to it.
+    pub fn objectives(&self) -> Vec<super::bots::Objective> {
+        if !self.attackers_out || self.delivered() { return Vec::new(); }
+        vec![super::bots::Objective { spot: self.position(), held_by: None, captor: None, contested: false }]
+    }
+
+    fn at_payload(&self, feet: [f32; 3]) -> bool {
+        let at = self.position();
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= self.rules.radius && (at[1] - 1. ..=at[1] + self.rules.height).contains(&feet[1])
+    }
+
+    fn escort_speed(&self, attackers: usize) -> f32 {
+        self.rules.speed * match attackers { 0 | 1 => 1., 2 => self.rules.speed_multipliers[0], _ => self.rules.speed_multipliers[1] }
+    }
+
+    /// Moves the payload with the speed of the interval that just passed, then sets the next interval's speed from
+    /// the living soldiers' feet.
+    pub fn tick(&mut self, now: Instant, soldiers: &[(usize, Team, [f32; 3])]) -> Update {
+        let mut update = Update::default();
+        if !self.attackers_out || self.delivered() { return update; }
+        let elapsed = self.last_tick.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let was_holding = self.hold_until.is_some_and(|until| now < until);
+        self.advance(now, elapsed.as_secs_f32() * self.speed, &mut update);
+        self.score_interval(elapsed.as_secs_f32(), was_holding, &mut update);
+
+        let (attacker, defender) = (self.attacker, self.defender());
+        let at = |team| soldiers.iter().filter(|(_, t, feet)| *t == team && self.at_payload(*feet)).map(|(conn, ..)| *conn).collect::<Vec<_>>();
+        let (attackers, defenders) = (at(attacker), at(defender));
+        if attackers != self.attackers || defenders != self.defenders { update.occupants = true; }
+        (self.attackers, self.defenders) = (attackers, defenders);
+        if !self.attackers.is_empty() { self.last_escort = Some(now); }
+        update.objective_active = !self.attackers.is_empty();
+
+        let floor = self.floor();
+        let holding = self.hold_until.is_some_and(|until| now < until);
+        let idle = self.last_escort.is_some_and(|last| now.duration_since(last) >= Duration::from_millis(self.rules.move_back_delay_ms));
+        let speed = if update.delivered || holding {
+            0.
+        } else if !self.attackers.is_empty() {
+            if self.defenders.is_empty() { self.escort_speed(self.attackers.len()) } else { 0. }
+        } else if idle && self.distance > floor {
+            -self.rules.speed
+        } else {
+            0.
+        };
+        if speed < 0. && self.speed >= 0. {
+            let defenders = soldiers.iter().filter(|(_, team, _)| *team == defender).map(|&(conn, ..)| conn);
+            update.events.extend(defenders.map(|conn| (conn, Kind::PayloadRetreatInitiated)));
+        } else if self.speed < 0. && speed >= 0. {
+            update.events.extend(self.attackers.iter().map(|&conn| (conn, Kind::PayloadRetreatStopped)));
+        }
+        if speed != self.speed || self.speed != 0. && self.last_sync.is_none_or(|last| now >= last + RESYNC) {
+            if speed != self.speed { update.speed = Some(speed); }
+            self.speed = speed;
+            self.last_sync = Some(now);
+            update.motion = true;
+        }
+
+        self.best = self.best.max(self.distance);
+        let score = if self.delivered() { SCORE_SCALE as i32 } else { (self.best / self.length * SCORE_SCALE) as i32 };
+        // A thousandth of the path takes the payload a few ticks; the score follows the motion resync instead.
+        if score != self.reported_score && (update.motion || update.reached.is_some()) {
+            self.reported_score = score;
+            update.score = Some(score);
+        }
+        update
+    }
+
+    /// Score events of the interval that just passed, from the soldiers who were at the payload during it: a second
+    /// of pushing it forward earns Escorting Payload (50), a second of stopping it while attackers push Defending
+    /// Payload (50). Reaching a checkpoint rewards the attackers at the payload (500) and those who escorted since the
+    /// last one but left (assist, 100), as `scr_pvp_esc` does; delivery counts as a checkpoint where the path ends
+    /// without one. The per-second rule is server policy.
+    fn score_interval(&mut self, seconds: f32, was_holding: bool, update: &mut Update) {
+        if self.speed > 0. {
+            for &conn in &self.attackers {
+                for _ in 0..accrue(&mut self.escorting, conn, seconds) { update.events.push((conn, Kind::EscortingPayload)); }
+                if !self.assisting.contains(&conn) { self.assisting.push(conn); }
+            }
+        } else if self.speed == 0. && !was_holding && !self.attackers.is_empty() {
+            for &conn in &self.defenders {
+                for _ in 0..accrue(&mut self.defending, conn, seconds) { update.events.push((conn, Kind::DefendingPayload)); }
+            }
+        }
+        if update.reached.is_some() || update.delivered {
+            update.events.extend(self.attackers.iter().map(|&conn| (conn, Kind::PayloadReachedCheckpoint)));
+            let assists = self.assisting.iter().filter(|conn| !self.attackers.contains(conn));
+            update.events.extend(assists.map(|&conn| (conn, Kind::PayloadCheckpointAssist)));
+            self.assisting.clear();
+        }
+    }
+
+    /// The distance below which the payload cannot roll back: the last checkpoint it reached.
+    fn floor(&self) -> f32 {
+        self.reached.checked_sub(1).map_or(0., |last| self.checkpoint_at(&self.data.checkpoints[last]))
+    }
+
+    /// A checkpoint's distance; the destination's volume can sit a little past the sampled path's end.
+    fn checkpoint_at(&self, checkpoint: &crate::build::EscortCheckpoint) -> f32 {
+        checkpoint.distance.min(self.length)
+    }
+
+    fn advance(&mut self, now: Instant, by: f32, update: &mut Update) {
+        if by == 0. { return; }
+        let mut to = (self.distance + by).clamp(self.floor(), self.length);
+        if let Some(checkpoint) = self.data.checkpoints.get(self.reached).filter(|checkpoint| to >= self.checkpoint_at(checkpoint)) {
+            to = self.checkpoint_at(checkpoint);
+            self.hold_until = Some(now + Duration::from_millis(checkpoint.waiting_ms));
+            update.reached = Some(self.reached);
+            self.reached += 1;
+            if checkpoint.last { to = self.length; }
+        }
+        self.distance = to;
+        if self.delivered() { update.delivered = true; }
+    }
+
+    /// Round time a reached checkpoint adds.
+    pub fn bonus(&self, checkpoint: usize) -> Duration {
+        Duration::from_millis(self.data.checkpoints[checkpoint].bonus_ms)
+    }
+
+    /// Every native ID the messages name, for the recipient's ID table.
+    pub fn ids(&self) -> Vec<Id> {
+        let mut ids = vec![Id::NULL, PAYLOAD, self.data.spline, self.data.template];
+        ids.extend(self.data.attacker_doors.iter().chain(&self.data.defender_doors));
+        for checkpoint in &self.data.checkpoints {
+            ids.push(checkpoint.volume);
+            ids.extend(checkpoint.props.iter().chain(&checkpoint.attacker_doors).chain(&checkpoint.defender_doors));
+        }
+        ids
+    }
+
+    /// Opens the doors of every spawn area in use and the props of every reached checkpoint.
+    ///
+    /// A checkpoint prop's graph (`bc_checkpoint_door`) opens on a rising `InteractionOnCooldown`, not on the
+    /// `InteractPulse` that opens spawn doors: interaction state 2 opens it, state 1 does not.
+    pub fn doors(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        const CHECKPOINT_OPEN: i32 = 2;
+        let mut open: Vec<(Id, i32)> = Vec::new();
+        let doors = |ids: &'static [Id]| ids.iter().map(|&door| (door, 1));
+        if self.defenders_out { open.extend(doors(&self.data.defender_doors)); }
+        if self.attackers_out { open.extend(doors(&self.data.attacker_doors)); }
+        for checkpoint in &self.data.checkpoints[..self.reached] {
+            open.extend(checkpoint.props.iter().map(|&prop| (prop, CHECKPOINT_OPEN)));
+            open.extend(doors(&checkpoint.attacker_doors).chain(doors(&checkpoint.defender_doors)));
+        }
+        open.sort_unstable_by_key(|(id, _)| (id.high, id.low));
+        open.dedup_by_key(|(id, _)| *id);
+        if open.is_empty() { return Vec::new(); }
+        let mut w = Writer::with_ids(ids);
+        super::zone_control::write_interactions(&mut w, &open);
+        w.into_message(build.events.object_state)
+    }
+
+    /// Creates the payload where it stands, puts it on its spline and publishes the checkpoints and the path.
+    pub fn show(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let spawn = Spawn { position: self.position(), angle: self.heading() };
+        let mut frames = Npc { entity: PAYLOAD, template: self.data.template, spawn, owner: Id::NULL, instance: Id::NULL }.create(build, ids);
+        frames.extend(self.spline(build, ids));
+        frames.extend(self.checkpoints(build, ids));
+        frames.extend(self.path(build, ids, true));
+        frames
+    }
+
+    /// Restarts the payload on its spline at its position (`RShared_NPCSplineNetworkEvent`, S3 398).
+    pub fn spline(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.npc_spline else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.id(PAYLOAD);
+        w.id(self.data.spline);
+        w.float(self.speed);
+        for value in self.position() { w.float(value); }
+        w.float(self.progress());
+        w.boolean(false);
+        let mut frames = w.into_message(opcode);
+        frames.extend(self.progress_message(build, ids));
+        frames
+    }
+
+    /// The payload's speed with a position correction (S3 399), and its progress (S3 400).
+    pub fn motion(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.npc_spline_speed else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.id(PAYLOAD);
+        w.float(self.speed);
+        for value in self.position() { w.float(value); }
+        w.float(self.progress());
+        let mut frames = w.into_message(opcode);
+        frames.extend(self.progress_message(build, ids));
+        frames.extend(self.path(build, ids, false));
+        frames
+    }
+
+    fn progress_message(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.npc_spline_progress else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.id(PAYLOAD);
+        w.float(self.progress());
+        w.boolean(false);
+        w.into_message(opcode)
+    }
+
+    /// The tracked payload (S3 489): its team, cylinder and the attackers and defenders at it, as `agent` names them
+    /// in the recipient's world.
+    pub fn tracked(&self, build: &Build, ids: &IdTable, agent: impl Fn(usize) -> Option<Id>) -> Vec<u8> {
+        let Some(opcode) = build.events.tracked_entities else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        write_tracked(&mut w, self.attacker, self.rules, &self.attackers.iter().filter_map(|&c| agent(c)).collect::<Vec<_>>(),
+            &self.defenders.iter().filter_map(|&c| agent(c)).collect::<Vec<_>>());
+        w.into_message(opcode)
+    }
+
+    /// Checkpoint volume data (S3 468): each volume's progress along the path, waiting time in seconds, index and
+    /// whether it is the destination.
+    fn checkpoints(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.game_mode_checkpoints else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.uint(u32::try_from(self.data.checkpoints.len()).expect("checkpoint count"));
+        for (index, checkpoint) in self.data.checkpoints.iter().enumerate() {
+            w.id(checkpoint.volume);
+            w.float(self.checkpoint_at(checkpoint) / self.length);
+            w.float(checkpoint.waiting_ms as f32 / 1000.);
+            w.int(index as i32 + 1);
+            w.boolean(checkpoint.last);
+        }
+        w.into_message(opcode)
+    }
+
+    /// The tracked path (S3 490, `BCShared_PvPTrackedPathInfo`): whether the points and the current point follow,
+    /// the current point, then the points.
+    fn path(&self, build: &Build, ids: &IdTable, points: bool) -> Vec<u8> {
+        let Some(opcode) = build.events.tracked_path else { return Vec::new() };
+        let mut w = Writer::with_ids(ids);
+        w.boolean(points);
+        w.boolean(true);
+        for value in self.position() { w.float(value); }
+        if points {
+            w.uint(u32::try_from(self.data.path.len()).expect("path length"));
+            for point in &self.data.path { for value in *point { w.float(value); } }
+        }
+        w.into_message(opcode)
+    }
+}
+
+/// The time to beat after a delivered first attack (S3 472): a `BestTime` countdown (`GameModeReplicatedTimerType` 2)
+/// that `scr_pvp_esc` starts with the first round's time in milliseconds and the HUD shows for the first team.
+pub fn best_time(build: &Build, ids: &IdTable, total: Duration, remaining: Duration) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_timers else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    write_best_time(&mut w, total, remaining);
+    w.into_message(opcode)
+}
+
+fn write_best_time(w: &mut Writer<'_>, total: Duration, remaining: Duration) {
+    const BEST_TIME: i32 = 2;
+    // Timer records (`D296D90`): total and remaining milliseconds, paused, owner entity, type; then removals.
+    w.uint(1);
+    w.i64(total.as_millis() as i64);
+    w.i64(remaining.as_millis() as i64);
+    w.boolean(false);
+    w.id(Id::NULL);
+    w.int(BEST_TIME);
+    w.uint(0);
+}
+
+fn write_tracked(w: &mut Writer<'_>, attacker: Team, rules: &EscortRules, attackers: &[Id], defenders: &[Id]) {
+    w.uint(1);
+    w.id(PAYLOAD);
+    w.int(attacker as i32);
+    w.float(rules.radius);
+    w.float(rules.height);
+    for agents in [attackers, defenders] {
+        w.uint(u32::try_from(agents.len()).expect("agent count"));
+        for &agent in agents { w.id(agent); }
+    }
+    w.uint(0);
+}
+
+/// Adds `seconds` to `conn`'s running time and takes the whole seconds it completes.
+fn accrue(times: &mut Vec<(usize, f32)>, conn: usize, seconds: f32) -> u32 {
+    let index = times.iter().position(|&(known, _)| known == conn).unwrap_or_else(|| { times.push((conn, 0.)); times.len() - 1 });
+    let time = &mut times[index].1;
+    *time += seconds;
+    let whole = time.floor();
+    *time -= whole;
+    whole as u32
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::season3;
+
+    fn esperanza() -> Escort {
+        let build = season3();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == "esperanza").unwrap();
+        let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
+        Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap())
+    }
+
+    fn run(escort: &mut Escort, now: &mut Instant, seconds: f32, soldiers: &[(usize, Team, [f32; 3])]) -> Vec<Update> {
+        let mut updates = Vec::new();
+        for _ in 0..(seconds * 10.).round() as usize {
+            *now += Duration::from_millis(100);
+            let feet: Vec<_> = soldiers.iter().map(|&(conn, team, _)| (conn, team, escort.position())).collect();
+            let soldiers = if soldiers.iter().any(|s| s.2 != [0.; 3]) { soldiers.to_vec() } else { feet };
+            updates.push(escort.tick(*now, &soldiers));
+        }
+        updates
+    }
+
+    #[test]
+    fn one_attacker_pushes_the_payload_at_two_metres_per_second_and_a_defender_stops_it() {
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        assert_eq!(escort.tick(now, &[(1, Team::Alpha, escort.position())]), Update::default(), "nothing moves before play");
+        escort.open_attackers(now);
+        run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
+        assert!((escort.distance - 19.8).abs() < 0.3, "{}", escort.distance);
+        let at = escort.distance;
+        run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [0.; 3])]);
+        assert!((escort.distance - at).abs() < 0.25, "a contest stops it");
+        run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (3, Team::Alpha, [0.; 3]), (4, Team::Alpha, [0.; 3])]);
+        assert!((escort.distance - at - 13.).abs() < 0.4, "three attackers push it 1.3 times faster: {}", escort.distance - at);
+    }
+
+    #[test]
+    fn checkpoints_hold_add_time_move_spawns_and_stop_the_roll_back() {
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        escort.open_attackers(now);
+        let first = escort.data.checkpoints[0].distance;
+        let updates = run(&mut escort, &mut now, first / 2. + 1., &[(1, Team::Alpha, [0.; 3])]);
+        assert_eq!(updates.iter().filter_map(|u| u.reached).collect::<Vec<_>>(), [0]);
+        assert_eq!((escort.distance, escort.phase(), escort.respawn_sector(Team::Alpha), escort.respawn_sector(Team::Bravo)), (first, 1, 2, 3));
+        assert_eq!(escort.bonus(0), Duration::from_secs(120));
+        // It waits at the checkpoint, then rolls back only to it once left alone.
+        run(&mut escort, &mut now, 4., &[(1, Team::Alpha, [0.; 3])]);
+        assert_eq!(escort.distance, first);
+        run(&mut escort, &mut now, 3., &[(1, Team::Alpha, [0.; 3])]);
+        assert!(escort.distance > first);
+        let away = [(1, Team::Alpha, [0., -100., 0.])];
+        run(&mut escort, &mut now, 19., &away);
+        let pushed = escort.distance;
+        assert!(pushed > first);
+        run(&mut escort, &mut now, 10., &away);
+        assert_eq!(escort.distance, first, "rolled back to the checkpoint");
+        assert!(escort.best >= pushed);
+    }
+
+    #[test]
+    fn the_score_is_the_best_progress_in_thousandths_and_delivery_scores_the_limit() {
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        escort.open_attackers(now);
+        let mut delivered = false;
+        for _ in 0..400 {
+            delivered |= run(&mut escort, &mut now, 1., &[(1, Team::Alpha, [0.; 3])]).iter().any(|u| u.delivered);
+        }
+        assert!(delivered && escort.delivered());
+        assert_eq!(escort.reported_score, 1000);
+        assert_eq!(escort.reached, escort.data.checkpoints.len());
+    }
+
+    fn count(updates: &[Update], conn: usize, kind: Kind) -> usize {
+        updates.iter().flat_map(|u| &u.events).filter(|&&(c, k)| c == conn && k == kind).count()
+    }
+
+    #[test]
+    fn escorting_defending_checkpoints_and_the_roll_back_score_their_players() {
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        escort.open_attackers(now);
+        let mut updates = run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
+        assert!((9..=10).contains(&count(&updates, 1, Kind::EscortingPayload)), "a second at the moving payload is one event");
+        updates = run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [0.; 3])]);
+        assert!((4..=5).contains(&count(&updates, 2, Kind::DefendingPayload)));
+        assert!(count(&updates, 1, Kind::EscortingPayload) <= 1, "only the push before the contest completes a second");
+        // Player 3 escorts for a while and leaves; player 1 brings the payload to the first checkpoint.
+        run(&mut escort, &mut now, 3., &[(1, Team::Alpha, [0.; 3]), (3, Team::Alpha, [0.; 3])]);
+        let first = escort.data.checkpoints[0].distance;
+        let mut updates = Vec::new();
+        while escort.reached == 0 { updates.extend(run(&mut escort, &mut now, 0.1, &[(1, Team::Alpha, [0.; 3])])); }
+        assert_eq!((count(&updates, 1, Kind::PayloadReachedCheckpoint), count(&updates, 3, Kind::PayloadCheckpointAssist)), (1, 1));
+        assert_eq!(count(&updates, 1, Kind::PayloadCheckpointAssist), 0);
+        assert_eq!(escort.distance, first);
+        // Pushed past it and left alone, the payload rolls back: the defenders earn the retreat, an attacker stops it.
+        run(&mut escort, &mut now, 8., &[(1, Team::Alpha, [0.; 3])]);
+        let away = [(1, Team::Alpha, [0., -100., 0.]), (2, Team::Bravo, [0., -100., 0.])];
+        let updates = run(&mut escort, &mut now, 21., &away);
+        assert_eq!(count(&updates, 2, Kind::PayloadRetreatInitiated), 1);
+        let updates = run(&mut escort, &mut now, 0.3, &[(1, Team::Alpha, [0.; 3])]);
+        assert_eq!(count(&updates, 1, Kind::PayloadRetreatStopped), 1);
+    }
+
+    #[test]
+    fn messages_match_their_native_layouts() {
+        let build = season3();
+        let escort = esperanza();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&escort.ids());
+        let mut w = Writer::default();
+        write_tracked(&mut w, Team::Bravo, escort.rules, &[LOCAL_PLAYER], &[]);
+        let bytes = w.into_bytes();
+        let mut r = crate::wire::Reader::new(&bytes);
+        assert_eq!(r.uint().unwrap(), 1);
+        r.raw_id().unwrap();
+        assert_eq!(r.int().unwrap(), Team::Bravo as i32);
+        assert!(!escort.show(build, &ids).is_empty());
+        assert!(!escort.motion(build, &ids).is_empty());
+    }
+}
