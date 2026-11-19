@@ -756,6 +756,30 @@ pub struct WeaponCombat {
     /// Rounds per minute; `burst_rpm` inside a burst, 0 for weapons without bursts.
     pub rpm: f32,
     pub burst_rpm: f32,
+    /// Hip-fire spread and sprint delays; only builds with player bots need them.
+    pub hip_fire: Option<HipFire>,
+}
+
+/// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
+/// firing, counting each round for `increase_ms`, and narrows back over `recover_ms`. Movement faster than
+/// `movement_threshold` adds up to `movement` degrees, reached at `movement_speed_cap` more metres per second.
+/// A sprinting soldier fires `sprint_shoot_delay_ms` after it stops sprinting, and sprints again
+/// `shoot_sprint_delay_ms` after a round.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HipFire {
+    pub min: f32,
+    pub max: f32,
+    /// Rounds spread evenly over the cone rather than towards its centre.
+    pub uniform: bool,
+    pub increase_ms: u64,
+    pub grow_ms: u64,
+    pub recover_ms: u64,
+    pub movement: f32,
+    pub movement_speed_cap: f32,
+    pub movement_threshold: f32,
+    pub sprint_shoot_delay_ms: u64,
+    pub shoot_sprint_delay_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
@@ -912,6 +936,13 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                 && weapon.ranges.iter().all(|n| n.is_finite() && *n > 0.)
                 && weapon.ranges.windows(2).all(|n| n[0] <= n[1])
                 && (1..=64).contains(&weapon.bullets_per_round), "invalid weapon combat data in {}", path.display());
+            anyhow::ensure!(weapon.hip_fire.is_some() || !build.matchmaking.player_bots, "player bots need every weapon's hip fire in {}",
+                path.display());
+            if let Some(spread) = weapon.hip_fire {
+                anyhow::ensure!([spread.min, spread.max, spread.movement, spread.movement_threshold].iter().all(|n| n.is_finite() && *n >= 0.)
+                    && spread.min <= spread.max && spread.movement_speed_cap > 0. && spread.grow_ms > 0 && spread.recover_ms > 0,
+                    "invalid weapon spread in {}", path.display());
+            }
         }
         for bonus in build.combat.modifiers.values() {
             anyhow::ensure!([bonus.damage, bonus.head_flat, bonus.head_mod].iter().chain(&bonus.ranges)

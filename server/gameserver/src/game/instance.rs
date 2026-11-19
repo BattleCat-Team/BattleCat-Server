@@ -238,6 +238,14 @@ fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool
     sees(collision, &[], observer, target)
 }
 
+/// `in_sight` of a soldier whose body has `scale` of a standing one's height (crouched or sliding),
+/// using the same sight and smoke-cloud visibility rules as nameplates.
+fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3], scale: f32) -> bool {
+    let eye = above(observer, EYE_HEIGHT);
+    SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked(eye, point, Query::Sight)
+        && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
+}
+
 /// `in_sight` where smoke clouds (landing point and cylinder) also block the view.
 fn sees(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3]) -> bool {
     let eye = above(observer, EYE_HEIGHT);
@@ -445,7 +453,7 @@ impl Instance {
             }
             return;
         };
-        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..), .. }) {
+        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..) | admin::Command::BotAmmo(_), .. }) {
             let Input::Admin { command, answer, .. } = input else { unreachable!() };
             let _ = answer.send(self.match_command(command));
             return;
@@ -1073,7 +1081,7 @@ impl Instance {
         if let Some(target) = target {
             if gameplay.destroyed_popup.kind() != kind { gameplay.destroyed_popup = score_feedback::Popup::new(kind); }
             let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
-                streak: 0, kill_assist: false, savior: false };
+                streak: 0, kill_assist: false, savior: false, objective: None };
             frames.extend(gameplay.destroyed_popup.add(member.build, record, now, &member.ids));
         }
         if !frames.is_empty() { self.members[receiver].send((tag, frames), &self.log); }
@@ -1097,13 +1105,116 @@ impl Instance {
             (seat.member.team.is_some_and(|other| other != team) && player.alive())
                 .then_some((remote.entity, index, player.ignores_headshot_multiplier()))
         }).collect();
+        let teammates: Vec<Id> = self.members.iter().filter_map(|seat| {
+            let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
+            (seat.member.team == Some(team) && seat.member.gameplay.as_ref()?.player.alive()).then_some(remote.entity)
+        }).collect();
+        let hostile_barriers: Vec<_> = self.members.iter().filter_map(|seat| {
+            let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+            (device.blocking() && device.team(seat.member.team).is_some_and(|t| t != team)).then_some(device)
+        }).collect();
         let mut hits = HashMap::<usize, PlayerHit>::new();
         let mut shield_hits = Vec::new();
         let mut refused = Vec::new();
         for ray in &shot.action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
-            let Some((hit, victim, hard_headed)) = ray.hits.iter().find_map(|hit| victims.iter()
-                .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed))) else { continue; };
+            let direct = ray.hits.iter().find_map(|hit| victims.iter()
+                .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed)));
+            let Some((hit, victim, hard_headed)) = direct else {
+                // If the client's raycast stopped on a teammate's body, continue the ray past the teammate
+                // to check for enemies behind them (respecting walls, hostile Mag Barriers, Aegis and shields).
+                let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else { continue; };
+                let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
+                if muzzle_offset > MUZZLE_TOLERANCE { continue; }
+                let to_end = [ray.end[0] - origin[0], ray.end[1] - origin[1], ray.end[2] - origin[2]];
+                let len = (to_end[0] * to_end[0] + to_end[1] * to_end[1] + to_end[2] * to_end[2]).sqrt();
+                let dir = if len > 1e-3 { [to_end[0] / len, to_end[1] / len, to_end[2] / len] } else {
+                    let to_mate = [mate_hit.impact[0] - origin[0], mate_hit.impact[1] - origin[1], mate_hit.impact[2] - origin[2]];
+                    let mlen = (to_mate[0] * to_mate[0] + to_mate[1] * to_mate[1] + to_mate[2] * to_mate[2]).sqrt();
+                    if mlen <= 1e-3 { continue; }
+                    [to_mate[0] / mlen, to_mate[1] / mlen, to_mate[2] / mlen]
+                };
+                let far = [origin[0] + dir[0] * 150., origin[1] + dir[1] * 150., origin[2] + dir[2] * 150.];
+                let mut stop = collision.and_then(|c| c.impact(origin, far, Query::Shot)).map_or(150., |at| distance(origin, at));
+                for barrier in &hostile_barriers {
+                    if let Some((_, dist)) = barrier.hit_segment(origin, far) { stop = stop.min(dist); }
+                }
+                for &(_, enemy_idx, _) in &victims {
+                    let enemy_player = &self.members[enemy_idx].member.gameplay.as_ref().expect("victim plays").player;
+                    if enemy_player.abilities.equipped.and_then(|e| e.object()).is_some() {
+                        let center = above(enemy_player.position.position, 1.0);
+                        let oc = [origin[0] - center[0], origin[1] - center[1], origin[2] - center[2]];
+                        let c = oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2] - 9.0;
+                        if c > 0. {
+                            let b = oc[0] * dir[0] + oc[1] * dir[1] + oc[2] * dir[2];
+                            let disc = b * b - c;
+                            if disc >= 0. {
+                                let t = -b - disc.sqrt();
+                                if t > 0. { stop = stop.min(t); }
+                            }
+                        }
+                    }
+                }
+                let mate_dist = distance(origin, mate_hit.impact);
+                let mut best: Option<(f32, usize, bool, [f32; 3], TargetPart, u64, bool)> = None;
+                for &(_, enemy_idx, enemy_hard_headed) in &victims {
+                    let enemy = &self.members[enemy_idx].member;
+                    let enemy_player = &enemy.gameplay.as_ref().expect("victim plays").player;
+                    let scale = if enemy_player.crouched { super::bots::CROUCHED_SCALE } else { 1. };
+                    let body = 1.8 * scale;
+                    for (age, feet) in enemy_player.positions(enemy.server_clock()) {
+                        if age > rewind { continue; }
+                        let (dx, dz) = (origin[0] - feet[0], origin[2] - feet[2]);
+                        let a = dir[0] * dir[0] + dir[2] * dir[2];
+                        if a < 1e-6 { continue; }
+                        let b = 2. * (dx * dir[0] + dz * dir[2]);
+                        let c = dx * dx + dz * dz - 0.38 * 0.38;
+                        let root = b * b - 4. * a * c;
+                        if root < 0. { continue; }
+                        let near = (-b - root.sqrt()) / (2. * a);
+                        if near <= mate_dist || near >= stop { continue; }
+                        let h = origin[1] + dir[1] * near - feet[1];
+                        if !(0. ..=body).contains(&h) { continue; }
+                        if best.is_some_and(|(d, ..)| near >= d) { continue; }
+                        let impact = [origin[0] + dir[0] * near, origin[1] + dir[1] * near, origin[2] + dir[2] * near];
+                        let hit_shield = enemy_player.abilities.shield_part().is_some() && {
+                            let to_shooter = [origin[0] - feet[0], origin[2] - feet[2]];
+                            let slen = to_shooter[0].hypot(to_shooter[1]).max(1e-4);
+                            let hdg = enemy_player.position.angle;
+                            (hdg.sin() * to_shooter[0] + hdg.cos() * to_shooter[1]) / slen > 0.15
+                        };
+                        let part = if hit_shield { TargetPart::Body } else {
+                            match h / scale {
+                                y if y >= 1.5 => TargetPart::Head,
+                                y if y >= 1.15 => TargetPart::UpperBody,
+                                y if y >= 0.9 => TargetPart::MiddleBody,
+                                y if y >= 0.7 => TargetPart::LowerBody,
+                                y if y >= 0.4 => TargetPart::UpperLegs,
+                                _ => TargetPart::LowerLegs,
+                            }
+                        };
+                        best = Some((near, enemy_idx, enemy_hard_headed, impact, part, age, hit_shield));
+                    }
+                }
+                if let Some((range, victim, hard_headed, impact, part, age, hit_shield)) = best {
+                    let amount = if part == TargetPart::Head && hard_headed {
+                        super::practice_targets::base_damage(weapon, shot.bonus, range)
+                    } else {
+                        super::practice_targets::damage(weapon, shot.bonus, range, part)
+                    };
+                    if amount > 0. {
+                        if hit_shield {
+                            shield_hits.push((victim, PlayerHit { origin, impact, part, amount, rewind: age, melee: false, hard_headed: false }));
+                        } else {
+                            let negated = part == TargetPart::Head && hard_headed;
+                            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact, part, amount: 0., rewind: age, melee: false, hard_headed: negated });
+                            entry.amount += amount;
+                            if part == TargetPart::Head { entry.part = part; entry.hard_headed = negated; }
+                        }
+                    }
+                }
+                continue;
+            };
             let target = &self.members[victim].member;
             let positions = target.gameplay.as_ref().expect("a victim plays").player.positions(target.server_clock()).collect::<Vec<_>>();
             let shield = target.gameplay.as_ref().expect("a victim plays").player.abilities.shield_part();
@@ -1366,6 +1477,11 @@ impl Instance {
             return;
         }
         let savior = killed && self.saved_teammate(shooter, victim_conn);
+        let objective_bonus = if killed {
+            let shooter_pos = self.members[shooter].member.gameplay.as_ref().map(|g| g.player.position.position);
+            self.members[shooter].member.team.zip(shooter_pos)
+                .and_then(|(team, killer_feet)| self.domination.as_ref()?.kill_bonus(team, killer_feet, position))
+        } else { None };
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
         member.stats.kills += i32::from(killed);
@@ -1380,7 +1496,8 @@ impl Instance {
             member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
             member.stats.score += score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(player.streak)
-                + if savior { score_feedback::Kind::Kill.savior().1 } else { 0 };
+                + if savior { score_feedback::Kind::Kill.savior().1 } else { 0 }
+                + score_feedback::objective_score(objective_bonus);
             player.streak
         } else { 0 };
         let now = member.server_clock();
@@ -1392,7 +1509,7 @@ impl Instance {
             let sources = &member.build.event_sources;
             let source = if hit.melee { sources.melee_attack } else if hit.part == TargetPart::Head { sources.headshot_kill } else { 0 };
             let clock = gameplay.player.snapshot_clock(member.build, now);
-            let record = score_feedback::Record { target, source, clock, streak, kill_assist: false, savior };
+            let record = score_feedback::Record { target, source, clock, streak, kill_assist: false, savior, objective: objective_bonus };
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
             frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
                 super::abilities::ChargeEvent::Kill, &member.ids));
@@ -1444,6 +1561,17 @@ impl Instance {
                 self.send_scores([alpha, bravo]);
                 Ok(json!({"instance": self.id, "alpha": alpha, "bravo": bravo}))
             }
+            admin::Command::BotAmmo(enabled) => {
+                let mut count = 0usize;
+                for seat in &mut self.members {
+                    if seat.member.brain.is_none() { continue; }
+                    if let Some(gameplay) = seat.member.gameplay.as_mut() {
+                        gameplay.player.set_infinite_ammo(seat.member.build, enabled, &seat.member.ids);
+                        count += 1;
+                    }
+                }
+                Ok(json!({"instance": self.id, "bots": count, "infiniteAmmo": enabled}))
+            }
             _ => unreachable!("only match commands"),
         }
     }
@@ -1468,7 +1596,7 @@ impl Instance {
         member.stats.score += kind.score(member.build);
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
-            streak: 0, kill_assist, savior: false };
+            streak: 0, kill_assist, savior: false, objective: None };
         let popup = if kill_assist { &mut gameplay.popup } else { &mut gameplay.assist_popup };
         let mut frames = popup.add(member.build, record, now, &member.ids);
         let event = if kill_assist { super::abilities::ChargeEvent::KillAssist } else { super::abilities::ChargeEvent::DamageAssist };
@@ -1485,13 +1613,33 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         let Some(Some(remote)) = member.remotes.get(&other) else { return; };
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
-            streak: 0, kill_assist: false, savior };
+            streak: 0, kill_assist: false, savior, objective: None };
         let popup = if kind == score_feedback::Kind::Heal { &mut gameplay.heal_popup } else { &mut gameplay.blocking_popup };
         let (score, frames) = popup.accumulate(member.build, other, amount, record, now, &member.ids);
         if score == 0 { return; }
         member.stats.score += score;
         seat.send(("support-score", frames), &self.log);
         self.sync_match_roster(false);
+    }
+
+    /// Objective score event (Capturing, Clearing, Captured, Cleared, Assist, Contesting, Re-Capturing).
+    fn credit_objective(&mut self, conn: usize, kind: score_feedback::Kind, target: Id) {
+        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
+        let member = &mut seat.member;
+        let now = member.server_clock();
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        member.stats.score += kind.score(member.build);
+        let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
+            streak: 0, kill_assist: false, savior: false, objective: None };
+        let popup = if let Some(popup) = gameplay.objective_popups.iter_mut().find(|p| p.kind() == kind) {
+            popup
+        } else {
+            gameplay.objective_popups.push(score_feedback::Popup::new(kind));
+            gameplay.objective_popups.last_mut().expect("pushed popup")
+        };
+        let mut frames = super::events::announce(member.build, &mut member.ids, &[target]);
+        frames.extend(popup.add(member.build, record, now, &member.ids));
+        seat.send(("objective-score", frames), &self.log);
     }
 
     fn later_round(&self) -> bool {
@@ -1698,7 +1846,7 @@ impl Instance {
         if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let soldiers: Vec<_> = self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
-            Some((seat.member.team?, gameplay.player.position.position))
+            Some((seat.member.conn(), seat.member.team?, gameplay.player.position.position))
         }).collect();
         let update = points.tick(now, &soldiers);
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(points.objectives()); }
@@ -1714,6 +1862,9 @@ impl Instance {
             self.send_scores(scores);
         }
         if update.points_changed { self.send_points(); }
+        let had_events = !update.events.is_empty();
+        for (conn, kind, target) in update.events { self.credit_objective(conn, kind, target); }
+        if had_events { self.sync_match_roster(false); }
     }
 
     fn send_points(&mut self) {
@@ -3222,21 +3373,35 @@ impl Instance {
 
     /// Plays each bot's input of this tick as its client would send it.
     fn run_bots(&mut self) {
+        let clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
+            let (build, now) = (seat.member.build, seat.member.server_clock());
+            let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
+            clouds.into_iter().map(move |(at, item, _)| (at, build.smoke_clouds[&item]))
+        }).collect();
+        let barriers: Vec<_> = self.members.iter().filter_map(|seat| {
+            let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+            device.blocking().then_some((device.team(seat.member.team), device))
+        }).collect();
         let snapshots: Vec<_> = self.members.iter().filter_map(|seat| {
             let player = &seat.member.gameplay.as_ref()?.player;
             Some(super::bots::Snapshot { conn: seat.member.conn(), team: seat.member.team, position: player.position.position,
-                alive: player.alive() })
+                heading: player.position.angle, alive: player.alive(), crouched: player.crouched,
+                shield_part: player.abilities.shield_part(),
+                aegis: player.abilities.equipped.and_then(|e| e.object()).is_some() })
         }).collect();
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
+            let team = seat.member.team;
+            let hostile_barriers: Vec<_> = barriers.iter()
+                .filter(|&&(device_team, _)| device_team.is_some() && device_team != team)
+                .map(|&(_, device)| device).collect();
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
             let roam = self.roam.as_mut().expect("bots roam their match").get();
-            let event = seat.member.bot_input(&snapshots, |from, to| collision.is_none_or(|collision| in_sight(collision, from, to)), roam);
-            if let Some(event) = event {
-                let conn = seat.member.conn();
-                self.handle(Input::Client { conn, event });
-            }
+            let events = seat.member.bot_input(&snapshots, &hostile_barriers,
+                |from, to, scale| collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale)), roam);
+            let conn = seat.member.conn();
+            for event in events { self.handle(Input::Client { conn, event }); }
         }
     }
 
@@ -3541,17 +3706,16 @@ mod tests {
             let bot = &seat.member;
             let name = bot.admission.player.name.as_str();
             assert!(names.insert(name), "{name} plays twice");
+            assert!(name.starts_with("BattleCat Bot "), "{name} uses a BattleCat Bot name");
             let looks: Vec<_> = if bot.team == Some(team::Team::Alpha) {
-                assert!(name.starts_with("VS BOTS DEV "), "{name} joins the player's team as an ally");
                 bots.allies.profiles.iter().collect()
             } else {
-                assert!(name.starts_with("Robo "), "{name} is one of the heroes");
                 bots.heroes.iter().map(|hero| &hero.look).collect()
             };
             let appearance = bot.appearance().unwrap();
             assert!(looks.iter().any(|look| appearance.character == Some(look.character) && appearance.outfit == Some(look.outfit)), "{name} wears its look");
         }
-        assert_eq!(names.iter().filter(|name| name.starts_with("Robo ")).count(), 6, "the bot team has every hero");
+        assert_eq!(names.len(), 11, "every bot has a unique BattleCat Bot name");
         let player = &instance.members[0].member;
         assert!(instance.members[1..].iter().all(|seat| !seat.member.gameplay.as_ref().unwrap().spawned()), "the match has not started");
         assert!(instance.members[1..].iter().all(|seat| matches!(player.remotes.get(&seat.member.conn()), Some(Some(_)))),

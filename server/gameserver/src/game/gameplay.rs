@@ -88,6 +88,8 @@ pub struct Gameplay {
     pub(super) blocking_popup: score_feedback::Popup,
     /// Devices this player destroyed; a different device type replaces the popup.
     pub(super) destroyed_popup: score_feedback::Popup,
+    /// One popup per objective score event type.
+    pub(super) objective_popups: Vec<score_feedback::Popup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +126,7 @@ impl Gameplay {
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
-            destroyed_popup: score_feedback::Popup::default() }
+            destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
     }
 
     pub fn for_match(plan: Plan, outfits: HashMap<Id, Id>) -> Self {
@@ -137,7 +139,7 @@ impl Gameplay {
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
-            destroyed_popup: score_feedback::Popup::default() }
+            destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
@@ -372,6 +374,7 @@ impl Gameplay {
         frames.extend(self.heal_popup.tick(build, server_clock, ids));
         frames.extend(self.blocking_popup.tick(build, server_clock, ids));
         frames.extend(self.destroyed_popup.tick(build, server_clock, ids));
+        for popup in &mut self.objective_popups { frames.extend(popup.tick(build, server_clock, ids)); }
         if !player.alive() && player.abilities.equipped.is_some_and(|skill| skill.flame().is_some()) {
             frames.extend(player.abilities.finish_ultimate(build, ids, server_clock, true, player.inventory.sequence()));
         }

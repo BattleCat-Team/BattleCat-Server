@@ -3,18 +3,18 @@
  "profilePrefix": "b0700000-0000-4000-8000-",
  "allies": {
   "names": [
-   "VS BOTS DEV 1",
-   "VS BOTS DEV 2",
-   "VS BOTS DEV 3",
-   "VS BOTS DEV 4",
-   "VS BOTS DEV 5",
-   "VS BOTS DEV 6",
-   "VS BOTS DEV 7",
-   "VS BOTS DEV 8",
-   "VS BOTS DEV 9",
-   "VS BOTS DEV 10",
-   "VS BOTS DEV 11",
-   "VS BOTS DEV 12"
+   "BattleCat Bot 1",
+   "BattleCat Bot 2",
+   "BattleCat Bot 3",
+   "BattleCat Bot 4",
+   "BattleCat Bot 5",
+   "BattleCat Bot 6",
+   "BattleCat Bot 7",
+   "BattleCat Bot 8",
+   "BattleCat Bot 9",
+   "BattleCat Bot 10",
+   "BattleCat Bot 11",
+   "BattleCat Bot 12"
   ],
   "loadouts": [
    "EC556D615F737E3C00030057331C07C1",

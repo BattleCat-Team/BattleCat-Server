@@ -28,6 +28,9 @@ const MAX_DROP: f32 = 4.;
 const MIN_LEDGE_WIDTH: f32 = 0.4;
 /// Route costs of crossing a ledge on top of its distance, in metres.
 const CLIMB_COST: f32 = 3.;
+/// How far inside its edge a route walks to a ledge, and how close it must get to mantle or drop there.
+const LEDGE_INSET: f32 = 0.05;
+const LEDGE_REACH: f32 = 0.2;
 const DROP_COST: f32 = 1.;
 
 /// Reads `<data>/navigation/<build>/<map>.bcnav` of every match map and the Practice Zone that has one; the season's data
@@ -259,7 +262,9 @@ impl Navigation {
                     if end[j] >= -1e-5 {
                         return None;
                     }
-                    let t = start[j] / (start[j] - end[j]);
+                    // A start on the edge (a portal the previous trace ended on) can round to just outside it.
+                    let inside = start[j].max(0.);
+                    let t = inside / (inside - end[j]);
                     (t >= progress - 1e-6 && t <= 1.).then_some((j, t))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -419,8 +424,18 @@ impl Navigation {
                 continue;
             };
             let ledge = ledges.list[index];
-            let (entry, exit) = if up { (ledge.foot_centre(), ledge.top_centre()) } else { (ledge.top_centre(), ledge.foot_centre()) };
-            legs.extend(self.walk(&piece, at, stand, entry).into_iter().map(Leg::Walk));
+            // Ledge edges are triangle borders, where rounding can put a point just outside its triangle and fail
+            // the trace; the walk ends a little inside instead.
+            let inward = ledge.inward();
+            let inside = |p: Point, side: f32| [p[0] + inward[0] * side * LEDGE_INSET, p[1], p[2] + inward[2] * side * LEDGE_INSET];
+            let (entry, exit) = if up { (inside(ledge.foot_centre(), -1.), ledge.top_centre()) } else { (inside(ledge.top_centre(), 1.), ledge.foot_centre()) };
+            let walk = self.walk(&piece, at, stand, entry);
+            let reached = walk.last().copied().unwrap_or(stand);
+            legs.extend(walk.into_iter().map(Leg::Walk));
+            // A soldier mantles or drops only at the ledge: a route whose walk falls short ends where it stops.
+            if distance(reached, entry) > LEDGE_REACH {
+                return legs;
+            }
             legs.push(if up { Leg::Climb(ledge) } else { Leg::Drop(ledge) });
             (at, stand, piece) = (exit, exit, vec![triangle]);
         }
@@ -544,6 +559,15 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trace_from_a_shared_edge_continues_into_the_next_triangle() {
+        // A square of two triangles; the start lies on their shared diagonal, rounded just outside the first.
+        let mesh = Navigation::new(vec![[0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]], vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+        let (end, points) = mesh.trace(0, [1., 0., 1.0001], [0.5, 0., 1.5]).expect("the trace crosses the diagonal");
+        assert_eq!(end, 1);
+        assert_eq!(points.last(), Some(&[0.5, 0., 1.5]));
+    }
 
     #[test]
     fn an_edge_with_a_third_triangle_links_only_the_first_two() {

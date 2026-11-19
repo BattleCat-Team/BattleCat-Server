@@ -91,10 +91,11 @@ impl ZoneControl {
     }
 
     /// A spot inside each zone of the current phase that is not yet captured: where bots attack and defend.
-    pub fn objectives(&self) -> Vec<[f32; 3]> {
+    pub fn objectives(&self) -> Vec<super::bots::Objective> {
         let Some(phase) = self.data.phases.get(self.phase) else { return Vec::new() };
         phase.zones.iter().zip(&self.zones[self.phase]).filter(|(_, state)| !state.captured)
-            .map(|(zone, _)| { let spot = anchor(zone); [spot[0], zone.floor, spot[1]] }).collect()
+            .map(|(zone, _)| { let spot = anchor(zone); super::bots::Objective { spot: [spot[0], zone.floor, spot[1]], held_by: None, captor: None, contested: false } })
+            .collect()
     }
 
     pub fn open_defenders(&mut self) {

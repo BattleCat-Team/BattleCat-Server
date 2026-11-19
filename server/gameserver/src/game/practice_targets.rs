@@ -147,7 +147,7 @@ impl Targets {
             }
             if target.health == 0. {
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
-                frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: target.entity, source, clock }, now, ids));
+                frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: target.entity, source, clock }, now, ids));
                 target.reset_at = Some(now + target.definition.reset_ms);
                 frames.extend(object_state::prop_inputs(build, &[target.prop], &[(if target.classic { 102 } else { 107 }, false)], ids));
                 if record_stats {
@@ -348,7 +348,7 @@ mod tests {
             }
             assert_eq!(notifications, 1);
             if index == 3 {
-                let kill = score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: targets.targets[0].entity,
+                let kill = score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: targets.targets[0].entity,
                     source: season3().event_sources.headshot_kill, clock: now as i64 };
                 let score = score_feedback::records(season3(), score_feedback::Kind::Kill, &[kill], 1, &[], &ids);
                 assert!(frames.windows(score.len()).any(|window| window == score), "headshot kill icon");
@@ -381,8 +381,8 @@ mod tests {
         }
         kill(&mut targets, &mut popup, &mut ids, 0, 1., 1000);
         let frames = kill(&mut targets, &mut popup, &mut ids, 1, 1.65, 4000);
-        let body = score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: targets.targets[0].entity, source: 0, clock: 1000 };
-        let head = score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: targets.targets[1].entity,
+        let body = score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: targets.targets[0].entity, source: 0, clock: 1000 };
+        let head = score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: targets.targets[1].entity,
             source: season3().event_sources.headshot_kill, clock: 4000 };
         assert_eq!(popup.shown(), [body, head]);
         let score = score_feedback::records(season3(), score_feedback::Kind::Kill, &[body, head], 2, &[], &ids);

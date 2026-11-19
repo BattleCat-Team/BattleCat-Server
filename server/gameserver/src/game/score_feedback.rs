@@ -18,6 +18,18 @@ const KILL_ASSIST: i32 = 5;
 const SAVIOR: i32 = 1;
 const SAVIOR_HEALING: i32 = 17;
 const SAVIOR_BLOCKING: i32 = 20;
+/// Domination's kill bonuses (`score_bonus.juice` "Offensive" 3 and "Defensive" 4, 50 each).
+const OFFENSIVE: i32 = 3;
+const DEFENSIVE: i32 = 4;
+const OBJECTIVE_BONUS_SCORE: i32 = 50;
+
+/// A kill's objective bonus. The game data names the bonuses but not their rules (server policy): a kill in a point
+/// the killer's team owns defends it, a kill in any other point attacks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveBonus {
+    Offensive,
+    Defensive,
+}
 
 /// The score event type a popup lists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,6 +41,15 @@ pub enum Kind {
     Blocking,
     GrenadeDefuse,
     Destroyed(crate::content::DestroyedScore),
+    /// Domination's capture events (`myMergeType` Capture), and Contesting.
+    Capturing,
+    Captured,
+    CaptureAssist,
+    Clearing,
+    Cleared,
+    ClearAssist,
+    ReCapturing,
+    Contesting,
 }
 
 impl Kind {
@@ -44,6 +65,14 @@ impl Kind {
             Kind::Destroyed(DestroyedScore::ShieldDestroyed) => 19,
             Kind::Destroyed(DestroyedScore::DroneDestroyed) => 20,
             Kind::Destroyed(DestroyedScore::SkillDestroyed) => 21,
+            Kind::Capturing => 29,
+            Kind::Captured => 30,
+            Kind::CaptureAssist => 31,
+            Kind::Clearing => 32,
+            Kind::Cleared => 33,
+            Kind::ClearAssist => 34,
+            Kind::ReCapturing => 35,
+            Kind::Contesting => 36,
         }
     }
 
@@ -56,13 +85,17 @@ impl Kind {
             Kind::Blocking => 10,
             Kind::GrenadeDefuse => 50,
             Kind::Destroyed(_) => 50,
+            Kind::Capturing | Kind::Clearing | Kind::ReCapturing => 25,
+            Kind::Captured | Kind::Cleared => 100,
+            Kind::CaptureAssist | Kind::ClearAssist | Kind::Contesting => 50,
         }
     }
 
     /// `ScoreData.myInterval`: the health healed or damage blocked that one event takes.
     fn interval(self) -> f32 {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) => 1.,
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
+                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -71,11 +104,25 @@ impl Kind {
     /// This type's Savior bonus and its score.
     pub fn savior(self) -> (i32, i32) {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) => (SAVIOR, 50),
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
+                | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
     }
+}
+
+/// `BCShared_ScoreEventTypeBonus` of an objective bonus.
+fn objective_bonus(bonus: ObjectiveBonus) -> i32 {
+    match bonus {
+        ObjectiveBonus::Offensive => OFFENSIVE,
+        ObjectiveBonus::Defensive => DEFENSIVE,
+    }
+}
+
+/// A kill's objective bonus score.
+pub fn objective_score(bonus: Option<ObjectiveBonus>) -> i32 {
+    if bonus.is_some() { OBJECTIVE_BONUS_SCORE } else { 0 }
 }
 
 /// The Kill Streak bonus of a life's `streak`th kill.
@@ -94,6 +141,7 @@ pub struct Record {
     pub streak: i32,
     pub kill_assist: bool,
     pub savior: bool,
+    pub objective: Option<ObjectiveBonus>,
 }
 
 impl Record {
@@ -102,6 +150,7 @@ impl Record {
         let streak = streak_bonus(self.streak);
         (streak > 0).then_some((KILL_STREAK, streak)).into_iter()
             .chain(self.savior.then_some(kind.savior()))
+            .chain(self.objective.map(|bonus| (objective_bonus(bonus), OBJECTIVE_BONUS_SCORE)))
             .chain(self.kill_assist.then_some((KILL_ASSIST, 0))).collect()
     }
 
@@ -224,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_savior_kill_names_its_bonus_beside_the_streak() {
-        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 2, kill_assist: false, savior: true };
+        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 2, kill_assist: false, savior: true, objective: None };
         assert_eq!(record.bonuses(Kind::Kill), [(KILL_STREAK, 50), (SAVIOR, 50)]);
         assert_eq!(record.score(crate::build::season3(), Kind::Kill), 200);
     }
@@ -233,7 +282,7 @@ mod tests {
     fn healing_scores_each_completed_interval_per_teammate() {
         let (build, mut ids) = (crate::build::season3(), IdTable::default());
         ids.add(&[TARGET]);
-        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 0, kill_assist: false, savior: false };
+        let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 0, kill_assist: false, savior: false, objective: None };
         let mut popup = Popup::new(Kind::Heal);
         assert_eq!(popup.accumulate(build, 2, 8., record, 0, &ids), (0, Vec::new()));
         assert_eq!(popup.accumulate(build, 3, 8., record, 0, &ids).0, 0, "progress is per teammate");
@@ -249,7 +298,7 @@ mod tests {
 
     #[test]
     fn kill_lists_match_the_original_encoders_decoders_and_validators() {
-        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 1, kill_assist: false, savior: false };
+        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 1, kill_assist: false, savior: false, objective: None };
         let headshot = Record { source: 4, clock: 1_000_500, ..kill };
         let (season2, season3) = (crate::build::season2(), crate::build::season3());
         for (build, kills, expected) in [
@@ -269,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_streak_kill_carries_its_bonus_as_the_original_codecs_encode_it() {
-        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 4, kill_assist: false, savior: false };
+        let kill = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 4, kill_assist: false, savior: false, objective: None };
         assert_eq!(streak_bonus(4), 150);
         for (build, expected) in [(crate::build::season2(), fixture!("season2-target-score-streak-raw")),
             (crate::build::season3(), fixture!("season3-target-score-streak-raw"))] {

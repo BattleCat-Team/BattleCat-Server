@@ -1,5 +1,5 @@
 {
-  "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict; rounds per minute (burstRpm inside a burst) and attachment rate bonuses (WeaponRPMModBonus, WeaponNegativeRPMModBonus) follow the weapon descriptors.",
+  "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict; rounds per minute (burstRpm inside a burst) and attachment rate bonuses (WeaponRPMModBonus, WeaponNegativeRPMModBonus) follow the weapon descriptors; hip fire (`hipFire`: spread in degrees and ms, sprint/shoot delays) follows each weapon juice and its parents (mySpreadMin/Max, mySpreadIncreaseTimeMS, myTimeToMin/MaxAccuracyMS, myMovementModifier, myMovementModifierSpeedCap, myMovementSpreadThreshold, mySprintShootDelayMS, myShootSprintDelayMS).",
   "melee": {
     "damage": 70.0,
     "range": 2.25,
@@ -43,7 +43,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 725,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 267,
+        "shootSprintDelayMs": 150
+      }
     },
     "694566366196C7620002DF68CCF14EE3": {
       "name": "player_weapon_bc_pistol_06_bc_item",
@@ -74,7 +87,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 400,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 6.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 160,
+        "recoverMs": 325,
+        "movement": 6.5,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFD209000331287BAEF969": {
       "name": "player_weapon_bc_smg_mp5_02",
@@ -105,7 +131,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 800,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 175,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05F5FB90F0003BA1A95C668C2": {
       "name": "player_weapon_bc_lmg_m249_item",
@@ -136,7 +175,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 600,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.9,
+        "max": 8.1,
+        "uniform": false,
+        "increaseMs": 275,
+        "growMs": 600,
+        "recoverMs": 1300,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.5,
+        "sprintShootDelayMs": 425,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFE3910003318967A52504": {
       "name": "player_weapon_bc_shotgun_870_02",
@@ -167,7 +219,20 @@
       ],
       "bulletsPerRound": 12,
       "rpm": 80,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.0,
+        "max": 3.6,
+        "uniform": false,
+        "increaseMs": 225,
+        "growMs": 450,
+        "recoverMs": 850,
+        "movement": 0.25,
+        "movementSpeedCap": 3.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 200,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
       "name": "player_weapon_bc_sniper_m44_02",
@@ -198,7 +263,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 48,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 11.0,
+        "max": 13.2,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 150,
+        "recoverMs": 100,
+        "movement": 1.5,
+        "movementSpeedCap": 3.2,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 400,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFEACD000331C139446B47": {
       "name": "player_weapon_bc_dmr_mk20_ssr_02",
@@ -229,7 +307,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 200,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.5,
+        "max": 7.5,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 100,
+        "recoverMs": 500,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 350,
+        "shootSprintDelayMs": 150
+      }
     },
     "F0F399BA62BCC8700002BDDE3A3F63E5": {
       "name": "player_weapon_bc_assaultrifle_06_item",
@@ -260,7 +351,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 300,
-      "burstRpm": 1100
+      "burstRpm": 1100,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 275,
+        "shootSprintDelayMs": 150
+      }
     },
     "6945663662559D1C0002BC94AE29C372": {
       "name": "player_weapon_bc_assaultrifle_ar007_item",
@@ -291,7 +395,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 705,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 260,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFC45A000330FD32B42D10": {
       "name": "player_weapon_bc_assaultrifle_acr_02",
@@ -322,7 +439,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 600,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 320,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E55979300030891AEDA3051": {
       "name": "player_weapon_bc_assaultrifle_ak47_item",
@@ -353,7 +483,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 575,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 300,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E55AD1200030893AD955D49": {
       "name": "player_weapon_bc_assaultrifle_lvoa_item",
@@ -384,7 +527,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 800,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 250,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05E44B0A5000813F7AE5F5875": {
       "name": "player_weapon_bc_assaultrifle_m16_v1",
@@ -415,7 +571,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 275,
-      "burstRpm": 1000
+      "burstRpm": 1000,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 8.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 300,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E556D540003088E999C6E08": {
       "name": "player_weapon_bc_assaultrifle_mdr_item",
@@ -446,7 +615,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 765,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 1.0,
+        "movementSpeedCap": 3.2,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 250,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E5575690003088F6EB37A6F": {
       "name": "player_weapon_bc_dmr_m1a_item",
@@ -477,7 +659,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 185,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.0,
+        "max": 5.0,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 100,
+        "recoverMs": 500,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 350,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFFA50000331D5DBB8EE54": {
       "name": "player_weapon_bc_dmr_svd_02",
@@ -508,7 +703,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 185,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.5,
+        "max": 7.5,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 100,
+        "recoverMs": 500,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 350,
+        "shootSprintDelayMs": 150
+      }
     },
     "F0F399BA62C488100005804A4CA832E3": {
       "name": "player_weapon_bc_lmg_05_item",
@@ -539,7 +747,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 650,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.9,
+        "max": 8.1,
+        "uniform": false,
+        "increaseMs": 275,
+        "growMs": 600,
+        "recoverMs": 1300,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.5,
+        "sprintShootDelayMs": 500,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFD86B000331580175F6A9": {
       "name": "player_weapon_bc_lmg_m60_02",
@@ -570,7 +791,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 500,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.9,
+        "max": 8.1,
+        "uniform": false,
+        "increaseMs": 275,
+        "growMs": 600,
+        "recoverMs": 1300,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.5,
+        "sprintShootDelayMs": 525,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFDA000003316A5C075936": {
       "name": "player_weapon_bc_lmg_rpk_02",
@@ -601,7 +835,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 550,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.5,
+        "max": 7.5,
+        "uniform": false,
+        "increaseMs": 275,
+        "growMs": 600,
+        "recoverMs": 1300,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.5,
+        "sprintShootDelayMs": 475,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05F5FBB1F0003BA28698632CD": {
       "name": "player_weapon_bc_lmg_s86_item",
@@ -632,7 +879,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 650,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.5,
+        "max": 7.5,
+        "uniform": false,
+        "increaseMs": 275,
+        "growMs": 600,
+        "recoverMs": 1300,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.5,
+        "sprintShootDelayMs": 375,
+        "shootSprintDelayMs": 150
+      }
     },
     "1D0A189864A6F5170008BFA9F472FFC8": {
       "name": "player_weapon_bc_mrk_003_item",
@@ -663,7 +923,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 250,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.15,
+        "max": 5.25,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 100,
+        "recoverMs": 500,
+        "movement": 10.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 325,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E544383000309C60895D950": {
       "name": "player_weapon_bc_pistol_93r_item",
@@ -694,7 +967,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 350,
-      "burstRpm": 950
+      "burstRpm": 950,
+      "hipFire": {
+        "min": 4.1,
+        "max": 7.8,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 160,
+        "recoverMs": 325,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "5C421F5C6229DCDF0002D1944C456948": {
       "name": "player_weapon_ultra005_sidearm_item",
@@ -725,7 +1011,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 350,
-      "burstRpm": 950
+      "burstRpm": 950,
+      "hipFire": {
+        "min": 4.1,
+        "max": 7.8,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 160,
+        "recoverMs": 325,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "DD5C99645E55AAE500030890C04AA62F": {
       "name": "player_weapon_bc_pistol_d50_item",
@@ -756,7 +1055,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 200,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 6.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 160,
+        "recoverMs": 325,
+        "movement": 6.5,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EFA354E00088D259DFE13B9": {
       "name": "player_weapon_bc_pistol_m1911_02_item",
@@ -787,7 +1099,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 335,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 6.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 160,
+        "recoverMs": 325,
+        "movement": 6.5,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05FA87675000341B9412ECB82": {
       "name": "player_weapon_bc_pistol_sawedoff_item",
@@ -818,7 +1143,20 @@
       ],
       "bulletsPerRound": 12,
       "rpm": 300,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 4.15,
+        "uniform": false,
+        "increaseMs": 225,
+        "growMs": 450,
+        "recoverMs": 850,
+        "movement": 1.25,
+        "movementSpeedCap": 3.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EFA510C000EAE1925F6932D": {
       "name": "player_weapon_bc_pistol_sw586_item_02",
@@ -849,7 +1187,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 170,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.1,
+        "max": 6.8,
+        "uniform": false,
+        "increaseMs": 50,
+        "growMs": 50,
+        "recoverMs": 325,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "69456636644C4637000FCDFED5554D86": {
       "name": "player_weapon_bc_shotgun_04_item",
@@ -880,7 +1231,20 @@
       ],
       "bulletsPerRound": 9,
       "rpm": 130,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 5.0,
+        "uniform": false,
+        "increaseMs": 225,
+        "growMs": 450,
+        "recoverMs": 850,
+        "movement": 0.25,
+        "movementSpeedCap": 3.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 250,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFE6F40003319DA6FC7575": {
       "name": "player_weapon_bc_shotgun_aa12_02",
@@ -911,7 +1275,20 @@
       ],
       "bulletsPerRound": 12,
       "rpm": 300,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 4.25,
+        "max": 6.0,
+        "uniform": false,
+        "increaseMs": 225,
+        "growMs": 450,
+        "recoverMs": 850,
+        "movement": 0.35,
+        "movementSpeedCap": 3.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 200,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05FA87974000341C5CB55E892": {
       "name": "player_weapon_bc_shotgun_doublebarrel_item",
@@ -942,7 +1319,20 @@
       ],
       "bulletsPerRound": 12,
       "rpm": 200,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 4.0,
+        "uniform": false,
+        "increaseMs": 225,
+        "growMs": 450,
+        "recoverMs": 850,
+        "movement": 0.35,
+        "movementSpeedCap": 3.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 200,
+        "shootSprintDelayMs": 150
+      }
     },
     "F0F399BA62C4884A0005804EBCC31E76": {
       "name": "player_weapon_bc_smg_05_item",
@@ -973,7 +1363,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 725,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 260,
+        "shootSprintDelayMs": 150
+      }
     },
     "6945663662BF2FD10002E378F644CE65": {
       "name": "player_weapon_bc_smg_06_item",
@@ -1004,7 +1407,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 675,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 210,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EDFD4340003313AA01992C1": {
       "name": "player_weapon_bc_smg_mp7_02",
@@ -1035,7 +1451,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 850,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 185,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05F5FDB5700042E7EA68EBA32": {
       "name": "player_weapon_bc_smg_p90_item",
@@ -1066,7 +1495,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 825,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 170,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
       "name": "player_weapon_bc_smg_vector_item",
@@ -1097,7 +1539,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 1000,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.4,
+        "max": 5.2,
+        "uniform": false,
+        "increaseMs": 100,
+        "growMs": 1600,
+        "recoverMs": 500,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 2.5,
+        "sprintShootDelayMs": 180,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05F5FE4ED00042EC058AB59C4": {
       "name": "player_weapon_bc_sniper_l115_item",
@@ -1128,7 +1583,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 42,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 12.0,
+        "max": 14.4,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 150,
+        "recoverMs": 100,
+        "movement": 1.5,
+        "movementSpeedCap": 3.2,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 575,
+        "shootSprintDelayMs": 150
+      }
     },
     "6ACD23B05EE02ED30003EAB4FBB06551": {
       "name": "player_weapon_bc_sniper_tac50_02",
@@ -1159,7 +1627,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 38,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 11.5,
+        "max": 13.8,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 150,
+        "recoverMs": 100,
+        "movement": 1.5,
+        "movementSpeedCap": 3.2,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 625,
+        "shootSprintDelayMs": 150
+      }
     },
     "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
       "name": "player_weapon_bc_pistol_05_item",
@@ -1190,7 +1671,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 155,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 6.2,
+        "uniform": false,
+        "increaseMs": 50,
+        "growMs": 50,
+        "recoverMs": 325,
+        "movement": 7.0,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 150,
+        "shootSprintDelayMs": 150
+      }
     },
     "694566366467DE6E0002BFA90B1954CB": {
       "name": "player_weapon_bc_sniper_004_item",
@@ -1221,7 +1715,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 36,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 11.0,
+        "max": 13.2,
+        "uniform": false,
+        "increaseMs": 200,
+        "growMs": 150,
+        "recoverMs": 100,
+        "movement": 1.5,
+        "movementSpeedCap": 3.2,
+        "movementThreshold": 0.6,
+        "sprintShootDelayMs": 500,
+        "shootSprintDelayMs": 150
+      }
     },
     "5C421F5C6009992D0002D57F52953835": {
       "name": "player_weapon_ultimate_globalpulse",
@@ -1252,7 +1759,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 250,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 3.5,
+        "max": 6.2,
+        "uniform": false,
+        "increaseMs": 150,
+        "growMs": 120,
+        "recoverMs": 325,
+        "movement": 6.5,
+        "movementSpeedCap": 10.0,
+        "movementThreshold": 0.85,
+        "sprintShootDelayMs": 200,
+        "shootSprintDelayMs": 150
+      }
     },
     "E514ACF964F68BC10005E3CDB7AB8853": {
       "name": "player_weapon_Ultimate_Ultra009",
@@ -1283,7 +1803,20 @@
       ],
       "bulletsPerRound": 1,
       "rpm": 1000,
-      "burstRpm": 0
+      "burstRpm": 0,
+      "hipFire": {
+        "min": 0.0,
+        "max": 0.0,
+        "uniform": false,
+        "increaseMs": 150,
+        "growMs": 120,
+        "recoverMs": 325,
+        "movement": 1.75,
+        "movementSpeedCap": 302.0,
+        "movementThreshold": 0.0,
+        "sprintShootDelayMs": 300,
+        "shootSprintDelayMs": 150
+      }
     }
   },
   "modifiers": {

@@ -329,7 +329,7 @@ impl Horde {
             if killed {
                 zombie.died_at = Some(now);
                 let source = if part == TargetPart::Head { build.event_sources.headshot_kill } else { 0 };
-                frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, target: zombie.entity, source, clock }, now, ids));
+                frames.extend(popup.add(build, score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: zombie.entity, source, clock }, now, ids));
                 self.killed += 1;
             }
         }

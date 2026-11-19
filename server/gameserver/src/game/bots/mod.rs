@@ -5,6 +5,8 @@
 mod brain;
 mod record;
 
+pub use brain::Objective;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Context;
@@ -21,7 +23,7 @@ use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
 
-pub use brain::{Brain, Roam, Soldier};
+pub use brain::{Brain, CROUCHED_SCALE, Roam, Soldier};
 
 /// Bot connection numbers stay clear of QUIC's connection IDs.
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
@@ -29,6 +31,8 @@ static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
 const ATTACKED_MS: u64 = 1500;
 /// Input batches arrive on runtime stream 4.
 const INPUT_STREAM: u16 = 4;
+/// Clients send their agent reports on this stream.
+const AGENT_STREAM: u16 = 3;
 
 /// The host's bot setting (server.ini [Matches] Bots).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +43,7 @@ pub enum Difficulty {
 }
 
 impl Difficulty {
-    fn values(self) -> BotDifficulty {
+    pub(super) fn values(self) -> BotDifficulty {
         let difficulties = &content::get().bots.difficulties;
         match self {
             Self::Weak => difficulties.weak,
@@ -72,22 +76,26 @@ struct Pick {
 
 impl Roster {
     /// One of the six heroes when `heroes` and the team still lacks one, otherwise an ally.
+    /// Every bot on both teams takes a unique BattleCat Bot name.
     fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
         let bots = &content::get().bots;
+        let allies = &bots.allies;
+        let names: Vec<usize> = (0..allies.names.len()).filter(|name| !self.names.contains(name)).collect();
+        anyhow::ensure!(!names.is_empty(), "the bot allies have no name left");
+        let name = names[brain.pick(names.len())];
         let open: Vec<usize> = (0..bots.heroes.len()).filter(|hero| heroes && !self.heroes[team].contains(hero)).collect();
         if !open.is_empty() {
             let index = open[brain.pick(open.len())];
             self.heroes[team].push(index);
+            self.names.push(name);
             let hero = &bots.heroes[index];
-            return Ok(Pick { name: bots.allies.names.len() + index, look: &hero.look, loadout: hero.loadout,
+            return Ok(Pick { name, look: &hero.look, loadout: hero.loadout,
                 blocked_ability: Some(hero.blocked_ability) });
         }
-        let allies = &bots.allies;
         let looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
-        let names: Vec<usize> = (0..allies.names.len()).filter(|name| !self.names.contains(name)).collect();
-        anyhow::ensure!(!looks.is_empty() && !names.is_empty(), "the bot allies have no look or name left");
-        let (look, name) = (looks[brain.pick(looks.len())], names[brain.pick(names.len())]);
+        anyhow::ensure!(!looks.is_empty(), "the bot allies have no look left");
+        let look = looks[brain.pick(looks.len())];
         self.looks[team].push(look);
         self.names.push(name);
         Ok(Pick { name, look: &allies.profiles[look], loadout: allies.loadouts[brain.pick(allies.loadouts.len())], blocked_ability: None })
@@ -107,7 +115,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, difficulty: Diffi
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;
-    let mut brain = Brain::new(difficulty.values(), seed);
+    let mut brain = Brain::new(difficulty, seed);
     let pick = roster.pick(team, heroes, &mut brain)?;
     let look = pick.look;
     let admission = Admission::bot(&build.app_build_id, crate::tickets::Player {
@@ -164,30 +172,34 @@ impl LazyRoam {
     }
 }
 
-/// What a bot sees this tick: every other soldier with its team, feet and life.
+/// What a bot sees this tick: every other soldier with its team, feet, facing, life and active shields.
 pub struct Snapshot {
     pub conn: usize,
     pub team: Option<super::team::Team>,
     pub position: [f32; 3],
+    pub heading: f32,
     pub alive: bool,
+    pub crouched: bool,
+    pub shield_part: Option<Id>,
+    pub aegis: bool,
 }
 
 impl Member {
     /// Advances the bot's spawn steps and writes its input since the previous tick; None when it sends nothing.
-    /// `in_sight` tells whether map collision leaves a line of sight between two soldiers' feet positions.
-    pub(super) fn bot_input(&mut self, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool, roam: &mut Roam)
-        -> Option<ClientEvent> {
-        let mut brain = self.brain.take()?;
-        let event = self.think(&mut brain, others, in_sight, roam);
+    /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
+    /// another's, whose body has the given share of a standing one's height.
+    pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment],
+        in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
+        let Some(mut brain) = self.brain.take() else { return Vec::new() };
+        let events = self.think(&mut brain, others, barriers, in_sight, roam);
         self.brain = Some(brain);
-        event
+        events
     }
 
-    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], in_sight: impl Fn([f32; 3], [f32; 3]) -> bool, roam: &mut Roam)
-        -> Option<ClientEvent> {
+    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment],
+        in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
-        let plan = self.match_plan()?;
-        let gameplay = self.gameplay.as_mut()?;
+        let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
         // A bot's client would finish each placement and spawn as soon as the server asks.
         gameplay.on_teleport_finished();
         gameplay.on_spawn_completed();
@@ -199,26 +211,34 @@ impl Member {
             conn: other.conn,
             entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
             position: other.position,
+            heading: other.heading,
             alive: other.alive,
-            in_sight: other.alive && in_sight(position, other.position),
+            crouched: other.crouched,
+            shield_part: other.shield_part,
+            aegis: other.aegis,
+            in_sight: other.alive && in_sight(position, other.position, brain::body_scale(other.crouched)),
         }).collect();
         let mut attackers: Vec<_> = player.attackers.iter().filter(|attacker| now <= attacker.at + ATTACKED_MS).collect();
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
         let weapon = player.inventory.held_weapon().and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
             clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
-        let me = brain::Me { conn: self.conn, now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
+        let me = brain::Me { conn: self.conn, team, now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
             incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
             attackers: attackers.iter().map(|attacker| attacker.conn).collect() };
         let allies: Vec<[f32; 3]> = others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn)
             .map(|other| other.position).collect();
-        let world = brain::World { enemies: &enemies, allies: &allies, collision: super::collision::for_map(build, plan.map),
+        let world = brain::World { enemies: &enemies, allies: &allies, barriers, collision: super::collision::for_map(build, plan.map),
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);
-        if records.is_empty() { return None; }
-        let body = record::batch(build, &records);
-        let opcode = build.events.input_batch;
-        Some(ClientEvent { stream_type: INPUT_STREAM, frame: crate::wire::message(opcode, &body),
-            message: Message { opcode, control: false, body } })
+        let event = |stream_type, opcode, body: Vec<u8>| ClientEvent { stream_type, frame: crate::wire::message(opcode, &body),
+            message: Message { opcode, control: false, body } };
+        let mut events = Vec::new();
+        if !records.is_empty() { events.push(event(INPUT_STREAM, build.events.input_batch, record::batch(build, &records))); }
+        // Observers animate a reload only from the agent report that starts it.
+        if let Some((clip, reserve)) = brain.take_reload_started() {
+            events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::reload_report(super::world::LOCAL_PLAYER, clip, reserve)));
+        }
+        events
     }
 }

@@ -20,8 +20,8 @@ pub struct BasicAction {
 /// The locomotion action a dying client sends.
 pub const DYING: i32 = 5;
 
-/// S3 serializer 25c6ff0 adds a payload only to 3, 11 and 14.
-const VERIFIED_LOCOMOTION: [i32; 12] = [1, 2, DYING, 7, 8, 9, 10, 16, 18, 19, 20, 21];
+/// S3 serializer 25c6ff0 adds a payload only to 3, 11 and 14. A live client sent 17 on Killstar Temple.
+const VERIFIED_LOCOMOTION: [i32; 13] = [1, 2, DYING, 7, 8, 9, 10, 16, 17, 18, 19, 20, 21];
 
 impl BasicAction {
     /// The action's fields in wire order.

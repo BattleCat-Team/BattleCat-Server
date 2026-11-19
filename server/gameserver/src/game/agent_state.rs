@@ -77,6 +77,20 @@ impl AgentState {
     }
 }
 
+/// The report a client sends as it starts reloading: the reload bit with the weapon's clip and reserve.
+pub fn reload_report(player: Id, clip: i32, reserve: i32) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.raw_id(player);
+    w.byte(2);
+    w.u64(0x41001);
+    w.uint(RELOADING);
+    w.uint(RELOADING);
+    w.int(clip);
+    w.int(reserve);
+    w.boolean(false);
+    w.into_bytes()
+}
+
 pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
     let mut r = Reader::new(body);
     ensure!(r.raw_id()? == player, "agent report for another agent");
@@ -162,6 +176,11 @@ mod tests {
             assert_eq!(message.opcode, build.events.health_snapshot);
             assert_eq!(message.body, fixture!("agent-reload-snapshot-raw"));
         }
+    }
+
+    #[test]
+    fn a_built_reload_report_is_the_clients_own() {
+        assert_eq!(reload_report(LOCAL_PLAYER, 4, 20), captured("0281a0100404082800"));
     }
 
     #[test]
