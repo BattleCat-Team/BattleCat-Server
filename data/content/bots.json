@@ -223,23 +223,23 @@
  "difficulties": {
   "weak": {
    "aimSpring": [
-    7,
-    45
+    25,
+    50
    ],
    "aimDamper": [
-    2,
-    7
+    5.5,
+    8
    ],
    "maxAimAngularVelocity": 160,
-   "imperfectTargetDuration": 0.6,
-   "maxAimTime": 2.0,
+   "imperfectTargetDuration": 0.55,
+   "maxAimTime": 1.4,
    "bestAim": [
-    0.4,
-    0.2
+    0.75,
+    0.55
    ],
    "worstAim": [
-    11,
-    7
+    7.5,
+    5.0
    ],
    "anticipation": -1,
    "shootHesitation": 0.08,
@@ -256,38 +256,38 @@
     20,
     20
    ],
-   "combatPauseLikelihood": 0.45,
-   "combatPause": 1.5,
+   "combatPauseLikelihood": 0.22,
+   "combatPause": 0.8,
    "headAim": 0.2,
    "minRangeForHeadshot": 5
   },
   "medium": {
    "aimSpring": [
-    80,
-    80
+    45,
+    55
    ],
    "aimDamper": [
-    9.8,
-    9.8
+    7.5,
+    8.5
    ],
    "maxAimAngularVelocity": 180,
-   "imperfectTargetDuration": 0.4,
-   "maxAimTime": 1.0,
+   "imperfectTargetDuration": 0.45,
+   "maxAimTime": 1.2,
    "bestAim": [
-    0.1,
-    0.05
+    0.85,
+    0.65
    ],
    "worstAim": [
     6.5,
     4.5
    ],
    "anticipation": 0.4,
-   "shootHesitation": 0.05,
-   "shootReaction": 0.09,
-   "perceptionDelay": 0.20,
+   "shootHesitation": 0.08,
+   "shootReaction": 0.15,
+   "perceptionDelay": 0.28,
    "peripheryMultiplier": 1.35,
-   "reacquireDelay": 0.10,
-   "surpriseReaction": 0.28,
+   "reacquireDelay": 0.14,
+   "surpriseReaction": 0.38,
    "anglesToShoot": [
     1.5,
     1.5
@@ -303,31 +303,31 @@
   },
   "strong": {
    "aimSpring": [
-    80,
-    80
+    60,
+    65
    ],
    "aimDamper": [
-    9.8,
-    9.8
+    8.5,
+    9.0
    ],
-   "maxAimAngularVelocity": 300,
-   "imperfectTargetDuration": 0.2,
-   "maxAimTime": 0.7,
+   "maxAimAngularVelocity": 240,
+   "imperfectTargetDuration": 0.3,
+   "maxAimTime": 0.9,
    "bestAim": [
-    0.05,
-    0.025
+    0.55,
+    0.40
    ],
    "worstAim": [
-    4.5,
-    2.5
+    5.0,
+    3.2
    ],
    "anticipation": 0.55,
-   "shootHesitation": 0.03,
-   "shootReaction": 0.06,
-   "perceptionDelay": 0.14,
+   "shootHesitation": 0.05,
+   "shootReaction": 0.11,
+   "perceptionDelay": 0.22,
    "peripheryMultiplier": 1.25,
-   "reacquireDelay": 0.06,
-   "surpriseReaction": 0.18,
+   "reacquireDelay": 0.09,
+   "surpriseReaction": 0.28,
    "anglesToShoot": [
     1.5,
     1.5

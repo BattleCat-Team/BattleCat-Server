@@ -779,9 +779,11 @@ impl Brain {
         self.routed_at = 0;
     }
 
-    /// Where the bot's aim should rest: the target's head or chest, led by its movement.
+    /// Where the bot's aim should rest: the target's head or chest, led gently by its movement.
     fn aim_point(&self, target: &Target) -> [f32; 3] {
-        let lead = self.difficulty.anticipation.max(0.);
+        let range = distance(self.position, target.position);
+        // Short lead scaled down at close range so bots track strafing humans instead of overshooting.
+        let lead = self.difficulty.anticipation.clamp(0., 0.14) * (range / 12.).clamp(0.15, 1.0);
         let height = (if target.head { HEAD_HEIGHT } else { CHEST_HEIGHT }) * body_scale(target.crouched);
         std::array::from_fn(|axis| target.position[axis] + target.velocity[axis] * lead + if axis == 1 { height } else { 0. })
     }
@@ -814,7 +816,11 @@ impl Brain {
                 [heading, 0.]
             }
         };
-        let limit = difficulty.max_aim_angular_velocity.to_radians();
+        let close_boost = self.target.map_or(1., |t| {
+            let r = distance(self.position, t.position);
+            1. + 0.35 * (1. - (r / 10.).clamp(0., 1.))
+        });
+        let limit = (difficulty.max_aim_angular_velocity * close_boost).to_radians();
         let errors = [angle_between(self.heading, desired[0]), desired[1] - self.pitch];
         for (axis, error) in errors.into_iter().enumerate() {
             let acceleration = difficulty.aim_spring[axis] * error - difficulty.aim_damper[axis] * self.turn[axis];
@@ -961,8 +967,8 @@ impl Brain {
         };
 
         let strafe_speed = match self.tier {
-            super::Difficulty::Weak => STRAFE_SPEED * 0.65,
-            super::Difficulty::Medium => STRAFE_SPEED * 0.9,
+            super::Difficulty::Weak => STRAFE_SPEED * 0.80,
+            super::Difficulty::Medium => STRAFE_SPEED * 0.92,
             super::Difficulty::Strong => STRAFE_SPEED,
         };
         if sliding {
@@ -1483,10 +1489,13 @@ impl Brain {
         let [heading, pitch] = angles(eye, aim_at);
         let [heading, pitch] = [heading + target.error[0], pitch + target.error[1]];
         let off = [angle_between(self.heading, heading).abs().to_degrees(), (pitch - self.pitch).abs().to_degrees()];
+        let range = distance(eye, target.position);
+        // Widen the firing cone at close range to match the target's angular width so bots don't stall point-blank.
+        let close_margin = (0.45f32 / range.max(1.5)).atan().to_degrees();
         let difficulty = self.difficulty;
-        if !visible || off[0] > difficulty.angles_to_stop_shoot[0] || off[1] > difficulty.angles_to_stop_shoot[1] {
+        if !visible || off[0] > difficulty.angles_to_stop_shoot[0] + close_margin || off[1] > difficulty.angles_to_stop_shoot[1] + close_margin {
             target.shooting = false;
-        } else if clock >= target.ready_at && off[0] <= difficulty.angles_to_shoot[0] && off[1] <= difficulty.angles_to_shoot[1] {
+        } else if clock >= target.ready_at && off[0] <= difficulty.angles_to_shoot[0] + close_margin && off[1] <= difficulty.angles_to_shoot[1] + close_margin {
             target.shooting = true;
         }
         self.target = Some(target);
@@ -1501,21 +1510,19 @@ impl Brain {
         let rpm = weapon.combat.rpm.max(weapon.combat.burst_rpm).max(1.);
         self.next_round = clock + (60_000. / rpm).ceil() as u64;
         self.last_round = clock;
-        // Bots ADS when grounded and engaging beyond close hipfire range (except shotguns), so their
-        // difficulty aim profile governs accuracy instead of massive hipfire cones. Strong bots also
-        // stay ADS through jump-shots (with a modest air spread penalty).
-        let range = distance(eye, target.position);
+        // Bots ADS beyond point-blank (3.5m) so close-range fights stay lethal; add modest long-range spread.
         let air_ads = self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
-        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 6.5;
+        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 3.5;
+        let range_penalty = ((range - 10.) / 20.).clamp(0., 1.0) * 0.9;
         let cone = if ads {
             let (base, grow) = match self.tier {
-                super::Difficulty::Weak => (1.2, 1.0),
-                super::Difficulty::Medium => (0.7, 0.7),
-                super::Difficulty::Strong => (0.35 + if air_ads { 0.45 } else { 0. }, 0.45),
+                super::Difficulty::Weak => (1.55, 1.15),
+                super::Difficulty::Medium => (1.25, 1.00),
+                super::Difficulty::Strong => (0.95 + if air_ads { 0.45 } else { 0. }, 0.85),
             };
-            (base + grow * self.spread_blend).to_radians()
+            (base + grow * self.spread_blend + range_penalty).to_radians()
         } else {
-            spread_angle(&spread, self.spread_blend, speed)
+            spread_angle(&spread, self.spread_blend, speed) * 0.78
         };
         let view = self.view(clock);
         let pellets = (0..weapon.combat.bullets_per_round.max(1)).map(|_| {
@@ -1570,9 +1577,9 @@ impl Brain {
             && self.try_gadget(me, world, roam, floor_pos, on_objective, trigger_chance, scatter);
         if used_gadget {
             let (g_min, g_span) = match self.tier {
-                super::Difficulty::Weak => (18_000u64, 12_000usize),
-                super::Difficulty::Medium => (12_000, 8_000),
-                super::Difficulty::Strong => (8_000, 6_000),
+                super::Difficulty::Weak => (35_000u64, 20_000usize),
+                super::Difficulty::Medium => (28_000, 16_000),
+                super::Difficulty::Strong => (22_000, 14_000),
             };
             self.next_grenade_at = now + g_min + self.random.below(g_span) as u64;
         }
@@ -1604,8 +1611,9 @@ impl Brain {
         let aim = self.aim_point(&target);
         let range = distance(origin, aim);
         let [heading, pitch] = angles(origin, aim);
-        if me.now < self.next_round || angle_between(self.heading, heading).abs() > 12f32.to_radians()
-            || (self.pitch - pitch).abs() > 12f32.to_radians() { return; }
+        let fire_cone = if weapon.flame.is_some() || weapon.projectile.is_some() { 12f32 } else { 6f32 };
+        if me.now < self.next_round || angle_between(self.heading, heading).abs() > fire_cone.to_radians()
+            || (self.pitch - pitch).abs() > fire_cone.to_radians() { return; }
         if let Some(flame) = weapon.flame
             && (!self.purifier_firing || range > flame.radius as f32
                 || angle_between(self.heading, heading).abs() > (flame.angle_degrees as f32).to_radians()) {
@@ -1626,7 +1634,20 @@ impl Brain {
                 return;
             }
         }
-        let (end, hit) = shoot(origin, heading, pitch, &target, world);
+        // Use the bot's actual view + tier/range-scaled spread instead of snapping to the exact target angle.
+        let view = self.view(me.now);
+        let base_spread = match self.tier {
+            super::Difficulty::Weak => 2.2,
+            super::Difficulty::Medium => 1.6,
+            super::Difficulty::Strong => 1.1,
+        };
+        let range_spread = ((range - 12.) / 18.).clamp(0., 2.0) * 1.3;
+        let cone = (base_spread + range_spread).to_radians();
+        let along = self.random.unit() * cone;
+        let around = self.random.unit() * TAU;
+        let shot_heading = view[0] + along * around.cos();
+        let shot_pitch = view[1] + along * around.sin();
+        let (end, hit) = shoot(origin, shot_heading, shot_pitch, &target, world);
         self.pellet_counter = self.pellet_counter.wrapping_add(1);
         self.contact_tail += 1;
         let contact = Contact { origin, clock: me.now * 2, end, counter: self.pellet_counter, tail: self.contact_tail, hit };
@@ -1905,7 +1926,7 @@ impl Brain {
                 // Proximity Mine: place on objectives or chokepoints when enemies are nearby.
                 let enemies_near = world.enemies.iter().any(|e| e.alive && distance(floor_pos, e.position) <= 28.);
                 let should_use = on_objective || (enemies_near && !self.sprinting && self.target.is_none());
-                if !should_use || !self.random.chance(chance * 0.85) { return false; }
+                if !should_use || !self.random.chance(chance * 0.25) { return false; }
                 let landing = self.clamp_placement(floor_pos, forward, 1.5, world);
                 let obj0 = self.fresh_client_id(me.conn);
                 let obj1 = self.fresh_client_id(me.conn);
@@ -1923,7 +1944,7 @@ impl Brain {
                     contested_obj
                 };
                 let Some(dest) = target_pos else { return false };
-                if !self.random.chance(chance * 0.75) { return false; }
+                if !self.random.chance(chance * 0.25) { return false; }
                 self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
             }
             GrenadeEffect::Emp { .. } => {
@@ -1938,21 +1959,22 @@ impl Brain {
                     .map(|e| e.position);
                 let enemy_target = self.grenade_target(me, world, roam, floor_pos, 6., 23.);
                 let Some(dest) = device_target.or(shield_target).or(enemy_target) else { return false };
-                let emp_chance = if device_target.is_some() || shield_target.is_some() { (chance * 1.2).min(0.95) } else { chance * 0.70 };
+                let scale = match self.tier { super::Difficulty::Weak => 0.06, super::Difficulty::Medium => 0.12, super::Difficulty::Strong => 0.18 };
+                let emp_chance = if device_target.is_some() || shield_target.is_some() { (chance * scale * 2.0).min(0.45) } else { chance * scale };
                 if !self.random.chance(emp_chance) { return false; }
                 self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
             }
             GrenadeEffect::Flash(_) => {
                 // Flashbang: blind enemy in medium range before pushing or during duel.
                 let Some(dest) = self.grenade_target(me, world, roam, floor_pos, 7., 22.) else { return false };
-                let scale = match self.tier { super::Difficulty::Weak => 0.18, super::Difficulty::Medium => 0.35, super::Difficulty::Strong => 0.55 };
+                let scale = match self.tier { super::Difficulty::Weak => 0.05, super::Difficulty::Medium => 0.11, super::Difficulty::Strong => 0.18 };
                 if !self.random.chance(chance * scale) { return false; }
                 self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
             }
             GrenadeEffect::Blast => {
                 // Frag / Sticky: flush enemy behind cover, bombard contested objective, or finish duel.
                 let Some(dest) = self.grenade_target(me, world, roam, floor_pos, 7., 26.) else { return false };
-                let scale = match self.tier { super::Difficulty::Weak => 0.15, super::Difficulty::Medium => 0.32, super::Difficulty::Strong => 0.50 };
+                let scale = match self.tier { super::Difficulty::Weak => 0.05, super::Difficulty::Medium => 0.11, super::Difficulty::Strong => 0.18 };
                 if !self.random.chance(chance * scale) { return false; }
                 self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
             }

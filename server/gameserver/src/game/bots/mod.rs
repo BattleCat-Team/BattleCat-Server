@@ -79,6 +79,8 @@ pub struct Roster {
     heroes: [Vec<usize>; 2],
     names: Vec<usize>,
     strong: [usize; 2],
+    medium: [usize; 2],
+    weak: [usize; 2],
 }
 
 /// What a bot plays: its name index, look and loadout, and the ability it may not choose.
@@ -90,7 +92,8 @@ struct Pick {
 }
 
 impl Roster {
-    /// Picks a bot's difficulty for `team`: fixed for explicit presets, or random with at most one `Strong` bot per team.
+    /// Picks a bot's difficulty for `team`: fixed for explicit presets, or a balanced random mix
+    /// (up to 1 Strong, 2 Medium, 3 Weak per 6-slot team) drawn without replacement.
     pub fn difficulty(&mut self, preset: Preset, team: usize, seed: u64) -> Difficulty {
         match preset {
             Preset::Fixed(difficulty) => difficulty,
@@ -98,20 +101,24 @@ impl Roster {
                 let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
                 x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
                 x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                let mixed = x ^ (x >> 31);
-                if self.strong[team] < 1 {
-                    match mixed % 3 {
-                        0 => Difficulty::Weak,
-                        1 => Difficulty::Medium,
-                        _ => {
-                            self.strong[team] += 1;
-                            Difficulty::Strong
-                        }
-                    }
-                } else if mixed % 2 == 0 {
-                    Difficulty::Weak
-                } else {
+                let mixed = (x ^ (x >> 31)) as usize;
+                let rem_s = 1usize.saturating_sub(self.strong[team]);
+                let rem_m = 2usize.saturating_sub(self.medium[team]);
+                let rem_w = 3usize.saturating_sub(self.weak[team]);
+                let total = rem_s + rem_m + rem_w;
+                if total == 0 {
+                    return if mixed % 2 == 0 { Difficulty::Medium } else { Difficulty::Weak };
+                }
+                let pick = mixed % total;
+                if pick < rem_s {
+                    self.strong[team] += 1;
+                    Difficulty::Strong
+                } else if pick < rem_s + rem_m {
+                    self.medium[team] += 1;
                     Difficulty::Medium
+                } else {
+                    self.weak[team] += 1;
+                    Difficulty::Weak
                 }
             }
         }

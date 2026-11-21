@@ -472,7 +472,9 @@ impl Navigation {
         let fits = |ledge: &Ledge| {
             let (bottom, upper) = (ledge.foot_centre(), ledge.top_centre());
             let above = |p: Point, height: f32| [p[0], upper[1] + height, p[2]];
-            clear(above(bottom, 1.), above(upper, 1.)) && clear(above(upper, 0.2), above(upper, 1.7))
+            clear(above(bottom, 1.), above(upper, 1.))
+                && clear(above(upper, 0.2), above(upper, 1.7))
+                && clear(above(bottom, 1.), [bottom[0], bottom[1] + 0.3, bottom[2]])
         };
         let mut ledges = Ledges::default();
         let mut add = |ledge: Ledge| {
