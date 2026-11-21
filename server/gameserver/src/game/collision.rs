@@ -74,7 +74,12 @@ impl Bounds {
 
     /// Entry parameter of the segment `origin + t * direction` (t in [0, 1]), if it enters the box.
     fn enter(&self, origin: Vec3, inverse: Vec3) -> Option<f32> {
-        let (mut near, mut far) = (0f32, 1f32);
+        self.enter_range(origin, inverse, 0., 1.)
+    }
+
+    /// Entry parameter of the sub-segment `t in [lo_t, hi_t]`, if it enters the box.
+    fn enter_range(&self, origin: Vec3, inverse: Vec3, lo_t: f32, hi_t: f32) -> Option<f32> {
+        let (mut near, mut far) = (lo_t, hi_t);
         for axis in 0..3 {
             let a = (self.min[axis] - origin[axis]) * inverse[axis];
             let b = (self.max[axis] - origin[axis]) * inverse[axis];
@@ -208,23 +213,126 @@ impl Collision {
     /// The bake keeps glass as solid cover, which clients see and shoot through (Skell Complex's windows are
     /// 6 cm slabs); sight and hit checks must agree with them, while thrown devices still bounce off glass.
     pub fn blocked_beyond_panes(&self, from: Vec3, to: Vec3, query: Query) -> bool {
-        if !self.blocked(from, to, query) { return false; }
+        if self.nodes.is_empty() { return false; }
         let direction = sub(to, from);
-        let length = dot(direction, direction).sqrt();
+        let length_sq = dot(direction, direction);
+        if length_sq <= 1e-12 { return false; }
+        let length = length_sq.sqrt();
         let inverse = direction.map(|d| 1. / d);
-        // Each crossing's distance along the segment and whether it enters the surface's front.
+
+        // 1. Find the closest crossing front-to-back, pruning behind `nearest_t`.
+        let mut nearest_t = 1f32;
+        let mut nearest_entering = false;
+        let mut found = false;
+        let mut stack = [(0u32, 0f32); MAX_DEPTH + 2];
+        let mut depth = 0usize;
+        if let Some(t) = self.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
+            stack[0] = (0, t);
+            depth = 1;
+        }
+        while depth > 0 {
+            depth -= 1;
+            let (index, enter_t) = stack[depth];
+            if enter_t > nearest_t { continue; }
+            let node = &self.nodes[index as usize];
+            if node.count > 0 {
+                for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                    if !applies { continue; }
+                    if let Some((hit, entering)) = intersect_hit(triangle, from, direction) && hit < nearest_t {
+                        nearest_t = hit;
+                        nearest_entering = entering;
+                        found = true;
+                    }
+                }
+                continue;
+            }
+            let (left, right) = (index + 1, node.start);
+            let tl = self.nodes[left as usize].bounds.enter_range(from, inverse, 0., nearest_t);
+            let tr = self.nodes[right as usize].bounds.enter_range(from, inverse, 0., nearest_t);
+            match (tl, tr) {
+                (Some(tl), Some(tr)) => {
+                    // Push farther child first so the nearer child is popped first.
+                    if tl <= tr {
+                        stack[depth] = (right, tr);
+                        stack[depth + 1] = (left, tl);
+                    } else {
+                        stack[depth] = (left, tl);
+                        stack[depth + 1] = (right, tr);
+                    }
+                    depth += 2;
+                }
+                (Some(tl), None) => { stack[depth] = (left, tl); depth += 1; }
+                (None, Some(tr)) => { stack[depth] = (right, tr); depth += 1; }
+                (None, None) => {}
+            }
+        }
+        if !found { return false; }
+
+        // 2. Check the tiny +/- PANE window around `nearest_t` for an opposite-facing partner.
+        // If none exists (solid wall), the closest crossing is unpaired and blocks the ray immediately.
+        let pane_t = PANE / length;
+        let lo_t = (nearest_t - pane_t).max(0.);
+        let hi_t = (nearest_t + pane_t).min(1.);
+        let mut has_partner = false;
+        let mut pstack = [0u32; MAX_DEPTH + 2];
+        let mut pdepth = 0usize;
+        if self.nodes[0].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+            pstack[0] = 0;
+            pdepth = 1;
+        }
+        while pdepth > 0 {
+            pdepth -= 1;
+            let index = pstack[pdepth];
+            let node = &self.nodes[index as usize];
+            if node.count > 0 {
+                for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                    if !applies { continue; }
+                    if let Some((hit, entering)) = intersect_hit(triangle, from, direction)
+                        && entering != nearest_entering
+                        && (hit - nearest_t).abs() * length <= PANE
+                    {
+                        has_partner = true;
+                        break;
+                    }
+                }
+                if has_partner { break; }
+                continue;
+            }
+            let (left, right) = (index + 1, node.start);
+            if self.nodes[left as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+                pstack[pdepth] = left;
+                pdepth += 1;
+            }
+            if self.nodes[right as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+                pstack[pdepth] = right;
+                pdepth += 1;
+            }
+        }
+        if !has_partner { return true; }
+
+        // 3. The first hit is a glass pane; collect all crossings to test whether any surface behind it blocks.
         let mut crossings = Vec::new();
-        let mut stack = vec![0u32];
-        while let Some(index) = stack.pop() {
+        pstack[0] = 0;
+        pdepth = 1;
+        while pdepth > 0 {
+            pdepth -= 1;
+            let index = pstack[pdepth];
             let node = &self.nodes[index as usize];
             if node.bounds.enter(from, inverse).is_none() { continue; }
-            if node.count == 0 { stack.extend([index + 1, node.start]); continue; }
+            if node.count == 0 {
+                pstack[pdepth] = index + 1;
+                pstack[pdepth + 1] = node.start;
+                pdepth += 2;
+                continue;
+            }
             for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
                 let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
-                if !applies || !intersect(triangle, from, direction) { continue; }
-                let normal = cross(triangle.ab, triangle.ac);
-                let facing = dot(direction, normal);
-                crossings.push((dot(sub(triangle.a, from), normal) / facing * length, facing < 0.));
+                if !applies { continue; }
+                if let Some((hit, entering)) = intersect_hit(triangle, from, direction) {
+                    crossings.push((hit * length, entering));
+                }
             }
         }
         crossings.iter().any(|&(at, entering)| !crossings.iter().any(|&(other, enters)| enters != entering && (other - at).abs() <= PANE))
@@ -307,19 +415,24 @@ impl Collision {
 
 /// Möller–Trumbore, both faces; the segment's own end points are excluded.
 fn intersect(t: &Triangle, origin: Vec3, direction: Vec3) -> bool {
+    intersect_hit(t, origin, direction).is_some()
+}
+
+/// Möller–Trumbore returning `(t, entering)` where `t in (0, 1)` and `entering` is true when entering the front face.
+fn intersect_hit(t: &Triangle, origin: Vec3, direction: Vec3) -> Option<(f32, bool)> {
     const EPSILON: f32 = 1e-9;
     let p = cross(direction, t.ac);
     let det = dot(t.ab, p);
-    if det.abs() < EPSILON { return false; }
+    if det.abs() < EPSILON { return None; }
     let inverse = 1. / det;
     let s = sub(origin, t.a);
     let u = dot(s, p) * inverse;
-    if !(0. ..=1.).contains(&u) { return false; }
+    if !(0. ..=1.).contains(&u) { return None; }
     let q = cross(s, t.ab);
     let v = dot(direction, q) * inverse;
-    if v < 0. || u + v > 1. { return false; }
+    if v < 0. || u + v > 1. { return None; }
     let hit = dot(t.ac, q) * inverse;
-    hit > 0. && hit < 1.
+    (hit > 0. && hit < 1.).then_some((hit, det > 0.))
 }
 
 fn triangle_bounds(t: &Triangle) -> Bounds {

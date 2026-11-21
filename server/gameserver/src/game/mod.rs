@@ -39,6 +39,7 @@ mod talents;
 mod team;
 pub(crate) mod skills;
 pub mod world;
+mod time;
 mod world_info;
 mod world_layers;
 mod zone_control;
@@ -231,7 +232,7 @@ impl Member {
             }
             practice
         });
-        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
             latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
@@ -415,7 +416,7 @@ impl Member {
 
     /// Uses of other members held back for this tick.
     fn render_pending(&mut self) -> Vec<u8> {
-        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let server_clock = u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX);
         let Some(practice) = &self.gameplay else { return Vec::new() };
         let clock = practice.player.snapshot_clock(self.build, server_clock);
         let mut frames = Vec::new();
@@ -439,7 +440,7 @@ impl Member {
         }
         let shown = &shown;
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
-        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let server_clock = u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX);
         let clock = self.gameplay.as_ref().context("only gameplay worlds show other players")?.player.snapshot_clock(self.build, server_clock);
         remote.render(self.build, shown, &mut self.ids, &mut self.remote_npcs, clock)
     }
@@ -462,7 +463,7 @@ impl Member {
 
     /// Milliseconds since the player joined.
     pub fn server_clock(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Advances the player's time-driven world state.

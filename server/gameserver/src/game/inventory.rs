@@ -563,6 +563,12 @@ impl Inventory {
         self.sidearm.take().map(|weapon| weapon.item.instance).filter(|&id| id != Id::NULL)
     }
 
+    /// The shield sidearm once its item is granted, as a held weapon.
+    pub fn sidearm_weapon(&self) -> Option<HeldWeapon> {
+        let weapon = self.sidearm.as_ref().filter(|weapon| weapon.item.instance != Id::NULL)?;
+        Some(HeldWeapon { item: weapon.item.instance, item_type: weapon.item.item_type, ammo: weapon.ammo, capacity: weapon.capacity })
+    }
+
     #[cfg(test)]
     pub fn has_sidearm(&self) -> bool {
         self.sidearm.is_some()

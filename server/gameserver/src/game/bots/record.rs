@@ -95,9 +95,10 @@ const MANTLE_PATH: u8 = 14;
 /// Clients name the navigation link they mantle; the server's baked navigation has no such IDs, and the
 /// end action's empty path carries this value.
 const NO_LINK: u32 = u32::MAX;
-/// The client's distance from a mantle's foot edge to its grip on the top, and the hand offset it sends.
+/// The client's distance from a mantle's foot edge to its grip on the top, the grip inset, and the hand offset it sends.
 const GRIP_DISTANCE: f32 = 0.8;
-const HAND_OFFSET: [f32; 3] = [0., -0.41, 0.];
+const GRIP_INSET: f32 = 0.42;
+const HAND_OFFSET: [f32; 3] = [0., 0., 0.];
 /// The value after the facing in every logged navigation action.
 const NAVIGATION_TAIL: i32 = 3;
 
@@ -256,11 +257,13 @@ fn write_navigation(w: &mut Writer, sequence: u32, mantle: Option<&Mantle>) {
             w.uint(NO_LINK);
             for point in mantle.foot.into_iter().chain(mantle.top) { vec3(w, point); }
             w.uint(1);
-            // The grip: the top edge, just below its surface, and the direction over the wall.
-            for point in mantle.top { vec3(w, [point[0], point[1] - 0.03, point[2]]); }
+            // The grip: inset from the top edge along the wall lip, slightly below its surface, and the direction over the wall.
+            for point in mantle.top {
+                vec3(w, [point[0] - mantle.inward[0] * GRIP_INSET, point[1] - 0.09, point[2] - mantle.inward[2] * GRIP_INSET]);
+            }
             vec3(w, mantle.inward);
             w.float(GRIP_DISTANCE);
-            w.float(0.);
+            w.float(GRIP_INSET);
             w.byte(0);
             vec3(w, HAND_OFFSET);
             vec3(w, mantle.position);
@@ -325,6 +328,18 @@ fn write_throw(w: &mut Writer, throw: &BotThrow) {
 }
 
 /// Client `skillStart` request body (`skills::StartRequest::parse`) with raw IDs.
+/// A graph listener's network-synced report (`skills::NodeFinished::parse`), such as Flash Shield's `ShootPressed`.
+pub fn node_finished(instance: Id, node: i32) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.int(1);
+    w.raw_id(LOCAL_PLAYER);
+    w.raw_id(instance);
+    w.int(node);
+    w.boolean(false);
+    w.uint(0);
+    w.into_bytes()
+}
+
 pub fn skill_start(scripts: [Id; 3], instance: Id, flags: u8) -> Vec<u8> {
     skill_start_with_args(scripts, instance, flags, Vec::new())
 }

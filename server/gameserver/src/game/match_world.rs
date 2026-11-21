@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn debug_fast_start_preserves_phase_order_and_sets_one_hour() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         for build in [season2(), season3()] {
             let mut flow = Flow::new(test_plan(build, 1, 0, 0, 2), now);
             flow.fast_start();
@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn zone_control_swaps_attackers_in_round_two_and_the_better_attack_wins() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(zone_plan(), now);
         flow.fast_start();
         flow.game_duration = Duration::from_secs(100);
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn zone_control_caps_the_second_round_at_the_first_clear_time() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(zone_plan(), now);
         flow.state = GameModeState::InGame;
         flow.set_scores([500, 0]);
@@ -688,7 +688,7 @@ mod tests {
     fn elimination_flow() -> (Flow, Instant) {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
             mode: "team-elimination".into(), capacity: 2, roster_size: 2, team: 0, slot: 0 };
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
         flow.fast_start();
         flow.game_duration = Duration::from_secs(90);
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn a_capture_bonus_extends_the_running_round() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(zone_plan(), now);
         assert_eq!(flow.capture_bonus_ms(), 90_000);
         let before = flow.game_duration;
@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn zone_control_overtime_depletes_only_while_no_attacker_is_on_an_objective() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(zone_plan(), now);
         flow.tick(now, 2);
         let start = now + Duration::from_millis(60_020);
@@ -814,7 +814,7 @@ mod tests {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
             capacity: 2, roster_size: 2, team: 0, slot: 0 };
         let plan = Plan::admit(season3(), Id { low: 0, high: 8 }, placement).unwrap();
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(plan, now);
         flow.state = GameModeState::InGame;
         flow.hold_expiry(true);
@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_capture_in_overtime_restores_the_round_clock_and_clears_the_meter() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = Flow::new(zone_plan(), now);
         flow.state = GameModeState::InGame;
         let expired = now + Duration::from_secs(180);
@@ -849,7 +849,7 @@ mod tests {
         for build in [season2(), season3()] {
             let mut plan = test_plan(build, 1, 0, 0, 12);
             plan.roster_size = 2;
-            let now = Instant::now();
+            let now = crate::game::time::now();
             let mut flow = Flow::new(plan, now);
             assert_eq!(flow.tick(now, 1)[0].state, GameModeState::WaitingForPlayers);
             assert!(flow.tick(now + Duration::from_secs(1), 1).is_empty());
@@ -888,7 +888,7 @@ mod tests {
     #[test]
     fn the_match_ends_at_the_score_limit_or_time_and_runs_every_postgame_phase() {
         for end_by_score in [true, false] {
-            let now = Instant::now();
+            let now = crate::game::time::now();
             let mut flow = Flow::new(test_plan(season3(), 1, 0, 0, 2), now);
             flow.depart();
             flow.tick(now, 1);
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn departures_and_a_load_timeout_release_waiting_without_skipping_short_phases() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let plan = test_plan(season3(), 1, 0, 0, 2);
         let mut flow = Flow::new(plan, now);
         assert!(flow.set_time_left(now, Duration::from_secs(60)).is_err(), "only a running match has time left");

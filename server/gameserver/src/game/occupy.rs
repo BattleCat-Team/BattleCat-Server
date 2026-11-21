@@ -386,7 +386,7 @@ mod tests {
     fn opening_hill_locks_for_ten_seconds_then_captures_scores_and_pauses_match_timer() {
         let (data, rules) = air_space();
         let mut occ = Occupy::new(data, rules);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let h0 = feet(&data.hills[0]);
         occ.activate(now);
 
@@ -424,7 +424,7 @@ mod tests {
     fn next_hill_previews_ten_seconds_before_rotation_then_unlocks_immediately() {
         let (data, rules) = air_space();
         let mut occ = Occupy::new(data, rules);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let h0 = feet(&data.hills[0]);
         let h1 = feet(&data.hills[1]);
         occ.activate(now);
@@ -455,7 +455,7 @@ mod tests {
     fn rotation_wraps_back_to_hill_zero_and_updates_respawn_sectors() {
         let (data, rules) = air_space();
         let mut occ = Occupy::new(data, rules);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         occ.activate(now);
         run(&mut occ, &mut now, 10_000, &[]);
         let s0 = occ.respawn_sectors().to_vec();

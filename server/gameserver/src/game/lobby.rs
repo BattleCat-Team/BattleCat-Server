@@ -100,7 +100,7 @@ pub struct Frontend {
 impl Frontend {
     pub fn update(&mut self, snapshot: Option<Snapshot>) {
         if let Some(snapshot) = &snapshot { self.last_mode = Some(snapshot.mode()); }
-        self.snapshot = snapshot.map(|s| (s, Instant::now()));
+        self.snapshot = snapshot.map(|s| (s, crate::game::time::now()));
     }
 
     pub fn menu(&self, base: &[Definition]) -> Vec<Definition> {
@@ -134,7 +134,7 @@ impl Frontend {
             return frames;
         };
         let duration = Duration::from_millis(snapshot.duration_ms);
-        let remaining = Duration::from_millis(snapshot.remaining_ms).saturating_sub(received.elapsed());
+        let remaining = Duration::from_millis(snapshot.remaining_ms).saturating_sub(crate::game::time::since(*received));
         let state = if snapshot.state == Phase::Waiting { GameModeState::Lobby } else { GameModeState::WaitingForPlayers };
         let mode = build.matchmaking.modes.iter().find(|m| m.id == snapshot.mode()).expect("validated lobby mode");
         let map = snapshot.selected.as_ref().map(|s| build.matchmaking.maps.iter().find(|m| m.id == s.map).expect("validated lobby map"));

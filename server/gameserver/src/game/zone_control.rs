@@ -103,9 +103,18 @@ impl ZoneControl {
 
     /// A spot inside each zone of the current phase that is not yet captured: where bots attack and defend.
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
+        if !self.defenders_out { return Vec::new(); }
         let Some(phase) = self.data.phases.get(self.phase) else { return Vec::new() };
         phase.zones.iter().zip(&self.zones[self.phase]).filter(|(_, state)| !state.captured)
-            .map(|(zone, _)| { let spot = anchor(zone); super::bots::Objective { spot: [spot[0], zone.floor, spot[1]], held_by: None, captor: None, contested: false } })
+            .map(|(zone, state)| {
+                let spot = anchor(zone);
+                super::bots::Objective {
+                    spot: [spot[0], zone.floor, spot[1]],
+                    held_by: (!self.attackers_out).then_some(self.attacker),
+                    captor: (state.has_attackers && !state.contested).then_some(self.attacker),
+                    contested: state.contested,
+                }
+            })
             .collect()
     }
 
@@ -454,7 +463,7 @@ mod tests {
     fn attackers_capture_each_phase_and_defenders_stop_them() {
         let data = esperanza();
         let mut zc = ZoneControl::new(data);
-        let start = Instant::now();
+        let start = crate::game::time::now();
         assert_eq!(zc.tick(start + Duration::from_secs(5), &[(1, Team::Alpha, feet(&data.phases[0].zones[0]))]), Update::default(),
             "nothing is captured before the attackers leave their spawn");
         zc.open_attackers();
@@ -490,7 +499,7 @@ mod tests {
         let mut zc = ZoneControl::new(data);
         zc.open_attackers();
         let a = feet(&data.phases[0].zones[0]);
-        let start = Instant::now();
+        let start = crate::game::time::now();
         let contest = [(1, Team::Alpha, a), (2, Team::Bravo, a)];
         let attack = [(1, Team::Alpha, a)];
         assert!(zc.tick(start, &attack).points_changed);
@@ -512,7 +521,7 @@ mod tests {
         zc.open_defenders();
         zc.open_attackers();
         let a = feet(&data.phases[0].zones[0]);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         while zc.zones[0][0].progress < 0.3 { now += Duration::from_millis(100); zc.tick(now, &[(1, Team::Alpha, a), (2, Team::Alpha, a)]); }
         zc.zones[0][1].has_attackers = true;
         zc.zones[0][1].contested = true;

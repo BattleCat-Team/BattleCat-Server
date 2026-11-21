@@ -5,6 +5,7 @@ use anyhow::ensure;
 
 use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
+const AIMING: u32 = 2;
 const RELOADING: u32 = 4;
 /// S2 holds it while a melee swing plays; observers animate the swing from it (S3 reports no such bit).
 const MELEE_SWING: u32 = 0x4000;
@@ -73,7 +74,7 @@ impl AgentState {
     }
 
     pub fn is_aiming(&self) -> bool {
-        self.values & 2 != 0
+        self.values & AIMING != 0
     }
 }
 
@@ -88,6 +89,17 @@ pub fn reload_report(player: Id, clip: i32, reserve: i32) -> Vec<u8> {
     w.int(clip);
     w.int(reserve);
     w.boolean(false);
+    w.into_bytes()
+}
+
+/// The report a client sends as it starts or stops aiming down sights (state bit 2).
+pub fn aim_report(player: Id, aiming: bool) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.raw_id(player);
+    w.byte(2);
+    w.u64(1);
+    w.uint(AIMING);
+    w.uint(if aiming { AIMING } else { 0 });
     w.into_bytes()
 }
 

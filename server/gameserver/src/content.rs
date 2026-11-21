@@ -1138,7 +1138,21 @@ pub struct BotDifficulty {
     pub combat_pause: f32,
     pub head_aim: f32,
     pub min_range_for_headshot: f32,
+    /// Base perception delay (seconds) before a newly visible enemy in the centre of view is noticed.
+    #[serde(default)]
+    pub perception_delay: f32,
+    /// Multiplier on `perception_delay` at the vision cone's periphery and long range.
+    #[serde(default = "default_one")]
+    pub periphery_multiplier: f32,
+    /// Shorter perception delay (seconds) when re-acquiring an enemy seen moments ago.
+    #[serde(default)]
+    pub reacquire_delay: f32,
+    /// Reaction delay (seconds) before turning toward an attacker who shot the bot from outside awareness.
+    #[serde(default)]
+    pub surprise_reaction: f32,
 }
+
+fn default_one() -> f32 { 1. }
 
 impl Content {
     /// A map by name, or any map by its 32-digit GUID.

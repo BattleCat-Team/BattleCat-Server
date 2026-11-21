@@ -213,6 +213,13 @@ impl LazyRoam {
         }
         &mut self.roam
     }
+
+    /// Blocks until the roam goals and ledges are ready (used by the match simulator).
+    pub fn wait(&mut self) {
+        if let Some(pending) = self.pending.take() && let Ok(roam) = pending.recv() {
+            self.roam = roam;
+        }
+    }
 }
 
 /// What a bot sees this tick: every other soldier with its team, feet, facing, life, health and active shields.
@@ -242,16 +249,16 @@ impl Member {
     /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
     /// another's, whose body has the given share of a standing one's height.
     pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone],
+        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
         in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let Some(mut brain) = self.brain.take() else { return Vec::new() };
-        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, in_sight, roam);
+        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, prep_move, in_sight, roam);
         self.brain = Some(brain);
         events
     }
 
     fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone],
+        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
         in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
@@ -259,23 +266,45 @@ impl Member {
         gameplay.on_teleport_finished();
         gameplay.on_spawn_completed();
         if gameplay.dead() { gameplay.respawn_requested = true; }
+        let blinded = gameplay.is_blinded(now);
         let player = &gameplay.player;
         let correction = player.position_correction;
         let position = correction.map_or(player.position.position, |spawn| spawn.position);
-        let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| Soldier {
-            conn: other.conn,
-            entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
-            position: other.position,
-            heading: other.heading,
-            alive: other.alive,
-            crouched: other.crouched,
-            shield_part: other.shield_part,
-            aegis: other.aegis,
-            in_sight: other.alive && in_sight(position, other.position, brain::body_scale(other.crouched)),
-        }).collect();
         let mut attackers: Vec<_> = player.attackers.iter().filter(|attacker| now <= attacker.at + ATTACKED_MS).collect();
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
-        let weapon = player.inventory.held_weapon().and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
+        let heading = brain.heading();
+        let target_conn = brain.target_conn();
+        let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| {
+            let dx = other.position[0] - position[0];
+            let dy = other.position[1] - position[1];
+            let dz = other.position[2] - position[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            let flat_d2 = dx * dx + dz * dz;
+            let tracked = target_conn == Some(other.conn) || attackers.iter().any(|a| a.conn == other.conn);
+            let in_cone = if flat_d2 <= 6.5 * 6.5 {
+                true
+            } else {
+                let mut diff = (dx.atan2(dz) - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if diff < 0. { diff = -diff; }
+                diff <= 75. * std::f32::consts::PI / 180.
+            };
+            Soldier {
+                conn: other.conn,
+                entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
+                position: other.position,
+                heading: other.heading,
+                alive: other.alive,
+                crouched: other.crouched,
+                shield_part: other.shield_part,
+                aegis: other.aegis,
+                in_sight: !blinded && player.alive() && other.alive && d2 <= 85. * 85. && (tracked || in_cone)
+                    && in_sight(position, other.position, brain::body_scale(other.crouched)),
+            }
+        }).collect();
+        // A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.
+        let held = player.abilities.flash_shield_active(now).then(|| player.inventory.sidearm_weapon()).flatten()
+            .or_else(|| player.inventory.held_weapon());
+        let weapon = held.and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
             clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
         let max_hp = player.applied.and_then(|applied| build.faction_max_health.get(&applied.faction).copied()).unwrap_or(100) as f32;
         let health_ratio = (player.health / max_hp.max(1.)).clamp(0., 2.);
@@ -318,6 +347,9 @@ impl Member {
                 let special = !player.abilities.holsters_primary(now) && player.melee_special_damage().is_some();
                 (shield || special).then_some((melee, special))
             }),
+            flash_shield: player.abilities.flash_shield.filter(|shield| !shield.expired(now)).map(|shield| brain::FlashKit {
+                instance: shield.instance, flash: shield.config.flash, can_flash: shield.can_trigger_flash(now) }),
+            teleport: player.abilities.teleport(now),
         };
         let hurt_allies: Vec<([f32; 3], f32)> = others.iter()
             .filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn && other.health_ratio < 0.75)
@@ -330,7 +362,8 @@ impl Member {
                 position: device.position,
             })
             .collect();
-        let me = brain::Me { conn: self.conn, team, now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
+        let me = brain::Me { conn: self.conn, team, now, alive: player.alive(),
+            active: (gameplay.spawned() && gameplay.match_started) || (prep_move && gameplay.placed()),
             incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
             attackers: attackers.iter().map(|attacker| attacker.conn).collect(),
@@ -356,6 +389,13 @@ impl Member {
         let event = |stream_type, opcode, body: Vec<u8>| ClientEvent { stream_type, frame: crate::wire::message(opcode, &body),
             message: Message { opcode, control: false, body } };
         let mut events = Vec::new();
+        let commands = brain.take_commands();
+        // The server reads the aiming flag when it applies a round, so the report precedes the input that fires it.
+        for command in &commands {
+            if let brain::BotCommand::Aim(aiming) = command {
+                events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::aim_report(super::world::LOCAL_PLAYER, *aiming)));
+            }
+        }
         if !records.is_empty() {
             events.push(event(INPUT_STREAM, build.events.input_batch,
                 record::batch(build, &records, &player.inventory)));
@@ -364,8 +404,14 @@ impl Member {
         if let Some((clip, reserve)) = brain.take_reload_started() {
             events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::reload_report(super::world::LOCAL_PLAYER, clip, reserve)));
         }
-        for command in brain.take_commands() {
+        for command in commands {
             match command {
+                brain::BotCommand::Aim(_) => {}
+                brain::BotCommand::NodeFinished { instance, node } => {
+                    if let Some(opcode) = build.events.skill_node_finished {
+                        events.push(event(AGENT_STREAM, opcode, record::node_finished(instance, node)));
+                    }
+                }
                 brain::BotCommand::SkillStart { scripts, instance, flags } => {
                     events.push(event(AGENT_STREAM, build.events.skill_start, record::skill_start(scripts, instance, flags)));
                 }

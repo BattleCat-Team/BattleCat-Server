@@ -232,18 +232,22 @@
    ],
    "maxAimAngularVelocity": 160,
    "imperfectTargetDuration": 0.6,
-   "maxAimTime": 3.0,
+   "maxAimTime": 2.0,
    "bestAim": [
-    0.5,
-    0.25
+    0.4,
+    0.2
    ],
    "worstAim": [
-    15,
-    10
+    11,
+    7
    ],
    "anticipation": -1,
-   "shootHesitation": 0.1,
-   "shootReaction": 0.2,
+   "shootHesitation": 0.08,
+   "shootReaction": 0.14,
+   "perceptionDelay": 0.30,
+   "peripheryMultiplier": 1.45,
+   "reacquireDelay": 0.15,
+   "surpriseReaction": 0.42,
    "anglesToShoot": [
     6,
     6
@@ -252,8 +256,8 @@
     20,
     20
    ],
-   "combatPauseLikelihood": 1.0,
-   "combatPause": 6,
+   "combatPauseLikelihood": 0.45,
+   "combatPause": 1.5,
    "headAim": 0.2,
    "minRangeForHeadshot": 5
   },
@@ -268,18 +272,22 @@
    ],
    "maxAimAngularVelocity": 180,
    "imperfectTargetDuration": 0.4,
-   "maxAimTime": 1.5,
+   "maxAimTime": 1.0,
    "bestAim": [
     0.1,
     0.05
    ],
    "worstAim": [
-    9,
-    7
+    6.5,
+    4.5
    ],
    "anticipation": 0.4,
-   "shootHesitation": 0,
-   "shootReaction": 0.1,
+   "shootHesitation": 0.05,
+   "shootReaction": 0.09,
+   "perceptionDelay": 0.20,
+   "peripheryMultiplier": 1.35,
+   "reacquireDelay": 0.10,
+   "surpriseReaction": 0.28,
    "anglesToShoot": [
     1.5,
     1.5
@@ -288,8 +296,8 @@
     10,
     10
    ],
-   "combatPauseLikelihood": 0.25,
-   "combatPause": 1.5,
+   "combatPauseLikelihood": 0.15,
+   "combatPause": 0.5,
    "headAim": 0.6,
    "minRangeForHeadshot": 4
   },
@@ -304,18 +312,22 @@
    ],
    "maxAimAngularVelocity": 300,
    "imperfectTargetDuration": 0.2,
-   "maxAimTime": 1.0,
+   "maxAimTime": 0.7,
    "bestAim": [
     0.05,
     0.025
    ],
    "worstAim": [
-    7,
-    3
+    4.5,
+    2.5
    ],
-   "anticipation": 0.5,
-   "shootHesitation": 0,
-   "shootReaction": 0.1,
+   "anticipation": 0.55,
+   "shootHesitation": 0.03,
+   "shootReaction": 0.06,
+   "perceptionDelay": 0.14,
+   "peripheryMultiplier": 1.25,
+   "reacquireDelay": 0.06,
+   "surpriseReaction": 0.18,
    "anglesToShoot": [
     1.5,
     1.5
@@ -324,8 +336,8 @@
     5,
     5
    ],
-   "combatPauseLikelihood": 0.25,
-   "combatPause": 0.7,
+   "combatPauseLikelihood": 0.10,
+   "combatPause": 0.25,
    "headAim": 0.8,
    "minRangeForHeadshot": 4
   }

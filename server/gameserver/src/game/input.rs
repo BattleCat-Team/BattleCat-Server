@@ -1,4 +1,4 @@
-﻿//! Client input batches, per-record receipts and prediction acknowledgements.
+//! Client input batches, per-record receipts and prediction acknowledgements.
 //! Decoding is pure: callers apply a batch only after it decoded completely.
 
 use anyhow::{Context, bail, ensure};
@@ -1375,6 +1375,29 @@ mod log_scan {
                     if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
                 }
                 Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
+            }
+        }
+    }
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints player navigation actions (mantles).
+    #[test]
+    #[ignore]
+    fn print_logged_mantles() {
+        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
+        let conn: u64 = conn.parse().unwrap();
+        let mut latest = None;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let Ok(message) = Message::parse(&frame) else { continue };
+            if let Ok(batch) = decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
+                for nav in &batch.navigation_actions {
+                    if nav.kind == 14 {
+                        eprintln!("{} NAV kind={} echo={:?}", value["utc"], nav.kind, nav.echo);
+                    }
+                }
+                if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
             }
         }
     }

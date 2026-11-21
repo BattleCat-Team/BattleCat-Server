@@ -30,6 +30,8 @@ mod highwaymen;
 mod wolves;
 #[path = "instance_combat_fields.rs"]
 mod combat_fields;
+#[path = "instance_sim.rs"]
+pub mod sim;
 
 const QUEUE_CAPACITY: usize = 256;
 /// Other members' soldiers in a client: entity handles and item instances clear of the client's
@@ -87,6 +89,8 @@ pub struct Instances {
     hit_checks: HitChecks,
     /// Fill a match's open slots with bots using this difficulty preset.
     bots: Option<super::bots::Preset>,
+    /// Keep all-bot instances alive without human connections (used by the match simulator).
+    headless: bool,
     next: AtomicU64,
     running: Mutex<HashMap<u64, Running>>,
 }
@@ -112,12 +116,17 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, next: AtomicU64::new(1),
+        Self { limit, tick_rate, hit_checks, bots: None, headless: false, next: AtomicU64::new(1),
             running: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_bots(mut self, bots: Option<super::bots::Preset>) -> Self {
         self.bots = bots;
+        self
+    }
+
+    pub fn headless(mut self) -> Self {
+        self.headless = true;
         self
     }
 
@@ -178,7 +187,7 @@ impl Instances {
             profiles: HashMap::from([(member.conn(), member.admission.player.profile.clone())]), load: 0.0, slowest_tick: Duration::ZERO }));
         let (inputs, queue) = channel(QUEUE_CAPACITY);
         running.insert(id, Running { status: status.clone(), inputs: inputs.clone() });
-        let match_flow = member.match_plan().map(|p| super::match_world::Flow::new(p, Instant::now()));
+        let match_flow = member.match_plan().map(|p| super::match_world::Flow::new(p, crate::game::time::now()));
         let zone_control = member.match_plan().filter(|p| p.rules.attack_defend && p.rules.escort.is_none())
             .and_then(|p| p.loading.zone_control.as_ref()).map(super::zone_control::ZoneControl::new);
         let escort = member.match_plan().and_then(|p| Some(super::escort::Escort::new(p.loading.escort.as_ref()?, p.rules.escort.as_ref()?)));
@@ -242,10 +251,10 @@ fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool
 }
 
 /// `in_sight` of a soldier whose body has `scale` of a standing one's height (crouched or sliding),
-/// using the same sight and smoke-cloud visibility rules as nameplates.
+/// using plain `blocked` (fast early exit) and smoke-cloud visibility for bot sight checks.
 fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3], scale: f32) -> bool {
     let eye = above(observer, EYE_HEIGHT);
-    SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked_beyond_panes(eye, point, Query::Sight)
+    SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked(eye, point, Query::Sight)
         && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
 }
 
@@ -518,7 +527,7 @@ impl Instance {
         };
         if !was_ready && member.ready && let Some(flow) = &self.match_flow {
             use super::match_info::GameModeState::*;
-            let mut snapshot = flow.current(Instant::now());
+            let mut snapshot = flow.current(crate::game::time::now());
             if flow.elimination() {
                 let plan = member.match_plan().expect("a match member has a plan");
                 let wait = matches!(snapshot.state, InGame | PostRoundLogic | RoundEnd | PostGamePreVictory
@@ -569,7 +578,7 @@ impl Instance {
             }
             if let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.round() > 0 && flow.in_game())
                 && let Some(total) = flow.time_to_beat() {
-                let remaining = total.saturating_sub(flow.current(Instant::now()).elapsed);
+                let remaining = total.saturating_sub(flow.current(crate::game::time::now()).elapsed);
                 frames.extend(super::escort::best_time(member.build, &member.ids, total, remaining));
             }
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
@@ -578,7 +587,7 @@ impl Instance {
             && let Some(flow) = &self.match_flow {
             member.escort_join_selection_at = None;
             let mut frames = reply.take().map_or_else(Vec::new, |(_, bytes)| bytes);
-            let (label, clock) = member.match_state(&flow.current(Instant::now()));
+            let (label, clock) = member.match_state(&flow.current(crate::game::time::now()));
             frames.extend(clock);
             let now = member.server_clock();
             let escort = self.escort.as_ref().expect("Escort late join");
@@ -597,7 +606,7 @@ impl Instance {
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
         if !was_ready && member.ready && let Some(hot_shot) = &self.hot_shot {
-            let seconds_left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(Instant::now()));
+            let seconds_left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(crate::game::time::now()));
             let mut frames = hot_shot.show(member.build, hot_shot.bounties(), seconds_left, &mut member.ids);
             let view: &Member = member;
             frames.extend(hot_shot.tracked(view.build, &view.ids, |conn| agent_in_view(view, conn)));
@@ -610,7 +619,7 @@ impl Instance {
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
         if !was_ready && member.ready && let Some(flow) = &self.match_flow && let Some((position, _)) = flow.trophy_out() {
-            let seconds_left = flow.seconds_left(Instant::now());
+            let seconds_left = flow.seconds_left(crate::game::time::now());
             let mut frames = super::events::announce(member.build, &mut member.ids, &super::trophy::ids(flow.round()));
             frames.extend(super::trophy::spawn(member.build, position, &member.ids));
             frames.extend(super::trophy::dynamic_prop(member.build, true, seconds_left, &member.ids));
@@ -1634,7 +1643,7 @@ impl Instance {
                 Ok(json!({"instance": self.id, "fast": true}))
             }
             admin::Command::TimeLeft(left) => {
-                let snapshot = flow.set_time_left(Instant::now(), left)?;
+                let snapshot = flow.set_time_left(crate::game::time::now(), left)?;
                 for seat in &mut self.members {
                     if !seat.member.ready { continue; }
                     let frames = seat.member.match_state(&snapshot);
@@ -1908,7 +1917,7 @@ impl Instance {
     /// Opens the defenders' first spawn doors for player preparation, the attackers' when play starts.
     fn open_spawns(&mut self, attackers: bool) {
         if let Some(escort) = &mut self.escort {
-            let create = if attackers { escort.open_attackers(Instant::now()); false } else { escort.open_defenders() };
+            let create = if attackers { escort.open_attackers(crate::game::time::now()); false } else { escort.open_defenders() };
             if attackers { self.send_best_time(); }
             self.send_escort("escort-doors", |escort, member| {
                 let mut frames = escort.doors(member.build, &member.ids);
@@ -1923,7 +1932,7 @@ impl Instance {
             self.send_points();
         }
         if let Some(occupy) = &mut self.occupy {
-            if attackers { occupy.activate(Instant::now()); } else { occupy.publish(); }
+            if attackers { occupy.activate(crate::game::time::now()); } else { occupy.publish(); }
             self.send_occupy_points();
             if attackers { self.send_occupy_timer(); }
         }
@@ -1953,6 +1962,7 @@ impl Instance {
     /// Advances capture progress from the living soldiers; captured zones score for the attackers.
     fn capture_zones(&mut self, now: Instant) {
         let Some(zones) = &mut self.zone_control else { return };
+        if let Some(roam) = &mut self.roam { roam.get().set_objectives(zones.objectives()); }
         if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let soldiers: Vec<_> = self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
@@ -2139,8 +2149,8 @@ impl Instance {
         let Some(team) = team else { return };
         let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().expect("a match world").scores());
         let hot_shot = self.hot_shot.as_mut().expect("a Hot Shot match");
-        let drop = hot_shot.died(Instant::now(), victim_conn, team, feet, killer, &soldiers, scores);
-        let seconds_left = self.match_flow.as_ref().expect("a match world").seconds_left(Instant::now());
+        let drop = hot_shot.died(crate::game::time::now(), victim_conn, team, feet, killer, &soldiers, scores);
+        let seconds_left = self.match_flow.as_ref().expect("a match world").seconds_left(crate::game::time::now());
         self.log.event("bounties-dropped", json!({"instance": self.id, "conn": victim_conn, "count": drop.bounties.len(),
             "hotShot": drop.defeated, "position": feet}));
         for seat in &mut self.members {
@@ -2322,6 +2332,7 @@ impl Instance {
     /// the attackers score their best progress.
     fn push_payload(&mut self, now: Instant) {
         let Some(escort) = &mut self.escort else { return };
+        if let Some(roam) = &mut self.roam { roam.get().set_objectives(escort.objectives()); }
         if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let soldiers: Vec<_> = self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
@@ -2345,6 +2356,11 @@ impl Instance {
         }
         if let Some(checkpoint) = update.reached {
             self.log.event("escort-checkpoint", json!({"instance": self.id, "checkpoint": checkpoint, "delivered": update.delivered}));
+            for seat in &mut self.members {
+                if !seat.member.ready { continue; }
+                let frames = super::match_info::escort_checkpoint_notification(seat.member.build, &seat.member.ids, checkpoint, update.delivered);
+                if !frames.is_empty() { seat.send(("escort-checkpoint-notice", frames), &self.log); }
+            }
             let flow = self.match_flow.as_mut().expect("a match world");
             if let Some(bonus) = bonus.filter(|bonus| !bonus.is_zero() && !flow.attack_won()) {
                 let snapshot = flow.extend(now, bonus);
@@ -2389,7 +2405,7 @@ impl Instance {
     fn send_best_time(&mut self) {
         let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.round() > 0 && flow.in_game()) else { return };
         let Some(total) = flow.time_to_beat() else { return };
-        let snapshot = flow.current(Instant::now());
+        let snapshot = flow.current(crate::game::time::now());
         let remaining = total.saturating_sub(snapshot.elapsed);
         self.send_escort("escort-best-time", |_, member| super::escort::best_time(member.build, &member.ids, total, remaining));
     }
@@ -3925,9 +3941,14 @@ impl Instance {
     /// Removes a member who left from the other members' views.
     /// Fills the match's places after its players' with bots, when the host enables them.
     fn add_bots(&mut self) {
-        let Some(difficulty) = self.instances.bots else { return };
         let first = &self.members[0].member;
         let (build, Some(plan)) = (first.build, first.match_plan()) else { return };
+        self.fill_bots(build, plan);
+    }
+
+    /// Fills `plan.roster_size..plan.capacity` with bots for `build`.
+    fn fill_bots(&mut self, build: &'static crate::build::Build, plan: super::match_world::Plan) {
+        let Some(difficulty) = self.instances.bots else { return };
         if !super::bots::supported(build) { return; }
         let mut roster = super::bots::Roster::default();
         self.roam = Some(super::bots::LazyRoam::start(build, plan));
@@ -3938,7 +3959,7 @@ impl Instance {
                 Ok(mut member) => {
                     self.log.event("bot-joined", json!({"instance": self.id, "conn": member.conn(), "team": member.team,
                         "name": member.admission.player.name}));
-                    if let Some(flow) = &self.match_flow { member.match_state(&flow.current(Instant::now())); }
+                    if let Some(flow) = &self.match_flow { member.match_state(&flow.current(crate::game::time::now())); }
                     // Bots send nothing; their seat's queue stays unused.
                     let (outgoing, _) = channel(1);
                     self.members.push(Seat { member, outgoing, slot: self.next_slot });
@@ -3986,20 +4007,37 @@ impl Instance {
                 .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Bravo)))
                 .unwrap_or_default(),
         ];
+        let headless = self.instances.headless;
+        let prep_defender = self.escort.as_ref().filter(|e| e.preparation_started()).map(|e| match e.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha })
+            .or_else(|| self.zone_control.as_ref().filter(|z| z.preparation_started()).map(|z| match z.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha }));
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
             let team = seat.member.team;
+            let prep_move = team.is_some() && team == prep_defender;
             let hostile_barriers: Vec<_> = barriers.iter()
                 .filter(|&&(device_team, _)| device_team.is_some() && device_team != team)
                 .map(|&(_, device)| device).collect();
             let forbidden = team.map_or(&[][..], |t| &enemy_spawn_zones[t as usize]);
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
             let roam = self.roam.as_mut().expect("bots roam their match").get();
-            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden,
-                |from, to, scale| collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale)), roam);
+            let t0 = headless.then(Instant::now);
+            let sight_ns = std::cell::Cell::new(0u64);
+            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden, prep_move,
+                |from, to, scale| {
+                    let ts = headless.then(Instant::now);
+                    let ok = collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale));
+                    if let Some(ts) = ts { sight_ns.set(sight_ns.get() + ts.elapsed().as_nanos() as u64); }
+                    ok
+                }, roam);
+            let t1 = headless.then(Instant::now);
             let conn = seat.member.conn();
             for event in events { self.handle(Input::Client { conn, event }); }
+            if let (Some(t0), Some(t1)) = (t0, t1) {
+                let think_total = t1.duration_since(t0).as_nanos() as u64;
+                let s = sight_ns.get();
+                sim::add_profile(s, think_total.saturating_sub(s), t1.elapsed().as_nanos() as u64);
+            }
         }
     }
 
@@ -4014,7 +4052,7 @@ impl Instance {
                 _ => {
                     let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().map_or([0; 2], |flow| flow.scores()));
                     let hot_shot = self.hot_shot.as_mut().expect("a Hot Shot match");
-                    let left = hot_shot.left(Instant::now(), conn, &soldiers, scores);
+                    let left = hot_shot.left(crate::game::time::now(), conn, &soldiers, scores);
                     self.hot_shot_changed(left.defeated.then_some(conn), left.update);
                 }
             }
@@ -4049,11 +4087,11 @@ impl Instance {
         for (conn, departed) in left {
             self.forget(conn, departed);
         }
-        // Bots play only with players.
-        if self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
+        // Bots play only with players (unless running headless in the match simulator).
+        if !self.instances.headless && self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
         self.sync_match_roster(false);
-        let loaded = self.members.iter().filter(|seat| seat.member.ready && seat.member.brain.is_none()).count();
-        let now = Instant::now();
+        let loaded = self.members.iter().filter(|seat| seat.member.ready && (self.instances.headless || seat.member.brain.is_none())).count();
+        let now = crate::game::time::now();
         self.capture_zones(now);
         self.hold_points(now);
         self.occupy_hill(now);
@@ -4239,7 +4277,7 @@ mod tests {
             let mut member = match_member(1, plan, &log); member.build = build;
             member.bootstrap().unwrap();
             let (outgoing, mut queue) = channel(64);
-            let now = Instant::now();
+            let now = crate::game::time::now();
             let mut flow = match_world::Flow::new(plan, now - Duration::from_secs(56));
             flow.tick(now - Duration::from_secs(56), 2);
             assert_eq!(flow.tick(now, 2).last().unwrap().state, GameModeState::InGame);
@@ -4274,7 +4312,7 @@ mod tests {
         let mut member = match_member(1, plan, &log);
         member.bootstrap().unwrap();
         let (outgoing, mut queue) = channel(64);
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let start = now - Duration::from_secs(70);
         let wait = Duration::from_millis(plan.rules.state_durations_ms[GameModeState::WaitingForPlayers as usize]);
         let mut flow = match_world::Flow::new(plan, start - wait);
@@ -4357,7 +4395,7 @@ mod tests {
         let mut member = match_member(1, plan, &log);
         member.bootstrap().unwrap();
         let (outgoing, mut queue) = channel(64);
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let start = now - Duration::from_secs(70);
         let wait = Duration::from_millis(plan.rules.state_durations_ms[GameModeState::WaitingForPlayers as usize]);
         let mut flow = match_world::Flow::new(plan, start - wait);
@@ -4405,7 +4443,7 @@ mod tests {
         let character = *content.characters.iter().find(|(_, character)| character.faction == 0).unwrap().0;
         gameplay.player.choose_kit(0, content.faction(0).unwrap().abilities[0], character);
         gameplay.player.apply_faction(build, &mut member.ids, 0);
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = match_world::Flow::new(plan, now - Duration::from_secs(56));
         flow.tick(now - Duration::from_secs(56), 1);
         assert_eq!(flow.tick(now, 1).last().unwrap().state, super::super::match_info::GameModeState::InGame);
@@ -4455,7 +4493,7 @@ mod tests {
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium.into())));
-        let mut instance = Instance { id: 1, match_flow: Some(match_world::Flow::new(plan, Instant::now())), members: vec![Seat { member, outgoing, slot: 0 }],
+        let mut instance = Instance { id: 1, match_flow: Some(match_world::Flow::new(plan, crate::game::time::now())), members: vec![Seat { member, outgoing, slot: 0 }],
             next_slot: 1, roam: None, zone_control: None, domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log: log.clone(), instances };
         instance.add_bots();
         assert_eq!(instance.members.len(), 12);
@@ -4553,7 +4591,7 @@ mod tests {
         let (outgoing, mut queue) = channel(64);
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = match_world::Flow::new(plan, now);
         flow.fast_start();
         flow.tick(now, 2);
@@ -4633,7 +4671,7 @@ mod tests {
             queues.push(queue);
             members.push(Seat { member, outgoing, slot: slot as u64 });
         }
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut flow = match_world::Flow::new(plan, now);
         flow.fast_start();
         flow.tick(now, 3);
@@ -6208,7 +6246,7 @@ mod tests {
             for queue in &mut queues { opcodes(queue); }
             // Run the actual instance tick that previously panicked when the remote NPC was created.
             let landing = Duration::from_millis(request.end.elapsed_ms as u64 + 100);
-            for seat in &mut instance.members { seat.member.started = Instant::now() - landing; }
+            for seat in &mut instance.members { seat.member.started = crate::game::time::now() - landing; }
             instance.on_tick();
             let created = opcodes(&mut queues[2]);
             assert_eq!(created.iter().filter(|&&opcode| opcode == build.events.create_npc).count(), 2, "{created:?}");

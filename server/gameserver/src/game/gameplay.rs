@@ -192,6 +192,26 @@ impl Gameplay {
         })
     }
 
+    /// Computes blind duration directly for a bot from its position and heading (bots have no client camera report).
+    pub fn blind_bot(&mut self, build: &Build, ids: &mut IdTable, flash: content::Flash, source_pos: [f32; 3], camera: [f32; 3], view: [f32; 3], now: u64) {
+        if !self.player.alive() { return; }
+        let dist = super::skills::ballistic::distance(source_pos, self.player.position.position);
+        let Some(duration) = flash.blind_ms(source_pos, dist, camera, view) else { return };
+        let until = now + duration;
+        match self.blind.as_mut() {
+            Some(blind) => blind.until = blind.until.max(until),
+            None => {
+                let instance = self.player.inventory.instance();
+                let _ = super::events::announce(build, ids, &[flash.status_action, instance]);
+                self.blind = Some(super::talents::Blind { flash, instance, graph: None, until });
+            }
+        }
+    }
+
+    pub fn is_blinded(&self, now: u64) -> bool {
+        self.blind.is_some_and(|blind| now < blind.until)
+    }
+
     pub fn on_hijack_outputs(&mut self, build: &Build, outputs: &super::skills::NodeOutputs) -> anyhow::Result<()> {
         let targets = super::skills::Targets::reported(outputs, LOCAL_PLAYER)?;
         let Some((_, content::Mechanic::Hijack(hijack))) = super::abilities::granted_item(build, &self.player.inventory)

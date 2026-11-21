@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn bounties_score_for_enemies_and_deny_for_allies() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut mode = HotShot::new(rules());
         let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [10., 0., 0.])];
         let drop = mode.died(now, 3, Team::Bravo, [0.5, 0., 0.], Some(1), &alive, [0, 0]);
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_teammate_collecting_a_kill_gives_the_killer_an_assist() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut mode = HotShot::new(rules());
         let alive = [(1, Team::Alpha, [20., 0., 0.]), (5, Team::Alpha, [0.; 3])];
         mode.died(now, 3, Team::Bravo, [0.; 3], Some(1), &alive, [0, 0]);
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn the_third_bounty_makes_the_hot_shot_who_scores_triple_and_drops_three() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut mode = HotShot::new(rules());
         let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [50., 0., 0.])];
         for round in 0..3 {
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn overtime_holds_for_a_hot_shot_whose_team_does_not_lead_and_assigns_nobody_new() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut mode = HotShot::new(rules());
         assert!(!mode.holds_overtime([0, 0]), "no Hot Shot");
         mode.held.extend([(1, 3), (2, 5)]);
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn a_tie_for_hot_shot_goes_to_the_trailing_team() {
-        let now = Instant::now();
+        let now = crate::game::time::now();
         let mut mode = HotShot::new(rules());
         mode.held.extend([(1, 3), (2, 3)]);
         let alive = [(1, Team::Alpha, [0.; 3]), (2, Team::Bravo, [50., 0., 0.])];

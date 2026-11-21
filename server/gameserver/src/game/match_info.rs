@@ -222,6 +222,17 @@ pub(super) fn elimination_notification(build: &Build, ids: &IdTable, notice: Eli
     notification(opcode, ids, kind, agent, Id::NULL, value)
 }
 
+/// Escort checkpoint reached notifications (`pvpgamemodeeventnotifications.fruit`):
+/// `Linear_CheckpointReached` (27) drives the HUD banner, and `Escort_Checkpoint_*_Reached` (32, 33, 35)
+/// drives the announcer voice lines.
+pub(super) fn escort_checkpoint_notification(build: &Build, ids: &IdTable, checkpoint: usize, delivered: bool) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let mut frames = notification(opcode, ids, 27, Id::NULL, super::escort::PAYLOAD, checkpoint as i32 + 1);
+    let voice = if delivered { 35 } else if checkpoint == 0 { 32 } else { 33 };
+    frames.extend(notification(opcode, ids, voice, Id::NULL, super::escort::PAYLOAD, checkpoint as i32 + 1));
+    frames
+}
+
 /// Event 471: a `GameModeEventNotificationType` (`pvpgamemodeeventnotifications.fruit`, ordinal), agent, entity and
 /// value.
 fn notification(opcode: u16, ids: &IdTable, kind: i32, agent: Id, entity: Id, value: i32) -> Vec<u8> {
