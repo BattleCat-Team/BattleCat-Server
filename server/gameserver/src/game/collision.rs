@@ -41,6 +41,10 @@ fn sub(a: Vec3, b: Vec3) -> Vec3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 fn dot(a: Vec3, b: Vec3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn cross(a: Vec3, b: Vec3) -> Vec3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 
+/// The thickest slab sight and hit checks treat as a pane: logged glass is 6 cm, while spawn doors (8 cm and more)
+/// must keep blocking.
+const PANE: f32 = 0.065;
+
 #[derive(Debug, Clone, Copy)]
 struct Bounds {
     min: Vec3,
@@ -198,6 +202,32 @@ impl Collision {
             depth += 2;
         }
         false
+    }
+
+    /// `blocked`, except that panes do not count: slabs thinner than `PANE` that the segment enters and leaves.
+    /// The bake keeps glass as solid cover, which clients see and shoot through (Skell Complex's windows are
+    /// 6 cm slabs); sight and hit checks must agree with them, while thrown devices still bounce off glass.
+    pub fn blocked_beyond_panes(&self, from: Vec3, to: Vec3, query: Query) -> bool {
+        if !self.blocked(from, to, query) { return false; }
+        let direction = sub(to, from);
+        let length = dot(direction, direction).sqrt();
+        let inverse = direction.map(|d| 1. / d);
+        // Each crossing's distance along the segment and whether it enters the surface's front.
+        let mut crossings = Vec::new();
+        let mut stack = vec![0u32];
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index as usize];
+            if node.bounds.enter(from, inverse).is_none() { continue; }
+            if node.count == 0 { stack.extend([index + 1, node.start]); continue; }
+            for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                if !applies || !intersect(triangle, from, direction) { continue; }
+                let normal = cross(triangle.ab, triangle.ac);
+                let facing = dot(direction, normal);
+                crossings.push((dot(sub(triangle.a, from), normal) / facing * length, facing < 0.));
+            }
+        }
+        crossings.iter().any(|&(at, entering)| !crossings.iter().any(|&(other, enters)| enters != entering && (other - at).abs() <= PANE))
     }
 
     /// Locate the first blocking surface on a segment using the same material rules as sight and shots.
@@ -464,4 +494,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sight_and_shots_pass_glass_panes_but_not_thicker_slabs() {
+        // A slab across the z axis from `near` to `far`: its front faces -z, its back +z.
+        let slab = |near: f32, far: f32| {
+            let solid = Blocks { sight: true, shots: true };
+            let front = |z: f32| [[[-2., 0., z], [-2., 3., z], [2., 0., z]], [[2., 0., z], [-2., 3., z], [2., 3., z]]];
+            let back = |z: f32| front(z).map(|[a, b, c]| [a, c, b]);
+            front(near).into_iter().chain(back(far)).map(move |corners| (corners, solid)).collect::<Vec<_>>()
+        };
+        let (from, to) = ([0., 1.5, -5.], [0., 1.5, 5.]);
+        let glass = Collision::new(slab(0., 0.06));
+        assert!(glass.blocked(from, to, Query::Shot), "devices still bounce off glass");
+        assert!(!glass.blocked_beyond_panes(from, to, Query::Shot) && !glass.blocked_beyond_panes(from, to, Query::Sight));
+        let door = Collision::new(slab(0., 0.08));
+        assert!(door.blocked_beyond_panes(from, to, Query::Shot), "a spawn door's slab blocks shots");
+        let shell = Collision::new(slab(0., 0.06).into_iter().take(2));
+        assert!(shell.blocked_beyond_panes(from, to, Query::Sight), "a lone face is no pane");
+    }
+
 }
+

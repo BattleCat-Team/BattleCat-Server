@@ -47,6 +47,8 @@ pub enum Command {
     InfiniteAmmo(bool),
     /// Infinite ammunition for every bot of the session's match.
     BotAmmo(bool),
+    /// A player command (kit, unlimited, charge, refill, heal, health, spawn) run on every bot of the session's match.
+    Bots(Box<Command>),
     /// Faction, ability and optionally weapons or gadget (`none` removes it); respawns the player.
     Kit { faction: i32, ability: Option<Id>, primary: Option<Id>, secondary: Option<Id>, gadget: Option<Option<Id>> },
     FastMatch,
@@ -84,6 +86,12 @@ impl Command {
             ("ammo", ["off"]) => Self::InfiniteAmmo(false),
             ("botammo", ["on"]) => Self::BotAmmo(true),
             ("botammo", ["off"]) => Self::BotAmmo(false),
+            ("bots", [verb, args @ ..]) => {
+                let command = Self::parse(verb, args)?.with_context(|| format!("unknown command {verb:?}; see help"))?;
+                ensure!(matches!(command, Self::Kit { .. } | Self::Unlimited(_) | Self::Charge(_) | Self::Refill | Self::Heal | Self::Health(_) | Self::Spawn(_)),
+                    "bots runs kit, unlimited, charge, refill, heal, health or spawn");
+                Self::Bots(Box::new(command))
+            }
             ("fastmatch", []) => Self::FastMatch,
             ("kit", [faction, options @ ..]) => {
                 let faction = faction.parse().context("kit takes a faction number first")?;
@@ -144,7 +152,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "ammo" | "botammo" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "ammo" | "botammo" | "bots" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -251,7 +259,7 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) => unreachable!("the instance handles world commands"),
+            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),
@@ -398,6 +406,10 @@ mod tests {
         assert!(Command::parse("unlimited", &["yes"]).is_err());
         assert_eq!(Command::parse("ammo", &["off"]).unwrap(), Some(Command::InfiniteAmmo(false)));
         assert_eq!(Command::parse("botammo", &["on"]).unwrap(), Some(Command::BotAmmo(true)));
+        assert_eq!(Command::parse("bots", &["unlimited", "on"]).unwrap(), Some(Command::Bots(Box::new(Command::Unlimited(true)))));
+        assert_eq!(Command::parse("bots", &["health", "30"]).unwrap(), Some(Command::Bots(Box::new(Command::Health(30)))));
+        assert!(Command::parse("bots", &["godmode", "on"]).is_err(), "only commands that change the bot itself");
+        assert!(Command::parse("bots", &[]).is_err());
         assert_eq!(Command::parse("score", &["3", "12"]).unwrap(), Some(Command::Score(3, 12)));
         assert!(Command::parse("score", &["-1", "0"]).is_err());
         assert_eq!(Command::parse("heal", &[]).unwrap(), Some(Command::Heal));

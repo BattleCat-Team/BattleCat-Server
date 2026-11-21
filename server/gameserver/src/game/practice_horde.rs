@@ -548,7 +548,7 @@ mod tests {
                 triangles.extend([[a, a + 1, a + 5], [a, a + 5, a + 4]]);
             }
         }
-        let mesh = Navigation::new(vertices, triangles).unwrap();
+        let mesh = Navigation::new(vertices, triangles, Vec::new()).unwrap();
         let build = crate::build::season3();
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);

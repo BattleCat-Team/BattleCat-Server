@@ -56,6 +56,8 @@ pub struct Update {
     pub on_deck: Option<usize>,
     /// The Hot Shot completed another `CROWN_INTERVAL`.
     pub crowned: Option<usize>,
+    /// Whole seconds the active Hot Shot held the role this tick (`TimeAsHighValueTarget`).
+    pub hvt_seconds: Option<(usize, i32)>,
 }
 
 /// A soldier's death or departure.
@@ -76,6 +78,9 @@ pub struct HotShot {
     hot_shot: Option<(usize, Team)>,
     on_deck: Option<usize>,
     next_crown: Option<Instant>,
+    /// Last tick when the active Hot Shot's HVT time was tallied, plus sub-second remainder.
+    hvt_since: Option<Instant>,
+    hvt_remainder: Duration,
     /// Streak overtime: nobody new becomes the Hot Shot or goes on deck (`IsInOvertime`).
     overtime: bool,
 }
@@ -83,7 +88,7 @@ pub struct HotShot {
 impl HotShot {
     pub fn new(rules: &'static HotShotRules) -> Self {
         Self { rules, bounties: Vec::new(), next_bounty: 0, held: HashMap::new(), hot_shot: None, on_deck: None, next_crown: None,
-            overtime: false }
+            hvt_since: None, hvt_remainder: Duration::ZERO, overtime: false }
     }
 
     pub fn rules(&self) -> &'static HotShotRules { self.rules }
@@ -148,6 +153,15 @@ impl HotShot {
             update.collected.push((bounty, pickup));
             if matches!(pickup, Pickup::Secured { .. }) { self.reassess(now, soldiers, scores, &mut update); }
         }
+        if let Some((hot_shot, _)) = self.hot_shot {
+            let elapsed = self.hvt_since.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+            self.hvt_remainder += elapsed;
+            let whole = self.hvt_remainder.as_secs() as i32;
+            if whole > 0 {
+                self.hvt_remainder -= Duration::from_secs(whole as u64);
+                update.hvt_seconds = Some((hot_shot, whole));
+            }
+        }
         if let (Some((hot_shot, _)), Some(next)) = (self.hot_shot, self.next_crown) && now >= next {
             self.next_crown = Some(next + CROWN_INTERVAL);
             update.crowned = Some(hot_shot);
@@ -182,6 +196,8 @@ impl HotShot {
         if defeated {
             self.hot_shot = None;
             self.next_crown = None;
+            self.hvt_since = None;
+            self.hvt_remainder = Duration::ZERO;
         }
         let mut update = Update::default();
         self.reassess(now, soldiers, scores, &mut update);
@@ -204,6 +220,8 @@ impl HotShot {
             None => if let Some(chosen) = candidates(None) {
                 self.hot_shot = Some(chosen);
                 self.next_crown = Some(now + CROWN_INTERVAL);
+                self.hvt_since = Some(now);
+                self.hvt_remainder = Duration::ZERO;
                 if self.on_deck == Some(chosen.0) { self.on_deck = None; }
                 update.assigned = Some(chosen.0);
             },

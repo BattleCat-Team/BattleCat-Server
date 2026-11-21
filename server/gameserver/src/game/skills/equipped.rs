@@ -148,6 +148,17 @@ impl Field {
 
     pub fn object(self) -> Option<object_state::WorldSkillObject> { self.object }
 
+    pub fn spawn_bot_object(&mut self, allocate: impl FnOnce() -> Id, owner: Id) -> Option<object_state::WorldSkillObject> {
+        let FieldEffect::Damage { object: Some(kind), .. } = self.field.effect else { return None; };
+        if !self.deployed || self.object.is_some() { return None; }
+        let position = [self.position[0], self.position[1] + 0.01, self.position[2]];
+        let object = object_state::WorldSkillObject { object: allocate(), owner, source: self.instance, kind,
+            position, rotation: [0.; 3] };
+        self.position = position;
+        self.object = Some(object);
+        Some(object)
+    }
+
     /// Hostile fire on the field's object; its remaining health, for an object that has health.
     pub fn damage_object(&mut self, amount: f32) -> Option<f32> {
         let maximum = f32::from(self.object?.kind.health?);
@@ -331,6 +342,7 @@ impl EquippedSkill {
     }
 
     pub fn object(self) -> Option<Id> { self.object }
+    pub fn has_object(self) -> bool { self.timed.object.is_some() }
     pub fn child(self) -> Id { self.child }
 
     /// Remote nodes request the server-owned object by source, rather than authorizing a second one.
@@ -358,6 +370,8 @@ impl EquippedSkill {
 
     /// The ultimate's full charge.
     pub fn charge(self) -> i32 { self.timed.charge }
+
+    pub fn waiting_for_first_shot(self) -> bool { self.started_at.is_none() }
 
     pub fn expired(self, now: u64) -> bool {
         self.projectile.is_some_and(|projectile| self.shots >= projectile.rounds)

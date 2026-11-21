@@ -712,6 +712,14 @@ pub struct MapLoading {
 
 /// Escort (`scr_pvp_esc`): the payload NPC follows the baked spline from its start; checkpoints along it add time and
 /// move the spawns forward. The path's end is the destination.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnZone {
+    pub floor: f32,
+    pub height: f32,
+    pub polygon: Vec<[f32; 2]>,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Escort {
@@ -722,6 +730,16 @@ pub struct Escort {
     /// Doors of the opening spawn areas (pins 222 and 223).
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    /// Team barrier props (`vfx_gamemode_spawn_barrier_plane_1m`, pin 103) of the opening spawn areas.
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    /// Spawn area volumes (pin 102) of the opening spawn areas, used to keep enemy bots out.
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
     /// The spline sampled into world points, at most a metre apart.
     pub path: Vec<[f32; 3]>,
     pub checkpoints: Vec<EscortCheckpoint>,
@@ -745,6 +763,16 @@ pub struct EscortCheckpoint {
     /// Doors of the spawn areas the checkpoint activates (pins 113 and 114).
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    /// Team barrier props (pin 103) of the spawn areas the checkpoint activates.
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    /// Spawn area volumes (pin 102) of the spawn areas the checkpoint activates.
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
 }
 
 fn one_round() -> i32 { 1 }
@@ -768,6 +796,14 @@ pub struct ZonePhase {
     pub zones: Vec<CaptureZone>,
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
 }
 
 /// A capture volume (`GenericPolygonEntity` with `VolumeModifier_CapturePoint`) and its
@@ -883,6 +919,61 @@ pub struct Combat {
     pub melee: Option<MeleeCombat>,
     pub weapons: HashMap<Id, WeaponCombat>,
     pub modifiers: HashMap<Id, CombatBonus>,
+    /// `OnDamagedShake` (shake_presets.juice), the hit camera shake of a soldier whose weapon has none of its own;
+    /// only builds with player bots need it.
+    pub damaged_shake: Option<CameraShake>,
+}
+
+/// A camera shake's view rotation: pitch (up positive) and yaw keys of (share of `duration_ms`, radians), with the
+/// preset's amplitudes applied. Its other channels move the camera without turning the aim.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraShake {
+    pub duration_ms: u64,
+    pub pitch: [[f32; 2]; 4],
+    pub yaw: [[f32; 2]; 4],
+}
+
+impl CameraShake {
+    fn valid(&self) -> bool {
+        let keys = || self.pitch.iter().chain(&self.yaw);
+        self.duration_ms > 0 && keys().all(|[at, angle]| (0. ..=1.).contains(at) && angle.is_finite())
+            && [self.pitch, self.yaw].iter().all(|keys| keys.windows(2).all(|pair| pair[0][0] < pair[1][0]))
+    }
+
+    /// The view's pitch and yaw offset `elapsed_ms` into the shake, interpolated linearly between keys.
+    pub fn offset(&self, elapsed_ms: u64) -> [f32; 2] {
+        let at = elapsed_ms as f32 / self.duration_ms as f32;
+        let sample = |keys: &[[f32; 2]; 4]| {
+            if at >= 1. { return 0.; }
+            keys.windows(2).find(|pair| at <= pair[1][0])
+                .map_or(0., |pair| pair[0][1] + (pair[1][1] - pair[0][1]) * (at - pair[0][0]) / (pair[1][0] - pair[0][0]).max(1e-6))
+        };
+        [sample(&self.pitch), sample(&self.yaw)]
+    }
+}
+
+/// A weapon's hit flinch (its juice and parents). Its hits play the victim's hit camera shake at `amplitude[1]` up to
+/// its first range, falling linearly to `amplitude[0]` at its second, and not at all beyond its third
+/// (`myCameraShakeAmplitudeMax`/`Min` over its short, medium and long ranges). `shake` is the shake its holder plays
+/// when hit (`myHitProjectileDamageCameraShake`) instead of the combat's `damaged_shake`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitFlinch {
+    pub amplitude: [f32; 2],
+    pub shake: Option<CameraShake>,
+}
+
+impl WeaponCombat {
+    /// How strongly this weapon's hit from `range` metres away shakes its victim's view; 1 without flinch data.
+    pub fn flinch_amplitude(&self, range: f32) -> f32 {
+        let Some(flinch) = self.flinch else { return 1. };
+        let [short, medium, long] = self.ranges;
+        let [min, max] = flinch.amplitude;
+        if range > long { 0. } else if range > medium { min } else if range > short {
+            max + (min - max) * (range - short) / (medium - short).max(1e-6)
+        } else { max }
+    }
 }
 
 /// Native melee damage and range with the server's minimum swing interval.
@@ -918,6 +1009,8 @@ pub struct WeaponCombat {
     pub burst_rpm: f32,
     /// Hip-fire spread and sprint delays; only builds with player bots need them.
     pub hip_fire: Option<HipFire>,
+    /// Hit flinch; only builds with player bots need it.
+    pub flinch: Option<HitFlinch>,
 }
 
 /// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
@@ -1131,12 +1224,20 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                 && (1..=64).contains(&weapon.bullets_per_round), "invalid weapon combat data in {}", path.display());
             anyhow::ensure!(weapon.hip_fire.is_some() || !build.matchmaking.player_bots, "player bots need every weapon's hip fire in {}",
                 path.display());
+            anyhow::ensure!(weapon.flinch.is_some() || !build.matchmaking.player_bots, "player bots need every weapon's flinch in {}",
+                path.display());
+            if let Some(flinch) = weapon.flinch {
+                anyhow::ensure!(flinch.amplitude.iter().all(|n| (0. ..=1.).contains(n)) && flinch.shake.is_none_or(|shake| shake.valid()),
+                    "invalid weapon flinch in {}", path.display());
+            }
             if let Some(spread) = weapon.hip_fire {
                 anyhow::ensure!([spread.min, spread.max, spread.movement, spread.movement_threshold].iter().all(|n| n.is_finite() && *n >= 0.)
                     && spread.min <= spread.max && spread.movement_speed_cap > 0. && spread.grow_ms > 0 && spread.recover_ms > 0,
                     "invalid weapon spread in {}", path.display());
             }
         }
+        anyhow::ensure!(build.combat.damaged_shake.map_or(!build.matchmaking.player_bots, |shake| shake.valid()),
+            "player bots need a valid damagedShake in {}", path.display());
         for bonus in build.combat.modifiers.values() {
             anyhow::ensure!([bonus.damage, bonus.head_flat, bonus.head_mod].iter().chain(&bonus.ranges)
                 .all(|n| n.is_finite()), "non-finite weapon modifier in {}", path.display());
@@ -1184,6 +1285,23 @@ mod tests {
         assert_eq!(revved.rpm(0, true), 0.);
         assert_eq!(revved.rpm(2, false), 0.05);
         assert_eq!(revved.rpm(4, true), 0.075 + 0.375);
+    }
+
+    #[test]
+    fn hit_flinch_follows_the_shooters_range_and_the_victims_shake() {
+        let combat = &season3().combat;
+        let ak47 = &combat.weapons[&Id::from_guid("DD5C99645E55979300030891AEDA3051").unwrap()];
+        assert_eq!(ak47.ranges, [29., 43., 300.]);
+        assert_eq!([10., 29., 36., 43., 100., 301.].map(|range| ak47.flinch_amplitude(range)), [0.25, 0.25, 0.2, 0.15, 0.15, 0.]);
+        let shake = ak47.flinch.unwrap().shake.unwrap();
+        assert_eq!(shake.duration_ms, 400);
+        let [pitch, yaw] = shake.offset(100);
+        assert!((pitch - 0.02).abs() < 1e-6 && (yaw - 0.02).abs() < 1e-6, "2.0 x 0.01 rad a quarter in");
+        assert_eq!(shake.offset(200), [0., 0.]);
+        assert_eq!(shake.offset(400), [0., 0.]);
+        let tac50 = &combat.weapons[&Id::from_guid("6ACD23B05EE02ED30003EAB4FBB06551").unwrap()];
+        assert!((tac50.flinch.unwrap().shake.unwrap().offset(125)[0] + 0.16).abs() < 1e-6, "snipers kick -4.0 x 0.04 rad");
+        assert_eq!(combat.damaged_shake.unwrap().duration_ms, 200);
     }
 
     #[test]

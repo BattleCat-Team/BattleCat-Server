@@ -6,7 +6,7 @@
 //! the match timer and scores +1 per `score_ms` (1 s); leaving decays it to neutral (`myDecayWhenUnoccupied` with
 //! `myDecayPercent` 2.0) and contesting pauses scoring while resuming the match timer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::build::{Build, Occupy as Data, OccupyHill, OccupyRules};
@@ -43,6 +43,8 @@ pub struct Update {
     pub rotated: Option<usize>,
     /// Score events for players (connections), with the hill element they concern.
     pub events: Vec<(usize, Kind, Id)>,
+    /// Whole seconds each player spent contesting the active hill this tick.
+    pub contesting_seconds: Vec<usize>,
     /// Team score earned on the hill's score timer.
     pub score: [i32; 2],
     /// Whether the match timer should be paused (true while the unlocked hill is held uncontested).
@@ -59,6 +61,8 @@ pub struct Occupy {
     state: HillState,
     /// Connections currently credited for contesting the active hill (Contesting scores once per contest).
     contesting: HashSet<usize>,
+    /// Per-connection contesting time accumulator toward the next whole second.
+    contest_time: HashMap<usize, Duration>,
     /// Points were sent: at player preparation, when the clients' volume listeners exist.
     published: bool,
     last_tick: Option<Instant>,
@@ -69,7 +73,7 @@ pub struct Occupy {
 impl Occupy {
     pub fn new(data: &'static Data, rules: OccupyRules) -> Self {
         Self { data, rules, current: 0, stage: Stage::Idle, state: HillState::default(), contesting: HashSet::new(),
-            published: false, last_tick: None, score_timer: Duration::ZERO, dirty: true }
+            contest_time: HashMap::new(), published: false, last_tick: None, score_timer: Duration::ZERO, dirty: true }
     }
 
     pub fn publish(&mut self) {
@@ -91,6 +95,7 @@ impl Occupy {
         self.stage = Stage::OpeningLock { elapsed: Duration::ZERO };
         self.state = HillState::default();
         self.contesting.clear();
+        self.contest_time.clear();
         self.last_tick = Some(now);
         self.score_timer = Duration::ZERO;
         self.dirty = true;
@@ -183,6 +188,7 @@ impl Occupy {
             .map(|&(conn, team, _)| (conn, team))
             .collect();
         self.contesting.retain(|conn| on_point.iter().any(|(on, _)| on == conn));
+        self.contest_time.retain(|conn, _| on_point.iter().any(|(on, _)| on == conn));
 
         let count = |team| on_point.iter().filter(|(_, t)| *t == team).count();
         let (alpha, bravo) = (count(Team::Alpha), count(Team::Bravo));
@@ -192,6 +198,7 @@ impl Occupy {
                 // `myDecayWhenUnoccupied` with `myDecayPercent` 2.0 decays immediately to neutral.
                 self.state = HillState::default();
                 self.contesting.clear();
+                self.contest_time.clear();
                 self.score_timer = Duration::ZERO;
             }
             (a, b) if a > 0 && b > 0 => {
@@ -200,12 +207,19 @@ impl Occupy {
                     if self.contesting.insert(conn) {
                         update.events.push((conn, Kind::Contesting, element(self.current)));
                     }
+                    let timer = self.contest_time.entry(conn).or_default();
+                    *timer += elapsed;
+                    while *timer >= Duration::from_secs(1) {
+                        *timer -= Duration::from_secs(1);
+                        update.contesting_seconds.push(conn);
+                    }
                 }
             }
             _ => {
                 let team = if alpha > 0 { Team::Alpha } else { Team::Bravo };
                 self.state.contested = false;
                 self.contesting.clear();
+                self.contest_time.clear();
                 if self.state.owner != Some(team) {
                     // `myPerAgentCapturePercent` 2.0 captures immediately.
                     self.state.owner = Some(team);

@@ -505,6 +505,9 @@ pub struct DeployedNpc {
     /// Keep the thrown model through its authored post-impact lifetime before creating the NPC.
     #[serde(default)]
     pub spawn_delay_ms: u64,
+    /// The projectile's `myAlignWithHitNormalOnEnd` setting, used to orient synthetic bot landings.
+    #[serde(default)]
+    pub align_landing_to_surface: bool,
     /// The deployment graph's offset of the NPC from the impact point.
     pub spawn_height: f32,
     pub max_health: u16,
@@ -1102,7 +1105,7 @@ pub struct BotHero {
     #[serde(flatten)]
     pub look: BotLook,
     pub loadout: Id,
-    pub blocked_ability: Id,
+    pub blocked_ability: Option<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1381,7 +1384,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     }
     for hero in &bots.heroes {
         anyhow::ensure!(preset(&hero.loadout), "bot hero {}'s loadout is not a preset loadout", hero.look.name);
-        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| ability != hero.blocked_ability),
+        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| Some(ability) != hero.blocked_ability),
             "bot hero {} has no ability left", hero.look.name);
     }
     anyhow::ensure!(bots.allies.names.len() + bots.heroes.len() <= 0x1_0000, "bots need at most 65536 names");

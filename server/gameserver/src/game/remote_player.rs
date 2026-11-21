@@ -35,6 +35,7 @@ pub enum Shown {
     C4Poll { instance: Id, node: i32 },
     C4Detonated { instance: Id, variable: i32, node: i32 },
     GrenadeRemoved { instance: Id },
+    GrenadeCancelled { instance: Id },
     /// A deployed ability entered a new phase.
     Deployment(Deployment),
     DeploymentRemoved(Deployment),
@@ -119,6 +120,8 @@ pub struct Remote {
     pub deployed: bool,
     /// Its deployed abilities by the owner's graph instance, under this client's IDs.
     deployments: HashMap<Id, Deployment>,
+    /// The remote script (El Remedio's mist and ring) the server started on a device here, by the owner's graph instance.
+    device_scripts: HashMap<Id, Id>,
     /// Its ultimates by graph instance, under this client's child graph, and whether they stopped.
     skills: HashMap<Id, (EquippedSkill, bool)>,
     /// Its deployed fields by graph instance, under this client's IDs, and whether they hold a shield.
@@ -198,7 +201,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), device_scripts: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -274,13 +277,17 @@ impl Remote {
                 .map_or_else(Vec::new, |(view, _)| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
-            Shown::GrenadeRemoved { instance } => {
-                if let Some(local) = self.pulses.remove(instance) {
-                    return Ok(super::skills::stop(build, self.entity, local, ids));
+            Shown::GrenadeRemoved { instance } | Shown::GrenadeCancelled { instance } => {
+                let pulse = self.pulses.remove(instance);
+                let mut frames = pulse.map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids));
+                if let Some(grenade) = self.grenades.remove(instance) {
+                    if let Some(object) = grenade.object {
+                        frames.extend(object_state::remove_skill_object(build, object.object, ids));
+                    }
+                    if pulse.is_none() && (grenade.stop_on_removal || matches!(shown, Shown::GrenadeCancelled { .. })) {
+                        frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids));
+                    }
                 }
-                let Some(grenade) = self.grenades.remove(instance) else { return Ok(Vec::new()); };
-                let mut frames = grenade.object.map_or_else(Vec::new, |object| object_state::remove_skill_object(build, object.object, ids));
-                if grenade.stop_on_removal { frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids)); }
                 frames
             }
             Shown::Deployment(deployment) => {
@@ -311,6 +318,7 @@ impl Remote {
                     let instance = self.inventory.instance();
                     frames.extend(events::announce(build, ids, &[script, instance]));
                     frames.extend(super::skills::start(build, view.entity, script, instance, ids));
+                    self.device_scripts.insert(deployment.instance, instance);
                 }
                 // A device that already ran its animation start gets the commands again in a new client, a tick later.
                 if view.linked() && !was_linked && deployment.animated() { self.pending.push(Shown::DeploymentAnimated(*deployment)); }
@@ -319,7 +327,11 @@ impl Remote {
             }
             Shown::DeploymentRemoved(deployment) => {
                 self.pending.retain(|shown| !matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance));
-                self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove(build, self.entity, ids))
+                // Only the owner's client ends its device graphs by itself; this client's copies run on the server's word.
+                let mut frames = self.device_scripts.remove(&deployment.instance)
+                    .map_or_else(Vec::new, |script| super::skills::stop(build, self.entity, script, ids));
+                frames.extend(self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove_remote(build, self.entity, ids)));
+                frames
             }
             Shown::DeploymentHealth(deployment) => match self.deployments.get_mut(&deployment.instance) {
                 Some(view) => {
@@ -546,16 +558,26 @@ impl Remote {
 
     /// Removes the soldier and its objects from this client.
     pub fn remove(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let mut frames: Vec<u8> = self.deployments.values().flat_map(|view| view.remove(build, self.entity, ids)).collect();
-        frames.extend(self.skills.values().flat_map(|(view, _)| view.remove_object(ids, build)));
+        let mut frames: Vec<u8> = self.device_scripts.values().flat_map(|&script| super::skills::stop(build, self.entity, script, ids)).collect();
+        frames.extend(self.deployments.values().flat_map(|view| view.remove_remote(build, self.entity, ids)));
+        for (view, stopped) in self.skills.values() {
+            if !stopped { frames.extend(view.stop(self.entity, ids, build)); }
+            frames.extend(view.remove_object(ids, build));
+        }
         for &(instance, _, object) in self.fields.values() {
             frames.extend(super::skills::stop(build, self.entity, instance, ids));
             if let Some(object) = object { frames.extend(object_state::remove_skill_object(build, object.object, ids)); }
         }
         frames.extend(self.pulses.values().flat_map(|&instance| super::skills::stop(build, self.entity, instance, ids)));
         frames.extend(self.statuses.values().flat_map(|view| view.end(build, self.entity, ids)));
-        frames.extend(self.grenades.values().filter_map(|grenade| grenade.object)
-            .flat_map(|object| object_state::remove_skill_object(build, object.object, ids)));
+        for grenade in self.grenades.values() {
+            if !self.pulses.values().any(|&instance| instance == grenade.instance) {
+                frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids));
+            }
+            if let Some(object) = grenade.object {
+                frames.extend(object_state::remove_skill_object(build, object.object, ids));
+            }
+        }
         frames.extend(self.shock_wires.values().flat_map(|view| view.removal(build, self.entity, ids)));
         frames.extend(events::remove_entity(build, self.entity, ids));
         frames
@@ -985,6 +1007,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_aegis_is_created_and_removed_for_a_human_observer_without_owner_events() {
+        let build = season3();
+        let timed = content::items::equipped_timed();
+        let instance = Id { low: 7, high: 0x55 };
+        let entity = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let mut owner_inventory = Inventory::for_agent(LOCAL_PLAYER);
+        let child = owner_inventory.instance();
+        let skill = EquippedSkill::accepted(owner_inventory.instance(), instance, timed, 0, child);
+        let mut owner_ids = IdTable::default();
+        owner_ids.add(&[Id::NULL, LOCAL_PLAYER, instance, child]);
+        let mut owner = super::super::abilities::Abilities::new(None);
+        owner.equipped = Some(skill);
+        owner.show_status(Shown::SkillStarted { request: skill.start_request(LOCAL_PLAYER), skill });
+        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids);
+
+        let appearance = Appearance { faction: 8, ability: Id::NULL, character: None, outfit: None,
+            loadout: content::get().loadouts[0].clone(), health: 100 };
+        let mut remote = Remote::new(entity, Inventory::for_agent(entity), appearance, 0);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let mut handles = npc::Handles::default();
+        for shown in owner.take_shown() {
+            remote.render(build, &shown, &mut ids, &mut handles, 0).unwrap();
+        }
+        assert!(remote.skills[&instance].0.object().is_some());
+
+        let expired = timed.duration_ms;
+        owner.tick(build, &mut owner_inventory, &mut owner_ids, expired, expired);
+        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids);
+        let frames: Vec<_> = owner.take_shown().iter()
+            .flat_map(|shown| remote.render(build, shown, &mut ids, &mut handles, expired as i64).unwrap())
+            .collect();
+        assert_eq!(opcodes(&frames), [build.events.skill_stop, build.events.object_removal]);
+        assert!(remote.skills.is_empty());
+    }
+
+    #[test]
     fn an_ultimate_is_shown_under_this_clients_child_graph_and_removed_once() {
         let events = &season3().events;
         let mut handles = npc::Handles::default();
@@ -1078,6 +1137,36 @@ mod tests {
         device.damage(250., 11_000);
         remote.render(build, &Shown::DeploymentRemoved(device), &mut ids, &mut handles, 0).unwrap();
         assert!(remote.render(build, &aim, &mut ids, &mut handles, 0).unwrap().is_empty(), "an old aim cannot resurrect a destroyed turret");
+    }
+
+    #[test]
+    fn an_observers_el_remedio_graphs_stop_with_the_canister() {
+        let (build, events) = (season3(), &season3().events);
+        let el_remedio = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
+        let Some(content::Mechanic::DeployedNpc(npc)) = content::get().ability(el_remedio).unwrap().mechanic else { panic!("a device") };
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let request = super::super::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let server_id = |low| Id { low, high: LOCAL_PLAYER.high };
+        let mut canister = Deployment::accepted(&request, npc, el_remedio, request.input_clock, 0, server_id(0x201), server_id(0x200));
+        let mut owner_ids = IdTable::default();
+        owner_ids.add(&[Id::NULL, LOCAL_PLAYER, canister.instance, canister.entity]);
+        owner_ids.add(&canister.npc_resources());
+        let entity = Id { low: 0x3_0001, ..LOCAL_PLAYER };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, entity]);
+        let appearance = Appearance { faction: 7, ability: Id::NULL, character: None, outfit: None,
+            loadout: content::get().loadouts[0].clone(), health: 100 };
+        let mut remote = Remote::new(entity, Inventory::for_agent(entity), appearance, 0);
+        let mut handles = npc::Handles::default();
+        for _ in 0..2 {
+            assert!(!canister.update(LOCAL_PLAYER, u64::MAX / 2, 0, build, &owner_ids).is_empty());
+            remote.render(build, &Shown::Deployment(canister), &mut ids, &mut handles, 0).unwrap();
+        }
+        assert!(canister.linked() && remote.device_scripts.contains_key(&canister.instance), "the mist and ring run here");
+        let removed = remote.render(build, &Shown::DeploymentRemoved(canister), &mut ids, &mut handles, 0).unwrap();
+        assert_eq!(opcodes(&removed), [events.skill_stop, events.skill_stop, events.remove_entity],
+            "the mist script and this client's deploy graph stop, then the NPC goes");
+        assert!(remote.device_scripts.is_empty());
     }
 
     #[test]

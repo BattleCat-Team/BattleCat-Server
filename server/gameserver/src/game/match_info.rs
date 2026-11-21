@@ -335,7 +335,7 @@ const fn line(low: u64, high: u64, text: &'static str, line_version: u32) -> Loc
     LocText { guid: Id { low, high }, text, line_version }
 }
 
-static HIGHLIGHT_RULES: [HighlightRule; 12] = [
+static HIGHLIGHT_RULES: [HighlightRule; 22] = [
     HighlightRule { kind: 1, name: line(0x77CAF2155FDA4FB9, 0x00021FCABFBEC4B5, "Damage", 3), value: |s| s.damage as f32,
         threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::OverallBest, 515), (Variant::TeamBest, 415),
             (Variant::OverallSecond, 315), (Variant::OverallThird, 215), (Variant::Fallback, 115)] },
@@ -363,6 +363,28 @@ static HIGHLIGHT_RULES: [HighlightRule; 12] = [
         threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 520)] },
     HighlightRule { kind: 36, name: line(0x77CAF2155FDA4FFC, 0x00036AF36C80EF7A, "Escorting Time", 4), value: |s| s.escorting as f32,
         threshold: Some(60.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::Fallback, 180)] },
+    HighlightRule { kind: 9, name: line(0x77CAF2155FDA50B0, 0x00036B0B79763035, "Damage Healed", 4), value: |s| s.healing_done as f32,
+        threshold: Some(100.), lower_is_better: false, variants: &[(Variant::OverallBest, 570), (Variant::TeamBest, 470),
+            (Variant::OverallSecond, 370), (Variant::OverallThird, 270), (Variant::Fallback, 170)] },
+    HighlightRule { kind: 17, name: line(0x02F480B9653BFCFD, 0x0002C1AD35BC2EB4, "Defensive Kills", 4), value: |s| s.defensive_kills as f32,
+        threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 520)] },
+    HighlightRule { kind: 18, name: line(0x02F480B9653BFD58, 0x0002C1B1599BF068, "Offensive Kills", 3), value: |s| s.offensive_kills as f32,
+        threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 520)] },
+    HighlightRule { kind: 27, name: line(0x77CAF2155FDA5095, 0x00036B07122796A8, "Zone Captures", 4), value: |s| s.captures as f32,
+        threshold: Some(3.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::TeamBest, 480),
+            (Variant::OverallSecond, 380), (Variant::OverallThird, 280)] },
+    HighlightRule { kind: 29, name: line(0x02F480B9653BFAB7, 0x0002C199A001F409, "Objective Score", 3), value: |s| s.objective_score as f32,
+        threshold: Some(1000.), lower_is_better: false, variants: &[(Variant::OverallBest, 580)] },
+    HighlightRule { kind: 35, name: line(0x77CAF2155FDA5019, 0x00036AF78730E110, "Capturing Time", 3), value: |s| s.capturing_time as f32,
+        threshold: Some(60.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::TeamBest, 480), (Variant::Fallback, 180)] },
+    HighlightRule { kind: 37, name: line(0x02F480B9653BFB1C, 0x0002C19DE53A7095, "Contesting Time", 3), value: |s| s.contesting_time as f32,
+        threshold: Some(30.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::Fallback, 180)] },
+    HighlightRule { kind: 39, name: line(0x02F480B9654D07BB, 0x0002C1B7BF6C44E6, "Time as High Value Target", 4), value: |s| s.time_as_hvt as f32,
+        threshold: Some(30.), lower_is_better: false, variants: &[(Variant::OverallBest, 580), (Variant::Fallback, 180)] },
+    HighlightRule { kind: 45, name: line(0xBCDE37F1616D956D, 0x0002CF7F3EDB625F, "Bounties Collected", 5), value: |s| s.tokens_collected as f32,
+        threshold: Some(10.), lower_is_better: false, variants: &[(Variant::OverallBest, 581), (Variant::Fallback, 180)] },
+    HighlightRule { kind: 53, name: line(0xBCDE37F161815064, 0x0002CDD78A2D980F, "Most Bounty Denials", 4), value: |s| s.token_denials as f32,
+        threshold: Some(5.), lower_is_better: false, variants: &[(Variant::OverallBest, 580)] },
 ];
 
 /// `Participated` (type 116, priority 0): every player who earned nothing else.
@@ -418,10 +440,22 @@ pub(super) struct Results<'a> {
 const DAMAGE_DONE: usize = 0;
 const DAMAGE_RECEIVED: usize = 2;
 const DEATHS: usize = 5;
+const HEADSHOTS_DONE: usize = 6;
+const HEALING_DONE: usize = 7;
 const KILLS: usize = 11;
+const DEFENSIVE_KILLS: usize = 15;
+const OFFENSIVE_KILLS: usize = 16;
+const CAPTURE_POINTS_CAPTURED: usize = 25;
 const PVP_SCORE: usize = 26;
 const GENERAL_ASSISTS: usize = 28;
+const SAVIOR_KILLS: usize = 29;
+const CAPTURING_TIME: usize = 37;
 const ESCORTING_TIME: usize = 38;
+const CONTESTING_TIME: usize = 39;
+const TROPHY_PICKED_UP: usize = 41;
+const LINEAR_CONTROL_CAPTURING_TIME: usize = 42;
+const SURVIVE_DURATION: usize = 44;
+const GAME_MODE_OBJECTIVES: usize = 58;
 const RESULT_STATS: usize = 59;
 
 /// Players best first: most kills, then most damage, then fewest deaths. The best player is the MVP once they killed.
@@ -497,9 +531,27 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
     w.uint(0);
     w.id(Id::NULL);
     let mut stats = [0.; RESULT_STATS];
-    for (index, value) in [(DAMAGE_DONE, row.stats.damage), (DAMAGE_RECEIVED, row.stats.damage_received),
-        (DEATHS, row.stats.deaths), (KILLS, row.stats.kills), (PVP_SCORE, row.stats.score), (GENERAL_ASSISTS, row.stats.assists),
-        (ESCORTING_TIME, row.stats.escorting)] {
+    for (index, value) in [
+        (DAMAGE_DONE, row.stats.damage),
+        (DAMAGE_RECEIVED, row.stats.damage_received),
+        (DEATHS, row.stats.deaths),
+        (HEADSHOTS_DONE, row.stats.headshot_kills),
+        (HEALING_DONE, row.stats.healing_done),
+        (KILLS, row.stats.kills),
+        (DEFENSIVE_KILLS, row.stats.defensive_kills),
+        (OFFENSIVE_KILLS, row.stats.offensive_kills),
+        (CAPTURE_POINTS_CAPTURED, row.stats.captures),
+        (PVP_SCORE, row.stats.score),
+        (GENERAL_ASSISTS, row.stats.assists),
+        (SAVIOR_KILLS, row.stats.savior_kills),
+        (CAPTURING_TIME, row.stats.capturing_time),
+        (ESCORTING_TIME, row.stats.escorting),
+        (CONTESTING_TIME, row.stats.contesting_time),
+        (TROPHY_PICKED_UP, row.stats.tokens_collected),
+        (LINEAR_CONTROL_CAPTURING_TIME, row.stats.linear_capturing_time),
+        (SURVIVE_DURATION, row.stats.survive_duration),
+        (GAME_MODE_OBJECTIVES, row.stats.objective_score),
+    ] {
         stats[index] = value as f32;
     }
     for value in stats { w.float(value); }
@@ -567,6 +619,63 @@ mod tests {
     }
 
     #[test]
+    fn mode_result_stats_and_highlights_match_native_indices() {
+        use crate::game::match_roster::Stats;
+        use crate::game::team::Team;
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, outfit: None, weapon: None };
+        let rows = [
+            row(Team::Alpha, Stats { tokens_collected: 14, time_as_hvt: 20, ..Stats::default() }),
+            row(Team::Alpha, Stats { time_as_hvt: 45, ..Stats::default() }),
+            row(Team::Bravo, Stats { capturing_time: 75, linear_capturing_time: 75, captures: 2, ..Stats::default() }),
+            row(Team::Bravo, Stats { contesting_time: 35, escorting: 20, ..Stats::default() }),
+        ];
+        let picked: Vec<_> = highlights(&rows.iter().collect::<Vec<_>>()).iter().map(|h| (h.kind, h.variant, h.value)).collect();
+        // TokensCollected (45, priority 581), TimeAsHighValueTarget (39, 580), CapturingTime (35, 580), ContestingTime (37, 580).
+        assert_eq!(picked, [
+            (45, Variant::OverallBest, 14.),
+            (39, Variant::OverallBest, 45.),
+            (35, Variant::OverallBest, 75.),
+            (37, Variant::OverallBest, 35.),
+        ]);
+        // Verify write_result_row places every mode stat at its native PvPMatchResultStat float index.
+        let build = season3();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, super::super::match_roster::LITERAL_NAME]);
+        ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
+        let rich = row(Team::Alpha, Stats {
+            kills: 10, deaths: 4, damage: 1200, damage_received: 500, assists: 3, score: 2500,
+            headshot_kills: 2, savior_kills: 1, escorting: 42, capturing_time: 61, linear_capturing_time: 55,
+            captures: 4, contesting_time: 18, tokens_collected: 12, token_denials: 3, time_as_hvt: 33,
+            objective_score: 1400, offensive_kills: 5, defensive_kills: 6, healing_done: 320, survive_duration: 90,
+            longest_streak: 4,
+        });
+        let h = highlights(&[&rich])[0];
+        let mut w = Writer::with_ids(&ids);
+        write_result_row(&mut w, build, &rich, h);
+        let bytes = w.into_bytes();
+        // Tail of write_result_row: 59 floats, level int (1 = zigzag 2), 34 ints (-1 = zigzag 1), 1 bool (0).
+        let tail = 1 + build.layout.result_row_ints + 1; // 1 byte each for small zigzag ints & bool
+        let floats_end = bytes.len() - tail;
+        let floats_start = floats_end - RESULT_STATS * 4;
+        let floats: Vec<f32> = bytes[floats_start..floats_end].chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(floats[DAMAGE_DONE], 1200.);
+        assert_eq!(floats[HEADSHOTS_DONE], 2.);
+        assert_eq!(floats[HEALING_DONE], 320.);
+        assert_eq!(floats[DEFENSIVE_KILLS], 6.);
+        assert_eq!(floats[OFFENSIVE_KILLS], 5.);
+        assert_eq!(floats[CAPTURE_POINTS_CAPTURED], 4.);
+        assert_eq!(floats[SAVIOR_KILLS], 1.);
+        assert_eq!(floats[CAPTURING_TIME], 61.);
+        assert_eq!(floats[ESCORTING_TIME], 42.);
+        assert_eq!(floats[CONTESTING_TIME], 18.);
+        assert_eq!(floats[TROPHY_PICKED_UP], 12.);
+        assert_eq!(floats[LINEAR_CONTROL_CAPTURING_TIME], 55.);
+        assert_eq!(floats[SURVIVE_DURATION], 90.);
+        assert_eq!(floats[GAME_MODE_OBJECTIVES], 1400.);
+    }
+
+    #[test]
     fn match_winners_list_the_native_teams_with_unset_flags() {
         for (build, delimiter) in [(crate::build::season2(), 274), (crate::build::season3(), 278)] {
             let message = crate::wire::Message::parse(&match_winners(build, &[super::super::team::Team::Bravo])).unwrap();
@@ -596,7 +705,7 @@ mod tests {
         let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
         let rows = [
             ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
-                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, headshot_kills: 0, savior_kills: 0, escorting: 0 }, outfit: Some(outfit), weapon: Some(&g36) },
+                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, ..Stats::default() }, outfit: Some(outfit), weapon: Some(&g36) },
             ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo,
                 stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, outfit: None, weapon: None },
         ];

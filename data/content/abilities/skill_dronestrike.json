@@ -41,7 +41,7 @@
       "patchRadius": 3,
       "patchDamage": 10,
       "patchTickMs": 500,
-      "burnMs": 15000
+      "burnMs": 1000
     }
   }
 }

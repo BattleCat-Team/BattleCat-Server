@@ -18,6 +18,8 @@ pub struct ThrowRequest {
     pub input_clock: i64,
     pub fuse_ms: i64,
     pub end: TrajectoryEnd,
+    /// The stand-in's final yaw, pitch and roll, in radians.
+    pub landing_rotation: [f32; 3],
     pub variant: u8,
     pub counter: u8,
     pub path_points: usize,
@@ -70,9 +72,10 @@ impl ThrowRequest {
             let normal = f.vec3()?;
             end = Some(TrajectoryEnd { position, direction, normal, elapsed_ms });
         }
-        let vectors = match codec { Codec::Season2 => 2, Codec::Season3 => 3 };
+        let landing_rotation = f.vec3()?;
+        let vectors = match codec { Codec::Season2 => 1, Codec::Season3 => 2 };
         for _ in 0..vectors { f.vec3()?; }
-        Ok(Self { item, object_ids, origin, direction, started_at, input_clock, fuse_ms, end: end.expect("nonempty trajectory"), variant, counter, path_points,
+        Ok(Self { item, object_ids, origin, direction, started_at, input_clock, fuse_ms, end: end.expect("nonempty trajectory"), landing_rotation, variant, counter, path_points,
             echo: Echo { sequence, fields: f.fields } })
     }
 

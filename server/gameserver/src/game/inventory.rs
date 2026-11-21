@@ -316,6 +316,10 @@ impl Inventory {
         self.skills.map(|[ability, _]| (ability.instance, ability.item_type))
     }
 
+    pub fn gadget_item(&self) -> Option<(Id, Id, i32)> {
+        self.gadget.map(|gadget| (gadget.instance, gadget.item_type, self.gadget_ammo.map_or(0, |ammo| ammo.clip)))
+    }
+
     /// Slot 9 maps to native idle mode 10, clearing a remote soldier's requested skill draw.
     pub fn put_away_ability(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
         let item = self.skills.expect("granted ability")[0];
@@ -336,6 +340,30 @@ impl Inventory {
                 && item.item_type == request.item_type && item.slot == request.slot)
             || self.sidearm.as_ref().is_some_and(|weapon| weapon.item.item_type == request.item_type
                 && (weapon.item.instance == Id::NULL || weapon.item.instance == request.item))
+    }
+
+    /// A bot's equip request for a granted item; `put_away` writes the client's request that puts a thrown
+    /// ability away (action 3 in the idle slot 9).
+    pub(super) fn write_bot_equip(&self, w: &mut Writer, codec: Codec, instance: Id, sequence: u32, put_away: bool) {
+        let (item, modifiers) = self.weapons.iter().flatten()
+            .find(|weapon| weapon.item.instance == instance)
+            .map(|weapon| (weapon.item, weapon.modifiers.as_slice()))
+            .or_else(|| self.gadget.filter(|item| item.instance == instance).map(|item| (item, &[][..])))
+            .or_else(|| self.skills.iter().flatten().zip(&self.skill_modules)
+                .find(|(item, _)| item.instance == instance).map(|(item, module)| (*item, module.as_slice())))
+            .expect("the bot equips a granted item");
+        w.uint(sequence);
+        w.int(EQUIP);
+        w.int(if put_away { PUT_AWAY } else { EQUIP_ITEM });
+        w.raw_id(super::world::LOCAL_PLAYER);
+        if put_away {
+            write_item_in_pouch(w, &Item { slot: 9, ..item }, modifiers, codec, SKILL_POUCH);
+        } else {
+            write_item(w, &item, modifiers, codec);
+        }
+        w.uint(1);
+        w.uint(0);
+        w.byte(sequence as u8);
     }
 
     /// The item in `other` that stands for `instance` here: the same item type at the same place

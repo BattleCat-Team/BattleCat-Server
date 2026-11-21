@@ -12,6 +12,7 @@
     "deployScript": "DC69F16664B093A4000305962789353F",
     "npcTemplate": "2705146762F343EB0002FEB84DB25DDA",
     "spawnNode": 32068,
+    "spawnDelayMs": 1000,
     "lifetimeMs": null,
     "cooldownMs": 30000,
     "maxFlightMs": 10000,

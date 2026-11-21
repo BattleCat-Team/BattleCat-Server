@@ -72,21 +72,23 @@ impl Flight {
     /// explosion effects from the thrown-style `DeployInfo`.
     pub fn impact_start(&self, build: &Build, ids: &mut IdTable, actor: Id, instance: Id) -> Vec<u8> {
         let script = self.config.round_scripts[1];
-        let [x, y, z] = self.position;
-        let [dx, dy, dz] = self.direction;
+        let mut frames = events::announce(build, ids, &[script, instance]);
+        frames.extend(StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,
+            arguments: vec![deploy_info(self.weapon, self.position, self.direction)],
+            flags: 0, reused_instance: false }.message(ids, build));
+        frames
+    }
+}
+
+pub fn deploy_info(weapon: Id, [x, y, z]: [f32; 3], [dx, dy, dz]: [f32; 3]) -> Argument {
         let text = format!(
             "{{ BodyPartUID = #00000000000000000000000000000000, HitEntity = #00000000000000000000000000000000, \
             HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, HitSurfaceNormal = 0 1 0, ThrowId = 0, \
             TimeLeftMS = 0, TrajectoryDirectionOnEnd = {dx} {dy} {dz}, \
             Transform = {{ 1 0 0 {x}, 0 1 0 {y}, 0 0 1 {z}, 0 0 0 1, }}, Type = \"Ballistic\", \
             WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
-            myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}", self.weapon.to_guid());
-        let mut frames = events::announce(build, ids, &[script, instance]);
-        frames.extend(StartRequest { actor, scripts: [script, Id::NULL, Id::NULL], instance,
-            arguments: vec![Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }],
-            flags: 0, reused_instance: false }.message(ids, build));
-        frames
-    }
+            myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}", weapon.to_guid());
+    Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text }
 }
 
 /// The muzzle position and launch direction of a round's `DeployInfo` (its transform and

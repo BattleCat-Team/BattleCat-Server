@@ -2,9 +2,8 @@
 //! left alone long enough it rolls back, but never behind a checkpoint it reached. Checkpoints hold the payload,
 //! add round time and move both teams' spawns forward; the path's end delivers it.
 //!
-//! The client moves the payload itself: its NPC movement controller follows the baked spline at the replicated speed
-//! (`RShared_NPCSplineNetworkEvent` and its speed and progress updates). The HUD reads the payload's progress along
-//! that spline, the attackers at it from the tracked entity, and the checkpoints from their volume data.
+//! The client moves the payload along the map's native spline. The HUD reads separate progress updates,
+//! the attackers at the payload from the tracked entity, and the checkpoints from their volume data.
 
 use std::time::{Duration, Instant};
 
@@ -17,8 +16,10 @@ use super::{npc::Npc, score_feedback::Kind, team::Team, world::LOCAL_PLAYER};
 pub const PAYLOAD: Id = Id { low: 0x7F00_0000, ..LOCAL_PLAYER };
 /// The HUD scales the attackers' score by this: a team score is its best payload progress in thousandths.
 const SCORE_SCALE: f32 = 1000.;
-/// While the payload moves, its position and progress are resent this often to correct the client's follower.
+/// While the payload moves, refresh the HUD path marker and team score this often.
 const RESYNC: Duration = Duration::from_millis(500);
+/// Keep an occupant through small crossings of the moving cylinder's horizontal boundary.
+const OCCUPANT_EXIT_MARGIN: f32 = 0.2;
 
 /// What changed in one update.
 #[derive(Debug, Default, PartialEq)]
@@ -31,7 +32,7 @@ pub struct Update {
     pub delivered: bool,
     /// The attackers' score changed.
     pub score: Option<i32>,
-    /// The payload's speed changed, or it needs a position correction.
+    /// The HUD needs the payload's current path position.
     pub motion: bool,
     /// The payload's new speed, when it changed.
     pub speed: Option<f32>,
@@ -67,7 +68,7 @@ pub struct Escort {
     defenders_out: bool,
     attackers_out: bool,
     reported_score: i32,
-    /// The payload exists in every client's world; later rounds put it back on its spline.
+    /// The payload exists in each client's world; later rounds move it back to the start.
     created: bool,
     /// Seconds toward the next Escorting Payload event of each attacker, and Defending Payload of each defender.
     escorting: Vec<(usize, f32)>,
@@ -81,7 +82,8 @@ impl Escort {
         let mut stations = vec![0.];
         for leg in data.path.windows(2) { stations.push(stations.last().expect("first station") + distance(leg[0], leg[1])); }
         Self { data, rules, length: *stations.last().expect("a path"), stations, attacker: Team::Alpha, distance: 0., best: 0.,
-            reached: 0, hold_until: None, last_escort: None, speed: 0., last_tick: None, last_sync: None, attackers: Vec::new(),
+            reached: 0, hold_until: None, last_escort: None, speed: 0.,
+            last_tick: None, last_sync: None, attackers: Vec::new(),
             defenders: Vec::new(), defenders_out: false, attackers_out: false, reported_score: 0, created: false,
             escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new() }
     }
@@ -138,7 +140,7 @@ impl Escort {
     }
 
     fn heading(&self) -> f32 {
-        let (a, b) = (self.point_at(self.distance), self.point_at((self.distance + 1.).min(self.length)));
+        let (a, b) = (self.point_at(self.distance - 0.5), self.point_at(self.distance + 0.5));
         (b[0] - a[0]).atan2(b[2] - a[2])
     }
 
@@ -161,9 +163,10 @@ impl Escort {
         vec![super::bots::Objective { spot: self.position(), held_by: None, captor: None, contested: false }]
     }
 
-    fn at_payload(&self, feet: [f32; 3]) -> bool {
+    fn at_payload(&self, feet: [f32; 3], was_inside: bool) -> bool {
         let at = self.position();
-        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= self.rules.radius && (at[1] - 1. ..=at[1] + self.rules.height).contains(&feet[1])
+        let radius = self.rules.radius + if was_inside { OCCUPANT_EXIT_MARGIN } else { 0. };
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= radius && (at[1] - 1. ..=at[1] + self.rules.height).contains(&feet[1])
     }
 
     fn escort_speed(&self, attackers: usize) -> f32 {
@@ -181,8 +184,10 @@ impl Escort {
         self.score_interval(elapsed.as_secs_f32(), was_holding, &mut update);
 
         let (attacker, defender) = (self.attacker, self.defender());
-        let at = |team| soldiers.iter().filter(|(_, t, feet)| *t == team && self.at_payload(*feet)).map(|(conn, ..)| *conn).collect::<Vec<_>>();
-        let (attackers, defenders) = (at(attacker), at(defender));
+        let at = |team, previous: &[usize]| soldiers.iter()
+            .filter(|(conn, t, feet)| *t == team && self.at_payload(*feet, previous.contains(conn)))
+            .map(|(conn, ..)| *conn).collect::<Vec<_>>();
+        let (attackers, defenders) = (at(attacker, &self.attackers), at(defender, &self.defenders));
         if attackers != self.attackers || defenders != self.defenders { update.occupants = true; }
         (self.attackers, self.defenders) = (attackers, defenders);
         if !self.attackers.is_empty() { self.last_escort = Some(now); }
@@ -279,12 +284,60 @@ impl Escort {
     /// Every native ID the messages name, for the recipient's ID table.
     pub fn ids(&self) -> Vec<Id> {
         let mut ids = vec![Id::NULL, PAYLOAD, self.data.spline, self.data.template];
-        ids.extend(self.data.attacker_doors.iter().chain(&self.data.defender_doors));
+        ids.extend(self.data.attacker_doors.iter().chain(&self.data.defender_doors)
+            .chain(&self.data.attacker_barriers).chain(&self.data.defender_barriers));
         for checkpoint in &self.data.checkpoints {
             ids.push(checkpoint.volume);
-            ids.extend(checkpoint.props.iter().chain(&checkpoint.attacker_doors).chain(&checkpoint.defender_doors));
+            ids.extend(checkpoint.props.iter().chain(&checkpoint.attacker_doors).chain(&checkpoint.defender_doors)
+                .chain(&checkpoint.attacker_barriers).chain(&checkpoint.defender_barriers));
         }
         ids
+    }
+
+    /// Configures every spawn area's `vfx_gamemode_spawn_barrier_plane_1m` props with their role and visibility,
+    /// matching `scr_bc_spawnarea`'s `ScriptPropModifierDynamic` (required for maps like Midway whose defender
+    /// barriers omit `pin 102` in baked data, and Jorvik whose barriers omit `pin 101`).
+    pub fn barriers(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut records: Vec<(Id, &str)> = Vec::new();
+        records.extend(self.data.attacker_barriers.iter().map(|&id| (id, "Attacker")));
+        records.extend(self.data.defender_barriers.iter().map(|&id| (id, "Defender")));
+        for checkpoint in &self.data.checkpoints {
+            records.extend(checkpoint.attacker_barriers.iter().map(|&id| (id, "Attacker")));
+            records.extend(checkpoint.defender_barriers.iter().map(|&id| (id, "Defender")));
+        }
+        records.sort_unstable_by_key(|(id, _)| (id.high, id.low));
+        records.dedup_by_key(|(id, _)| *id);
+        super::object_state::spawn_barriers(build, &records, ids)
+    }
+
+    /// Resets all mechanical doors and checkpoint props to closed (`state = 0`) when a new round begins.
+    pub fn reset_doors(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut closed: Vec<(Id, i32)> = Vec::new();
+        closed.extend(self.data.attacker_doors.iter().chain(&self.data.defender_doors).map(|&id| (id, 0)));
+        for checkpoint in &self.data.checkpoints {
+            closed.extend(checkpoint.props.iter().chain(&checkpoint.attacker_doors).chain(&checkpoint.defender_doors).map(|&id| (id, 0)));
+        }
+        closed.sort_unstable_by_key(|(id, _)| (id.high, id.low));
+        closed.dedup_by_key(|(id, _)| *id);
+        if closed.is_empty() { return Vec::new(); }
+        let mut w = Writer::with_ids(ids);
+        super::zone_control::write_interactions(&mut w, &closed);
+        w.into_message(build.events.object_state)
+    }
+
+    /// Spawn room volumes belonging to `team`'s opponent, which bots of `team` must not enter.
+    pub fn enemy_spawn_zones(&self, team: Team) -> Vec<crate::build::SpawnZone> {
+        let attacker = team == self.attacker;
+        let mut zones: Vec<crate::build::SpawnZone> = if attacker {
+            self.data.defender_spawn_zones.clone()
+        } else {
+            self.data.attacker_spawn_zones.clone()
+        };
+        for checkpoint in &self.data.checkpoints {
+            let src = if attacker { &checkpoint.defender_spawn_zones } else { &checkpoint.attacker_spawn_zones };
+            zones.extend(src.iter().cloned());
+        }
+        zones
     }
 
     /// Opens the doors of every spawn area in use and the props of every reached checkpoint.
@@ -309,11 +362,10 @@ impl Escort {
         w.into_message(build.events.object_state)
     }
 
-    /// Creates the payload where it stands, puts it on its spline and publishes the checkpoints and the path.
+    /// Creates the payload where it stands and publishes the checkpoints and the HUD path.
     pub fn show(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let spawn = Spawn { position: self.position(), angle: self.heading() };
         let mut frames = Npc { entity: PAYLOAD, template: self.data.template, spawn, owner: Id::NULL, instance: Id::NULL }.create(build, ids);
-        frames.extend(self.spline(build, ids));
         frames.extend(self.checkpoints(build, ids));
         frames.extend(self.path(build, ids, true));
         frames
@@ -334,21 +386,23 @@ impl Escort {
         frames
     }
 
-    /// The payload's speed with a position correction (S3 399), and its progress (S3 400).
-    pub fn motion(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+    /// Updates signed spline speed and corrects position at movement transitions (S3 399).
+    pub fn spline_speed(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let Some(opcode) = build.events.npc_spline_speed else { return Vec::new() };
         let mut w = Writer::with_ids(ids);
         w.id(PAYLOAD);
         w.float(self.speed);
         for value in self.position() { w.float(value); }
         w.float(self.progress());
-        let mut frames = w.into_message(opcode);
-        frames.extend(self.progress_message(build, ids));
-        frames.extend(self.path(build, ids, false));
+        let frames = w.into_message(opcode);
         frames
     }
 
-    fn progress_message(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+    pub fn track_position(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.path(build, ids, false)
+    }
+
+    pub fn progress_message(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let Some(opcode) = build.events.npc_spline_progress else { return Vec::new() };
         let mut w = Writer::with_ids(ids);
         w.id(PAYLOAD);
@@ -486,6 +540,27 @@ mod tests {
     }
 
     #[test]
+    fn small_crossings_of_the_moving_escort_boundary_do_not_toggle_the_speed() {
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        escort.open_attackers(now);
+        let interval = Duration::from_millis(33);
+        for (offset, speed_change, occupied) in [
+            (-0.05, Some(2.), true),
+            (0.10, None, true),
+            (0.30, Some(0.), false),
+            (0.10, None, false),
+            (-0.05, Some(2.), true),
+        ] {
+            let [x, y, z] = escort.point_at(escort.distance + escort.speed * interval.as_secs_f32());
+            let feet = [x + escort.rules.radius + offset, y, z];
+            now += interval;
+            let update = escort.tick(now, &[(1, Team::Alpha, feet)]);
+            assert_eq!((update.speed, update.objective_active), (speed_change, occupied));
+        }
+    }
+
+    #[test]
     fn checkpoints_hold_add_time_move_spawns_and_stop_the_roll_back() {
         let mut escort = esperanza();
         let mut now = Instant::now();
@@ -556,6 +631,8 @@ mod tests {
 
     #[test]
     fn messages_match_their_native_layouts() {
+        use crate::wire::{FrameReader, Message, Reader};
+
         let build = season3();
         let escort = esperanza();
         let mut ids = IdTable::default();
@@ -564,11 +641,63 @@ mod tests {
         let mut w = Writer::default();
         write_tracked(&mut w, Team::Bravo, escort.rules, &[LOCAL_PLAYER], &[]);
         let bytes = w.into_bytes();
-        let mut r = crate::wire::Reader::new(&bytes);
+        let mut r = Reader::new(&bytes);
         assert_eq!(r.uint().unwrap(), 1);
         r.raw_id().unwrap();
         assert_eq!(r.int().unwrap(), Team::Bravo as i32);
         assert!(!escort.show(build, &ids).is_empty());
-        assert!(!escort.motion(build, &ids).is_empty());
+        let mut frames = FrameReader::default();
+        frames.push(&escort.spline(build, &ids));
+        let attach = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!(attach.opcode, build.events.npc_spline.unwrap());
+        let mut r = Reader::new(&attach.body);
+        assert_eq!(r.uint().unwrap(), ids.index(PAYLOAD).unwrap());
+        assert_eq!(r.uint().unwrap(), ids.index(escort.data.spline).unwrap());
+        assert_eq!(r.f32().unwrap(), 0.);
+        assert_eq!(r.finite_vec3().unwrap(), escort.position());
+        assert_eq!(r.f32().unwrap(), 0.);
+        assert!(!r.boolean().unwrap());
+        assert_eq!(r.position(), attach.body.len());
+        let progress = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!(progress.opcode, build.events.npc_spline_progress.unwrap());
+        assert!(frames.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn spline_speed_changes_on_push_rollback_and_stop() {
+        use crate::wire::{FrameReader, Message, Reader};
+
+        let mut escort = esperanza();
+        let mut now = Instant::now();
+        escort.open_attackers(now);
+        let attackers = [(1, Team::Alpha, [0.; 3])];
+        let push = run(&mut escort, &mut now, 0.1, &attackers);
+        assert!(push.iter().any(|update| update.speed == Some(2.)));
+        let steady = run(&mut escort, &mut now, 1., &attackers);
+        assert!(steady.iter().any(|update| update.motion));
+        assert!(steady.iter().all(|update| update.speed.is_none()));
+
+        let rollback = run(&mut escort, &mut now, 20., &[]);
+        assert!(rollback.iter().any(|update| update.speed == Some(-2.)));
+        let build = season3();
+        let mut ids = IdTable::default();
+        ids.add(&escort.ids());
+        let mut frames = FrameReader::default();
+        frames.push(&escort.spline_speed(build, &ids));
+        let speed = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!(speed.opcode, build.events.npc_spline_speed.unwrap());
+        let mut r = Reader::new(&speed.body);
+        assert_eq!(r.uint().unwrap(), ids.index(PAYLOAD).unwrap());
+        assert_eq!(r.f32().unwrap(), -2.);
+        assert_eq!(r.finite_vec3().unwrap(), escort.position());
+        assert_eq!(r.f32().unwrap(), escort.progress());
+        assert_eq!(r.position(), speed.body.len());
+        assert!(frames.next_frame().unwrap().is_none());
+        let stop = run(&mut escort, &mut now, 2., &[]);
+        assert!(stop.iter().any(|update| update.speed == Some(0.)));
+        assert_eq!(escort.distance(), 0.);
+        escort.start_round(Team::Bravo);
+        assert_eq!(escort.speed, 0.);
+        assert_eq!(escort.position(), escort.point_at(0.));
     }
 }

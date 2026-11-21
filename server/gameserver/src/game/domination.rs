@@ -38,13 +38,15 @@ struct Share {
     progress: f32,
     /// Time on the point toward its next progress event.
     time: Duration,
+    /// Time on the point while contested toward the next contesting-time second.
+    contest_time: Duration,
     /// On the point while it is contested; Contesting scores once per contest.
     contesting: bool,
 }
 
 impl Share {
     fn new(team: Team) -> Self {
-        Self { team, progress: 0., time: Duration::ZERO, contesting: false }
+        Self { team, progress: 0., time: Duration::ZERO, contest_time: Duration::ZERO, contesting: false }
     }
 }
 
@@ -54,6 +56,8 @@ pub struct Update {
     pub captured: Vec<(i32, Team)>,
     /// Score events for players (connections), with the point they concern.
     pub events: Vec<(usize, Kind, Id)>,
+    /// Whole seconds each player spent contesting a point this tick.
+    pub contesting_seconds: Vec<usize>,
     /// Score the owned points earned on the shared score timer.
     pub score: [i32; 2],
     pub points_changed: bool,
@@ -139,13 +143,21 @@ impl Domination {
                         share.time = Duration::ZERO;
                         if !share.contesting { update.events.push((conn, Kind::Contesting, element(index))); }
                         share.contesting = true;
+                        share.contest_time += elapsed;
+                        while share.contest_time >= PROGRESS_EVENT {
+                            share.contest_time -= PROGRESS_EVENT;
+                            update.contesting_seconds.push(conn);
+                        }
                     }
                     if *state != before { self.dirty = true; }
                     continue;
                 }
             };
             state.contested = false;
-            for share in shares.values_mut() { share.contesting = false; }
+            for share in shares.values_mut() {
+                share.contesting = false;
+                share.contest_time = Duration::ZERO;
+            }
             let updates = elapsed.as_secs_f32() * 1000. / point.update_ms as f32;
             match present {
                 Some((team, agents)) => {

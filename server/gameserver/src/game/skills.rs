@@ -332,7 +332,7 @@ impl StartRequest {
         w.into_message(build.events.skill_start)
     }
 
-    fn write(&self, w: &mut Writer) {
+    pub(super) fn write(&self, w: &mut Writer) {
         for id in [self.actor, self.scripts[0], self.scripts[1], self.instance, self.scripts[2]] { w.id(id); }
         w.uint(self.arguments.len() as u32);
         for argument in &self.arguments {

@@ -1,5 +1,5 @@
 {
-  "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict; rounds per minute (burstRpm inside a burst) and attachment rate bonuses (WeaponRPMModBonus, WeaponNegativeRPMModBonus) follow the weapon descriptors; hip fire (`hipFire`: spread in degrees and ms, sprint/shoot delays) follows each weapon juice and its parents (mySpreadMin/Max, mySpreadIncreaseTimeMS, myTimeToMin/MaxAccuracyMS, myMovementModifier, myMovementModifierSpeedCap, myMovementSpreadThreshold, mySprintShootDelayMS, myShootSprintDelayMS).",
+  "comment": "Native base projectile damage, ranges, body-part multipliers and fire-event pellet limits; attachment bonuses follow weapon_dictionary.mdict and _bonus_dictionary.mdict; rounds per minute (burstRpm inside a burst) and attachment rate bonuses (WeaponRPMModBonus, WeaponNegativeRPMModBonus) follow the weapon descriptors; hip fire (`hipFire`: spread in degrees and ms, sprint/shoot delays) follows each weapon juice and its parents (mySpreadMin/Max, mySpreadIncreaseTimeMS, myTimeToMin/MaxAccuracyMS, myMovementModifier, myMovementModifierSpeedCap, myMovementSpreadThreshold, mySprintShootDelayMS, myShootSprintDelayMS). Hit flinch (`flinch`) follows each weapon juice and its parents: myCameraShakeAmplitudeMin/Max as `amplitude` and the holder's myHitProjectileDamageCameraShake pitch/yaw rotation as `shake`; `damagedShake` is shake_presets.juice OnDamagedShake. Shake keys are (share of the duration, radians) with the block's rotate amplitude applied.",
   "melee": {
     "damage": 70.0,
     "range": 2.25,
@@ -12,6 +12,45 @@
     "factionDelaysMs": {
       "8": 5000
     }
+  },
+  "damagedShake": {
+    "durationMs": 200,
+    "pitch": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.25,
+        0.0002
+      ],
+      [
+        0.75,
+        -0.0002
+      ],
+      [
+        1.0,
+        0.0
+      ]
+    ],
+    "yaw": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.25,
+        0.0002
+      ],
+      [
+        0.75,
+        -0.0002
+      ],
+      [
+        1.0,
+        0.0
+      ]
+    ]
   },
   "weapons": {
     "6ACD23B05EDFC6A500033109DC46488C": {
@@ -56,6 +95,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 267,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "694566366196C7620002DF68CCF14EE3": {
@@ -100,6 +184,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFD209000331287BAEF969": {
@@ -144,6 +273,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 175,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05F5FB90F0003BA1A95C668C2": {
@@ -188,6 +362,51 @@
         "movementThreshold": 0.5,
         "sprintShootDelayMs": 425,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFE3910003318967A52504": {
@@ -232,6 +451,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
@@ -276,6 +540,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 400,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.25,
+          0.35
+        ],
+        "shake": {
+          "durationMs": 500,
+          "pitch": [
+            [
+              0.0,
+              -0.0
+            ],
+            [
+              0.25,
+              -0.11
+            ],
+            [
+              0.75,
+              -0.055
+            ],
+            [
+              1.0,
+              -0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.056
+            ],
+            [
+              0.75,
+              0.028
+            ],
+            [
+              1.0,
+              0.014
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFEACD000331C139446B47": {
@@ -320,6 +629,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 350,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.2,
+          0.3
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "F0F399BA62BCC8700002BDDE3A3F63E5": {
@@ -364,6 +718,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 275,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6945663662559D1C0002BC94AE29C372": {
@@ -408,6 +807,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 260,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFC45A000330FD32B42D10": {
@@ -452,6 +896,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 320,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E55979300030891AEDA3051": {
@@ -496,6 +985,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 300,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E55AD1200030893AD955D49": {
@@ -540,6 +1074,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 250,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05E44B0A5000813F7AE5F5875": {
@@ -584,6 +1163,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 300,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E556D540003088E999C6E08": {
@@ -628,6 +1252,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 250,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E5575690003088F6EB37A6F": {
@@ -672,6 +1341,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 350,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.2,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFFA50000331D5DBB8EE54": {
@@ -716,6 +1430,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 350,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.2,
+          0.3
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "F0F399BA62C488100005804A4CA832E3": {
@@ -760,6 +1519,12 @@
         "movementThreshold": 0.5,
         "sprintShootDelayMs": 500,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ]
       }
     },
     "6ACD23B05EDFD86B000331580175F6A9": {
@@ -804,6 +1569,51 @@
         "movementThreshold": 0.5,
         "sprintShootDelayMs": 525,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFDA000003316A5C075936": {
@@ -848,6 +1658,51 @@
         "movementThreshold": 0.5,
         "sprintShootDelayMs": 475,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05F5FBB1F0003BA28698632CD": {
@@ -892,6 +1747,51 @@
         "movementThreshold": 0.5,
         "sprintShootDelayMs": 375,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0175
+            ],
+            [
+              0.75,
+              -0.0175
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "1D0A189864A6F5170008BFA9F472FFC8": {
@@ -936,6 +1836,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 325,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.2,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E544383000309C60895D950": {
@@ -980,6 +1925,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "5C421F5C6229DCDF0002D1944C456948": {
@@ -1024,6 +2014,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "DD5C99645E55AAE500030890C04AA62F": {
@@ -1068,6 +2103,51 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EFA354E00088D259DFE13B9": {
@@ -1112,6 +2192,12 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ]
       }
     },
     "6ACD23B05FA87675000341B9412ECB82": {
@@ -1156,6 +2242,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EFA510C000EAE1925F6932D": {
@@ -1200,6 +2331,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "69456636644C4637000FCDFED5554D86": {
@@ -1244,6 +2420,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 250,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFE6F40003319DA6FC7575": {
@@ -1288,6 +2509,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05FA87974000341C5CB55E892": {
@@ -1332,6 +2598,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "F0F399BA62C4884A0005804EBCC31E76": {
@@ -1376,6 +2687,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 260,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6945663662BF2FD10002E378F644CE65": {
@@ -1420,6 +2776,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 210,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EDFD4340003313AA01992C1": {
@@ -1464,6 +2865,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 185,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05F5FDB5700042E7EA68EBA32": {
@@ -1508,6 +2954,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 170,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
@@ -1552,6 +3043,51 @@
         "movementThreshold": 2.5,
         "sprintShootDelayMs": 180,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.15,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.0225
+            ],
+            [
+              0.75,
+              -0.0225
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05F5FE4ED00042EC058AB59C4": {
@@ -1596,6 +3132,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 575,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.25,
+          0.35
+        ],
+        "shake": {
+          "durationMs": 500,
+          "pitch": [
+            [
+              0.0,
+              -0.0
+            ],
+            [
+              0.25,
+              -0.13
+            ],
+            [
+              0.75,
+              -0.065
+            ],
+            [
+              1.0,
+              -0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.056
+            ],
+            [
+              0.75,
+              0.028
+            ],
+            [
+              1.0,
+              0.014
+            ]
+          ]
+        }
       }
     },
     "6ACD23B05EE02ED30003EAB4FBB06551": {
@@ -1640,6 +3221,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 625,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.25,
+          0.35
+        ],
+        "shake": {
+          "durationMs": 500,
+          "pitch": [
+            [
+              0.0,
+              -0.0
+            ],
+            [
+              0.25,
+              -0.16
+            ],
+            [
+              0.75,
+              -0.08
+            ],
+            [
+              1.0,
+              -0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.056
+            ],
+            [
+              0.75,
+              0.028
+            ],
+            [
+              1.0,
+              0.014
+            ]
+          ]
+        }
       }
     },
     "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
@@ -1684,6 +3310,51 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 150,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ],
+        "shake": {
+          "durationMs": 400,
+          "pitch": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.02
+            ],
+            [
+              0.75,
+              -0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ]
+        }
       }
     },
     "694566366467DE6E0002BFA90B1954CB": {
@@ -1728,6 +3399,51 @@
         "movementThreshold": 0.6,
         "sprintShootDelayMs": 500,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.25,
+          0.35
+        ],
+        "shake": {
+          "durationMs": 500,
+          "pitch": [
+            [
+              0.0,
+              -0.0
+            ],
+            [
+              0.25,
+              -0.12
+            ],
+            [
+              0.75,
+              -0.06
+            ],
+            [
+              1.0,
+              -0.0
+            ]
+          ],
+          "yaw": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.25,
+              0.056
+            ],
+            [
+              0.75,
+              0.028
+            ],
+            [
+              1.0,
+              0.014
+            ]
+          ]
+        }
       }
     },
     "5C421F5C6009992D0002D57F52953835": {
@@ -1772,6 +3488,12 @@
         "movementThreshold": 0.85,
         "sprintShootDelayMs": 200,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.1,
+          0.25
+        ]
       }
     },
     "E514ACF964F68BC10005E3CDB7AB8853": {
@@ -1816,6 +3538,12 @@
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 300,
         "shootSprintDelayMs": 150
+      },
+      "flinch": {
+        "amplitude": [
+          0.25,
+          0.25
+        ]
       }
     }
   },

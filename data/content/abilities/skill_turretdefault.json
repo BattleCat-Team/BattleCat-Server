@@ -10,6 +10,8 @@
     "npcTemplate": "08F17DF164E7FCBF00031C952C43D227",
     "spawnNode": 25514,
     "trajectoryGraph": true,
+    "spawnDelayMs": 2000,
+    "alignLandingToSurface": true,
     "lifetimeMs": null,
     "cooldownMs": 40000,
     "maxFlightMs": 10000,

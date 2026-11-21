@@ -154,6 +154,10 @@ pub struct Member {
     overtime_active: bool,
     /// Next selection resend for an Escort late joiner who has yet to deploy.
     escort_join_selection_at: Option<u64>,
+    /// This client has received the payload NPC and still needs its spline.
+    escort_spline_pending: bool,
+    /// The client has reported a completed spawn or acknowledged an authoritative respawn.
+    native_spawn_confirmed: bool,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
@@ -228,7 +232,9 @@ impl Member {
             practice
         });
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
-            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
+            escort_spline_pending: false, native_spawn_confirmed: false,
+            session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
@@ -463,6 +469,10 @@ impl Member {
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
         let gameplay = self.gameplay.as_mut()?;
         let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        if self.brain.is_some() {
+            let player = &mut gameplay.player;
+            player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids);
+        }
         // The client can receive the first selection state before its world UI is listening.
         if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {
             self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
@@ -524,7 +534,10 @@ impl Member {
         } else if opcode == events.teleport_finished && self.gameplay.is_some() {
             match events::teleport_finished(&event.message.body) {
                 Ok(()) => {
-                    self.gameplay.as_mut().expect("gameplay").on_teleport_finished();
+                    let gameplay = self.gameplay.as_mut().expect("gameplay");
+                    gameplay.on_teleport_finished();
+                    // A late Escort arrival can enter via an authoritative respawn.
+                    self.native_spawn_confirmed |= gameplay.spawned();
                     None
                 }
                 Err(error) => self.rejected(event, error),
@@ -532,7 +545,11 @@ impl Member {
         } else if opcode == events.client_spawn_state && self.gameplay.is_some() {
             match events::spawn_completed(&event.message.body) {
                 Ok(completed) => {
-                    if completed { self.gameplay.as_mut().expect("gameplay").on_spawn_completed(); }
+                    if completed {
+                        let gameplay = self.gameplay.as_mut().expect("gameplay");
+                        gameplay.on_spawn_completed();
+                        self.native_spawn_confirmed |= gameplay.spawned();
+                    }
                     None
                 }
                 Err(error) => self.rejected(event, error),

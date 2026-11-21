@@ -40,6 +40,7 @@ const HELP: &[&str] = &[
     "godmode <session|all> <on|off>: ignore gameplay damage",
     "ammo <session|all> <on|off>: reserve ammunition refills after every shot and reload",
     "botammo <session> <on|off>: the same for every bot in the session's match",
+    "bots <session> <kit|unlimited|charge|refill|heal|health|spawn> [arguments]: run that player command on every bot in the session's match",
     "fastmatch <session>: shorten pregame phases and set a 60-minute debug match",
     "kill <session|all>: set the player's health to zero",
     "heal <session|all>: restore the faction's full health",

@@ -245,14 +245,14 @@ fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool
 /// using the same sight and smoke-cloud visibility rules as nameplates.
 fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3], scale: f32) -> bool {
     let eye = above(observer, EYE_HEIGHT);
-    SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked(eye, point, Query::Sight)
+    SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked_beyond_panes(eye, point, Query::Sight)
         && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
 }
 
 /// `in_sight` where smoke clouds (landing point and cylinder) also block the view.
 fn sees(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3]) -> bool {
     let eye = above(observer, EYE_HEIGHT);
-    SIGHT_POINTS.iter().map(|&height| above(target, height)).any(|point| !collision.blocked(eye, point, Query::Sight)
+    SIGHT_POINTS.iter().map(|&height| above(target, height)).any(|point| !collision.blocked_beyond_panes(eye, point, Query::Sight)
         && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
 }
 
@@ -270,7 +270,7 @@ fn hijack_reach(collision: Option<&Collision>, hijacker: [f32; 3], device: [f32;
         let target = above(device, height);
         let gap = distance(eye, target);
         let end = std::array::from_fn(|axis| target[axis] + (eye[axis] - target[axis]) * (DEVICE_SIGHT_MARGIN / gap).min(1.));
-        !collision.blocked(eye, end, Query::Sight)
+        !collision.blocked_beyond_panes(eye, end, Query::Sight)
     };
     if collision.is_some_and(|collision| !DEVICE_SIGHT_POINTS.iter().any(|&height| seen(collision, height))) {
         return Err("out-of-sight");
@@ -326,11 +326,11 @@ fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [
     let closest: [f32; 3] = std::array::from_fn(|axis| origin[axis] + segment[axis] * along.clamp(0., 1.));
     if distance(impact, closest) > RAY_TOLERANCE { return Some("off-ray"); }
     let collision = collision?;
-    if shooter.iter().all(|&at| collision.blocked(above(at, BODY_HEIGHT), origin, Query::Shot)) { return Some("origin-behind-wall"); }
+    if shooter.iter().all(|&at| collision.blocked_beyond_panes(above(at, BODY_HEIGHT), origin, Query::Shot)) { return Some("origin-behind-wall"); }
     let range = distance(origin, impact);
     let (start, end) = (ORIGIN_CLEARANCE / range.max(1e-6), (range - IMPACT_CLEARANCE) / range.max(1e-6));
     let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
-    (start < end && collision.blocked(along(start), along(end), Query::Shot)).then_some("through-wall")
+    (start < end && collision.blocked_beyond_panes(along(start), along(end), Query::Shot)).then_some("through-wall")
 }
 
 /// Ultra008's damage waits this long past the dash's travel time (client frame and network slack).
@@ -459,7 +459,7 @@ impl Instance {
             }
             return;
         };
-        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..) | admin::Command::BotAmmo(_), .. }) {
+        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..) | admin::Command::BotAmmo(_) | admin::Command::Bots(_), .. }) {
             let Input::Admin { command, answer, .. } = input else { unreachable!() };
             let _ = answer.send(self.match_command(command));
             return;
@@ -548,6 +548,7 @@ impl Instance {
         if !was_ready && member.ready && let Some(zones) = &self.zone_control {
             let mut frames = super::events::announce(member.build, &mut member.ids, &zones.ids());
             frames.extend(zones.roles(member.build));
+            frames.extend(zones.barriers(member.build, &member.ids));
             frames.extend(zones.doors(member.build, &member.ids));
             // Publishing points during WaitingForPlayers can leave the first client's HUD without volume listeners.
             // The player-preparation transition publishes the initial points to everyone already in the world.
@@ -559,10 +560,11 @@ impl Instance {
         if !was_ready && member.ready && let Some(escort) = &self.escort {
             let mut frames = super::events::announce(member.build, &mut member.ids, &escort.ids());
             frames.extend(super::zone_control::roles(member.build, escort.attacker()));
+            frames.extend(escort.barriers(member.build, &member.ids));
             frames.extend(escort.doors(member.build, &member.ids));
             if escort.preparation_started() {
+                frames.extend(Self::show_escort_payload(escort, member));
                 let view: &Member = member;
-                frames.extend(escort.show(view.build, &view.ids));
                 frames.extend(escort.tracked(view.build, &view.ids, |conn| agent_in_view(view, conn)));
             }
             if let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.round() > 0 && flow.in_game())
@@ -1512,6 +1514,17 @@ impl Instance {
             None => player.attackers.push(super::player::Attacker { conn: shooter_conn, damage: health_lost, at: now }),
         }
         let assisters = if killed { assisters(&std::mem::take(&mut player.attackers), shooter_conn, now) } else { Vec::new() };
+        if !own && !killed && let Some(brain) = member.brain.as_mut() {
+            // As a player's camera: the shooter's weapon scales the shake by range (melee and weapons without
+            // data at full), and the victim's own weapon picks the shake.
+            let combat = &member.build.combat;
+            let amplitude = combat.weapons.get(&weapon).filter(|_| !hit.melee)
+                .map_or(1., |shooter| shooter.flinch_amplitude(distance(hit.origin, player.position.position)));
+            let held = player.inventory.held_weapon().and_then(|held| combat.weapons.get(&held.item_type));
+            if let Some(shake) = held.and_then(|held| held.flinch?.shake).or(combat.damaged_shake) {
+                brain.flinch(now, amplitude, shake);
+            }
+        }
         member.stats.damage_received += health_lost;
         member.stats.deaths += i32::from(killed);
         let (incarnation, position) = (player.incarnation, player.position.position);
@@ -1560,9 +1573,16 @@ impl Instance {
             }
             member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
+            match objective_bonus {
+                Some(score_feedback::ObjectiveBonus::Offensive) => member.stats.offensive_kills += 1,
+                Some(score_feedback::ObjectiveBonus::Defensive) => member.stats.defensive_kills += 1,
+                _ => {}
+            }
+            let obj_score = score_feedback::objective_score(objective_bonus);
+            member.stats.objective_score += obj_score;
             member.stats.score += score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(player.streak)
                 + if savior { score_feedback::Kind::Kill.savior().1 } else { 0 }
-                + score_feedback::objective_score(objective_bonus);
+                + obj_score;
             player.streak
         } else { 0 };
         let now = member.server_clock();
@@ -1638,6 +1658,16 @@ impl Instance {
                 }
                 Ok(json!({"instance": self.id, "bots": count, "infiniteAmmo": enabled}))
             }
+            admin::Command::Bots(command) => {
+                // A bot has no client: its own replies are dropped, and observers follow its respawn and kit as usual.
+                let mut bots = Vec::new();
+                for seat in self.members.iter_mut().filter(|seat| seat.member.brain.is_some()) {
+                    let clock = seat.member.server_clock();
+                    let (answer, _) = seat.member.admin(&command, clock)?;
+                    bots.push(json!({"conn": seat.member.conn(), "answer": answer}));
+                }
+                Ok(json!({"instance": self.id, "bots": bots}))
+            }
             _ => unreachable!("only match commands"),
         }
     }
@@ -1694,7 +1724,9 @@ impl Instance {
         let member = &mut seat.member;
         let now = member.server_clock();
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
-        member.stats.score += kind.score(member.build);
+        let points = kind.score(member.build);
+        member.stats.score += points;
+        member.stats.objective_score += points;
         let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist: false, savior: false, objective: None };
         let popup = if let Some(popup) = gameplay.objective_popups.iter_mut().find(|p| p.kind() == kind) {
@@ -1720,6 +1752,18 @@ impl Instance {
         let attacker = flow.attacker();
         if let Some(zones) = self.zone_control.as_mut() { zones.start_round(attacker); }
         if let Some(escort) = self.escort.as_mut() { escort.start_round(attacker); }
+        for index in 0..self.members.len() {
+            let seat = &mut self.members[index];
+            let member = &mut seat.member;
+            let now = member.server_clock();
+            if let Some(gameplay) = &mut member.gameplay {
+                let player = &mut gameplay.player;
+                let frames = player.abilities.end_round_uses(member.build, &mut player.inventory, &member.ids, now);
+                if !frames.is_empty() { seat.send(("round-skill-cleanup", frames), &self.log); }
+            }
+            self.show(index);
+        }
+        let flow = self.match_flow.as_ref().expect("a match world");
         let zones = self.zone_control.as_ref();
         for seat in &mut self.members {
             let member = &mut seat.member;
@@ -1727,6 +1771,21 @@ impl Instance {
             let (now, conn, build) = (member.server_clock(), member.conn(), member.build);
             let announce = member.ready && member.brain.is_none();
             let spawn = plan.round_spawn(team == attacker, plan.slot);
+            if announce {
+                let mut frames = flow.round_info(build);
+                if let Some(zones) = zones {
+                    frames.extend(zones.roles(build));
+                    frames.extend(zones.reset_doors(build, &member.ids));
+                    frames.extend(zones.barriers(build, &member.ids));
+                }
+                if let Some(escort) = &self.escort {
+                    frames.extend(super::zone_control::roles(build, escort.attacker()));
+                    frames.extend(escort.reset_doors(build, &member.ids));
+                    frames.extend(escort.barriers(build, &member.ids));
+                }
+                seat.send(("round-roles", frames), &self.log);
+            }
+            let member = &mut seat.member;
             let gameplay = member.gameplay.as_mut().expect("a match member plays");
             if flow.elimination() { gameplay.elimination_spawn(spawn, false); }
             if !flow.elimination() || gameplay.spawned() {
@@ -1735,18 +1794,16 @@ impl Instance {
                     Err(error) => self.log.event("round-respawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
                 }
             }
-            if announce {
-                let mut frames = flow.round_info(build);
-                if let Some(zones) = zones { frames.extend(zones.roles(build)); }
-                if let Some(escort) = &self.escort { frames.extend(super::zone_control::roles(build, escort.attacker())); }
-                seat.send(("round-roles", frames), &self.log);
-            }
         }
         self.send_scores(scores);
         if zone_control { self.send_zones(true); }
-        // The payload goes back to the start of its spline.
+        // The payload and its HUD marker both go back to the start of the route.
         self.send_escort("escort-round", |escort, member| {
-            let mut frames = escort.spline(member.build, &member.ids);
+            let mut frames = Vec::new();
+            if !member.escort_spline_pending {
+                frames.extend(escort.spline(member.build, &member.ids));
+            }
+            frames.extend(escort.track_position(member.build, &member.ids));
             frames.extend(escort.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn)));
             frames
         });
@@ -1855,7 +1912,7 @@ impl Instance {
             if attackers { self.send_best_time(); }
             self.send_escort("escort-doors", |escort, member| {
                 let mut frames = escort.doors(member.build, &member.ids);
-                if create { frames.extend(escort.show(member.build, &member.ids)); }
+                if create { frames.extend(Self::show_escort_payload(escort, member)); }
                 frames.extend(escort.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn)));
                 frames
             });
@@ -1899,12 +1956,28 @@ impl Instance {
         if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let soldiers: Vec<_> = self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
-            Some((seat.member.team?, gameplay.player.position.position))
+            Some((seat.member.conn(), seat.member.team?, gameplay.player.position.position))
         }).collect();
         let update = zones.tick(now, &soldiers);
         let (phase, attacker) = (zones.phase(), zones.attacker());
         self.match_flow.as_mut().expect("a match world").observe_objective(now, update.objective_active);
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(zones.objectives()); }
+        for conn in update.capturing_seconds {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                seat.member.stats.linear_capturing_time += 1;
+                seat.member.stats.capturing_time += 1;
+            }
+        }
+        for conn in update.contesting_seconds {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                seat.member.stats.contesting_time += 1;
+            }
+        }
+        for conn in update.captors {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                seat.member.stats.captures += 1;
+            }
+        }
         if let Some(score) = update.score {
             let flow = self.match_flow.as_mut().expect("a match world");
             let mut scores = flow.scores();
@@ -1951,7 +2024,25 @@ impl Instance {
         }
         if update.points_changed { self.send_points(); }
         let had_events = !update.events.is_empty();
-        for (conn, kind, target) in update.events { self.credit_objective(conn, kind, target); }
+        for conn in update.contesting_seconds {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                seat.member.stats.contesting_time += 1;
+            }
+        }
+        for (conn, kind, target) in update.events {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                match kind {
+                    score_feedback::Kind::Capturing | score_feedback::Kind::Clearing | score_feedback::Kind::ReCapturing => {
+                        seat.member.stats.capturing_time += 1;
+                    }
+                    score_feedback::Kind::Captured => {
+                        seat.member.stats.captures += 1;
+                    }
+                    _ => {}
+                }
+            }
+            self.credit_objective(conn, kind, target);
+        }
         if had_events { self.sync_match_roster(false); }
     }
 
@@ -1994,7 +2085,21 @@ impl Instance {
         if update.points_changed { self.send_occupy_points(); }
         if update.timer_changed { self.send_occupy_timer(); }
         let had_events = !update.events.is_empty();
-        for (conn, kind, target) in update.events { self.credit_objective(conn, kind, target); }
+        for conn in update.contesting_seconds {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                seat.member.stats.contesting_time += 1;
+            }
+        }
+        for (conn, kind, target) in update.events {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                match kind {
+                    score_feedback::Kind::Capturing => seat.member.stats.capturing_time += 1,
+                    score_feedback::Kind::Captured => seat.member.stats.captures += 1,
+                    _ => {}
+                }
+            }
+            self.credit_objective(conn, kind, target);
+        }
         if had_events { self.sync_match_roster(false); }
     }
 
@@ -2104,12 +2209,24 @@ impl Instance {
                 self.log.event("bounty-collected", json!({"instance": self.id, "pickup": format!("{pickup:?}"), "team": bounty.team}));
                 match pickup {
                     Pickup::Secured { collector, assist, .. } => {
+                        if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == collector) {
+                            seat.member.stats.tokens_collected += 1;
+                        }
                         self.credit_bounty(collector, Kind::BountyPickUp, bounty.prop, rules.pickup_charge);
                         if let Some(killer) = assist { self.credit_bounty(killer, Kind::PickUpAssist, bounty.prop, 0); }
                     }
-                    Pickup::Denied { collector } => self.credit_bounty(collector, Kind::BountyDenied, bounty.prop, 0),
+                    Pickup::Denied { collector } => {
+                        if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == collector) {
+                            seat.member.stats.token_denials += 1;
+                        }
+                        self.credit_bounty(collector, Kind::BountyDenied, bounty.prop, 0);
+                    }
                 }
             }
+        }
+        if let Some((conn, seconds)) = update.hvt_seconds
+            && let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+            seat.member.stats.time_as_hvt += seconds;
         }
         if update.score != [0, 0] {
             let flow = self.match_flow.as_mut().expect("a match world");
@@ -2240,9 +2357,12 @@ impl Instance {
         }
         let had_events = !update.events.is_empty();
         for &(conn, kind) in &update.events {
-            if kind == score_feedback::Kind::EscortingPayload
-                && let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
-                seat.member.stats.escorting += 1;
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
+                match kind {
+                    score_feedback::Kind::EscortingPayload => seat.member.stats.escorting += 1,
+                    score_feedback::Kind::DefendingPayload => seat.member.stats.contesting_time += 1,
+                    _ => {}
+                }
             }
             self.credit_objective(conn, kind, super::escort::PAYLOAD);
         }
@@ -2252,7 +2372,13 @@ impl Instance {
             self.send_escort("escort", |escort, member| {
                 let mut frames = Vec::new();
                 if reached { frames.extend(escort.doors(member.build, &member.ids)); }
-                if update.motion || reached { frames.extend(escort.motion(member.build, &member.ids)); }
+                if !member.escort_spline_pending {
+                    if update.speed.is_some() || reached {
+                        frames.extend(escort.spline_speed(member.build, &member.ids));
+                    }
+                    if update.motion || reached { frames.extend(escort.progress_message(member.build, &member.ids)); }
+                }
+                if update.motion || reached { frames.extend(escort.track_position(member.build, &member.ids)); }
                 if update.occupants { frames.extend(escort.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn))); }
                 frames
             });
@@ -2268,8 +2394,27 @@ impl Instance {
         self.send_escort("escort-best-time", |_, member| super::escort::best_time(member.build, &member.ids, total, remaining));
     }
 
+    fn show_escort_payload(escort: &super::escort::Escort, member: &mut Member) -> Vec<u8> {
+        member.escort_spline_pending = true;
+        escort.show(member.build, &member.ids)
+    }
+
+    fn attach_escort_spline(&mut self) {
+        let Some(escort) = &self.escort else { return };
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            // PlayerReady and the match clock can both arrive before the client's NPC registry is ready.
+            if member.escort_spline_pending && member.native_spawn_confirmed {
+                member.escort_spline_pending = false;
+                let mut frames = super::events::health_snapshot(member.build, super::escort::PAYLOAD, member.server_clock() as i64, 100, &member.ids);
+                frames.extend(escort.spline(member.build, &member.ids));
+                seat.send(("escort-spline-start", frames), &self.log);
+            }
+        }
+    }
+
     /// Sends every ready player the Escort frames `build` makes for them, after announcing the mode's IDs.
-    fn send_escort(&mut self, label: &'static str, build: impl Fn(&super::escort::Escort, &Member) -> Vec<u8>) {
+    fn send_escort(&mut self, label: &'static str, build: impl Fn(&super::escort::Escort, &mut Member) -> Vec<u8>) {
         let Some(escort) = &self.escort else { return };
         for seat in &mut self.members {
             let member = &mut seat.member;
@@ -2593,6 +2738,10 @@ impl Instance {
                 gameplay.died_at = Some(now);
                 // Deaths without a damage source (admin kill, falling) leave mines too.
                 let mut frames = gameplay.player.abilities.clear_mines(member.build, &member.ids);
+                if member.brain.is_some() {
+                    let player = &mut gameplay.player;
+                    frames.extend(player.abilities.end_bot_uses(member.build, &mut player.inventory, &member.ids, now));
+                }
                 // Team Elimination players stay down until the next round.
                 if plan.rules.elimination_draws.is_none() {
                     frames.extend(super::events::respawn_timer(member.build, now, plan.rules, &member.ids));
@@ -2672,7 +2821,12 @@ impl Instance {
                 seat.send(("proximity-heal", frames), log);
             }
         }
-        for (healer, patient, amount, savior) in healed { self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior); }
+        for (healer, patient, amount, savior) in healed {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == healer) {
+                seat.member.stats.healing_done += amount.round() as i32;
+            }
+            self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior);
+        }
     }
 
     /// Applies independent healing statuses from friendly areas. Repeated areas of the same
@@ -2796,7 +2950,12 @@ impl Instance {
             gameplay.area_healing = active;
             if !frames.is_empty() { seat.send(("area-heal", frames), log); }
         }
-        for (healer, patient, amount, savior) in healed { self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior); }
+        for (healer, patient, amount, savior) in healed {
+            if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == healer) {
+                seat.member.stats.healing_done += amount.round() as i32;
+            }
+            self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior);
+        }
     }
 
     fn drones(&mut self) {
@@ -3801,13 +3960,32 @@ impl Instance {
             let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
             device.blocking().then_some((device.team(seat.member.team), device))
         }).collect();
+        let devices: Vec<_> = self.members.iter().filter_map(|seat| {
+            let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
+            Some(super::bots::DeviceSnapshot {
+                owner_conn: seat.member.conn(),
+                team: device.team(seat.member.team),
+                instance: device.instance,
+                position: device.position(),
+            })
+        }).collect();
         let snapshots: Vec<_> = self.members.iter().filter_map(|seat| {
             let player = &seat.member.gameplay.as_ref()?.player;
+            let max_hp = player.applied.and_then(|a| seat.member.build.faction_max_health.get(&a.faction).copied()).unwrap_or(100) as f32;
             Some(super::bots::Snapshot { conn: seat.member.conn(), team: seat.member.team, position: player.position.position,
-                heading: player.position.angle, alive: player.alive(), crouched: player.crouched,
+                heading: player.position.angle, alive: player.alive(), health_ratio: (player.health / max_hp.max(1.)).clamp(0., 2.),
+                crouched: player.crouched,
                 shield_part: player.abilities.shield_part(),
                 aegis: player.abilities.equipped.and_then(|e| e.object()).is_some() })
         }).collect();
+        let enemy_spawn_zones = [
+            self.escort.as_ref().map(|e| e.enemy_spawn_zones(team::Team::Alpha))
+                .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Alpha)))
+                .unwrap_or_default(),
+            self.escort.as_ref().map(|e| e.enemy_spawn_zones(team::Team::Bravo))
+                .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Bravo)))
+                .unwrap_or_default(),
+        ];
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
@@ -3815,9 +3993,10 @@ impl Instance {
             let hostile_barriers: Vec<_> = barriers.iter()
                 .filter(|&&(device_team, _)| device_team.is_some() && device_team != team)
                 .map(|&(_, device)| device).collect();
+            let forbidden = team.map_or(&[][..], |t| &enemy_spawn_zones[t as usize]);
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
             let roam = self.roam.as_mut().expect("bots roam their match").get();
-            let events = seat.member.bot_input(&snapshots, &hostile_barriers,
+            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden,
                 |from, to, scale| collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale)), roam);
             let conn = seat.member.conn();
             for event in events { self.handle(Input::Client { conn, event }); }
@@ -3880,6 +4059,7 @@ impl Instance {
         self.occupy_hill(now);
         self.collect_bounties(now);
         self.push_payload(now);
+        self.attach_escort_spline();
         self.check_knockout();
         self.trophy(now);
         // Only an entered state starts its scene. The flow can also resend a state when its timer changes.
@@ -4127,16 +4307,40 @@ mod tests {
         let states: Vec<_> = messages.iter().filter(|msg| msg.opcode == build.events.game_mode_state)
             .map(|msg| Reader::new(&msg.body).int().unwrap()).collect();
         assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
-        for opcode in [build.events.npc_spline, build.events.game_mode_checkpoints, build.events.tracked_path,
+        assert!(messages.iter().any(|msg| msg.opcode == build.events.create_npc));
+        for opcode in [build.events.game_mode_checkpoints, build.events.tracked_path,
             build.events.tracked_entities] {
             assert!(messages.iter().any(|msg| msg.opcode == opcode.unwrap()));
         }
+        let motion = build.events.npc_spline.unwrap();
+        assert!(messages.iter().all(|msg| msg.opcode != motion));
+        assert!(instance.members[0].member.escort_spline_pending);
+        instance.attach_escort_spline();
+        assert!(queue.try_recv().is_err());
+
         let member = &mut instance.members[0].member;
         let retry_at = member.escort_join_selection_at.unwrap();
         let (_, retry) = member.tick(retry_at).unwrap();
         let retry = Message::parse(&retry).unwrap();
         assert_eq!(retry.opcode, build.events.game_mode_state);
         assert_eq!(Reader::new(&retry.body).int().unwrap(), GameModeState::FactionAndLoadoutSelection as i32);
+
+        let gameplay = member.gameplay.as_mut().unwrap();
+        gameplay.on_loadout(build, crate::game::loadout::LoadoutId::Custom(0), &mut member.ids).unwrap();
+        gameplay.respawn(build, gameplay.spawn, &mut member.ids, retry_at).unwrap();
+        instance.attach_escort_spline();
+        assert!(queue.try_recv().is_err(), "server-side respawn precedes client confirmation");
+        let frame = crate::wire::message(build.events.client_spawn_state, &fixture!("player-spawn-completed-raw"));
+        instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame } });
+        while queue.try_recv().is_ok() {}
+        instance.attach_escort_spline();
+        let (label, bytes) = queue.try_recv().unwrap();
+        assert_eq!(label, "escort-spline-start");
+        frames.push(&bytes);
+        assert_eq!(Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap().opcode, build.events.health_snapshot);
+        assert_eq!(Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap().opcode, motion);
+        assert_eq!(Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap().opcode, build.events.npc_spline_progress.unwrap());
+        assert!(!instance.members[0].member.escort_spline_pending);
     }
 
     #[tokio::test]
@@ -4439,6 +4643,18 @@ mod tests {
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
         let mut instance = Instance { id: 1, match_flow: Some(flow), members, next_slot: 3, roam: None, zone_control: None,
             domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+
+        // A hit flinches the bot as it would a player: the AK-47's 0.25 at close range, its 0.15 past medium range.
+        let ak47 = Id::from_guid("DD5C99645E55979300030891AEDA3051").unwrap();
+        let at = instance.members[2].member.gameplay.as_ref().unwrap().player.position.position;
+        for (range, amplitude) in [(5., 0.25), (100., 0.15)] {
+            instance.damage_player(0, 2, ak47, PlayerHit { origin: [at[0] + range, at[1], at[2]], impact: at, part: TargetPart::Body,
+                amount: 1., rewind: 0, melee: false, hard_headed: false });
+            let (_, flinch, shake) = instance.members[2].member.brain.as_ref().unwrap().flinch_state().unwrap();
+            assert_eq!(flinch, amplitude);
+            let held = instance.members[2].member.gameplay.as_ref().unwrap().player.inventory.held_weapon().unwrap().item_type;
+            assert_eq!(Some(shake), build.combat.weapons[&held].flinch.unwrap().shake.or(build.combat.damaged_shake), "the bot's own weapon's shake");
+        }
 
         instance.members[1].member.gameplay.as_mut().unwrap().player.health = 0.;
         instance.check_knockout();
@@ -4933,8 +5149,9 @@ mod tests {
         request.end.position = [0.; 3];
         let remedio_id = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
         let Some(Mechanic::DeployedNpc(remedio)) = crate::content::get().ability(remedio_id).unwrap().mechanic else { panic!("Remedio") };
-        let mut deployment = super::super::skills::Deployment::accepted(&request, remedio, remedio_id, request.input_clock, now,
-            Id { low: 0x250, ..LOCAL_PLAYER }, Id { low: 0x251, ..LOCAL_PLAYER });
+        // Thrown just long enough ago for the canister to have stood its lifetime after impact.
+        let mut deployment = super::super::skills::Deployment::accepted(&request, remedio, remedio_id, request.input_clock,
+            now - remedio.spawn_delay_ms - request.end.elapsed_ms as u64, Id { low: 0x250, ..LOCAL_PLAYER }, Id { low: 0x251, ..LOCAL_PLAYER });
         member.ids.add(&deployment.npc_resources()); member.ids.add(&[deployment.instance, deployment.entity]);
         deployment.update(LOCAL_PLAYER, now, 0, season3(), &member.ids);
         deployment.update(LOCAL_PLAYER, now, 0, season3(), &member.ids);
@@ -5208,7 +5425,7 @@ mod tests {
             for seat in instance.members.iter_mut().skip(1) {
                 let member = &mut seat.member;
                 let now = member.server_clock();
-                let mut device = super::super::skills::Deployment::accepted(&request, npc, ability.item, request.input_clock, now - 2000,
+                let mut device = super::super::skills::Deployment::accepted(&request, npc, ability.item, request.input_clock, now - 2000 - npc.spawn_delay_ms,
                     Id { low: 0x401, ..LOCAL_PLAYER }, Id { low: 0x402, ..LOCAL_PLAYER });
                 member.ids.add(&device.npc_resources()); member.ids.add(&[device.instance, device.entity]);
                 device.update(LOCAL_PLAYER, now - 2000, 0, build, &member.ids);

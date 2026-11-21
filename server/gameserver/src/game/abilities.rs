@@ -314,6 +314,78 @@ impl Abilities {
             .or_else(|| self.flash_shield.and_then(|s| s.shield_part(self.last_clock.0)))
     }
 
+    pub(super) fn blocks_gun_fire(&self, now: u64) -> bool {
+        self.holsters_primary(now) || self.status.is_some_and(|status| now < status.until && status.kind.blocks_fire)
+    }
+
+    pub(super) fn holsters_primary(&self, now: u64) -> bool {
+        self.ability_field.is_some_and(|field| field.shield_part().is_some())
+            || self.flash_shield_active(now)
+            || self.equipped.is_some()
+    }
+
+    /// Bot movement uses metres per second. These scales apply to running and strafing.
+    pub(super) fn bot_speed_scale(&self, now: u64) -> f32 {
+        let mut scale: f32 = 1.;
+        if self.ability_field.is_some_and(|field| field.shield_part().is_some()) {
+            scale = scale.min(0.78);
+        }
+        if self.flash_shield_active(now) || self.equipped.is_some_and(EquippedSkill::has_object) {
+            scale = scale.min(0.65);
+        } else if self.equipped.is_some_and(|skill| skill.flame().is_some()) {
+            scale = scale.min(0.72);
+        }
+        if self.shock_victim.is_some() {
+            scale = scale.min(0.55);
+        }
+        scale
+    }
+
+    /// The granted ability `(instance, item_type)` when it is off cooldown, supported, and not locked.
+    pub fn ability_ready(&self, build: &Build, inventory: &Inventory, now: u64) -> Option<(Id, Id)> {
+        if self.locked(now) || self.deployment_refill.is_some() || self.ability_field.is_some() { return None; }
+        let (item, item_type) = inventory.ability()?;
+        if !build.ability_mechanics.contains(&item_type) { return None; }
+        let mechanic = content::get().ability(item_type)?.mechanic?;
+        match mechanic {
+            Mechanic::ShockWire(_) if !self.shock_wire.can_deploy(now) => None,
+            Mechanic::Hijack(_) if now < self.hijack_ready_at => None,
+            Mechanic::EquippedTimed(_) if self.equipped.is_none() && build.projectile_weapons.contains_key(&item_type) => Some((item, item_type)),
+            Mechanic::DeployedNpc(_) | Mechanic::ThrownScript(_) | Mechanic::DeployedField(_) | Mechanic::ShockWire(_) | Mechanic::Hijack(_) => Some((item, item_type)),
+            _ => None,
+        }
+    }
+
+    /// The granted ultimate `(instance, item_type)` when fully charged, supported, and not active or locked.
+    pub fn ultimate_ready(&self, build: &Build, inventory: &Inventory, now: u64) -> Option<(Id, Id)> {
+        if self.locked(now) || self.equipped.is_some() || self.field.is_some() || self.flash_shield.is_some()
+            || self.ultra_refill.is_some_and(|refill| now < refill.at) {
+            return None;
+        }
+        let [(item, item_type), _] = inventory.skill_items()?;
+        if !build.ability_mechanics.contains(&item_type) { return None; }
+        let needed = maximum_charge(item_type)?;
+        if self.refill.is_none() && self.ultimate_charge < needed { return None; }
+        let mechanic = content::get().ability(item_type)?.mechanic?;
+        match mechanic {
+            Mechanic::DeployedField(_) | Mechanic::EquippedTimed(_) | Mechanic::FlashShield(_) => Some((item, item_type)),
+            _ => None,
+        }
+    }
+
+    /// Active Purifier flamethrower weapon type, if currently equipped.
+    pub fn purifier_weapon(&self, inventory: &Inventory) -> Option<Id> {
+        let skill = self.equipped?;
+        skill.flame()?;
+        let skills = inventory.skill_items()?;
+        skills.into_iter().find(|&(item, _)| item == skill.item).map(|(_, item_type)| item_type)
+    }
+
+    /// Whether a cloak status (Digital Ghillie Suit) is currently active.
+    pub fn is_cloaked(&self, now: u64) -> bool {
+        self.status.is_some_and(|status| now < status.until)
+    }
+
     pub fn flash_shield_active(&self, now: u64) -> bool {
         self.flash_shield.is_some_and(|s| !s.expired(now))
     }
@@ -390,9 +462,10 @@ impl Abilities {
     }
 
     pub(super) fn intercept_flying_deployment(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
-        let Some(mut deployment) = self.deployment.take().filter(Deployment::flying) else {
+        let Some(mut deployment) = self.deployment.filter(Deployment::flying) else {
             return Vec::new();
         };
+        self.deployment = None;
         deployment.cancel(now);
         let delay = deployment.refill_delay(self.refill);
         if let Some((_, at)) = &mut self.deployment_refill { *at = now + delay; }
@@ -1293,6 +1366,65 @@ impl Abilities {
         frames
     }
 
+    pub(super) fn end_bot_uses(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let mut frames = self.end_ability_field(build, inventory, ids, now);
+        if let Some(field) = self.field {
+            frames.extend(self.end_field(field, build, inventory, ids, now));
+        }
+        let cooldown = self.deployment_refill;
+        frames.extend(self.end_skill_uses(build, ids));
+        self.deployment_refill = cooldown;
+        inventory.clear_sidearm();
+        frames
+    }
+
+    /// A round transition replaces the whole play area, including uses that outlive a normal death.
+    pub(super) fn end_round_uses(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
+        let mut frames = Vec::new();
+        if let Some(field) = self.field {
+            frames.extend(self.end_field(field, build, inventory, ids, now));
+        }
+        frames.extend(self.end_skill_uses(build, ids));
+        while let Some(active) = self.grenades.pop() {
+            if let Some(instance) = active.impact {
+                frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
+                if let Some(object) = active.object {
+                    frames.extend(crate::game::object_state::remove_skill_object(build, object.object, ids));
+                }
+                self.shown.push(Shown::GrenadeCancelled { instance });
+            }
+        }
+        self.detonated.clear();
+        self.emp_pulses.clear();
+        self.flashes.clear();
+        self.smoke_clouds.clear();
+        self.pending_shock_punch = None;
+        frames
+    }
+
+    /// Bots own no graph runtime to request their persistent objects or confirm a return to their weapon.
+    pub(super) fn sync_bot_objects(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable) {
+        self.remove_object(build, ids);
+        if let Some(skill) = self.equipped.as_mut().filter(|skill| skill.has_object() && skill.object().is_none()) {
+            skill.attach(inventory.instance(), LOCAL_PLAYER, ids, build);
+            self.shown.push(Shown::SkillObject(*skill));
+        }
+        for field in [&mut self.field, &mut self.ability_field].into_iter().filter_map(Option::as_mut) {
+            if let Some(object) = field.spawn_bot_object(|| inventory.instance(), LOCAL_PLAYER) {
+                events::announce(build, ids, &[object.object]);
+                self.shown.push(Shown::FieldObject(object));
+            }
+        }
+        for active in &mut self.grenades {
+            if let Some(instance) = active.impact && active.object.is_none() && active.grenade.object_kind.is_some() {
+                let object = active.grenade.world_object(inventory.instance(), instance);
+                events::announce(build, ids, &[object.object]);
+                active.object = Some(object);
+                self.shown.push(Shown::GrenadeObject(object));
+            }
+        }
+    }
+
     pub fn admin_charge(&mut self, build: &Build, inventory: &Inventory, charge: i32, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context;
         let maximum = inventory.skill_items().and_then(|skills| maximum_charge(skills[0].1))
@@ -1610,7 +1742,10 @@ impl Abilities {
                 let deployment = Deployment::accepted(&authoritative, npc, weapon, clock as i64, server_clock, instance, entity)
                     .with_hunter(build.spiderbot_hunter);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
-                self.deployment = Some(deployment);
+                if let Some(previous) = self.deployment.replace(deployment) {
+                    frames.extend(previous.remove(build, LOCAL_PLAYER, ids));
+                    self.shown.push(Shown::DeploymentRemoved(previous));
+                }
                 self.bot_route = BotRoute::default();
                 frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
             } else if let Some((weapon, Mechanic::ShockWire(wire))) = ability {
@@ -1838,6 +1973,14 @@ mod tests {
         assert!((skills::ballistic::distance(at, abilities.deployment.unwrap().position()) - 4.).abs() < 0.001);
         abilities.fly_turret(build, 10_000, None, &ids);
         assert!((skills::ballistic::distance(at, abilities.deployment.unwrap().position()) - 25.).abs() < 0.001);
+        let mut next_round = abilities.clone();
+        let npc = next_round.deployment.unwrap().entity;
+        next_round.take_shown();
+        let cleanup = next_round.end_round_uses(build, &mut inventory.clone(), &ids, 10_001);
+        assert_eq!(opcodes(&cleanup), [build.events.skill_stop, build.events.remove_entity]);
+        assert!(matches!(next_round.take_shown().as_slice(), [Shown::DeploymentRemoved(deployment)] if deployment.entity == npc));
+        assert!(next_round.deployment.is_none());
+        assert!(next_round.end_round_uses(build, &mut inventory.clone(), &ids, 10_002).is_empty());
         abilities.tick(build, &mut inventory, &mut ids, 30_000, 30_000);
         assert!(abilities.deployment.is_none());
         assert_eq!(abilities.deployment_refill.unwrap().1, 65_000);
