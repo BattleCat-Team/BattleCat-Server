@@ -77,6 +77,18 @@ impl Ammo {
     }
 }
 
+/// A weapon's `myWeaponGroup`. A dropped weapon's rounds go only to a weapon of the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum WeaponGroup {
+    AssaultRifle,
+    SubMachinegun,
+    LightMachinegun,
+    Rifle,
+    SniperRifle,
+    Shotgun,
+    Pistol,
+}
+
 /// An attachment fits the socket whose tag it lists; the client drops an attachment sent
 /// for any other socket.
 #[derive(Debug, Deserialize)]
@@ -1054,6 +1066,7 @@ pub struct Content {
     pub characters: HashMap<Id, Character>,
     pub loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
+    weapon_groups: HashMap<Id, WeaponGroup>,
     /// Accepted tags per socket index; an empty set is an untyped socket.
     sockets: HashMap<Id, SocketEntry>,
     attachments: HashMap<Id, Attachment>,
@@ -1179,6 +1192,11 @@ impl Content {
         self.ammo.get(&item_type).copied()
     }
 
+    /// The group of a loadout weapon; gadgets and ability weapons have none.
+    pub fn weapon_group(&self, item_type: Id) -> Option<WeaponGroup> {
+        self.weapon_groups.get(&item_type).copied()
+    }
+
     pub fn ability(&self, item_type: Id) -> Option<&Ability> {
         self.abilities.get(&item_type)
     }
@@ -1282,6 +1300,7 @@ struct AmmoFile {
 struct AmmoEntry {
     clip_size: i32,
     reserve: i32,
+    weapon_group: Option<WeaponGroup>,
 }
 
 #[derive(Deserialize)]
@@ -1376,7 +1395,10 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         secondary: weapon(entry.secondary, entry.secondary_modifiers),
         gadget: entry.gadget.map(|gadget| gadget.id),
     }).collect();
-    let ammo = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?.weapons.into_iter()
+    let ammo_file = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?;
+    let weapon_groups = ammo_file.weapons.iter()
+        .filter_map(|(&item_type, entry)| Some((item_type, entry.weapon_group?))).collect();
+    let ammo = ammo_file.weapons.into_iter()
         .map(|(item_type, entry)| (item_type, Ammo { clip: entry.clip_size, reserve: entry.reserve })).collect();
     let attachments: AttachmentFile = read(&folder.join("weapons/attachments.json"))?;
     let mut abilities = HashMap::new();
@@ -1409,6 +1431,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         characters,
         loadouts,
         ammo,
+        weapon_groups,
         sockets: attachments.weapons,
         attachments: attachments.mods,
         abilities,

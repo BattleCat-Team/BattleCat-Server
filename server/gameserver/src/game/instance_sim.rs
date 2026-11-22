@@ -186,6 +186,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         next_slot: 0,
         roam: None,
         zone_control,
+        weapon_drops: Default::default(),
         domination,
         occupy,
         hot_shot,

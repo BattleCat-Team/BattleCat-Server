@@ -48,6 +48,7 @@ mod occupy;
 mod hot_shot;
 mod escort;
 mod trophy;
+mod weapon_drops;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -368,10 +369,15 @@ impl Member {
     /// repeated; the member's next change tries again.
     fn update_remote(&mut self, conn: usize, appearance: &player::Appearance) -> anyhow::Result<Vec<u8>> {
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
-        let frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
+        let selected = remote.inventory.selected_weapon;
+        let mut result = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
             &mut self.ids);
+        if let Ok(frames) = &mut result && remote.inventory.selected_weapon != selected {
+            remote.inventory.selected_weapon = selected;
+            frames.extend(remote.inventory.draw_weapons(self.build, remote.entity, &self.ids));
+        }
         remote.appearance = appearance.clone();
-        frames
+        result
     }
 
     fn respawn_remote(&mut self, other: &Shared) -> anyhow::Result<Vec<u8>> {

@@ -81,6 +81,9 @@ pub struct Gameplay {
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
     hijacks: Vec<(super::skills::Targets, content::Hijack)>,
     teleports: Vec<(super::skills::Targets, content::Teleport)>,
+    /// The life (incarnation) whose weapon this match player dropped, and a drop the world has yet to place.
+    dropped_in: Option<u64>,
+    weapon_drop: Option<super::weapon_drops::Thrown>,
     /// Accepted Ultra008 teleports whose damage waits for the client's dash to arrive.
     pub(super) teleport_strikes: Vec<TeleportStrike>,
     /// Kills of range targets and players share the local Kill popup.
@@ -125,7 +128,7 @@ impl Gameplay {
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
@@ -138,13 +141,14 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
+    pub(super) fn take_weapon_drop(&mut self) -> Option<super::weapon_drops::Thrown> { self.weapon_drop.take() }
 
     /// Queues Hijack's candidates for the world, which knows the other players' devices.
     pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8], now: u64) -> anyhow::Result<()> {
@@ -448,7 +452,7 @@ impl Gameplay {
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
         let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
-            shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
+            dropped_in, weapon_drop, shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
         let mut reply = input::receipts(build, &batch.received_sequences);
@@ -577,7 +581,20 @@ impl Gameplay {
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
-            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
+            // A dying client throws its held weapon; the world places it for pickups.
+            let (drops, throws): (Vec<_>, Vec<_>) = batch.throws.iter().cloned()
+                .partition(|request| player.inventory.loadout_weapon(request.item).is_some());
+            for request in drops {
+                if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation)
+                    || !super::weapon_drops::plausible(&request, player.position.position) { continue; }
+                let weapon = player.inventory.dropped_weapon(request.item).expect("partitioned by loadout weapon");
+                *dropped_in = Some(player.incarnation);
+                *weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
+                echoes.extend(events::announce(build, ids, &request.echo.ids()));
+                echoes.extend(request.confirmation(ids, build, clock));
+                player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
+            }
+            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &throws, ids, server_clock, clock, player.position.position));
             for request in &batch.equip_requests {
                 if request.action == 3 && request.slot == 9
                     && player.inventory.ability() == Some((request.item, request.item_type))

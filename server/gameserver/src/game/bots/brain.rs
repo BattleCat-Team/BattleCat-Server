@@ -588,6 +588,7 @@ impl Brain {
             self.target = None;
             self.locomotion += 1;
             self.actions.push(Action::Locomotion { sequence: self.locomotion, kind: DYING });
+            if let Some(weapon) = &me.weapon { self.drop_weapon(me, weapon.item); }
             let clock = self.clock.map_or(me.now, |clock| me.now.max(clock + 1));
             return vec![self.record(clock, me.origin, [0.; 2], STANDING)];
         }
@@ -2074,6 +2075,16 @@ impl Brain {
         };
         self.equip(item);
         self.throw_state = Some(ThrowState::Windup { throw, release_at: me.now + 400, position: self.position });
+    }
+
+    /// A dying client drops its held weapon from its hands: variant 2, no fuse, 1.5 m down to its feet in 390 ms.
+    fn drop_weapon(&mut self, me: &Me, item: Id) {
+        self.throw_sequence += 1;
+        self.throw_counter = self.throw_counter.wrapping_add(1).max(1);
+        let object_ids = [self.fresh_client_id(me.conn), self.fresh_client_id(me.conn)];
+        self.actions.push(Action::Throw(BotThrow { sequence: self.throw_sequence, item, object_ids,
+            origin: above(self.position, 1.5), direction: [0., -1., 0.], landing: self.position, landing_rotation: [0.; 3],
+            normal: [0., 1., 0.], started_at: (me.now * 2) as i64, fuse_ms: -1, flight_ms: 390, variant: 2, counter: self.throw_counter }));
     }
 
     fn equip(&mut self, item: Id) {

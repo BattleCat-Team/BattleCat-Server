@@ -149,6 +149,7 @@ pub struct Events {
     pub npc_spline_progress: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
+    pub weapon_pickup: Option<u16>,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,

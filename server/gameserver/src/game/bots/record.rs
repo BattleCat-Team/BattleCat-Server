@@ -537,5 +537,57 @@ mod tests {
         let fire = crate::game::skills::fire::FireRequest::parse(&fire_body, LOCAL_PLAYER, build.codec).unwrap();
         assert_eq!((fire.weapon, fire.firing, fire.direction), (s0, true, Some([0., 0., 1.])));
     }
-}
 
+    #[test]
+    fn a_dead_match_players_weapon_throw_is_relayed_once_per_life() {
+        use crate::game::{gameplay::Gameplay, remote_player::Shown};
+        use crate::wire::{FrameReader, IdTable, Message};
+        let build = crate::build::season3();
+        let plan = crate::game::match_world::test_plan(build, 1, 0, 0, 2);
+        let mut game = Gameplay::for_match(plan, std::collections::HashMap::new());
+        game.player.phase = crate::game::player::Phase::Playing;
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        game.player.inventory.grant(build, LOCAL_PLAYER, &crate::content::get().loadouts[0], &mut ids).unwrap();
+        let weapon = game.player.inventory.held_weapon().unwrap().item;
+        let feet = game.player.position.position;
+        let hands = [feet[0], feet[1] + 1.5, feet[2]];
+        let input = |game: &Gameplay, sequence: u32, item: Id, origin: [f32; 3]| {
+            let client = |low| Id { low, high: 0xB070_0000_0000_0001 };
+            let throw = BotThrow { sequence, item, object_ids: [client(u64::from(sequence)), client(u64::from(sequence) + 100)], origin, direction: [0., -1., 0.],
+                landing: feet, landing_rotation: [0.; 3], normal: [0., 1., 0.], started_at: 2000, fuse_ms: -1, flight_ms: 390, variant: 2,
+                counter: sequence as u8 };
+            batch(build, &[Record { sequence: sequence as i32, clock: 1000 + u64::from(sequence), stick: [0; 4], heading: 0., pitch: 0,
+                offset: [0.; 3], state: 2, actions: vec![Action::Throw(throw)] }], &game.player.inventory)
+        };
+        let confirmed = |reply: Option<Vec<u8>>| {
+            let mut reader = FrameReader::default();
+            reader.push(&reply.unwrap_or_default());
+            let mut found = false;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                found |= Message::parse(&frame).unwrap().opcode == build.events.throw_confirmation;
+            }
+            found
+        };
+
+        let body = input(&game, 1, weapon, hands);
+        assert!(!confirmed(game.on_input(build, &body, &mut ids, 100).unwrap()));
+        assert!(game.take_weapon_drop().is_none(), "a living soldier keeps their weapon");
+
+        game.player.take_damage(build, 10_000., 200);
+        let body = input(&game, 2, weapon, [feet[0] + 20., feet[1], feet[2]]);
+        game.on_input(build, &body, &mut ids, 300).unwrap();
+        assert!(game.take_weapon_drop().is_none(), "dropped far from the body");
+        let body = input(&game, 3, Id { low: 0x9999, high: weapon.high }, hands);
+        game.on_input(build, &body, &mut ids, 400).unwrap();
+        assert!(game.take_weapon_drop().is_none(), "not a loadout weapon");
+
+        let body = input(&game, 4, weapon, hands);
+        assert!(confirmed(game.on_input(build, &body, &mut ids, 500).unwrap()));
+        assert_eq!(game.take_weapon_drop().expect("the dying soldier's weapon drops").position, feet);
+        assert_eq!(game.player.abilities.take_shown().iter().filter(|shown| matches!(shown, Shown::Thrown { .. })).count(), 1);
+        let body = input(&game, 5, weapon, hands);
+        game.on_input(build, &body, &mut ids, 600).unwrap();
+        assert!(game.take_weapon_drop().is_none(), "one drop per life");
+    }
+}
