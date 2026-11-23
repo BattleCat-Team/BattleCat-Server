@@ -273,7 +273,6 @@ impl Member {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
         // A bot's client would finish each placement and spawn as soon as the server asks.
-        gameplay.on_teleport_finished();
         gameplay.on_spawn_completed();
         if gameplay.dead() { gameplay.respawn_requested = true; }
         let blinded = gameplay.is_blinded(now);

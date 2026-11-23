@@ -49,6 +49,9 @@ const RAY_TOLERANCE: f32 = 0.05;
 const BODY_HEIGHT: f32 = 1.;
 /// How far from a field object's base a contact may lie: Drone Swarm's spike stands about 2 m tall.
 const FIELD_OBJECT_REACH: f32 = 2.5;
+/// The Aegis dome's radius around its bearer's torso (1 m above the feet), and how far a contact may lie off it.
+const AEGIS_DOME_RADIUS: f32 = 3.;
+const AEGIS_DOME_TOLERANCE: f32 = 1.;
 /// A soldier's standing height and radius: blast distance counts from the body's surface, so a direct hit does full damage.
 const SOLDIER_HEIGHT: f32 = 1.8;
 const SOLDIER_RADIUS: f32 = 0.4;
@@ -657,6 +660,7 @@ impl Instance {
         for shot in shots {
             self.damage_deployments(index, &shot);
             self.damage_field_objects(index, &shot);
+            self.damage_skill_objects(index, &shot);
             self.shoot_mines(index, &shot);
             self.damage_players(index, &shot);
         }
@@ -813,7 +817,12 @@ impl Instance {
         let cutscene = scene.cutscene(pose, female);
         for seat in &mut self.members {
             let member = &mut seat.member;
-            let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| plan.map.loading.as_ref()?.mvp_stage) else { continue };
+            // The client plays the cutscene on the stage nearest its own soldier, so the stand-in waits there.
+            let Some(stage) = member.match_plan().filter(|_| member.ready).and_then(|plan| {
+                let at = member.gameplay.as_ref()?.player.position.position;
+                plan.map.loading.as_ref()?.mvp_stages.iter().copied()
+                    .min_by(|a, b| distance(a.position, at).total_cmp(&distance(b.position, at)))
+            }) else { continue };
             let Ok(stand_in) = member.remote_npcs.allocate() else { continue };
             match super::mvp::stand_in(member.build, stage, &appearance, stand_in, member.server_clock(), &mut member.ids) {
                 Ok(frames) => {
@@ -1088,6 +1097,78 @@ impl Instance {
             }
         }
         for (index, amount) in damage { self.damage_field_object(Some(shooter), index, amount); }
+    }
+
+    /// Bullets stopped at a hostile ultimate's object (the Aegis dome). A player's client names the dome, under its own
+    /// ID, in the round's contacts; a bot's round ends on the dome's surface. Either must lie at the dome and in range.
+    fn damage_skill_objects(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
+        let sender = &self.members[shooter].member;
+        let Some(team) = sender.team else { return; };
+        let Some(weapon) = sender.build.combat.weapons.get(&shot.action.item_type) else { return; };
+        if shot.action.rays.len() > shot.rounds as usize * weapon.bullets_per_round as usize { return; }
+        let max_distance = weapon.ranges[2] * (1. + shot.bonus.ranges[2]);
+        let bot = sender.brain.is_some();
+        let mut damage = HashMap::<usize, f32>::new();
+        let mut hits = Vec::new();
+        for ray in shot.action.rays.iter().filter(|ray| ray.shot.is_some()) {
+            let Some(origin) = ray.origin else { continue; };
+            let hit = self.members.iter().enumerate().find_map(|(index, seat)| {
+                if index == shooter || seat.member.team.is_none_or(|owner| owner == team) { return None; }
+                let player = &seat.member.gameplay.as_ref()?.player;
+                let skill = player.abilities.equipped?;
+                skill.object()?;
+                let center = above(player.position.position, 1.);
+                if distance(origin, center) <= AEGIS_DOME_RADIUS { return None; }
+                let entity = sender.remotes.get(&seat.member.conn())?.as_ref()?.skill_object_entity(skill.instance);
+                let impact = if bot { ray.end } else { ray.hits.iter().find(|hit| Some(hit.entity) == entity)?.impact };
+                ((distance(impact, center) - AEGIS_DOME_RADIUS).abs() <= AEGIS_DOME_TOLERANCE)
+                    .then(|| (index, distance(origin, impact), impact))
+            });
+            if let Some((index, range, impact)) = hit.filter(|&(_, range, _)| range <= max_distance) {
+                let amount = super::practice_targets::damage(weapon, shot.bonus, range, crate::content::TargetPart::Body);
+                if amount > 0. {
+                    *damage.entry(index).or_default() += amount;
+                    hits.push((index, origin, impact, amount));
+                }
+            }
+        }
+        for (owner, origin, impact, amount) in hits {
+            self.notify_skill_object_hit(shooter, owner, shot.action.item_type, origin, impact, amount);
+        }
+        for (index, amount) in damage { self.damage_skill_object(shooter, index, amount); }
+    }
+
+    /// The shooter hears the hit: the native damage notification aimed at the dome's object feeds its graph's
+    /// `SkillScriptObjectOnDamageListenerNode`, which plays the impact sounds. Dead end: the same notification in the
+    /// owner's client (aimed at its own dome) closes that client at once, so the owner and observers get none.
+    fn notify_skill_object_hit(&mut self, shooter: usize, owner: usize, weapon: Id, origin: [f32; 3], impact: [f32; 3], amount: f32) {
+        let owner_conn = self.members[owner].member.conn();
+        let Some(skill) = self.members[owner].member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.equipped) else { return };
+        let member = &mut self.members[shooter].member;
+        if member.brain.is_some() { return; }
+        let Some(target) = member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.skill_object_entity(skill.instance)) else { return };
+        let hit = super::damage_feedback::Hit { source: LOCAL_PLAYER, target, weapon, origin, position: impact,
+            part: crate::content::TargetPart::Body, damage: amount, health_lost: 0, killed: false };
+        let frames = hit.message(member.build, &mut member.ids);
+        self.members[shooter].send(("skill-object-hit", frames), &self.log);
+    }
+
+    /// Damages the ultimate's object of `owner` (the Aegis dome); its destroyer gets Skill Destroyed.
+    fn damage_skill_object(&mut self, attacker: usize, owner: usize, amount: f32) {
+        let member = &mut self.members[owner].member;
+        let now = member.server_clock();
+        let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let Some((frames, destroyed)) = gameplay.player.abilities.damage_skill_object(member.build, &mut gameplay.player.inventory, &member.ids, amount, now) else { return; };
+        let owner_conn = member.conn();
+        self.log.event("skill-object-damaged", json!({"instance": self.id, "attacker": self.members[attacker].member.conn(),
+            "owner": owner_conn, "amount": amount, "destroyed": destroyed}));
+        self.members[owner].send(("skill-object-health", frames), &self.log);
+        self.show(owner);
+        if destroyed {
+            let target = self.members[attacker].member.remotes.get(&owner_conn).and_then(|remote| Some(remote.as_ref()?.entity));
+            self.credit_score_event(attacker, score_feedback::Kind::Destroyed(crate::content::DestroyedScore::SkillDestroyed),
+                Some(super::abilities::ChargeEvent::SkillDestroyed), target, "skill-object-destroyed");
+        }
     }
 
     /// Damages the field object of `owner` (Drone Swarm's spike); its destroyer gets Skill Destroyed.
@@ -4127,8 +4208,11 @@ impl Instance {
         for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
         if let Some(roam) = self.roam.as_mut() { roam.get().set_doors(closed_doors); }
         let headless = self.instances.headless;
-        let prep_defender = self.escort.as_ref().filter(|e| e.preparation_started()).map(|e| match e.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha })
-            .or_else(|| self.zone_control.as_ref().filter(|z| z.preparation_started()).map(|z| match z.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha }));
+        // Attack/defend defenders move only during the countdown; InGame makes every bot active anyway.
+        let preparing = self.match_flow.as_ref().is_some_and(|flow|
+            flow.current(crate::game::time::now()).state == super::match_info::GameModeState::PlayerPreparation);
+        let prep_defender = self.escort.as_ref().filter(|e| preparing && e.preparation_started()).map(|e| match e.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha })
+            .or_else(|| self.zone_control.as_ref().filter(|z| preparing && z.preparation_started()).map(|z| match z.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha }));
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
@@ -4256,29 +4340,40 @@ impl Instance {
             // The stage streams in with the presentation state, so the cutscene follows it.
             if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
         }
-        self.run_bots();
-        self.force_respawns();
-        self.kill_volumes();
-        self.teleport_strikes();
-        self.lockout();
+        // A decided round freezes play: bots stop and devices, fires and blasts deal no more damage. The next
+        // round's transition clears what is left.
+        let live = self.match_flow.as_ref().is_none_or(|flow| {
+            use super::match_info::GameModeState::*;
+            !matches!(flow.current(now).state, PostRoundLogic | RoundEnd | PostGamePreVictory | PostGameVictory
+                | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp)
+        });
+        if live {
+            self.run_bots();
+            self.force_respawns();
+            self.kill_volumes();
+            self.teleport_strikes();
+            self.lockout();
+        }
         self.device_views();
-        self.spiderbots();
-        self.drones();
-        self.legions();
-        self.turrets();
-        self.ballistic_weapons();
-        self.mine_triggers();
-        self.stuck_grenades();
-        self.grenade_blasts();
-        self.flash_victims();
-        self.smoke_clouds();
-        self.flames();
-        self.area_weapons();
-        self.combat_fields();
-        self.area_heal();
-        self.proximity_heal();
-        self.resolve_shock_wires();
-        self.shock_wires();
+        if live {
+            self.spiderbots();
+            self.drones();
+            self.legions();
+            self.turrets();
+            self.ballistic_weapons();
+            self.mine_triggers();
+            self.stuck_grenades();
+            self.grenade_blasts();
+            self.flash_victims();
+            self.smoke_clouds();
+            self.flames();
+            self.area_weapons();
+            self.combat_fields();
+            self.area_heal();
+            self.proximity_heal();
+            self.resolve_shock_wires();
+            self.shock_wires();
+        }
         for index in 0..self.members.len() {
             self.show(index);
         }
@@ -4694,7 +4789,7 @@ mod tests {
         }
         assert_eq!(names.len(), 11, "every bot has a unique BattleCat Bot name");
         let player = &instance.members[0].member;
-        assert!(instance.members[1..].iter().all(|seat| !seat.member.gameplay.as_ref().unwrap().spawned()), "the match has not started");
+        assert!(instance.members[1..].iter().all(|seat| !seat.member.gameplay.as_ref().unwrap().match_started), "the match has not started");
         assert!(instance.members[1..].iter().all(|seat| matches!(player.remotes.get(&seat.member.conn()), Some(Some(_)))),
             "the lineup shows every placed bot before the match starts");
     }
@@ -5002,9 +5097,7 @@ mod tests {
                 while let Ok((_, data)) = queue.try_recv() { frames.push(&data); }
                 std::iter::from_fn(|| frames.next_frame().unwrap()).map(|f| Message::parse(&f).unwrap()).collect()
             }
-            instance.share();
-            assert!(instance.members.iter().all(|seat| seat.member.remotes.is_empty()), "nobody is shown before placement");
-            for seat in &mut instance.members { seat.member.gameplay.as_mut().unwrap().on_teleport_finished(); }
+            // The faction report requested each player's spawn, so both are shown.
             instance.share();
             for (index, queue) in queues.iter_mut().enumerate() {
                 let member = &instance.members[index].member;

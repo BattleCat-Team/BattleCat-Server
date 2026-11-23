@@ -96,7 +96,7 @@ pub fn enter_world(build: &Build) -> Vec<u8> {
 
 #[derive(Debug, Clone, Copy)]
 pub enum SpawnReason {
-    /// Completes placement without waiting for the PvP match to start.
+    /// Completes placement during pre-match without waiting for InGame (11).
     Placement = 1,
     /// Completes the native PvP initial-spawn state once the match is running.
     PvP = 3,

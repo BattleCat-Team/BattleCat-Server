@@ -274,6 +274,8 @@ pub struct EquippedSkill {
     health_ready: u64,
     /// A burst of accepted rounds is running (`fireWaits`).
     bursting: bool,
+    /// Damage hostile fire has dealt to the object (the Aegis dome).
+    object_damage: f32,
 }
 
 impl EquippedSkill {
@@ -299,7 +301,8 @@ impl EquippedSkill {
     pub fn accepted(item: Id, instance: Id, timed: EquippedTimed, now: u64, child: Id) -> Self {
         Self { item, instance, child, object: None, started_at: (!timed.starts_on_fire).then_some(now), last_charge: timed.charge,
             next_detection: now + timed.detection.map_or(0, |detection| detection.interval_ms), timed, projectile: None, shots: 0, last_shot: None,
-            health_updated: now, health_ready: now + timed.health_ammo.map_or(0, |ammo| ammo.heal_delay_ms), bursting: false }
+            health_updated: now, health_ready: now + timed.health_ammo.map_or(0, |ammo| ammo.heal_delay_ms), bursting: false,
+            object_damage: 0. }
     }
 
     /// A use whose rounds the server flies (the build's `projectile_weapons`).
@@ -343,6 +346,14 @@ impl EquippedSkill {
 
     pub fn object(self) -> Option<Id> { self.object }
     pub fn has_object(self) -> bool { self.timed.object.is_some() }
+
+    /// Hostile fire on the confirmed object; its remaining health.
+    pub fn damage_object(&mut self, amount: f32) -> Option<f32> {
+        self.object?;
+        let maximum = f32::from(self.timed.object?.health);
+        self.object_damage = (self.object_damage + amount.max(0.)).min(maximum);
+        Some(maximum - self.object_damage)
+    }
     pub fn child(self) -> Id { self.child }
 
     /// Remote nodes request the server-owned object by source, rather than authorizing a second one.

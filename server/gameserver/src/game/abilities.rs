@@ -1229,6 +1229,20 @@ impl Abilities {
         Some((frames, destroyed))
     }
 
+    /// Hostile fire on the active ultimate's object (the Aegis dome). A destroyed object ends the ultimate as its
+    /// expiry does: the client returns to its weapon and the object goes after the break effect.
+    pub fn damage_skill_object(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, amount: f32, now: u64) -> Option<(Vec<u8>, bool)> {
+        let skill = self.equipped.as_mut()?;
+        let object = skill.object()?;
+        let health = skill.damage_object(amount)?;
+        let instance = skill.instance;
+        let mut frames = crate::game::object_state::skill_object_health(build, object, health, ids);
+        self.shown.push(Shown::SkillObjectHealth { instance, health });
+        let destroyed = health <= 0.;
+        if destroyed { frames.extend(self.finish_ultimate(build, ids, now, false, inventory.sequence())); }
+        Some((frames, destroyed))
+    }
+
     /// Ends the running ultimate field: the charge is already spent, and a refill starts its recharge.
     fn end_field(&mut self, field: Field, build: &Build, inventory: &Inventory, ids: &IdTable, now: u64) -> Vec<u8> {
         self.field = None;
@@ -1293,7 +1307,7 @@ impl Abilities {
     }
 
     /// Clears ability/gadget cooldown locks (e.g., on admin `refill`) and pushes ready snapshots.
-    pub fn reset_cooldowns(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable) -> Vec<u8> {
+    pub fn reset_cooldowns(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable) -> Vec<u8> {
         self.deployment_refill = None;
         self.ultra_refill = None;
         self.gadget_refill_at = None;
@@ -1312,6 +1326,8 @@ impl Abilities {
                         .or_else(|| self.equipped.map(|skill| skill.equip_script())),
                 };
                 if let Some(script) = equip_script {
+                    // The client may not know the script yet (Cleaners' drone before its first use).
+                    frames.extend(events::announce(build, ids, &[script]));
                     frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, 0., ids).unwrap_or_default());
                 }
             }
@@ -2653,7 +2669,7 @@ mod tests {
         let locked_req = StartRequest { instance: Id { low: 0xa004, high: 1 }, ..equip_req };
         let stopped = abilities.on_skill_start(build, &mut inventory, &locked_req, &mut ids, 200, [0.; 3]).unwrap();
         assert!(opcodes(&stopped).contains(&build.events.skill_stop));
-        let reset = abilities.reset_cooldowns(build, &mut inventory, &ids);
+        let reset = abilities.reset_cooldowns(build, &mut inventory, &mut ids);
         assert!(opcodes(&reset).contains(&build.events.health_snapshot));
         assert!(!abilities.locked(200));
         let unlocked_req = StartRequest { instance: Id { low: 0xa005, high: 1 }, ..locked_req };

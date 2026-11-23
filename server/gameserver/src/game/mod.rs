@@ -543,7 +543,6 @@ impl Member {
                 Ok(()) => {
                     let gameplay = self.gameplay.as_mut().expect("gameplay");
                     gameplay.on_teleport_finished();
-                    // A late Escort arrival can enter via an authoritative respawn.
                     self.native_spawn_confirmed |= gameplay.spawned();
                     None
                 }

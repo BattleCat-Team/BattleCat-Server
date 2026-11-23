@@ -101,8 +101,6 @@ pub struct Gameplay {
 enum InitialSpawn {
     WaitingForRound,
     WaitingForCharacter,
-    Placing,
-    Placed,
     Requested,
     Completed,
 }
@@ -318,11 +316,13 @@ impl Gameplay {
         if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
     }
 
+    /// Pre-match placement (reason 1) completes on TeleportFinished during selection; late-join PvP
+    /// transitions (reason 3) complete on InitialSpawnState::Completed once the match is running.
     pub fn on_teleport_finished(&mut self) {
-        if self.initial_spawn == InitialSpawn::Placing { self.initial_spawn = InitialSpawn::Placed; }
+        if self.initial_spawn != InitialSpawn::Requested { return; }
+        self.initial_spawn = InitialSpawn::Completed;
     }
 
-    /// Placement finishes before the countdown; the PvP transition completes at match start.
     pub fn on_spawn_completed(&mut self) {
         if self.initial_spawn != InitialSpawn::Requested { return; }
         self.initial_spawn = InitialSpawn::Completed;
@@ -365,7 +365,7 @@ impl Gameplay {
 
     /// Whether the player stands at their match spawn, from the pre-match placement on.
     pub fn placed(&self) -> bool {
-        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
+        matches!(self.initial_spawn, InitialSpawn::Requested | InitialSpawn::Completed)
     }
 
     /// Whether the player died after their first spawn completed; before it, health is still zero.
@@ -632,7 +632,7 @@ impl Gameplay {
                 player.position.angle = heading;
             }
             if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
-            if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
+            if player.phase == Phase::Playing && *initial_spawn == InitialSpawn::Completed
                 && player.position_correction.is_none()
                 && let Some(position) = batch.world_position(player.input, checkpoint, player.origin)
             {
@@ -648,17 +648,18 @@ impl Gameplay {
                 }
             }
         }
+        // Single initial spawn transition: BC_InGameStage step 5 (S3 `dd01f0`) unconditionally clears the
+        // Loading Complete UI flag (bit 2), so S3 `11e9e90` phase 2 holds reason 3 (weapon hidden) until
+        // InGame 11. Pre-match uses reason 1 (skips the gate, shows the weapon during countdown, no second
+        // transition at InGame); late-join after match start uses reason 3.
         if player.phase == Phase::Playing && checkpoint.is_some()
-            && ((*initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()))
-                || (*initial_spawn == InitialSpawn::Placed && *match_started)) {
+            && *initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
+            player.position = *spawn;
+            player.trail.clear();
+            player.position_correction = Some(*spawn);
             let reason = if *match_started { events::SpawnReason::PvP } else { events::SpawnReason::Placement };
-            if *initial_spawn == InitialSpawn::WaitingForCharacter {
-                player.position = *spawn;
-                player.trail.clear();
-                player.position_correction = Some(*spawn);
-            }
             echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, reason, ids));
-            *initial_spawn = if *match_started { InitialSpawn::Requested } else { InitialSpawn::Placing };
+            *initial_spawn = InitialSpawn::Requested;
         }
         let Some(checkpoint) = checkpoint else {
             reply.extend(echoes);
@@ -935,67 +936,37 @@ mod tests {
     }
 
     #[test]
-    fn pregame_placement_finishes_before_the_pvp_spawn_without_regranting_equipment() {
+    fn a_pregame_selection_requests_the_pvp_spawn_once_without_regranting_equipment() {
         for build in all() {
-            for match_starts_before_placement_finishes in [false, true] {
-                let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
-                let mut game = Gameplay::for_match(plan, HashMap::new());
-                let mut table = ids();
-                table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
-                game.on_player_ready(build, &table, 0).unwrap();
-                game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
-                game.on_teleport_finished();
-                assert_eq!(game.initial_spawn, InitialSpawn::WaitingForCharacter);
-                let reply = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
-                let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
-                assert_eq!(transition.body[2], events::SpawnReason::Placement as u8);
-                let at = |opcode| reply.iter().position(|message| message.opcode == opcode).unwrap();
-                assert!(at(build.events.input_ack) < at(build.events.spawn_transition));
-                let inventory = game.player.inventory.clone();
-                game.on_spawn_completed();
-                assert_eq!(game.initial_spawn, InitialSpawn::Placing, "PvP reports cannot finish an outstanding placement");
-                game.selection_open = false;
-                game.match_started = match_starts_before_placement_finishes;
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = game.on_input(build, &body, &mut table, 200).unwrap().unwrap();
-                assert!(!opcodes(&reply).contains(&build.events.spawn_transition), "placement must finish before another transition is queued");
-                game.on_teleport_finished();
-                if !game.match_started {
-                    let body = empty_input_after(build, game.player.input.unwrap());
-                    let reply = game.on_input(build, &body, &mut table, 300).unwrap().unwrap();
-                    assert!(!opcodes(&reply).contains(&build.events.spawn_transition), "PvP completion waits for the match start");
-                    game.match_started = true;
-                }
-                let prepared = content::Spawn { position: [plan.spawn.position[0], plan.spawn.position[1] - 0.013,
-                    plan.spawn.position[2]], angle: 1.25 };
-                game.player.position = prepared;
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = messages(&game.on_input(build, &body, &mut table, 400).unwrap().unwrap());
-                let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
-                assert_eq!(transition.body[2], events::SpawnReason::PvP as u8);
-                assert_eq!(game.player.position, prepared, "match start preserves the prepared position and viewing direction");
-                let mut spawn = Reader::new(&transition.body);
-                spawn.uint().unwrap(); assert_eq!(spawn.int().unwrap(), 2); spawn.byte().unwrap();
-                spawn.i64().unwrap(); spawn.i64().unwrap(); spawn.int().unwrap();
-                assert_eq!(spawn.finite_vec3().unwrap(), prepared.position);
-                assert_eq!(spawn.f32().unwrap(), prepared.angle); spawn.finish().unwrap();
-                let ack = reply.iter().find(|m| m.opcode == build.events.input_ack).unwrap();
-                let mut ack = Reader::new(&ack.body);
-                ack.uint().unwrap(); ack.int().unwrap(); ack.i64().unwrap(); ack.byte().unwrap(); ack.int().unwrap();
-                for _ in 0..if build.codec == Codec::Season2 { 6 } else { 5 } { assert!(!ack.boolean().unwrap()); }
-                ack.finish().unwrap();
-                assert_eq!(game.player.inventory, inventory, "the PvP transition neither grants equipment nor refills ammunition");
-                assert!(reply.iter().position(|m| m.opcode == build.events.input_ack).unwrap()
-                    < reply.iter().position(|m| m.opcode == build.events.spawn_transition).unwrap());
-                game.on_teleport_finished();
-                assert_eq!(game.initial_spawn, InitialSpawn::Requested, "a repeated placement report cannot complete the PvP spawn");
-                game.on_spawn_completed();
-                assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = game.on_input(build, &body, &mut table, 500).unwrap().unwrap();
-                assert!(!opcodes(&reply).contains(&build.events.spawn_transition));
-                assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 501).unwrap().is_none());
-            }
+            let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+            let mut game = Gameplay::for_match(plan, HashMap::new());
+            let mut table = ids();
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            assert_eq!(game.initial_spawn, InitialSpawn::WaitingForCharacter);
+            let reply = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
+            let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(transition.body[2], events::SpawnReason::Placement as u8, "pre-match selection uses reason 1 so the weapon appears during the countdown");
+            let mut spawn = Reader::new(&transition.body);
+            spawn.uint().unwrap(); assert_eq!(spawn.int().unwrap(), 2); spawn.byte().unwrap();
+            spawn.i64().unwrap(); spawn.i64().unwrap(); spawn.int().unwrap();
+            assert_eq!(spawn.finite_vec3().unwrap(), plan.spawn.position);
+            assert_eq!(spawn.f32().unwrap(), plan.spawn.angle); spawn.finish().unwrap();
+            let at = |opcode| reply.iter().position(|message| message.opcode == opcode).unwrap();
+            assert!(at(build.events.input_ack) < at(build.events.spawn_transition));
+            assert_eq!(game.initial_spawn, InitialSpawn::Requested);
+            assert!(game.placed() && !game.spawned());
+            let inventory = game.player.inventory.clone();
+            game.on_teleport_finished();
+            assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+            game.selection_open = false;
+            game.match_started = true;
+            let body = empty_input_after(build, game.player.input.unwrap());
+            let reply = game.on_input(build, &body, &mut table, 200).unwrap().unwrap();
+            assert!(!opcodes(&reply).contains(&build.events.spawn_transition), "the match start requests no second transition");
+            assert_eq!(game.player.inventory, inventory, "the spawn neither grants equipment nor refills ammunition");
+            assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 201).unwrap().is_none());
         }
     }
 
@@ -1958,7 +1929,7 @@ mod tests {
                 if ready { practice.on_player_ready(build, &table, 0).unwrap(); }
                 assert!(practice.player.admin_health(build, 0, &table, 100).is_err());
                 assert!(practice.player.admin_heal(build, &table, 100).is_err());
-                assert!(practice.player.admin_refill(build, &table).is_err());
+                assert!(practice.player.admin_refill(build, &mut table).is_err());
                 assert!(practice.respawn(build, content::get().practice_zone.spawn, &mut table, 100).is_err());
             }
         }

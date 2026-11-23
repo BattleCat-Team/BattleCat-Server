@@ -557,7 +557,7 @@ impl Player {
         if self.playing().is_ok() { self.inventory.snapshot(build, LOCAL_PLAYER, ids) } else { Vec::new() }
     }
 
-    pub fn admin_refill(&mut self, build: &Build, ids: &IdTable) -> anyhow::Result<Vec<u8>> {
+    pub fn admin_refill(&mut self, build: &Build, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
         self.playing()?;
         self.inventory.refill_magazines();
         self.inventory.replenish_reserves();

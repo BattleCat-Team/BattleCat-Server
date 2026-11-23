@@ -85,6 +85,8 @@ pub enum Shown {
     SkillObject(EquippedSkill),
     SkillStopped(EquippedSkill),
     SkillObjectRemoved(EquippedSkill),
+    /// Hostile fire damaged the ultimate's object.
+    SkillObjectHealth { instance: Id, health: f32 },
     ShockWire { wire: super::skills::shock_wire::WireObject, owner: Id },
     ShockWireRemoved { object: Id },
 }
@@ -176,6 +178,11 @@ impl Remote {
     /// The object of the owner's field graph `instance` (Drone Swarm's spike) as this client knows it.
     pub fn field_object_entity(&self, instance: Id) -> Option<Id> {
         self.fields.get(&instance).and_then(|(_, _, object)| object.map(|object| object.object))
+    }
+
+    /// The object of the owner's ultimate graph `instance` (the Aegis dome) as this client knows it.
+    pub fn skill_object_entity(&self, instance: Id) -> Option<Id> {
+        self.skills.get(&instance).and_then(|(view, _)| view.object())
     }
 
     pub fn shock_wire_entity(&self, owner_object: Id) -> Option<Id> {
@@ -492,6 +499,8 @@ impl Remote {
                 }
                 _ => Vec::new(),
             },
+            Shown::SkillObjectHealth { instance, health } => self.skills.get(instance).and_then(|(view, _)| view.object())
+                .map_or_else(Vec::new, |object| object_state::skill_object_health(build, object, *health, ids)),
             Shown::SkillStopped(skill) => {
                 let Some((view, stopped)) = self.skills.get_mut(&skill.instance) else { return Ok(Vec::new()) };
                 *stopped = true;

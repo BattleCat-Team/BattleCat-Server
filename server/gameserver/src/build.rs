@@ -695,8 +695,10 @@ pub struct MapLoading {
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
     /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
     pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
-    /// The MVP stage's NPC portal; the stage's sequence entities place the NPC.
-    pub mvp_stage: Option<crate::content::Spawn>,
+    /// Every MVP stage's NPC portal (`MvpPosition`); the stages' sequence entities place the NPC. Carlyle's Lab
+    /// and Skell City have none.
+    #[serde(default)]
+    pub mvp_stages: Vec<crate::content::Spawn>,
     /// Row-major asset matrices from scr_bc_player_presentation_setup, in input order.
     pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
     /// The phases of the map's `scr_pvp_ctrl2` root.
