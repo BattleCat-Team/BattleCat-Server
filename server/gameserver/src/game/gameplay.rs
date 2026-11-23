@@ -585,9 +585,10 @@ impl Gameplay {
             let (drops, throws): (Vec<_>, Vec<_>) = batch.throws.iter().cloned()
                 .partition(|request| player.inventory.loadout_weapon(request.item).is_some());
             for request in drops {
-                if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation)
-                    || !super::weapon_drops::plausible(&request, player.position.position) { continue; }
-                let weapon = player.inventory.dropped_weapon(request.item).expect("partitioned by loadout weapon");
+                if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation) { continue; }
+                let Some(weapon) = player.inventory.dropped_weapon(request.item) else { continue };
+                let Some(variant) = content::get().drop_variant(weapon.loadout.item_type) else { continue };
+                if !super::weapon_drops::plausible(&request, player.position.position, variant) { continue; }
                 *dropped_in = Some(player.incarnation);
                 *weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
                 echoes.extend(events::announce(build, ids, &request.echo.ids()));

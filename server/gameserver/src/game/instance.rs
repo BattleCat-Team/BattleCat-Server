@@ -2443,7 +2443,7 @@ impl Instance {
     }
 
     /// Moves the payload from the living soldiers' feet. Checkpoints add round time and open the next spawn areas;
-    /// the attackers score their best progress.
+    /// the attackers score the payload's current progress.
     fn push_payload(&mut self, now: Instant) {
         let Some(escort) = &mut self.escort else { return };
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(escort.objectives()); }
@@ -2470,11 +2470,11 @@ impl Instance {
         }
         if let Some(checkpoint) = update.reached {
             self.log.event("escort-checkpoint", json!({"instance": self.id, "checkpoint": checkpoint, "delivered": update.delivered}));
-            for seat in &mut self.members {
-                if !seat.member.ready { continue; }
-                let frames = super::match_info::escort_checkpoint_notification(seat.member.build, &seat.member.ids, checkpoint, update.delivered);
-                if !frames.is_empty() { seat.send(("escort-checkpoint-notice", frames), &self.log); }
-            }
+            // Bots never have the Escort IDs announced; `send_escort` skips them and announces before encoding.
+            let delivered = update.delivered;
+            self.send_escort("escort-checkpoint-notice", |_, member| {
+                super::match_info::escort_checkpoint_notification(member.build, &member.ids, checkpoint, delivered)
+            });
             let flow = self.match_flow.as_mut().expect("a match world");
             if let Some(bonus) = bonus.filter(|bonus| !bonus.is_zero() && !flow.attack_won()) {
                 let snapshot = flow.extend(now, bonus);
@@ -4102,6 +4102,7 @@ impl Instance {
                 team: device.team(seat.member.team),
                 instance: device.instance,
                 position: device.position(),
+                aim: device.shootable().then(|| device.aim_point()),
             })
         }).collect();
         let snapshots: Vec<_> = self.members.iter().filter_map(|seat| {
@@ -4113,7 +4114,7 @@ impl Instance {
                 shield_part: player.abilities.shield_part(),
                 aegis: player.abilities.equipped.and_then(|e| e.object()).is_some() })
         }).collect();
-        let enemy_spawn_zones = [
+        let mut enemy_spawn_zones = [
             self.escort.as_ref().map(|e| e.enemy_spawn_zones(team::Team::Alpha))
                 .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Alpha)))
                 .unwrap_or_default(),
@@ -4121,6 +4122,10 @@ impl Instance {
                 .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Bravo)))
                 .unwrap_or_default(),
         ];
+        // Closed checkpoint doors: routes go around them and no bot steps through.
+        let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones()).unwrap_or_default();
+        for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
+        if let Some(roam) = self.roam.as_mut() { roam.get().set_doors(closed_doors); }
         let headless = self.instances.headless;
         let prep_defender = self.escort.as_ref().filter(|e| e.preparation_started()).map(|e| match e.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha })
             .or_else(|| self.zone_control.as_ref().filter(|z| z.preparation_started()).map(|z| match z.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha }));
@@ -4411,6 +4416,64 @@ mod tests {
             assert_eq!(states, [GameModeState::InGame as i32]);
             assert!(!instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
         }
+    }
+
+    #[tokio::test]
+    async fn an_escort_checkpoint_with_bots_notifies_only_players() {
+        use super::super::{escort::Escort, match_info::GameModeState, match_world};
+        use crate::wire::{FrameReader, Message, Reader};
+
+        let build = crate::build::season3();
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
+            id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
+            mode: "escort".into(), capacity: 4, roster_size: 1, team: 0, slot: 0,
+        }).unwrap();
+        let log = log("escort-checkpoint-bots");
+        let mut member = match_member(1, plan, &log);
+        member.bootstrap().unwrap();
+        let (outgoing, mut queue) = channel(4096);
+        let now = crate::game::time::now();
+        let start = now - Duration::from_secs(70);
+        let wait = Duration::from_millis(plan.rules.state_durations_ms[GameModeState::WaitingForPlayers as usize]);
+        let mut flow = match_world::Flow::new(plan, start - wait);
+        flow.fast_start();
+        flow.tick(start, 1);
+        flow.tick(start + Duration::from_secs(5), 1);
+        assert!(flow.in_game());
+        let mut escort = Escort::new(plan.loading.escort.as_ref().unwrap(), plan.rules.escort.as_ref().unwrap());
+        escort.open_defenders();
+        escort.open_attackers(start);
+        escort.tick(start, &[(2, plan.team, escort.position())]);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Difficulty::Medium.into())));
+        let mut instance = Instance { id: 1, match_flow: Some(flow), members: vec![Seat { member, outgoing, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, weapon_drops: Default::default(), domination: None, occupy: None, hot_shot: None, escort: Some(escort),
+            tick: Duration::from_millis(33), status, log, instances };
+        let frame = crate::wire::message(build.events.client_player_ready, &[]);
+        instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
+        instance.add_bots();
+        assert_eq!(instance.members.len(), 4);
+        assert!(instance.members[1..].iter().all(|seat| seat.member.ready && seat.member.brain.is_some()));
+        while queue.try_recv().is_ok() {}
+
+        // Encoding the payload for a bot, whose ID table never announced it, panicked the server.
+        instance.push_payload(now);
+
+        let mut frames = FrameReader::default();
+        let mut labels = Vec::new();
+        while let Ok((label, bytes)) = queue.try_recv() { labels.push(label); frames.push(&bytes); }
+        assert!(labels.contains(&"escort-checkpoint-notice"), "{labels:?}");
+        let notice = build.events.game_mode_notification.unwrap();
+        let ids = &instance.members[0].member.ids;
+        let (payload, null) = (ids.index(super::super::escort::PAYLOAD).unwrap(), ids.index(Id::NULL).unwrap());
+        let notices: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap())
+            .map(|frame| Message::parse(&frame).unwrap()).filter(|m| m.opcode == notice)
+            .map(|m| { let mut r = Reader::new(&m.body); (r.int().unwrap(), r.uint().unwrap(), r.uint().unwrap(), r.int().unwrap()) })
+            .collect();
+        // `scr_pvp_esc_checkpoint`: the payload is the agent of `Linear_CheckpointReached`, the value the 1-based index;
+        // the announcer's `Escort_Checkpoint_1_Reached` carries only its type.
+        assert_eq!(notices, [(27, payload, null, 1), (32, null, null, 0)]);
     }
 
     #[tokio::test]

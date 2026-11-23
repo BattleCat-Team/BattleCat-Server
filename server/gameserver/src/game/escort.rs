@@ -14,7 +14,8 @@ use super::{npc::Npc, score_feedback::Kind, team::Team, world::LOCAL_PLAYER};
 
 /// The payload agent, session-scoped below the dynamic NPC handles.
 pub const PAYLOAD: Id = Id { low: 0x7F00_0000, ..LOCAL_PLAYER };
-/// The HUD scales the attackers' score by this: a team score is its best payload progress in thousandths.
+/// The HUD scales the attackers' score by this: a team score is its current payload progress in thousandths, as
+/// `scr_pvp_esc`'s "Update Attacker Score" sets it every half second, so it falls while the payload rolls back.
 const SCORE_SCALE: f32 = 1000.;
 /// While the payload moves, refresh the HUD path marker and team score this often.
 const RESYNC: Duration = Duration::from_millis(500);
@@ -42,6 +43,9 @@ pub struct Update {
     pub events: Vec<(usize, Kind)>,
 }
 
+/// `bc_checkpoint_door.minteractionsetup` `myAfterInteractionSettings.myCoolDown`.
+const CHECKPOINT_DOOR_COOLDOWN_S: u32 = 5;
+
 pub struct Escort {
     data: &'static Data,
     rules: &'static EscortRules,
@@ -49,11 +53,12 @@ pub struct Escort {
     length: f32,
     stations: Vec<f32>,
     attacker: Team,
-    /// Metres along the path, and the furthest the payload got this round.
+    /// Metres along the path.
     distance: f32,
-    best: f32,
     /// Checkpoints the payload has reached.
     reached: usize,
+    /// Each reached checkpoint's door cooldown deadline (`zone_control::cooldown_deadline`), by checkpoint.
+    opened: Vec<u32>,
     /// The payload waits at a reached checkpoint until then.
     hold_until: Option<Instant>,
     /// When an attacker last stood at the payload; play start counts as one.
@@ -81,8 +86,8 @@ impl Escort {
     pub fn new(data: &'static Data, rules: &'static EscortRules) -> Self {
         let mut stations = vec![0.];
         for leg in data.path.windows(2) { stations.push(stations.last().expect("first station") + distance(leg[0], leg[1])); }
-        Self { data, rules, length: *stations.last().expect("a path"), stations, attacker: Team::Alpha, distance: 0., best: 0.,
-            reached: 0, hold_until: None, last_escort: None, speed: 0.,
+        Self { data, rules, length: *stations.last().expect("a path"), stations, attacker: Team::Alpha, distance: 0.,
+            reached: 0, opened: Vec::new(), hold_until: None, last_escort: None, speed: 0.,
             last_tick: None, last_sync: None, attackers: Vec::new(),
             defenders: Vec::new(), defenders_out: false, attackers_out: false, reported_score: 0, created: false,
             escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new() }
@@ -158,19 +163,21 @@ impl Escort {
     }
 
     /// Objectives for bots:
-    /// - During preparation (`defenders_out && !attackers_out`): spread defenders slightly ahead of the payload
-    ///   along the spline (`distance + 6..14 m`) so they cover the attackers' approach when the doors open.
-    /// - During play: both teams contest/push the payload, defenders also hold 12 m ahead along the spline,
-    ///   and once 2+ attackers are pushing, extra attackers clear 14 m ahead.
+    /// - During preparation (`defenders_out && !attackers_out`): fan defenders out ahead and to both sides of the
+    ///   payload along the spline so they hold crossfire angles when the doors open.
+    /// - During play: both teams contest/push the payload, defenders also fan out across left/right flanks and deep
+    ///   overwatch ahead of the payload, and once 3+ attackers are pushing, extra attackers clear 14 m ahead.
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
         if self.delivered() { return Vec::new(); }
         if !self.attackers_out {
             if !self.defenders_out { return Vec::new(); }
-            return [6., 10., 14.].into_iter().map(|offset| super::bots::Objective {
-                spot: self.point_at((self.distance + offset).min(self.length)),
-                held_by: Some(self.attacker),
-                captor: None,
-                contested: false,
+            return [(6., -6.), (6., 6.), (12., -5.), (12., 5.), (16., 0.)].into_iter().map(|(ahead, lateral)| {
+                super::bots::Objective {
+                    spot: self.offset_at((self.distance + ahead).min(self.length), lateral),
+                    held_by: Some(self.attacker),
+                    captor: None,
+                    contested: false,
+                }
             }).collect();
         }
         let mut objectives = vec![super::bots::Objective {
@@ -179,14 +186,16 @@ impl Escort {
             captor: (!self.attackers.is_empty()).then_some(self.attacker),
             contested: !self.attackers.is_empty() && !self.defenders.is_empty(),
         }];
-        let ahead = (self.distance + 12.).min(self.length);
-        if ahead > self.distance + 2. {
-            objectives.push(super::bots::Objective {
-                spot: self.point_at(ahead),
-                held_by: Some(self.attacker),
-                captor: None,
-                contested: false,
-            });
+        for (ahead, lateral) in [(9., -7.), (9., 7.), (16., 0.)] {
+            let dist = (self.distance + ahead).min(self.length);
+            if dist > self.distance + 2. || lateral != 0. {
+                objectives.push(super::bots::Objective {
+                    spot: self.offset_at(dist, lateral),
+                    held_by: Some(self.attacker),
+                    captor: None,
+                    contested: false,
+                });
+            }
         }
         if self.attackers.len() >= 3 {
             let clear = (self.distance + 14.).min(self.length);
@@ -202,10 +211,25 @@ impl Escort {
         objectives
     }
 
+    fn offset_at(&self, dist: f32, lateral: f32) -> [f32; 3] {
+        let p = self.point_at(dist);
+        if lateral == 0. { return p; }
+        let a = self.point_at((dist - 1.).max(0.));
+        let b = self.point_at((dist + 1.).min(self.length));
+        let dx = b[0] - a[0];
+        let dz = b[2] - a[2];
+        let len = dx.hypot(dz);
+        if len < 1e-4 { return p; }
+        [p[0] + dz / len * lateral, p[1], p[2] - dx / len * lateral]
+    }
+
     fn at_payload(&self, feet: [f32; 3], was_inside: bool) -> bool {
         let at = self.position();
         let radius = self.rules.radius + if was_inside { OCCUPANT_EXIT_MARGIN } else { 0. };
-        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= radius && (at[1] - 1. ..=at[1] + self.rules.height).contains(&feet[1])
+        // Signal's spline rises up to ~1.6 m above the walkable floor in places; allow half the cylinder's
+        // height below the spline point while keeping lower stories separated.
+        let below = (self.rules.height * 0.5).max(2.0);
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= radius && (at[1] - below..=at[1] + self.rules.height).contains(&feet[1])
     }
 
     fn escort_speed(&self, attackers: usize) -> f32 {
@@ -257,8 +281,7 @@ impl Escort {
             update.motion = true;
         }
 
-        self.best = self.best.max(self.distance);
-        let score = if self.delivered() { SCORE_SCALE as i32 } else { (self.best / self.length * SCORE_SCALE) as i32 };
+        let score = if self.delivered() { SCORE_SCALE as i32 } else { (self.distance / self.length * SCORE_SCALE) as i32 };
         // A thousandth of the path takes the payload a few ticks; the score follows the motion resync instead.
         if score != self.reported_score && (update.motion || update.reached.is_some()) {
             self.reported_score = score;
@@ -309,6 +332,7 @@ impl Escort {
             self.hold_until = Some(now + Duration::from_millis(checkpoint.waiting_ms));
             update.reached = Some(self.reached);
             self.reached += 1;
+            self.opened.push(super::zone_control::cooldown_deadline(CHECKPOINT_DOOR_COOLDOWN_S));
             if checkpoint.last { to = self.length; }
         }
         self.distance = to;
@@ -368,7 +392,7 @@ impl Escort {
         w.into_message(build.events.object_state)
     }
 
-    /// Spawn room volumes belonging to `team`'s opponent, which bots of `team` must not enter.
+    /// Active spawn room volumes belonging to `team`'s opponent, which bots of `team` must not enter.
     pub fn enemy_spawn_zones(&self, team: Team) -> Vec<crate::build::SpawnZone> {
         let attacker = team == self.attacker;
         let mut zones: Vec<crate::build::SpawnZone> = if attacker {
@@ -376,37 +400,44 @@ impl Escort {
         } else {
             self.data.attacker_spawn_zones.clone()
         };
-        for checkpoint in &self.data.checkpoints {
+        for checkpoint in &self.data.checkpoints[..self.reached] {
             let src = if attacker { &checkpoint.defender_spawn_zones } else { &checkpoint.attacker_spawn_zones };
             zones.extend(src.iter().cloned());
         }
         zones
     }
 
+    /// The doorways of the checkpoints the payload has not reached, as thin zones no bot route crosses.
+    pub fn closed_door_zones(&self) -> Vec<crate::build::SpawnZone> {
+        self.data.checkpoints[self.reached..].iter().flat_map(|checkpoint| &checkpoint.doors).map(door_zone).collect()
+    }
+
     /// Publishes the current door and checkpoint-prop interaction states:
     /// - Open spawn doors of every spawn area in use (`state = 1`).
-    /// - Reached checkpoint props (`state = 2`, rising `InteractionOnCooldown` animates `bc_checkpoint_door` open).
+    /// - Reached checkpoint props (`state = 2` with a cooldown deadline). `bc_checkpoint_door` plays its pre-open and
+    ///   open timers on a rising `InteractionOnCooldown`; without the deadline the cooldown never rises and
+    ///   `Opening %` snaps to 1 as soon as `InteractPulse` leaves 1. Late joiners get the same deadline, already past.
     /// - Unreached checkpoint props (`state = 1`, `InteractPulse == 1` holds `bc_checkpoint_door` closed;
     ///   without this, `InteractPulse == 0` leaves `bc_checkpoint_door` at `Opening % = 1.0`, wide open).
     pub fn doors(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         const CHECKPOINT_CLOSED: i32 = 1;
         const CHECKPOINT_OPEN: i32 = 2;
-        let mut states: Vec<(Id, i32)> = Vec::new();
-        let doors = |ids: &'static [Id]| ids.iter().map(|&door| (door, 1));
+        let mut states: Vec<(Id, i32, u32)> = Vec::new();
+        let doors = |ids: &'static [Id]| ids.iter().map(|&door| (door, 1, 0));
         if self.defenders_out { states.extend(doors(&self.data.defender_doors)); }
         if self.attackers_out { states.extend(doors(&self.data.attacker_doors)); }
-        for checkpoint in &self.data.checkpoints[..self.reached] {
-            states.extend(checkpoint.props.iter().map(|&prop| (prop, CHECKPOINT_OPEN)));
+        for (checkpoint, &deadline) in self.data.checkpoints[..self.reached].iter().zip(&self.opened) {
+            states.extend(checkpoint.props.iter().map(|&prop| (prop, CHECKPOINT_OPEN, deadline)));
             states.extend(doors(&checkpoint.attacker_doors).chain(doors(&checkpoint.defender_doors)));
         }
         for checkpoint in &self.data.checkpoints[self.reached..] {
-            states.extend(checkpoint.props.iter().map(|&prop| (prop, CHECKPOINT_CLOSED)));
+            states.extend(checkpoint.props.iter().map(|&prop| (prop, CHECKPOINT_CLOSED, 0)));
         }
-        states.sort_unstable_by_key(|&(id, state)| (id.high, id.low, std::cmp::Reverse(state)));
-        states.dedup_by_key(|(id, _)| *id);
+        states.sort_unstable_by_key(|&(id, state, _)| (id.high, id.low, std::cmp::Reverse(state)));
+        states.dedup_by_key(|(id, _, _)| *id);
         if states.is_empty() { return Vec::new(); }
         let mut w = Writer::with_ids(ids);
-        super::zone_control::write_interactions(&mut w, &states);
+        super::zone_control::write_timed_interactions(&mut w, &states);
         w.into_message(build.events.object_state)
     }
 
@@ -545,6 +576,18 @@ fn accrue(times: &mut Vec<(usize, f32)>, conn: usize, seconds: f32) -> u32 {
     whole as u32
 }
 
+/// A door's wall thickened to a rectangle `DOOR_DEPTH` deep, its ends extended by as much.
+fn door_zone(door: &crate::build::CheckpointDoor) -> crate::build::SpawnZone {
+    const DOOR_DEPTH: f32 = 0.4;
+    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+    let length = dx.hypot(dz).max(1e-3);
+    let (ux, uz) = (dx / length * DOOR_DEPTH, dz / length * DOOR_DEPTH);
+    let (nx, nz) = (-uz, ux);
+    let (a, b) = ([door.a[0] - ux, door.a[1] - uz], [door.b[0] + ux, door.b[1] + uz]);
+    crate::build::SpawnZone { floor: door.floor, height: door.height, polygon: vec![
+        [a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz]] }
+}
+
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
 }
@@ -559,6 +602,26 @@ mod tests {
         let map = build.matchmaking.maps.iter().find(|map| map.key == "esperanza").unwrap();
         let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
         Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap())
+    }
+
+    #[test]
+    fn unreached_checkpoint_doors_block_bots_until_the_payload_arrives() {
+        let build = season3();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == "national-zoo").unwrap();
+        let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
+        let mut escort = Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap());
+        let doors: Vec<usize> = escort.data.checkpoints.iter().map(|checkpoint| checkpoint.doors.len()).collect();
+        assert!(doors.iter().all(|&count| count > 0), "every Zoo checkpoint has a measured door: {doors:?}");
+        assert_eq!(escort.closed_door_zones().len(), doors.iter().sum::<usize>());
+        // Zoo's first gate stands across the path at x = -1340.66: a bot walking along the path is stopped there.
+        let zones = escort.closed_door_zones();
+        let door = &escort.data.checkpoints[0].doors[0];
+        let middle = [(door.a[0] + door.b[0]) / 2., door.floor + 0.5, (door.a[1] + door.b[1]) / 2.];
+        assert!(zones.iter().any(|zone| crate::game::bots::zone_holds(zone, middle)));
+        let mut now = crate::game::time::now();
+        escort.open_attackers(now);
+        while escort.reached == 0 { run(&mut escort, &mut now, 1., &[(1, Team::Alpha, [0.; 3])]); }
+        assert_eq!(escort.closed_door_zones().len(), doors[1..].iter().sum::<usize>(), "the reached gate no longer blocks");
     }
 
     fn run(escort: &mut Escort, now: &mut Instant, seconds: f32, soldiers: &[(usize, Team, [f32; 3])]) -> Vec<Update> {
@@ -627,13 +690,18 @@ mod tests {
         run(&mut escort, &mut now, 19., &away);
         let pushed = escort.distance;
         assert!(pushed > first);
-        run(&mut escort, &mut now, 10., &away);
+        let pushed_score = escort.reported_score;
+        let updates = run(&mut escort, &mut now, 10., &away);
         assert_eq!(escort.distance, first, "rolled back to the checkpoint");
-        assert!(escort.best >= pushed);
+        // The HUD percentage follows the payload back down.
+        let first_score = (first / escort.length * SCORE_SCALE) as i32;
+        assert!(pushed_score > first_score);
+        assert_eq!(escort.reported_score, first_score);
+        assert_eq!(updates.iter().filter_map(|u| u.score).last(), Some(first_score));
     }
 
     #[test]
-    fn the_score_is_the_best_progress_in_thousandths_and_delivery_scores_the_limit() {
+    fn the_score_is_the_current_progress_in_thousandths_and_delivery_scores_the_limit() {
         let mut escort = esperanza();
         let mut now = crate::game::time::now();
         escort.open_attackers(now);
@@ -760,7 +828,7 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&escort.ids());
 
-        let parse_states = |bytes: &[u8]| -> Vec<(u32, i32)> {
+        let parse_timed = |bytes: &[u8]| -> Vec<(u32, i32, u32)> {
             let msg = Message::parse(bytes).unwrap();
             assert_eq!(msg.opcode, build.events.object_state);
             let mut r = Reader::new(&msg.body);
@@ -774,11 +842,14 @@ mod tests {
                 let _comp = r.byte().unwrap();
                 let state = r.int().unwrap();
                 for _ in 0..3 { let _ = r.boolean().unwrap(); }
-                let _deadline = r.uint().unwrap();
+                let deadline = r.uint().unwrap();
                 assert_eq!(r.uint().unwrap(), 0);
-                out.push((prop, state));
+                out.push((prop, state, deadline));
             }
             out
+        };
+        let parse_states = |bytes: &[u8]| -> Vec<(u32, i32)> {
+            parse_timed(bytes).into_iter().map(|(prop, state, _)| (prop, state)).collect()
         };
 
         let cp0_props = &escort.data.checkpoints[0].props;
@@ -798,12 +869,17 @@ mod tests {
         while escort.reached == 0 {
             run(&mut escort, &mut now, 1., &[(1, Team::Alpha, [0.; 3])]);
         }
-        let after_cp0 = parse_states(&escort.doors(build, &ids));
+        // The opening checkpoint's props carry a cooldown deadline in the future: its rising
+        // `InteractionOnCooldown` plays `bc_checkpoint_door`'s opening animation instead of snapping.
+        let soon = crate::game::zone_control::cooldown_deadline(0);
+        let after_cp0 = parse_timed(&escort.doors(build, &ids));
         for &prop in cp0_props {
-            assert!(after_cp0.contains(&(idx(prop), 2)), "reached checkpoint 0 prop {prop:?} should open with state 2");
+            let deadline = after_cp0.iter().find(|r| r.0 == idx(prop) && r.1 == 2).map(|r| r.2);
+            let deadline = deadline.unwrap_or_else(|| panic!("reached checkpoint 0 prop {prop:?} should open with state 2"));
+            assert!(deadline > soon && deadline <= soon + CHECKPOINT_DOOR_COOLDOWN_S, "deadline {deadline} vs now {soon}");
         }
         for &prop in cp1_props {
-            assert!(after_cp0.contains(&(idx(prop), 1)), "unreached checkpoint 1 prop {prop:?} should stay closed at state 1");
+            assert!(after_cp0.contains(&(idx(prop), 1, 0)), "unreached checkpoint 1 prop {prop:?} should stay closed at state 1");
         }
 
         // Round reset: spawn doors reset to 0, checkpoint props reset to 1 (closed).

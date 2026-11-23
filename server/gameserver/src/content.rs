@@ -1067,6 +1067,8 @@ pub struct Content {
     pub loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
     weapon_groups: HashMap<Id, WeaponGroup>,
+    /// `myFireEvents` index of `ThrowableFireEvent` (`WeaponDrop`) per loadout weapon.
+    drop_variants: HashMap<Id, u8>,
     /// Accepted tags per socket index; an empty set is an untyped socket.
     sockets: HashMap<Id, SocketEntry>,
     attachments: HashMap<Id, Attachment>,
@@ -1197,6 +1199,11 @@ impl Content {
         self.weapon_groups.get(&item_type).copied()
     }
 
+    /// The `myFireEvents` index of `ThrowableFireEvent` (`WeaponDrop`) for a loadout weapon.
+    pub fn drop_variant(&self, item_type: Id) -> Option<u8> {
+        self.drop_variants.get(&item_type).copied()
+    }
+
     pub fn ability(&self, item_type: Id) -> Option<&Ability> {
         self.abilities.get(&item_type)
     }
@@ -1301,6 +1308,7 @@ struct AmmoEntry {
     clip_size: i32,
     reserve: i32,
     weapon_group: Option<WeaponGroup>,
+    drop_variant: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -1398,6 +1406,8 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     let ammo_file = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?;
     let weapon_groups = ammo_file.weapons.iter()
         .filter_map(|(&item_type, entry)| Some((item_type, entry.weapon_group?))).collect();
+    let drop_variants = ammo_file.weapons.iter()
+        .filter_map(|(&item_type, entry)| Some((item_type, entry.drop_variant?))).collect();
     let ammo = ammo_file.weapons.into_iter()
         .map(|(item_type, entry)| (item_type, Ammo { clip: entry.clip_size, reserve: entry.reserve })).collect();
     let attachments: AttachmentFile = read(&folder.join("weapons/attachments.json"))?;
@@ -1432,6 +1442,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         loadouts,
         ammo,
         weapon_groups,
+        drop_variants,
         sockets: attachments.weapons,
         attachments: attachments.mods,
         abilities,

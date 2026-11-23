@@ -6,6 +6,7 @@ mod brain;
 mod record;
 
 pub use brain::Objective;
+pub use brain::zone_holds;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -249,6 +250,8 @@ pub struct DeviceSnapshot {
     pub team: Option<super::team::Team>,
     pub instance: Id,
     pub position: [f32; 3],
+    /// Where rounds hit it, while it can be shot.
+    pub aim: Option<[f32; 3]>,
 }
 
 impl Member {
@@ -367,6 +370,7 @@ impl Member {
             .map(|device| brain::HostileDevice {
                 entity: self.remotes.get(&device.owner_conn).and_then(Option::as_ref).and_then(|remote| remote.deployment_entity(device.instance)),
                 position: device.position,
+                aim: device.aim,
             })
             .collect();
         let me = brain::Me { conn: self.conn, team, now, alive: player.alive(),

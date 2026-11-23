@@ -25,8 +25,11 @@ const LOOT_STATE: u32 = 0x20;
 const MATCH_LOOT_GROUP: i32 = -2;
 
 /// A dying soldier's throw of one of their loadout weapons, at `body` (their last position).
-pub fn plausible(request: &ThrowRequest, body: [f32; 3]) -> bool {
-    request.fuse_ms == -1 && request.object_ids[0] != crate::wire::Id::NULL
+/// `variant` must match that weapon's `WeaponDrop` index in `myFireEvents`; the client's
+/// `throwConfirmation` handler indexes `myFireEvents[variant]` without bounds checking.
+pub fn plausible(request: &ThrowRequest, body: [f32; 3], variant: u8) -> bool {
+    request.variant == variant
+        && request.fuse_ms == -1 && request.object_ids[0] != crate::wire::Id::NULL
         && distance(request.origin, body) <= MAX_HAND_DISTANCE
         && distance(request.end.position, request.origin) <= MAX_FALL
         && (0..=MAX_FLIGHT_MS).contains(&request.end.elapsed_ms)

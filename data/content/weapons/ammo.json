@@ -6,49 +6,56 @@
       "clipSize": 30,
       "reserve": 120,
       "maxReserve": 240,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "694566366196C7620002DF68CCF14EE3": {
       "name": "player_weapon_bc_pistol_06_bc_item",
       "clipSize": 15,
       "reserve": 60,
       "maxReserve": 120,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "6ACD23B05EDFD209000331287BAEF969": {
       "name": "player_weapon_bc_smg_mp5_02",
       "clipSize": 30,
       "reserve": 120,
       "maxReserve": 240,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6ACD23B05F5FB90F0003BA1A95C668C2": {
       "name": "player_weapon_bc_lmg_m249_item",
       "clipSize": 100,
       "reserve": 200,
       "maxReserve": 400,
-      "weaponGroup": "LightMachinegun"
+      "weaponGroup": "LightMachinegun",
+      "dropVariant": 1
     },
     "6ACD23B05EDFE3910003318967A52504": {
       "name": "player_weapon_bc_shotgun_870_02",
       "clipSize": 5,
       "reserve": 20,
       "maxReserve": 40,
-      "weaponGroup": "Shotgun"
+      "weaponGroup": "Shotgun",
+      "dropVariant": 1
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
       "name": "player_weapon_bc_sniper_m44_02",
       "clipSize": 5,
       "reserve": 20,
       "maxReserve": 40,
-      "weaponGroup": "SniperRifle"
+      "weaponGroup": "SniperRifle",
+      "dropVariant": 1
     },
     "6ACD23B05EDFEACD000331C139446B47": {
       "name": "player_weapon_bc_dmr_mk20_ssr_02",
       "clipSize": 10,
       "reserve": 40,
       "maxReserve": 80,
-      "weaponGroup": "Rifle"
+      "weaponGroup": "Rifle",
+      "dropVariant": 1
     },
     "5C421F5C5FCDF4600002D876115C6466": {
       "name": "player_weapon_gadget_frag_grenade",
@@ -60,175 +67,204 @@
       "name": "player_weapon_bc_assaultrifle_06_item",
       "clipSize": 36,
       "reserve": 144,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 1
     },
     "6945663662559D1C0002BC94AE29C372": {
       "name": "player_weapon_bc_assaultrifle_ar007_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "6ACD23B05EDFC45A000330FD32B42D10": {
       "name": "player_weapon_bc_assaultrifle_acr_02",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "DD5C99645E55979300030891AEDA3051": {
       "name": "player_weapon_bc_assaultrifle_ak47_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "DD5C99645E55AD1200030893AD955D49": {
       "name": "player_weapon_bc_assaultrifle_lvoa_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "6ACD23B05E44B0A5000813F7AE5F5875": {
       "name": "player_weapon_bc_assaultrifle_m16_v1",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 1
     },
     "DD5C99645E556D540003088E999C6E08": {
       "name": "player_weapon_bc_assaultrifle_mdr_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "AssaultRifle"
+      "weaponGroup": "AssaultRifle",
+      "dropVariant": 2
     },
     "DD5C99645E5575690003088F6EB37A6F": {
       "name": "player_weapon_bc_dmr_m1a_item",
       "clipSize": 10,
       "reserve": 40,
-      "weaponGroup": "Rifle"
+      "weaponGroup": "Rifle",
+      "dropVariant": 1
     },
     "6ACD23B05EDFFA50000331D5DBB8EE54": {
       "name": "player_weapon_bc_dmr_svd_02",
       "clipSize": 10,
       "reserve": 40,
-      "weaponGroup": "Rifle"
+      "weaponGroup": "Rifle",
+      "dropVariant": 1
     },
     "F0F399BA62C488100005804A4CA832E3": {
       "name": "player_weapon_bc_lmg_05_item",
       "clipSize": 75,
       "reserve": 300,
-      "weaponGroup": "LightMachinegun"
+      "weaponGroup": "LightMachinegun",
+      "dropVariant": 1
     },
     "6ACD23B05EDFD86B000331580175F6A9": {
       "name": "player_weapon_bc_lmg_m60_02",
       "clipSize": 100,
       "reserve": 200,
-      "weaponGroup": "LightMachinegun"
+      "weaponGroup": "LightMachinegun",
+      "dropVariant": 1
     },
     "6ACD23B05EDFDA000003316A5C075936": {
       "name": "player_weapon_bc_lmg_rpk_02",
       "clipSize": 45,
       "reserve": 135,
-      "weaponGroup": "LightMachinegun"
+      "weaponGroup": "LightMachinegun",
+      "dropVariant": 1
     },
     "6ACD23B05F5FBB1F0003BA28698632CD": {
       "name": "player_weapon_bc_lmg_s86_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "LightMachinegun"
+      "weaponGroup": "LightMachinegun",
+      "dropVariant": 1
     },
     "1D0A189864A6F5170008BFA9F472FFC8": {
       "name": "player_weapon_bc_mrk_003_item",
       "clipSize": 10,
       "reserve": 40,
-      "weaponGroup": "Rifle"
+      "weaponGroup": "Rifle",
+      "dropVariant": 1
     },
     "DD5C99645E544383000309C60895D950": {
       "name": "player_weapon_bc_pistol_93r_item",
       "clipSize": 15,
       "reserve": 60,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "DD5C99645E55AAE500030890C04AA62F": {
       "name": "player_weapon_bc_pistol_d50_item",
       "clipSize": 7,
       "reserve": 28,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "6ACD23B05EFA354E00088D259DFE13B9": {
       "name": "player_weapon_bc_pistol_m1911_02_item",
       "clipSize": 7,
       "reserve": 28,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "6ACD23B05FA87675000341B9412ECB82": {
       "name": "player_weapon_bc_pistol_sawedoff_item",
       "clipSize": 2,
       "reserve": 10,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "6ACD23B05EFA510C000EAE1925F6932D": {
       "name": "player_weapon_bc_pistol_sw586_item_02",
       "clipSize": 6,
       "reserve": 24,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "69456636644C4637000FCDFED5554D86": {
       "name": "player_weapon_bc_shotgun_04_item",
       "clipSize": 7,
       "reserve": 28,
-      "weaponGroup": "Shotgun"
+      "weaponGroup": "Shotgun",
+      "dropVariant": 1
     },
     "6ACD23B05EDFE6F40003319DA6FC7575": {
       "name": "player_weapon_bc_shotgun_aa12_02",
       "clipSize": 8,
       "reserve": 32,
-      "weaponGroup": "Shotgun"
+      "weaponGroup": "Shotgun",
+      "dropVariant": 1
     },
     "6ACD23B05FA87974000341C5CB55E892": {
       "name": "player_weapon_bc_shotgun_doublebarrel_item",
       "clipSize": 2,
       "reserve": 16,
-      "weaponGroup": "Shotgun"
+      "weaponGroup": "Shotgun",
+      "dropVariant": 1
     },
     "F0F399BA62C4884A0005804EBCC31E76": {
       "name": "player_weapon_bc_smg_05_item",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6945663662BF2FD10002E378F644CE65": {
       "name": "player_weapon_bc_smg_06_item",
       "clipSize": 50,
       "reserve": 150,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6ACD23B05EDFD4340003313AA01992C1": {
       "name": "player_weapon_bc_smg_mp7_02",
       "clipSize": 30,
       "reserve": 120,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6ACD23B05F5FDB5700042E7EA68EBA32": {
       "name": "player_weapon_bc_smg_p90_item",
       "clipSize": 50,
       "reserve": 150,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
       "name": "player_weapon_bc_smg_vector_item",
       "clipSize": 25,
       "reserve": 100,
-      "weaponGroup": "SubMachinegun"
+      "weaponGroup": "SubMachinegun",
+      "dropVariant": 2
     },
     "6ACD23B05F5FE4ED00042EC058AB59C4": {
       "name": "player_weapon_bc_sniper_l115_item",
       "clipSize": 5,
       "reserve": 20,
-      "weaponGroup": "SniperRifle"
+      "weaponGroup": "SniperRifle",
+      "dropVariant": 1
     },
     "6ACD23B05EE02ED30003EAB4FBB06551": {
       "name": "player_weapon_bc_sniper_tac50_02",
       "clipSize": 5,
       "reserve": 20,
-      "weaponGroup": "SniperRifle"
+      "weaponGroup": "SniperRifle",
+      "dropVariant": 1
     },
     "5C421F5C5FCDF8210002D8A8C18B3586": {
       "name": "player_weapon_gadget_c4",
@@ -274,13 +310,15 @@
       "name": "player_weapon_bc_pistol_05_item",
       "clipSize": 6,
       "reserve": 24,
-      "weaponGroup": "Pistol"
+      "weaponGroup": "Pistol",
+      "dropVariant": 1
     },
     "694566366467DE6E0002BFA90B1954CB": {
       "name": "player_weapon_bc_sniper_004_item",
       "clipSize": 5,
       "reserve": 20,
-      "weaponGroup": "SniperRifle"
+      "weaponGroup": "SniperRifle",
+      "dropVariant": 1
     },
     "5C421F5C6229DCDF0002D1944C456948": {
       "name": "player_weapon_ultra005_sidearm_item",

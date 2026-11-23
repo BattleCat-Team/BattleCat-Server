@@ -104,7 +104,7 @@ impl Deployment {
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         let deploy_at = now + flight + npc.spawn_delay_ms;
         let launch_yaw = request.direction[0].atan2(request.direction[2]);
-        let landing_rotation = if npc.incinerator.is_some() || npc.flying_turret.is_some() {
+        let landing_rotation = if npc.blocking || npc.incinerator.is_some() || npc.flying_turret.is_some() {
             [launch_yaw, 0., 0.]
         } else {
             request.landing_rotation
@@ -388,6 +388,19 @@ impl Deployment {
     }
 
     pub fn position(&self) -> [f32; 3] { self.pos }
+
+    /// Whether rounds can damage the device now: linked, alive and not a blocking barrier.
+    pub fn shootable(&self) -> bool { self.phase == Phase::Linked && self.alive() && !self.blocking() }
+
+    /// The world centre of the device's largest hitbox, where `hit` traces rounds: what a bot aims at.
+    pub fn aim_point(&self) -> [f32; 3] {
+        let volume = |size: [f32; 3]| size[0] * size[1] * size[2];
+        let hitbox = self.npc.hitboxes.iter().max_by(|a, b| volume(a.size).total_cmp(&volume(b.size))).expect("three hitboxes");
+        // Inverse of `intersect_segment`'s world-to-local rotation by the device's yaw.
+        let (sin, cos) = self.yaw.sin_cos();
+        let [x, y, z] = hitbox.center;
+        [self.pos[0] + cos * x + sin * z, self.pos[1] + y, self.pos[2] - sin * x + cos * z]
+    }
 
     pub fn emp_stun(&self) -> bool { self.npc.emp_stun }
     pub fn disrupted(&self, now: u64) -> bool { now < self.disrupted_until }
@@ -915,6 +928,19 @@ mod tests {
         barrier.damage(18., 2000); assert_eq!(barrier.health, 382.);
         barrier.damage(1000., 2001); assert_eq!(barrier.health, 0.);
         assert!(barrier.expired(2001) && barrier.hit(&ray, 10.).is_none());
+    }
+
+    #[test]
+    fn mag_barrier_faces_the_throw_direction_even_with_zero_landing_rotation() {
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.direction = [1., 0., 0.];
+        request.landing_rotation = [0., 0., 0.];
+        let barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        let expected = std::f32::consts::FRAC_PI_2;
+        assert!((barrier.yaw - expected).abs() < 1e-4, "expected yaw {expected}, got {}", barrier.yaw);
+        assert!((barrier.landing_rotation[0] - expected).abs() < 1e-4);
     }
 
     #[test]

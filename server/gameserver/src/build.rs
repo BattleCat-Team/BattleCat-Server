@@ -774,6 +774,20 @@ pub struct EscortCheckpoint {
     pub attacker_spawn_zones: Vec<SpawnZone>,
     #[serde(default)]
     pub defender_spawn_zones: Vec<SpawnZone>,
+    /// The doorways the checkpoint props close until the payload arrives, measured on the baked collision by
+    /// `analysis/maps/extract_checkpoint_doors.py`.
+    #[serde(default)]
+    pub doors: Vec<CheckpointDoor>,
+}
+
+/// A closed doorway as a vertical wall from `a` to `b` (x, z), `height` metres above `floor`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckpointDoor {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub floor: f32,
+    pub height: f32,
 }
 
 fn one_round() -> i32 { 1 }

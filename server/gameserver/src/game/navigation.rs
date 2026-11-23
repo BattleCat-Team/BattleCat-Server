@@ -562,17 +562,32 @@ impl Navigation {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, None);
+        let (corridor, destination) = self.search(start, goal, destination, None, &|_| 0., &|_, _| false);
         let triangles: Vec<usize> = corridor.iter().map(|&(triangle, _)| triangle).collect();
         self.walk(&triangles, origin, from, destination)
     }
 
     /// `route` that also mantles up and drops down `ledges`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn route_over(&self, ledges: &Ledges, from: Point, to: Point) -> Vec<Leg> {
+        self.route_over_weighted(ledges, from, to, &|_| 0.)
+    }
+
+    /// `route_over` where crossing near a point `p` costs `1 + extra(p)` times its length, `extra(p) >= 0`: a route
+    /// that avoids areas without forbidding them.
+    pub fn route_over_weighted(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32) -> Vec<Leg> {
+        self.route_over_avoiding(ledges, from, to, extra, &|_, _| false)
+    }
+
+    /// `route_over_weighted` that never steps from one triangle (or ledge end) to the next across a segment for
+    /// which `blocked(from, to)` holds, such as a closed door: without another way, the route ends at the reached
+    /// triangle nearest the goal.
+    pub fn route_over_avoiding(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32,
+        blocked: &dyn Fn(Point, Point) -> bool) -> Vec<Leg> {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, Some(ledges));
+        let (corridor, destination) = self.search(start, goal, destination, Some(ledges), extra, blocked);
         let mut legs = Vec::new();
         let (mut at, mut stand) = (origin, from);
         let mut piece = vec![corridor[0].0];
@@ -610,9 +625,11 @@ impl Navigation {
         Some((start, origin, goal, destination))
     }
 
-    /// A* over triangle centres, and over `ledges` when given. Returns the corridor with how it enters each
-    /// triangle, ending at the goal or the reached triangle nearest to it, and the point to walk to there.
-    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<&Ledges>) -> (Vec<(usize, Step)>, Point) {
+    /// A* over triangle centres, and over `ledges` when given; a step towards a triangle costs `1 + extra` of its
+    /// centre times its length. Returns the corridor with how it enters each triangle, ending at the goal or the
+    /// reached triangle nearest to it, and the point to walk to there.
+    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<&Ledges>, extra: &dyn Fn(Point) -> f32,
+        blocked: &dyn Fn(Point, Point) -> bool) -> (Vec<(usize, Step)>, Point) {
         let heuristic = |i: usize| distance(self.triangles[i].centre, destination);
         SEARCH_SCRATCH.with(|cell| {
             let mut s = cell.borrow_mut();
@@ -654,10 +671,10 @@ impl Navigation {
                     })
                 });
                 for (next, step, length) in edges.chain(crossings) {
-                    if s.closed[next] == stamp {
+                    if s.closed[next] == stamp || blocked(centre, self.triangles[next].centre) {
                         continue;
                     }
-                    let cost = base_cost + length;
+                    let cost = base_cost + length * (1. + extra(self.triangles[next].centre).max(0.));
                     if s.seen[next] == stamp && cost >= s.costs[next] {
                         continue;
                     }
@@ -781,6 +798,51 @@ mod tests {
             }
         }
         Navigation::new(vertices, triangles, Vec::new()).unwrap()
+    }
+
+    /// Two lanes 1 m wide either side of a 3 m wide pillar, between open rows at z = 0..1 and z = 9..10.
+    fn two_lanes() -> Navigation {
+        let vertices: Vec<Point> = (0..11).flat_map(|z| (0..6).map(move |x| [x as f32, 0., z as f32])).collect();
+        let mut triangles = Vec::new();
+        for z in 0..10 {
+            for x in 0..5 {
+                if (1..9).contains(&z) && (1..4).contains(&x) { continue; }
+                let a = z * 6 + x;
+                triangles.extend([[a, a + 1, a + 7], [a, a + 7, a + 6]]);
+            }
+        }
+        Navigation::new(vertices, triangles, Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn a_weighted_route_takes_the_other_lane() {
+        let mesh = two_lanes();
+        let ledges = Ledges::default();
+        let (from, to) = ([1.5, 0., 0.5], [1.5, 0., 9.5]);
+        // The corners between the end rows sit beside the pillar: x < 1 on the left lane, x > 4 on the right.
+        let lane = |legs: &[Leg]| legs[1..legs.len() - 1].first().map(|leg| leg.end()[0] > 2.5);
+        let plain = mesh.route_over(&ledges, from, to);
+        assert_eq!(lane(&plain), Some(false), "the left lane is shorter: {plain:?}");
+        let avoided = mesh.route_over_weighted(&ledges, from, to, &|p| if p[0] < 1. && (1. ..9.).contains(&p[2]) { 2. } else { 0. });
+        assert_eq!(lane(&avoided), Some(true), "{avoided:?}");
+        assert!(distance(avoided.last().unwrap().end(), to) < 0.001);
+    }
+
+    #[test]
+    fn a_blocked_crossing_sends_the_route_down_the_other_lane_or_stops_it() {
+        let mesh = two_lanes();
+        let ledges = Ledges::default();
+        let (from, to) = ([1.5, 0., 0.5], [1.5, 0., 9.5]);
+        let lane = |legs: &[Leg]| legs[1..legs.len() - 1].first().map(|leg| leg.end()[0] > 2.5);
+        // A closed door across the left lane: the route takes the right one.
+        let left_door = |a: Point, b: Point| a[0] < 2.5 && b[0] < 2.5 && (a[2] - 5.) * (b[2] - 5.) < 0.;
+        let around = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &left_door);
+        assert_eq!(lane(&around), Some(true), "{around:?}");
+        assert!(distance(around.last().unwrap().end(), to) < 0.001);
+        // Doors across both lanes: the route ends short of the goal instead of passing through.
+        let both = |a: Point, b: Point| (a[2] - 5.) * (b[2] - 5.) < 0.;
+        let stopped = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &both);
+        assert!(stopped.iter().all(|leg| leg.end()[2] < 5.), "{stopped:?}");
     }
 
     #[test]

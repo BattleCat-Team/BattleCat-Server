@@ -549,13 +549,16 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         game.player.inventory.grant(build, LOCAL_PLAYER, &crate::content::get().loadouts[0], &mut ids).unwrap();
-        let weapon = game.player.inventory.held_weapon().unwrap().item;
+        let held = game.player.inventory.held_weapon().unwrap();
+        let weapon = held.item;
+        let variant = crate::content::get().drop_variant(held.item_type).expect("loadout weapon drop variant");
+        let wrong_variant = variant ^ 3;
         let feet = game.player.position.position;
         let hands = [feet[0], feet[1] + 1.5, feet[2]];
-        let input = |game: &Gameplay, sequence: u32, item: Id, origin: [f32; 3]| {
+        let input = |game: &Gameplay, sequence: u32, item: Id, origin: [f32; 3], variant: u8| {
             let client = |low| Id { low, high: 0xB070_0000_0000_0001 };
             let throw = BotThrow { sequence, item, object_ids: [client(u64::from(sequence)), client(u64::from(sequence) + 100)], origin, direction: [0., -1., 0.],
-                landing: feet, landing_rotation: [0.; 3], normal: [0., 1., 0.], started_at: 2000, fuse_ms: -1, flight_ms: 390, variant: 2,
+                landing: feet, landing_rotation: [0.; 3], normal: [0., 1., 0.], started_at: 2000, fuse_ms: -1, flight_ms: 390, variant,
                 counter: sequence as u8 };
             batch(build, &[Record { sequence: sequence as i32, clock: 1000 + u64::from(sequence), stick: [0; 4], heading: 0., pitch: 0,
                 offset: [0.; 3], state: 2, actions: vec![Action::Throw(throw)] }], &game.player.inventory)
@@ -570,23 +573,26 @@ mod tests {
             found
         };
 
-        let body = input(&game, 1, weapon, hands);
+        let body = input(&game, 1, weapon, hands, variant);
         assert!(!confirmed(game.on_input(build, &body, &mut ids, 100).unwrap()));
         assert!(game.take_weapon_drop().is_none(), "a living soldier keeps their weapon");
 
         game.player.take_damage(build, 10_000., 200);
-        let body = input(&game, 2, weapon, [feet[0] + 20., feet[1], feet[2]]);
+        let body = input(&game, 2, weapon, [feet[0] + 20., feet[1], feet[2]], variant);
         game.on_input(build, &body, &mut ids, 300).unwrap();
         assert!(game.take_weapon_drop().is_none(), "dropped far from the body");
-        let body = input(&game, 3, Id { low: 0x9999, high: weapon.high }, hands);
+        let body = input(&game, 3, Id { low: 0x9999, high: weapon.high }, hands, variant);
         game.on_input(build, &body, &mut ids, 400).unwrap();
         assert!(game.take_weapon_drop().is_none(), "not a loadout weapon");
+        let body = input(&game, 4, weapon, hands, wrong_variant);
+        assert!(!confirmed(game.on_input(build, &body, &mut ids, 450).unwrap()));
+        assert!(game.take_weapon_drop().is_none(), "wrong throwable variant must not be relayed");
 
-        let body = input(&game, 4, weapon, hands);
+        let body = input(&game, 5, weapon, hands, variant);
         assert!(confirmed(game.on_input(build, &body, &mut ids, 500).unwrap()));
         assert_eq!(game.take_weapon_drop().expect("the dying soldier's weapon drops").position, feet);
         assert_eq!(game.player.abilities.take_shown().iter().filter(|shown| matches!(shown, Shown::Thrown { .. })).count(), 1);
-        let body = input(&game, 5, weapon, hands);
+        let body = input(&game, 6, weapon, hands, variant);
         game.on_input(build, &body, &mut ids, 600).unwrap();
         assert!(game.take_weapon_drop().is_none(), "one drop per life");
     }

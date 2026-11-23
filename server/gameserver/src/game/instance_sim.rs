@@ -34,6 +34,10 @@ use crate::wire::Id;
 const SIM_USAGE: &str = "usage: battlecat-gameserver simulate <map> <mode> [--build <name>] [--difficulty weak|medium|strong|random] [--matches <n>] [--capacity <n>] [--max-minutes <n>] [--log-dir <dir>]";
 const TICK_STEP: Duration = Duration::from_millis(33);
 
+/// Grouping metric for Escort: a bot this far from the payload travels; a teammate this close travels with it.
+const CLUMP_AWAY: f32 = 15.;
+const CLUMP_RADIUS: f32 = 5.;
+
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     pub build: String,
@@ -69,6 +73,12 @@ pub struct MatchReport {
     pub escort_rounds: Vec<EscortRoundReport>,
     pub zone_control_captures: Vec<(i32, usize, f64)>,
     pub domination_captures: Vec<(usize, Team, f64)>,
+    /// Half-second samples of living bots more than `CLUMP_AWAY` from the payload, and how many of them had a living
+    /// teammate within `CLUMP_RADIUS` that was also away from it: bots travelling in a clump.
+    pub travel_samples: u64,
+    pub clumped_samples: u64,
+    /// Times a living soldier stood inside an unreached checkpoint's closed doorway (each entry counted once).
+    pub closed_door_entries: u64,
     pub tick_mean_us: f64,
     pub tick_p95_us: f64,
     pub tick_max_us: f64,
@@ -212,6 +222,9 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut zone_control_captures = Vec::new();
     let mut domination_captures = Vec::new();
 
+    let (mut travel_samples, mut clumped_samples) = (0u64, 0u64);
+    let mut closed_door_entries = 0u64;
+    let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut last_state = None;
     let mut last_round = -1i32;
     let mut last_escort_phase = 0usize;
@@ -279,6 +292,29 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
             }
             let round_elapsed = vnow.saturating_duration_since(round_start).as_secs_f64();
 
+            if let Some(escort) = &instance.escort {
+                let doors = escort.closed_door_zones();
+                for seat in &instance.members {
+                    let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
+                    let inside = doors.iter().any(|zone| crate::game::bots::zone_holds(zone, player.position.position));
+                    if inside && inside_door.insert(seat.member.conn()) { closed_door_entries += 1; }
+                    if !inside { inside_door.remove(&seat.member.conn()); }
+                }
+            }
+            if let Some(escort) = &instance.escort && in_game_ticks.is_multiple_of(15) {
+                let payload = escort.position();
+                let away: Vec<_> = instance.members.iter().filter_map(|seat| {
+                    let player = &seat.member.gameplay.as_ref()?.player;
+                    (player.alive() && distance(player.position.position, payload) > CLUMP_AWAY)
+                        .then_some((seat.member.team, player.position.position))
+                }).collect();
+                for (index, &(team, at)) in away.iter().enumerate() {
+                    travel_samples += 1;
+                    if away.iter().enumerate().any(|(other, &(t, p))| other != index && t == team && distance(p, at) < CLUMP_RADIUS) {
+                        clumped_samples += 1;
+                    }
+                }
+            }
             if let Some(escort) = &instance.escort {
                 if let Some(current_round) = escort_rounds.last_mut() {
                     current_round.distance = escort.distance();
@@ -386,6 +422,9 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         escort_rounds,
         zone_control_captures,
         domination_captures,
+        travel_samples,
+        clumped_samples,
+        closed_door_entries,
         tick_mean_us,
         tick_p95_us,
         tick_max_us,
@@ -412,6 +451,13 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
             r.total_ticks, r.tick_mean_us, r.tick_p95_us, r.tick_max_us);
         for kv in &r.kill_volumes {
             println!("    kill-volume at ({:.2}, {:.2}, {:.2}) @ {:.1}s", kv.0[0], kv.0[1], kv.0[2], kv.1);
+        }
+        if !r.escort_rounds.is_empty() {
+            println!("  closed checkpoint doors entered: {}", r.closed_door_entries);
+        }
+        if r.travel_samples > 0 {
+            println!("  clumped while travelling: {:.1}% of {} samples (teammate within {CLUMP_RADIUS} m, both over {CLUMP_AWAY} m from the payload)",
+                100. * r.clumped_samples as f64 / r.travel_samples as f64, r.travel_samples);
         }
         for er in &r.escort_rounds {
             let def_avg = if er.defender_dists_at_open.is_empty() { 0.0 }
