@@ -115,6 +115,18 @@ pub fn spawn_transition(build: &Build, agent: Id, spawn: crate::content::Spawn, 
     w.into_message(build.events.spawn_transition)
 }
 
+/// Pre-streams `position` into native streaming focus slot 0 (S3 452, `sub_7FF72C840600`).
+/// Sending this during pre-match lets cell-mesh streaming finish during the countdown so the
+/// subsequent `SpawnReason::PvP` transition at `InGame` sees slot 0 already active (`sub_7FF72C83A8B0`)
+/// and completes without re-clearing the movement/streaming gate.
+pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec<u8> {
+    let Some(opcode) = build.events.prestream_spawn else { return Vec::new() };
+    let mut w = Writer::default();
+    w.uint(timestamp);
+    for coordinate in position { w.float(coordinate); }
+    w.into_message(opcode)
+}
+
 /// The owner finished a native teleport, independently of the PvP initial-spawn state.
 pub fn teleport_finished(body: &[u8]) -> anyhow::Result<()> {
     let mut r = Reader::new(body);

@@ -56,6 +56,10 @@ pub struct Events {
     pub client_player_ready: u16,
     pub enter_world: u16,
     pub spawn_transition: u16,
+    /// Pre-streams the upcoming spawn position (S3 452, `sub_7FF72C840600` -> `sub_7FF72C2211E0`),
+    /// setting streaming focus slot 0 so the InGame PvP spawn transition skips the cell-mesh wait.
+    #[serde(default)]
+    pub prestream_spawn: Option<u16>,
     pub teleport_finished: u16,
     pub client_spawn_state: u16,
     pub stream_tags: u16,

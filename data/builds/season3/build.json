@@ -21,6 +21,7 @@
     "clientPlayerReady": 99,
     "enterWorld": 438,
     "spawnTransition": 75,
+    "prestreamSpawn": 452,
     "teleportFinished": 74,
     "clientSpawnState": 483,
     "exitAfterlife": 155,
