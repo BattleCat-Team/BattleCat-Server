@@ -41,6 +41,34 @@ pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &Id
     w.into_message(build.events.object_state)
 }
 
+/// Configures spawn barrier props (`vfx_gamemode_spawn_barrier_plane_1m`) with their authored
+/// visibility (`pin 101`) and `PvPGameModeTeamRole` (`pin 102`: `"Attacker"` or `"Defender"`),
+/// matching `scr_bc_spawnarea`'s `ScriptPropModifierDynamic`.
+pub fn spawn_barriers(build: &Build, barriers: &[(Id, &str)], ids: &IdTable) -> Vec<u8> {
+    if barriers.is_empty() { return Vec::new(); }
+    let mut w = Writer::with_ids(ids);
+    w.uint(0); // Persistent state group.
+    w.uint(4); // Prop-state collection only.
+    w.uint(u32::try_from(barriers.len()).expect("barrier count"));
+    for &(prop, role) in barriers {
+        w.id(prop);
+        w.empty(); // Fragment state.
+        w.uint(2);
+        w.string("bool");
+        w.string("true");
+        w.int(101);
+        w.string("PvPGameModeTeamRole");
+        w.string(&format!("\"{role}\""));
+        w.int(102);
+        w.id(Id::NULL); // Optional owner.
+        w.boolean(true);
+        w.boolean(false);
+        w.boolean(true);
+    }
+    w.boolean(false); // Outer event flag.
+    w.into_message(build.events.object_state)
+}
+
 fn write_prop_inputs(w: &mut Writer<'_>, props: &[Id], inputs: &[(i32, bool)]) {
     w.uint(0); // Persistent state group, not an input-action sequence.
     w.uint(4); // Prop-state collection only.

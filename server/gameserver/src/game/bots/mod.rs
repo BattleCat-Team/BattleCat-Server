@@ -6,6 +6,7 @@ mod brain;
 mod record;
 
 pub use brain::Objective;
+pub use brain::zone_holds;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -79,6 +80,8 @@ pub struct Roster {
     heroes: [Vec<usize>; 2],
     names: Vec<usize>,
     strong: [usize; 2],
+    medium: [usize; 2],
+    weak: [usize; 2],
 }
 
 /// What a bot plays: its name index, look and loadout, and the ability it may not choose.
@@ -90,7 +93,8 @@ struct Pick {
 }
 
 impl Roster {
-    /// Picks a bot's difficulty for `team`: fixed for explicit presets, or random with at most one `Strong` bot per team.
+    /// Picks a bot's difficulty for `team`: fixed for explicit presets, or a balanced random mix
+    /// (up to 1 Strong, 2 Medium, 3 Weak per 6-slot team) drawn without replacement.
     pub fn difficulty(&mut self, preset: Preset, team: usize, seed: u64) -> Difficulty {
         match preset {
             Preset::Fixed(difficulty) => difficulty,
@@ -98,26 +102,30 @@ impl Roster {
                 let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
                 x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
                 x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                let mixed = x ^ (x >> 31);
-                if self.strong[team] < 1 {
-                    match mixed % 3 {
-                        0 => Difficulty::Weak,
-                        1 => Difficulty::Medium,
-                        _ => {
-                            self.strong[team] += 1;
-                            Difficulty::Strong
-                        }
-                    }
-                } else if mixed % 2 == 0 {
-                    Difficulty::Weak
-                } else {
+                let mixed = (x ^ (x >> 31)) as usize;
+                let rem_s = 1usize.saturating_sub(self.strong[team]);
+                let rem_m = 2usize.saturating_sub(self.medium[team]);
+                let rem_w = 3usize.saturating_sub(self.weak[team]);
+                let total = rem_s + rem_m + rem_w;
+                if total == 0 {
+                    return if mixed % 2 == 0 { Difficulty::Medium } else { Difficulty::Weak };
+                }
+                let pick = mixed % total;
+                if pick < rem_s {
+                    self.strong[team] += 1;
+                    Difficulty::Strong
+                } else if pick < rem_s + rem_m {
+                    self.medium[team] += 1;
                     Difficulty::Medium
+                } else {
+                    self.weak[team] += 1;
+                    Difficulty::Weak
                 }
             }
         }
     }
 
-    /// One of the six heroes when `heroes` and the team still lacks one, otherwise an ally.
+    /// A distinct hero for an all-bot team, otherwise an ally look.
     /// Every bot on both teams takes a unique BattleCat Bot name.
     fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
         let bots = &content::get().bots;
@@ -132,7 +140,7 @@ impl Roster {
             self.names.push(name);
             let hero = &bots.heroes[index];
             return Ok(Pick { name, look: &hero.look, loadout: hero.loadout,
-                blocked_ability: Some(hero.blocked_ability) });
+                blocked_ability: hero.blocked_ability });
         }
         let looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
@@ -213,33 +221,54 @@ impl LazyRoam {
         }
         &mut self.roam
     }
+
+    /// Blocks until the roam goals and ledges are ready (used by the match simulator).
+    pub fn wait(&mut self) {
+        if let Some(pending) = self.pending.take() && let Ok(roam) = pending.recv() {
+            self.roam = roam;
+        }
+    }
 }
 
-/// What a bot sees this tick: every other soldier with its team, feet, facing, life and active shields.
+/// What a bot sees this tick: every other soldier with its team, feet, facing, life, health and active shields.
 pub struct Snapshot {
     pub conn: usize,
     pub team: Option<super::team::Team>,
     pub position: [f32; 3],
     pub heading: f32,
     pub alive: bool,
+    pub health_ratio: f32,
     pub crouched: bool,
     pub shield_part: Option<Id>,
     pub aegis: bool,
+}
+
+/// An active deployed device in the match (for bot EMP / Lockout / Hijack awareness).
+#[derive(Debug, Clone, Copy)]
+pub struct DeviceSnapshot {
+    pub owner_conn: usize,
+    pub team: Option<super::team::Team>,
+    pub instance: Id,
+    pub position: [f32; 3],
+    /// Where rounds hit it, while it can be shot.
+    pub aim: Option<[f32; 3]>,
 }
 
 impl Member {
     /// Advances the bot's spawn steps and writes its input since the previous tick; None when it sends nothing.
     /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
     /// another's, whose body has the given share of a standing one's height.
-    pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment],
+    pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
+        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
         in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let Some(mut brain) = self.brain.take() else { return Vec::new() };
-        let events = self.think(&mut brain, others, barriers, in_sight, roam);
+        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, prep_move, in_sight, roam);
         self.brain = Some(brain);
         events
     }
 
-    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment],
+    fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
+        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
         in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
@@ -247,40 +276,181 @@ impl Member {
         gameplay.on_teleport_finished();
         gameplay.on_spawn_completed();
         if gameplay.dead() { gameplay.respawn_requested = true; }
+        let blinded = gameplay.is_blinded(now);
         let player = &gameplay.player;
         let correction = player.position_correction;
         let position = correction.map_or(player.position.position, |spawn| spawn.position);
-        let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| Soldier {
-            conn: other.conn,
-            entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
-            position: other.position,
-            heading: other.heading,
-            alive: other.alive,
-            crouched: other.crouched,
-            shield_part: other.shield_part,
-            aegis: other.aegis,
-            in_sight: other.alive && in_sight(position, other.position, brain::body_scale(other.crouched)),
-        }).collect();
         let mut attackers: Vec<_> = player.attackers.iter().filter(|attacker| now <= attacker.at + ATTACKED_MS).collect();
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
-        let weapon = player.inventory.held_weapon().and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
+        let heading = brain.heading();
+        let target_conn = brain.target_conn();
+        let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| {
+            let dx = other.position[0] - position[0];
+            let dy = other.position[1] - position[1];
+            let dz = other.position[2] - position[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            let flat_d2 = dx * dx + dz * dz;
+            let tracked = target_conn == Some(other.conn) || attackers.iter().any(|a| a.conn == other.conn);
+            let in_cone = if flat_d2 <= 6.5 * 6.5 {
+                true
+            } else {
+                let mut diff = (dx.atan2(dz) - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                if diff < 0. { diff = -diff; }
+                diff <= 75. * std::f32::consts::PI / 180.
+            };
+            Soldier {
+                conn: other.conn,
+                entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
+                position: other.position,
+                heading: other.heading,
+                alive: other.alive,
+                crouched: other.crouched,
+                shield_part: other.shield_part,
+                aegis: other.aegis,
+                in_sight: !blinded && player.alive() && other.alive && d2 <= 85. * 85. && (tracked || in_cone)
+                    && in_sight(position, other.position, brain::body_scale(other.crouched)),
+            }
+        }).collect();
+        // A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.
+        let held = player.abilities.flash_shield_active(now).then(|| player.inventory.sidearm_weapon()).flatten()
+            .or_else(|| player.inventory.held_weapon());
+        let weapon = held.and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
             clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
-        let me = brain::Me { conn: self.conn, team, now, alive: player.alive(), active: gameplay.spawned() && gameplay.match_started,
+        let max_hp = player.applied.and_then(|applied| build.faction_max_health.get(&applied.faction).copied()).unwrap_or(100) as f32;
+        let health_ratio = (player.health / max_hp.max(1.)).clamp(0., 2.);
+        let gadget = player.inventory.gadget_item().filter(|&(_, item_type, clip)| {
+            clip > 0 && build.ability_mechanics.contains(&item_type) && content::get().ability(item_type).and_then(|g| g.mechanic).is_some()
+        }).map(|(item, item_type, _)| (item, item_type));
+        let fire_status = gameplay.combat_statuses.iter().any(|status| now < status.until && status.kind.blocks_fire)
+            || player.abilities.status.is_some_and(|status| now < status.until && status.kind.blocks_fire);
+        let skill_weapon = player.abilities.equipped.and_then(|skill| {
+            if fire_status || player.abilities.locked(now) || !skill.can_fire(now, 0.) { return None; }
+            let (item, item_type) = player.inventory.skill_items()?.into_iter().find(|(item, _)| *item == skill.item)?;
+            let (ammo, _) = player.inventory.weapon(item)?;
+            if ammo.clip <= 0 { return None; }
+            let (projectile, flame) = (skill.projectile(), skill.flame());
+            let interval_ms = if let Some(projectile) = projectile {
+                projectile.interval_ms
+            } else if let Some(flame) = flame {
+                flame.tick_ms
+            } else if skill.health_ammo().is_some() {
+                (60_000. / build.combat.weapons.get(&item_type)?.rpm).ceil() as u64
+            } else {
+                return None;
+            };
+            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, interval_ms })
+        });
+        let kit = brain::BotKit {
+            ability: player.abilities.ability_ready(build, &player.inventory, now),
+            ultimate: player.abilities.ultimate_ready(build, &player.inventory, now),
+            gadget,
+            purifier: player.abilities.purifier_weapon(&player.inventory),
+            cloaked: player.abilities.is_cloaked(now),
+            blocks_fire: player.abilities.blocks_gun_fire(now) || fire_status,
+            speed_scale: player.abilities.bot_speed_scale(now),
+            holsters_primary: player.abilities.holsters_primary(now),
+            skill_weapon,
+            stow_idle_skill: player.abilities.equipped.is_some_and(|skill| skill.waiting_for_first_shot() || skill.ability_cooldown().is_some()),
+            held_shield: player.abilities.shield_part().is_some(),
+            melee: build.combat.melee.and_then(|melee| {
+                let shield = player.abilities.shield_part().is_some();
+                let special = !player.abilities.holsters_primary(now) && player.melee_special_damage().is_some();
+                (shield || special).then_some((melee, special))
+            }),
+            flash_shield: player.abilities.flash_shield.filter(|shield| !shield.expired(now)).map(|shield| brain::FlashKit {
+                instance: shield.instance, flash: shield.config.flash, can_flash: shield.can_trigger_flash(now) }),
+            teleport: player.abilities.teleport(now),
+        };
+        let hurt_allies: Vec<([f32; 3], f32)> = others.iter()
+            .filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn && other.health_ratio < 0.75)
+            .map(|other| (other.position, other.health_ratio))
+            .collect();
+        let hostile_devices: Vec<brain::HostileDevice> = devices.iter()
+            .filter(|device| device.team.is_some() && device.team != team)
+            .map(|device| brain::HostileDevice {
+                entity: self.remotes.get(&device.owner_conn).and_then(Option::as_ref).and_then(|remote| remote.deployment_entity(device.instance)),
+                position: device.position,
+                aim: device.aim,
+            })
+            .collect();
+        let me = brain::Me { conn: self.conn, team, now, alive: player.alive(),
+            active: (gameplay.spawned() && gameplay.match_started) || (prep_move && gameplay.placed()),
             incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
-            attackers: attackers.iter().map(|attacker| attacker.conn).collect() };
+            attackers: attackers.iter().map(|attacker| attacker.conn).collect(),
+            health_ratio, kit, hurt_allies, hostile_devices };
         let allies: Vec<[f32; 3]> = others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn)
             .map(|other| other.position).collect();
-        let world = brain::World { enemies: &enemies, allies: &allies, barriers, collision: super::collision::for_map(build, plan.map),
+        let world = brain::World { enemies: &enemies, allies: &allies, barriers, forbidden_zones,
+            collision: super::collision::for_map(build, plan.map),
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);
+        let kit_items = [me.kit.ability, me.kit.ultimate, me.kit.gadget];
+        let item_type = |item: Id| kit_items.into_iter().flatten().find(|&(owned, _)| owned == item).map(|(_, item_type)| item_type.to_guid());
+        for action in records.iter().flat_map(|record| &record.actions) {
+            if let record::Action::Throw(throw) = action {
+                self.log.event("bot-use", serde_json::json!({"conn": self.conn, "throw": item_type(throw.item), "landing": throw.landing}));
+            }
+        }
+        for command in brain.peek_commands() {
+            if let brain::BotCommand::SkillStart { scripts: [script, ..], .. } = command {
+                self.log.event("bot-use", serde_json::json!({"conn": self.conn, "skill": script.to_guid()}));
+            }
+        }
         let event = |stream_type, opcode, body: Vec<u8>| ClientEvent { stream_type, frame: crate::wire::message(opcode, &body),
             message: Message { opcode, control: false, body } };
         let mut events = Vec::new();
-        if !records.is_empty() { events.push(event(INPUT_STREAM, build.events.input_batch, record::batch(build, &records))); }
+        let commands = brain.take_commands();
+        // The server reads the aiming flag when it applies a round, so the report precedes the input that fires it.
+        for command in &commands {
+            if let brain::BotCommand::Aim(aiming) = command {
+                events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::aim_report(super::world::LOCAL_PLAYER, *aiming)));
+            }
+        }
+        if !records.is_empty() {
+            events.push(event(INPUT_STREAM, build.events.input_batch,
+                record::batch(build, &records, &player.inventory)));
+        }
         // Observers animate a reload only from the agent report that starts it.
         if let Some((clip, reserve)) = brain.take_reload_started() {
             events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::reload_report(super::world::LOCAL_PLAYER, clip, reserve)));
+        }
+        for command in commands {
+            match command {
+                brain::BotCommand::Aim(_) => {}
+                brain::BotCommand::NodeFinished { instance, node } => {
+                    if let Some(opcode) = build.events.skill_node_finished {
+                        events.push(event(AGENT_STREAM, opcode, record::node_finished(instance, node)));
+                    }
+                }
+                brain::BotCommand::SkillStart { scripts, instance, flags } => {
+                    events.push(event(AGENT_STREAM, build.events.skill_start, record::skill_start(scripts, instance, flags)));
+                }
+                brain::BotCommand::SkillRound { script, instance, weapon, origin, direction } => {
+                    let argument = super::skills::ballistic::deploy_info(weapon, origin, direction);
+                    events.push(event(AGENT_STREAM, build.events.skill_start,
+                        record::skill_start_with_args([script, Id::NULL, Id::NULL], instance, 1, vec![argument])));
+                }
+                brain::BotCommand::Melee { target, direction, special } => {
+                    if let Some(opcode) = build.events.melee_push {
+                        let mut w = crate::wire::Writer::default();
+                        w.raw_id(target);
+                        for axis in direction { w.float(axis); }
+                        w.byte(if special { 2 } else { 1 });
+                        events.push(event(AGENT_STREAM, opcode, w.into_bytes()));
+                    }
+                }
+                brain::BotCommand::ContinuousFire { weapon, firing, direction } => {
+                    if let Some(opcode) = build.events.continuous_fire {
+                        events.push(event(AGENT_STREAM, opcode, record::continuous_fire(weapon, firing, direction)));
+                    }
+                }
+                brain::BotCommand::ValidateTargets { instance, node, entity, position, camera } => {
+                    if let Some(opcode) = build.events.validate_targets {
+                        events.push(event(AGENT_STREAM, opcode, record::validate_targets(instance, node, entity, position, camera)));
+                    }
+                }
+            }
         }
         events
     }

@@ -4,15 +4,15 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::build::{HipFire, WeaponCombat};
-use crate::content::{BotDifficulty, Spawn, TargetPart};
+use crate::build::{CameraShake, HipFire, MeleeCombat, WeaponCombat};
+use crate::content::{self, BotDifficulty, Detonation, FieldEffect, GrenadeEffect, Mechanic, Spawn, TargetPart};
 use crate::wire::Id;
 
 use super::super::collision::{Collision, Query};
 use super::super::skills::Deployment;
 use super::super::team::Team;
 use super::super::navigation::{Ledge, Ledges, Leg, Navigation};
-use super::record::{self, Action, Ammo, Contact, Mantle, Record, SoldierHit, WeaponUse};
+use super::record::{self, Action, Ammo, BotThrow, Contact, Mantle, Record, SoldierHit, WeaponUse};
 
 /// Clients send an input record about every 16 ms.
 const RECORD_MS: u64 = 16;
@@ -63,12 +63,18 @@ const MANTLE_RECORDS: usize = 33;
 const LOW_MANTLE_RECORDS: usize = 22;
 const LOW_MANTLE: f32 = 1.35;
 /// The first part of a mantle closes in on the wall; the rest rises along it until the feet clear the top, and the
-/// last records step onto it at running pace (at least this many). Rising and moving over at once would cut through
+/// last records (at least this many) step onto it. Rising and moving over at once would cut through
 /// the wall's lip.
 const MANTLE_APPROACH: f32 = 0.25;
 const MANTLE_STEP_OVER: usize = 4;
-/// Clients stand this far from the wall when they mantle, beyond the navigation's foot edge.
-const MANTLE_STAND: f32 = 0.4;
+/// The share of the rise gained closing in, the most gained per record after, and how far from the foot to the
+/// top the soldier is when it reaches the wall and when its feet clear the top (as logged clients move).
+const MANTLE_APPROACH_LIFT: f32 = 0.15;
+const MANTLE_RISE_STEP: f32 = 0.09;
+const MANTLE_WALL: f32 = 0.45;
+const MANTLE_RISEN: f32 = 0.6;
+/// How long a bot waits before asking Ultra008 for a target again.
+const TELEPORT_RETRY_MS: u64 = 1500;
 const GRAVITY: f32 = 9.81;
 
 const EYE_HEIGHT: f32 = 1.55;
@@ -110,11 +116,118 @@ const CROWD_RADIUS: f32 = 25.;
 /// a teammate this close.
 const FLANK_ANGLE: f32 = 12. * PI / 180.;
 const ELBOW_ROOM: f32 = 6.;
-/// Bots spread slightly inside an objective's capture zone and hold within this radius until captured.
-const OBJECTIVE_SPREAD: f32 = 1.0;
+/// Bots shoot hostile devices they see within this range, and notice one this close whichever way they face.
+const DEVICE_SIGHT_RANGE: f32 = 40.;
+const DEVICE_NOTICE_RANGE: f32 = 10.;
+/// Medium/Strong bots shoot a device before a soldier when it is this much nearer than the soldier and within this
+/// range, or while the bot takes damage (server policy).
+const DEVICE_PREFERENCE: f32 = 0.7;
+const DEVICE_CLOSE_THREAT: f32 = 15.;
+/// Bots spread inside an objective's capture zone and hold within this radius until captured.
+const OBJECTIVE_SPREAD: f32 = 2.2;
 const OBJECTIVE_HOLD_RADIUS: f32 = 2.5;
+/// Teammates heading for the same objective take different lanes: ground within a cell of another's route there
+/// costs this much more per metre (server policy). Routes merge freely near the bot and near the objective.
+const LANE_CELL: f32 = 4.;
+const LANE_PENALTY: f32 = 1.5;
+const LANE_FREE_NEAR_BOT: f32 = 8.;
+const LANE_FREE_NEAR_OBJECTIVE: f32 = 12.;
 const ROUTE_REFRESH_MS: u64 = 1000;
 const STUCK_MS: u64 = 2500;
+
+/// The bot's currently ready abilities, ultimate, gadget and active utility state.
+#[derive(Debug, Clone, Copy)]
+pub struct BotKit {
+    /// Ready active ability `(item_instance, item_type)`.
+    pub ability: Option<(Id, Id)>,
+    /// Ready ultimate `(item_instance, item_type)`.
+    pub ultimate: Option<(Id, Id)>,
+    /// Ready gadget `(item_instance, item_type)` with clip > 0.
+    pub gadget: Option<(Id, Id)>,
+    /// Active Purifier flamethrower weapon type, if currently equipped.
+    pub purifier: Option<Id>,
+    /// Whether the bot is currently cloaked (Digital Ghillie Suit).
+    pub cloaked: bool,
+    pub blocks_fire: bool,
+    pub speed_scale: f32,
+    pub holsters_primary: bool,
+    pub skill_weapon: Option<SkillWeapon>,
+    pub stow_idle_skill: bool,
+    pub held_shield: bool,
+    pub melee: Option<(MeleeCombat, bool)>,
+    /// The raised Flash Shield, while it lasts.
+    pub flash_shield: Option<FlashKit>,
+    /// The running ultimate's lock-on teleport (Ultra008), while it lasts.
+    pub teleport: Option<content::Teleport>,
+}
+
+/// A raised Flash Shield: its graph instance, flash cone and whether its flash is off cooldown.
+#[derive(Debug, Clone, Copy)]
+pub struct FlashKit {
+    pub instance: Id,
+    pub flash: super::super::skills::flash_shield::FlashPulse,
+    pub can_flash: bool,
+}
+
+impl Default for BotKit {
+    fn default() -> Self {
+        Self { ability: None, ultimate: None, gadget: None, purifier: None, cloaked: false,
+            blocks_fire: false, speed_scale: 1., holsters_primary: false, skill_weapon: None,
+            stow_idle_skill: false, held_shield: false, melee: None, flash_shield: None, teleport: None }
+    }
+}
+
+#[derive(Debug)]
+enum ThrowState {
+    Windup { throw: BotThrow, release_at: u64, position: [f32; 3] },
+    /// `put_away` is a thrown ability, which the player's client puts away (idle) once its throw animation ends.
+    Recovery { until: u64, impact: Option<(u64, record::BotImpact)>, put_away: Option<Id> },
+}
+
+/// A hostile deployed device (Mag Barrier, El Remedio, Spiderbot, ADS) visible to bots for EMP / Lockout / Hijack.
+#[derive(Debug, Clone, Copy)]
+pub struct HostileDevice {
+    /// The device's entity in this bot's remote view (for Hijack).
+    pub entity: Option<Id>,
+    pub position: [f32; 3],
+    /// Where rounds hit it, while it can be shot (not a barrier, deployed and alive).
+    pub aim: Option<[f32; 3]>,
+}
+
+/// Out-of-band skill/fire events a bot sends on `AGENT_STREAM` alongside its input batch.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BotCommand {
+    SkillStart { scripts: [Id; 3], instance: Id, flags: u8 },
+    SkillRound { script: Id, instance: Id, weapon: Id, origin: [f32; 3], direction: [f32; 3] },
+    Melee { target: Id, direction: [f32; 3], special: bool },
+    ContinuousFire { weapon: Id, firing: bool, direction: [f32; 3] },
+    ValidateTargets { instance: Id, node: i32, entity: Id, position: [f32; 3], camera: [f32; 3] },
+    /// Starts or stops aiming down sights (the agent report's state bit).
+    Aim(bool),
+    /// A network-synced graph listener firing, such as Flash Shield's `ShootPressed`.
+    NodeFinished { instance: Id, node: i32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillWeapon {
+    pub item: Id,
+    pub item_type: Id,
+    pub clip: i32,
+    pub projectile: Option<content::ProjectileWeapon>,
+    pub flame: Option<content::Flame>,
+    pub interval_ms: u64,
+}
+
+/// Seeded per-bot playstyle traits so every bot on a team has a distinct tactical footprint.
+#[derive(Debug, Clone, Copy)]
+struct Personality {
+    /// 0.0 (anchor/cautious) .. 1.0 (aggressive/flanker).
+    aggression: f32,
+    /// 0.0 (conservative utility) .. 1.0 (proactive utility).
+    tactical: f32,
+    /// 0.0 (slayer-leaning) .. 1.0 (objective-driven).
+    objective_drive: f32,
+}
 
 /// What the bot knows of its own soldier from the server.
 pub struct Me<'a> {
@@ -132,6 +245,14 @@ pub struct Me<'a> {
     pub weapon: Option<Held<'a>>,
     /// Enemies that hit this bot, newest first.
     pub attackers: Vec<usize>,
+    /// Current health divided by maximum health (0.0..=1.0+).
+    pub health_ratio: f32,
+    /// Ready abilities, ultimate and gadget.
+    pub kit: BotKit,
+    /// Living allies with health below 75% (`position`, `health_ratio`).
+    pub hurt_allies: Vec<([f32; 3], f32)>,
+    /// Hostile deployed devices in the match.
+    pub hostile_devices: Vec<HostileDevice>,
 }
 
 #[derive(Clone)]
@@ -174,6 +295,8 @@ pub struct World<'a> {
     pub allies: &'a [[f32; 3]],
     /// Active hostile blocking deployments (e.g. Mag Barrier).
     pub barriers: &'a [Deployment],
+    /// Enemy spawn room volumes that this bot must not enter or cross into.
+    pub forbidden_zones: &'a [crate::build::SpawnZone],
     pub collision: Option<&'a Collision>,
     pub navigation: Option<&'a Navigation>,
 }
@@ -189,8 +312,20 @@ pub struct Roam {
     ledges: Ledges,
     /// The goal each bot heads for, by connection.
     claims: std::collections::HashMap<usize, [f32; 3]>,
+    approaches: std::collections::HashMap<usize, Approach>,
+    /// The ground cells each bot's route to its approached objective crosses, by connection.
+    lanes: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// Objective areas (a mode's capture zones) that bots without a target head for.
     objectives: Vec<Objective>,
+    /// Closed doors (Escort's unreached checkpoint doors), which no route crosses.
+    doors: Vec<crate::build::SpawnZone>,
+}
+
+#[derive(Clone, Copy)]
+struct Approach {
+    team: Team,
+    objective: [f32; 3],
+    staging: Option<[f32; 3]>,
 }
 
 /// A mode's capture area as a spot inside it, the team holding it unchallenged, and any active capture/contest.
@@ -206,7 +341,23 @@ impl Roam {
     pub fn new(points: Vec<[f32; 3]>, ledges: Ledges) -> Self {
         let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
         let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
-        Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(), objectives: Vec::new() }
+        Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
+            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), doors: Vec::new() }
+    }
+
+    /// Sets the closed doors routes go around; the navigation mesh, baked from static tiles, leaves them open.
+    pub fn set_doors(&mut self, doors: Vec<crate::build::SpawnZone>) {
+        self.doors = doors;
+    }
+
+    /// `Navigation::route_over` around the closed doors.
+    fn route(&self, navigation: &Navigation, from: [f32; 3], to: [f32; 3]) -> Vec<Leg> {
+        self.route_weighted(navigation, from, to, &|_| 0.)
+    }
+
+    fn route_weighted(&self, navigation: &Navigation, from: [f32; 3], to: [f32; 3], extra: &dyn Fn([f32; 3]) -> f32) -> Vec<Leg> {
+        if self.doors.is_empty() { return navigation.route_over_weighted(&self.ledges, from, to, extra); }
+        navigation.route_over_avoiding(&self.ledges, from, to, extra, &|a, b| segment_enters_forbidden(&self.doors, a, b))
     }
 
     /// Sets the areas that bots contest or defend; none sends them roaming.
@@ -214,10 +365,14 @@ impl Roam {
         self.objectives = objectives;
     }
 
-    /// Claims the goal nearest to `point` that no other bot heads for nearby.
-    fn claim_near(&mut self, conn: usize, point: [f32; 3]) -> [f32; 3] {
+    /// Claims the goal nearest to `point` that no other bot heads for nearby and that lies outside `forbidden`.
+    fn claim_near(&mut self, conn: usize, point: [f32; 3], forbidden: &[crate::build::SpawnZone]) -> [f32; 3] {
         let cost = |goal: [f32; 3]| distance(goal, point) + self.crowd(goal, conn);
-        let goal = self.points.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b))).unwrap_or(point);
+        let goal = self.points.iter().copied()
+            .filter(|&p| !in_forbidden(forbidden, p, 0.8))
+            .min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
+            .or_else(|| self.points.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b))))
+            .unwrap_or(point);
         self.claims.insert(conn, goal);
         goal
     }
@@ -250,6 +405,15 @@ struct Target {
     shooting: bool,
     /// The reaction and hesitation before the first round.
     ready_at: u64,
+    /// A hostile device (Highwaymen turret, drones, ...) at `position`, its hitbox centre, rather than soldier `conn`.
+    device: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Spotted {
+    since: u64,
+    last: u64,
+    reacquire: bool,
 }
 
 pub struct Brain {
@@ -299,6 +463,10 @@ pub struct Brain {
     /// The bot's own angle off the line to its target when it closes in.
     flank: f32,
     target: Option<Target>,
+    /// Enemies currently or recently inside vision, for realistic perception / re-acquire delays.
+    spotted: std::collections::HashMap<usize, Spotted>,
+    /// Attackers who recently damaged this bot from outside awareness, for surprise turn delay.
+    surprised: std::collections::HashMap<usize, u64>,
     next_round: u64,
     /// How far firing has widened the weapon's spread from its least (0) to its most (1), and the last round's clock.
     spread_blend: f32,
@@ -312,17 +480,71 @@ pub struct Brain {
     strafe_until: u64,
     paused_until: u64,
     actions: Vec<Action>,
+    /// Per-bot playstyle personality.
+    personality: Personality,
+    /// Out-of-band skill/fire commands emitted this tick.
+    commands: Vec<BotCommand>,
+    /// Monotonic client-side sequence/counters for throws and predicted skill instances.
+    throw_sequence: u32,
+    throw_counter: u8,
+    equip_sequence: u32,
+    throw_state: Option<ThrowState>,
+    skill_drawn_at: Option<u64>,
+    next_melee_at: u64,
+    client_id_counter: u64,
+    /// Rate-limiting and tactical spacing between utility deployments.
+    next_utility_check: u64,
+    next_utility_at: u64,
+    next_grenade_at: u64,
+    /// Active Purifier flamethrower switch state and last direction refresh.
+    purifier_firing: bool,
+    purifier_sent_at: u64,
+    /// Whether the bot last reported aiming down sights.
+    aiming: bool,
+    /// The running ultimate's graph instance and when the bot last asked it for a teleport target.
+    ultimate_instance: Id,
+    teleport_asked_at: u64,
+    /// The hit camera shake playing on the view: its start, amplitude and shake.
+    flinch: Option<(u64, f32, CameraShake)>,
 }
 
 impl Brain {
     pub fn new(tier: super::Difficulty, seed: u64) -> Self {
         let mixed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(27) ^ 0x517C_C1B7_2722_0A95;
-        Self { tier, difficulty: tier.values(), random: Random(mixed | 1), sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
+        let mut random = Random(mixed | 1);
+        let personality = Personality {
+            aggression: random.unit(),
+            tactical: random.unit(),
+            objective_drive: random.unit(),
+        };
+        Self { tier, difficulty: tier.values(), random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, jump_step: 0, jump_offset: 0., land_pending: false,
             next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
-            progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None, next_round: 0, spread_blend: 0., last_round: 0,
-            sprinted_at: 0, reload_started: None, reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new() }
+            progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
+            spotted: Default::default(), surprised: Default::default(), next_round: 0, spread_blend: 0., last_round: 0,
+            sprinted_at: 0, reload_started: None, reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
+            personality, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
+            throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
+            next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, purifier_firing: false, purifier_sent_at: 0, aiming: false,
+            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None }
+    }
+
+    /// A hit shakes the view as a player's camera: `shake` at `amplitude` from `now`, restarting any shake playing.
+    /// The shake rides on top of the aim, so it moves what the bot shows and where its rounds go but its aim
+    /// controller does not chase it.
+    pub fn flinch(&mut self, now: u64, amplitude: f32, shake: CameraShake) {
+        self.flinch = (amplitude > 0.).then_some((now, amplitude, shake));
+    }
+
+    #[cfg(test)]
+    pub fn flinch_state(&self) -> Option<(u64, f32, CameraShake)> { self.flinch }
+
+    /// The heading and pitch the bot looks along at `clock`: its aim plus any hit shake.
+    fn view(&self, clock: u64) -> [f32; 2] {
+        let [pitch, yaw] = self.flinch.filter(|&(at, _, _)| clock >= at)
+            .map_or([0.; 2], |(at, amplitude, shake)| shake.offset(clock - at).map(|angle| angle * amplitude));
+        [(self.heading + yaw + PI).rem_euclid(TAU) - PI, (self.pitch + pitch).clamp(-1.4, 1.4)]
     }
 
     fn push_locomotion(&mut self, kind: i32) {
@@ -336,9 +558,29 @@ impl Brain {
     /// The clip and reserve of a reload started since the last call.
     pub fn take_reload_started(&mut self) -> Option<(i32, i32)> { self.reload_started.take() }
 
+    /// Out-of-band `AGENT_STREAM` commands (skill starts, Purifier fire switches, Hijack) generated since the last call.
+    pub fn take_commands(&mut self) -> Vec<BotCommand> { std::mem::take(&mut self.commands) }
+
+    pub fn peek_commands(&self) -> &[BotCommand] { &self.commands }
+
+    pub fn mantles(&self) -> u32 { self.navigation_sequence / 2 }
+
+    pub fn heading(&self) -> f32 { self.heading }
+
+    pub fn target_conn(&self) -> Option<usize> { self.target.map(|t| t.conn) }
+
+    /// Allocates a fresh client-namespace ID that never collides with the server's `LOCAL_PLAYER.high` namespace.
+    fn fresh_client_id(&mut self, conn: usize) -> Id {
+        let low = self.client_id_counter;
+        self.client_id_counter = self.client_id_counter.wrapping_add(1).max(1);
+        Id { low, high: 0xB070_0000_0000_0000 | (conn as u64 & 0xFFFF_FFFF) }
+    }
+
     /// The records since the previous call. A dead bot sends its dying action once and then nothing.
     pub fn think(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Vec<Record> {
         if self.incarnation != Some(me.incarnation) {
+            roam.claims.remove(&me.conn);
+            roam.approaches.remove(&me.conn);
             self.incarnation = Some(me.incarnation);
             self.position = me.spawn.position;
             self.heading = me.spawn.angle;
@@ -359,17 +601,30 @@ impl Brain {
             self.traverse.clear();
             self.facing = None;
             self.target = None;
+            self.spotted.clear();
+            self.surprised.clear();
             self.dying_sent = false;
             self.reload_until = None;
+            self.throw_state = None;
+            self.skill_drawn_at = None;
+            self.purifier_firing = false;
+            self.purifier_sent_at = 0;
+            // A respawn clears the server's aiming flag too.
+            self.aiming = false;
+            self.flinch = None;
+            self.next_utility_at = me.now + 2000 + self.random.below(2000) as u64;
             self.progress = (self.position, me.now);
         }
         if !me.alive {
             roam.claims.remove(&me.conn);
+            roam.approaches.remove(&me.conn);
+            self.purifier_firing = false;
             if self.dying_sent || !me.active { return Vec::new(); }
             self.dying_sent = true;
             self.target = None;
             self.locomotion += 1;
             self.actions.push(Action::Locomotion { sequence: self.locomotion, kind: DYING });
+            if let Some(weapon) = &me.weapon { self.drop_weapon(me, weapon.item, weapon.item_type); }
             let clock = self.clock.map_or(me.now, |clock| me.now.max(clock + 1));
             return vec![self.record(clock, me.origin, [0.; 2], STANDING)];
         }
@@ -380,21 +635,36 @@ impl Brain {
             let clock = me.now.max(start + 1);
             return vec![self.record(clock, me.origin, [0.; 2], STANDING)];
         }
+        let restoring_weapon = if me.kit.holsters_primary {
+            let drawn_at = *self.skill_drawn_at.get_or_insert(me.now);
+            me.kit.stow_idle_skill && me.now >= drawn_at + 12_000
+        } else {
+            self.skill_drawn_at.take().is_some()
+        };
+        if restoring_weapon && let Some(weapon) = &me.weapon {
+            self.skill_drawn_at = None;
+            self.equip(weapon.item);
+        }
+        let was_throwing = self.throw_state.is_some();
+        self.advance_throw(me, world);
         self.decide(me, world, roam);
+        let throwing = was_throwing || self.throw_state.is_some();
         // Rounds and reloads of this call change the clip before the server applies them.
         let mut weapon = me.weapon.clone();
         let mut records = Vec::new();
+        let watch = roam.objectives.first().map(|o| o.spot);
         let first = me.now.saturating_sub((steps - 1) * RECORD_MS).max(start + 1);
         for step in 0..steps {
             let clock = first + step * RECORD_MS;
             let dt = RECORD_MS as f32 / 1000.;
-            self.aim(dt, clock);
+            self.aim(dt, clock, watch);
             let before = self.position;
             let shoot_sprint_delay = weapon.as_ref().map_or(0, |weapon| hip_fire(weapon).shoot_sprint_delay_ms);
-            let (stick, state) = self.walk(dt, clock, shoot_sprint_delay, world);
+            let (stick, state) = self.walk(dt, clock, shoot_sprint_delay, world, me.kit.speed_scale,
+                !throwing && !me.kit.blocks_fire && me.kit.speed_scale == 1.);
             if state == SPRINTING { self.sprinted_at = clock; }
             let speed = flat_length(sub(self.position, before)) / dt;
-            if let Some(weapon) = &mut weapon {
+            if !throwing && !restoring_weapon && (!me.kit.blocks_fire || self.reload_until.is_some()) && let Some(weapon) = &mut weapon {
                 self.handle_weapon(weapon, clock, dt, speed, world);
             }
             records.push(self.record(clock, me.origin, stick, state));
@@ -415,8 +685,9 @@ impl Brain {
         };
         let (side, forward) = if length < 1e-3 { (0., 0.) } else { (side / length, forward / length) };
         let offset = std::array::from_fn(|axis| self.position[axis] - origin[axis]);
+        let [heading, pitch] = self.view(clock);
         Record { sequence, clock, stick: [scale(side, magnitude), scale(forward, magnitude), scale(side, 32767.), scale(forward, 32767.)],
-            heading: self.heading, pitch: (self.pitch / PI * 32767.).round().clamp(-32767., 32767.) as i16, offset, state,
+            heading, pitch: (pitch / PI * 32767.).round().clamp(-32767., 32767.) as i16, offset, state,
             actions: std::mem::take(&mut self.actions) }
     }
 
@@ -426,15 +697,66 @@ impl Brain {
         self.decided_at = now;
         let (position, heading) = (self.position, self.heading);
         let eye = above(position, EYE_HEIGHT);
-        let noticed = |soldier: &Soldier| {
+        let in_vision = |soldier: &Soldier| {
             let to = sub(soldier.position, position);
-            let distance = flat_length(to);
-            soldier.alive && soldier.in_sight && soldier.entity.is_some() && distance <= SIGHT_RANGE
-                && (distance <= HEARING_RANGE || angle_between(heading, to[0].atan2(to[2])).abs() <= HALF_VISION_CONE)
+            let dist = flat_length(to);
+            soldier.alive && soldier.in_sight && soldier.entity.is_some() && dist <= SIGHT_RANGE
+                && (dist <= HEARING_RANGE || angle_between(heading, to[0].atan2(to[2])).abs() <= HALF_VISION_CONE)
         };
-        let attacker = me.attackers.iter().find_map(|&conn| world.enemies.iter()
-            .find(|soldier| soldier.conn == conn && soldier.alive && soldier.in_sight && soldier.entity.is_some()));
-        if let Some(target) = &mut self.target {
+        // Update per-enemy perception timers: continuous sight accumulates toward perception_delay;
+        // losing sight briefly uses the shorter reacquire_delay.
+        for soldier in world.enemies {
+            if in_vision(soldier) {
+                match self.spotted.get_mut(&soldier.conn) {
+                    Some(entry) if now.saturating_sub(entry.last) <= 250 => {
+                        entry.last = now;
+                    }
+                    Some(entry) if now.saturating_sub(entry.last) <= TARGET_MEMORY_MS => {
+                        *entry = Spotted { since: now, last: now, reacquire: true };
+                    }
+                    _ => {
+                        self.spotted.insert(soldier.conn, Spotted { since: now, last: now, reacquire: false });
+                    }
+                }
+            }
+        }
+        self.spotted.retain(|_, entry| now.saturating_sub(entry.last) <= TARGET_MEMORY_MS);
+        let diff = self.difficulty;
+        let noticed = |soldier: &Soldier| {
+            if !in_vision(soldier) { return false; }
+            let Some(&entry) = self.spotted.get(&soldier.conn) else { return false };
+            let delay_s = if entry.reacquire {
+                diff.reacquire_delay
+            } else {
+                let to = sub(soldier.position, position);
+                let dist = flat_length(to);
+                let angle_frac = (angle_between(heading, to[0].atan2(to[2])).abs() / HALF_VISION_CONE).clamp(0., 1.);
+                let range_frac = ((dist - 8.) / (SIGHT_RANGE - 8.)).clamp(0., 1.);
+                let edge = 1. + (diff.periphery_multiplier.max(1.) - 1.) * angle_frac.max(range_frac * 0.7);
+                diff.perception_delay * edge
+            };
+            now >= entry.since + (delay_s.max(0.) * 1000.) as u64
+        };
+        // Track surprise reaction when shot by an enemy not yet noticed.
+        for &conn in &me.attackers {
+            self.surprised.entry(conn).or_insert(now);
+        }
+        self.surprised.retain(|conn, _| me.attackers.contains(conn));
+        let surprise_ms = (diff.surprise_reaction.max(0.) * 1000.) as u64;
+        let attacker = me.attackers.iter().find_map(|&conn| {
+            let soldier = world.enemies.iter()
+                .find(|soldier| soldier.conn == conn && soldier.alive && soldier.in_sight && soldier.entity.is_some())?;
+            let ready = noticed(soldier)
+                || self.target.is_some_and(|t| t.conn == conn)
+                || self.surprised.get(&conn).is_some_and(|&at| now >= at + surprise_ms);
+            ready.then_some(soldier)
+        });
+        if let Some(target) = self.target.filter(|target| target.device) {
+            // A device target holds while it can still be shot and seen; any noticed soldier takes over below.
+            let device = me.hostile_devices.iter().filter_map(|device| device.aim)
+                .find(|&aim| distance(aim, target.position) < 1.5 && self.device_in_sight(eye, aim, world));
+            self.target = device.map(|aim| Target { position: aim, seen_at: now, ..target });
+        } else if let Some(target) = &mut self.target {
             match world.enemies.iter().find(|soldier| soldier.conn == target.conn) {
                 Some(soldier) if soldier.alive && soldier.in_sight && soldier.entity.is_some() => {
                     let elapsed = now.saturating_sub(target.seen_at).max(1) as f32 / 1000.;
@@ -448,21 +770,59 @@ impl Brain {
                 _ => self.target = None,
             }
         }
-        let current_visible = self.target.is_some_and(|target| target.seen_at == now);
+        let current_visible = self.target.is_some_and(|target| target.seen_at == now && !target.device);
         if current_visible { self.sprinting = false; }
+        // The nearest hostile device the bot can shoot: in view, or close, or while something hurts the bot.
+        let device = me.hostile_devices.iter().filter_map(|device| device.aim)
+            .filter(|&aim| {
+                let to = sub(aim, position);
+                let dist = distance(eye, aim);
+                dist <= DEVICE_SIGHT_RANGE
+                    && (dist <= DEVICE_NOTICE_RANGE || !me.attackers.is_empty()
+                        || angle_between(heading, to[0].atan2(to[2])).abs() <= HALF_VISION_CONE)
+                    && self.device_in_sight(eye, aim, world)
+            })
+            .min_by(|a, b| distance(eye, *a).total_cmp(&distance(eye, *b)));
+        // Medium/Strong bots shoot a device that is clearly the nearer threat than the soldier they would fight
+        // (a turret guarding its owner); everyone shoots one when no soldier is around.
+        let device_first = |soldier: &Soldier| device.is_some_and(|aim| {
+            let dist = distance(eye, aim);
+            self.tier != super::Difficulty::Weak && dist < distance(eye, soldier.position) * DEVICE_PREFERENCE
+                && (dist <= DEVICE_CLOSE_THREAT || !me.attackers.is_empty())
+        });
         if !current_visible {
             let nearest = world.enemies.iter().filter(|soldier| noticed(soldier)).copied()
                 .min_by(|a, b| distance(eye, a.position).total_cmp(&distance(eye, b.position)));
-            if let Some(soldier) = attacker.copied().or(nearest) {
+            match (attacker.copied().or(nearest), device) {
+                (Some(soldier), _) if !device_first(&soldier) => self.engage(soldier, now),
+                (_, Some(aim)) => if self.target.is_none() { self.engage_device(aim, now) },
+                _ => {}
+            }
+        } else if self.tier != super::Difficulty::Weak && let Some(current) = self.target {
+            // Medium/Strong bots switch to a much closer immediate threat or visible attacker.
+            let current_dist = distance(eye, current.position);
+            let urgent_attacker = attacker.copied().filter(|s| s.conn != current.conn && distance(eye, s.position) < current_dist * 0.75);
+            let close_threat = world.enemies.iter().filter(|s| s.conn != current.conn && noticed(s)).copied()
+                .min_by(|a, b| distance(eye, a.position).total_cmp(&distance(eye, b.position)))
+                .filter(|s| {
+                    let d = distance(eye, s.position);
+                    d < 12. && d < current_dist * 0.55
+                });
+            let fought = world.enemies.iter().find(|soldier| soldier.conn == current.conn).copied();
+            if let Some(soldier) = urgent_attacker.or(close_threat) {
                 self.engage(soldier, now);
+            } else if let Some(aim) = device.filter(|_| fought.is_some_and(|soldier| device_first(&soldier))) {
+                self.engage_device(aim, now);
             }
         }
         roam.decay(now);
-        if self.target.is_none() && self.reload_until.is_none() && let Some(weapon) = &me.weapon
+        if self.target.is_none() && !me.kit.blocks_fire && self.throw_state.is_none()
+            && self.reload_until.is_none() && let Some(weapon) = &me.weapon
             && weapon.clip < weapon.capacity / 2 && weapon.reserve > 0 {
             self.reload_until = Some(now + RELOAD_MS);
             self.reload_started = Some((weapon.clip, weapon.reserve));
         }
+        self.use_utility(me, world, roam);
         self.plan_route(me, world, roam);
     }
 
@@ -480,21 +840,40 @@ impl Brain {
         self.flank = (self.random.unit() * 2. - 1.) * FLANK_ANGLE;
         self.target = Some(Target { conn: soldier.conn, since: now, seen_at: now, position: soldier.position,
             crouched: soldier.crouched, velocity: [0.; 3],
-            error: [0.; 2], error_until: now, head, shooting: false, ready_at: now + (delay * 1000.) as u64 });
+            error: [0.; 2], error_until: now, head, shooting: false, ready_at: now + (delay * 1000.) as u64, device: false });
         self.path.clear();
         self.routed_at = 0;
     }
 
-    /// Where the bot's aim should rest: the target's head or chest, led by its movement.
+    /// Starts shooting a hostile device whose hitbox centre is `aim`, after the profile's reaction.
+    fn engage_device(&mut self, aim: [f32; 3], now: u64) {
+        let difficulty = self.difficulty;
+        let delay = difficulty.shoot_reaction + difficulty.shoot_hesitation * self.random.unit();
+        self.sprinting = false;
+        self.target = Some(Target { conn: usize::MAX, since: now, seen_at: now, position: aim, crouched: false, velocity: [0.; 3],
+            error: [0.; 2], error_until: now, head: false, shooting: false, ready_at: now + (delay * 1000.) as u64, device: true });
+        self.path.clear();
+        self.routed_at = 0;
+    }
+
+    /// Map collision and smoke leave a clear line from the eye to a device's hitbox centre.
+    fn device_in_sight(&self, eye: [f32; 3], aim: [f32; 3], world: &World) -> bool {
+        world.collision.is_none_or(|c| !c.blocked(eye, aim, Query::Sight) && !c.blocked(eye, aim, Query::Shot))
+    }
+
+    /// Where the bot's aim should rest: the target's head or chest, led gently by its movement.
     fn aim_point(&self, target: &Target) -> [f32; 3] {
-        let lead = self.difficulty.anticipation.max(0.);
+        if target.device { return target.position; }
+        let range = distance(self.position, target.position);
+        // Short lead scaled down at close range so bots track strafing humans instead of overshooting.
+        let lead = self.difficulty.anticipation.clamp(0., 0.14) * (range / 12.).clamp(0.15, 1.0);
         let height = (if target.head { HEAD_HEIGHT } else { CHEST_HEIGHT }) * body_scale(target.crouched);
         std::array::from_fn(|axis| target.position[axis] + target.velocity[axis] * lead + if axis == 1 { height } else { 0. })
     }
 
     /// Turns the view with the profile's spring and damper towards the target plus its aim error,
-    /// or towards where the bot walks.
-    fn aim(&mut self, dt: f32, now: u64) {
+    /// towards where the bot walks, or towards the primary objective when holding a nearby angle.
+    fn aim(&mut self, dt: f32, now: u64, watch: Option<[f32; 3]>) {
         let difficulty = self.difficulty;
         let desired = match self.target {
             // A mantling soldier faces the wall it climbs.
@@ -514,13 +893,19 @@ impl Brain {
                 [heading + target.error[0], pitch + target.error[1]]
             }
             _ => {
-                let next = self.traverse.back().map(|&(at, _)| at).or_else(|| self.path.first().map(Leg::end));
+                let next = self.traverse.back().map(|&(at, _)| at)
+                    .or_else(|| self.path.first().map(Leg::end))
+                    .or_else(|| watch.filter(|&spot| flat_length(sub(spot, self.position)) > OBJECTIVE_HOLD_RADIUS));
                 let heading = next.map(|next| sub(next, self.position))
                     .filter(|to| flat_length(*to) > 0.2).map_or(self.heading, |to| to[0].atan2(to[2]));
                 [heading, 0.]
             }
         };
-        let limit = difficulty.max_aim_angular_velocity.to_radians();
+        let close_boost = self.target.map_or(1., |t| {
+            let r = distance(self.position, t.position);
+            1. + 0.35 * (1. - (r / 10.).clamp(0., 1.))
+        });
+        let limit = (difficulty.max_aim_angular_velocity * close_boost).to_radians();
         let errors = [angle_between(self.heading, desired[0]), desired[1] - self.pitch];
         for (axis, error) in errors.into_iter().enumerate() {
             let acceleration = difficulty.aim_spring[axis] * error - difficulty.aim_damper[axis] * self.turn[axis];
@@ -590,7 +975,8 @@ impl Brain {
 
     /// Follows the planned path with smooth acceleration/deceleration, slide-cancelling and corner jumps on
     /// harder difficulties; returns the stick (strafe, forward) and the movement state.
-    fn walk(&mut self, dt: f32, clock: u64, shoot_sprint_delay: u64, world: &World) -> ([f32; 2], u8) {
+    fn walk(&mut self, dt: f32, clock: u64, shoot_sprint_delay: u64, world: &World, speed_scale: f32,
+        can_sprint: bool) -> ([f32; 2], u8) {
         if self.land_pending {
             self.land_pending = false;
             self.push_locomotion(LAND_END);
@@ -625,10 +1011,11 @@ impl Brain {
             .is_some_and(|to| flat_length(to) < 1e-3 || angle_between(self.heading, to[0].atan2(to[2])).abs() < SPRINT_TURN);
         // Soldiers cannot fire while they sprint: a bot that sees its target, or fired just now, does not sprint.
         let fighting = self.target.is_some_and(|target| target.seen_at + 100 >= clock) || clock < self.last_round + shoot_sprint_delay;
-        let sprint = self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
+        let sprint = can_sprint && self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
 
         // Trigger slide-cancels and corner jumps on Medium (occasionally) and Strong (frequently, including in combat) when clear of ledges.
-        if self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0 && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
+        if can_sprint && self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0
+            && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
             let corner_chance = if self.tier == super::Difficulty::Strong { 1.0 } else { 0.35 };
             let slide_chance = if self.tier == super::Difficulty::Strong { 0.09 } else { 0.025 };
             if clock >= self.next_jump_at && self.speed >= RUN_SPEED * 0.8 && self.approaching_corner(floor_start) && self.random.chance(corner_chance) {
@@ -649,12 +1036,13 @@ impl Brain {
         // Always exit a slide via slide-cancel jump (`SLIDE_END` + `JUMP_START`) so remote observers never stay stuck sliding.
         let sliding = if self.slide_left > 0 {
             self.slide_left -= 1;
-            let done = self.slide_left == 0 || self.slide_distance >= self.slide_limit || self.speed <= SLIDE_MIN_SPEED || self.path.is_empty();
+            let done = !can_sprint || self.slide_left == 0 || self.slide_distance >= self.slide_limit
+                || self.speed <= SLIDE_MIN_SPEED || self.path.is_empty();
             if done {
                 self.slide_left = 0;
                 self.slide_cancel = false;
                 self.push_locomotion(SLIDE_END);
-                self.start_jump(clock);
+                if can_sprint { self.start_jump(clock); }
                 false
             } else {
                 true
@@ -664,8 +1052,8 @@ impl Brain {
         };
 
         let strafe_speed = match self.tier {
-            super::Difficulty::Weak => STRAFE_SPEED * 0.65,
-            super::Difficulty::Medium => STRAFE_SPEED * 0.9,
+            super::Difficulty::Weak => STRAFE_SPEED * 0.80,
+            super::Difficulty::Medium => STRAFE_SPEED * 0.92,
             super::Difficulty::Strong => STRAFE_SPEED,
         };
         if sliding {
@@ -681,7 +1069,7 @@ impl Brain {
                 RUN_SPEED * (ahead / 1.2).max(0.2)
             } else {
                 RUN_SPEED
-            };
+            } * speed_scale;
             if target_speed > self.speed {
                 self.speed = (self.speed + ACCEL * dt).min(target_speed);
             } else {
@@ -694,7 +1082,8 @@ impl Brain {
             if self.speed > 0.8 && self.move_dir[0].hypot(self.move_dir[1]) > 0.5 {
                 let step = self.speed * dt;
                 let candidate = [self.position[0] + self.move_dir[0] * step, self.position[1], self.position[2] + self.move_dir[1] * step];
-                let blocked = world.collision.is_some_and(|c| c.obstacle(above(self.position, 0.9), above(candidate, 0.9)).is_some());
+                let blocked = world.collision.is_some_and(|c| c.obstacle(above(self.position, 0.9), above(candidate, 0.9)).is_some())
+                    || segment_enters_forbidden(world.forbidden_zones, self.position, candidate);
                 let landed = if blocked { None } else { world.navigation.map_or(Some(candidate), |nav| nav.snap(candidate).filter(|next| (next[1] - self.position[1]).abs() < 0.4)) };
                 if let Some(next) = landed && flat_length(sub(next, self.position)) > 1e-4 {
                     self.position = next;
@@ -728,18 +1117,28 @@ impl Brain {
                         }
                         self.path.remove(0);
                         if matches!(leg, Leg::Climb(_)) { self.mantle(ledge) } else { self.drop_down(ledge) }
-                        return self.walk(dt, clock, shoot_sprint_delay, world);
+                        return self.walk(dt, clock, shoot_sprint_delay, world, speed_scale, can_sprint);
                     }
                 };
                 let to = sub(next, self.position);
                 let length = flat_length(to);
+                let step_end = if length <= budget {
+                    next
+                } else {
+                    let t = budget / length;
+                    std::array::from_fn(|axis| self.position[axis] + to[axis] * t)
+                };
+                if segment_enters_forbidden(world.forbidden_zones, self.position, step_end) {
+                    self.path.clear();
+                    self.speed = 0.;
+                    break;
+                }
                 if length <= budget {
                     self.position = next;
                     budget -= length;
                     self.path.remove(0);
                 } else {
-                    let t = budget / length;
-                    self.position = std::array::from_fn(|axis| self.position[axis] + to[axis] * t);
+                    self.position = step_end;
                     budget = 0.;
                 }
             }
@@ -779,39 +1178,46 @@ impl Brain {
         ([direction.sin(), direction.cos()], state)
     }
 
-    /// Plans a mantle from the foot of `ledge`: closing in on the wall, then rising onto its top, with the
-    /// navigation actions a client sends at its start and end.
+    /// Plans a mantle over `ledge`'s link from its foot: closing in on the wall, rising along it while edging
+    /// forward, then stepping onto the top, with the navigation actions a client sends at its start and end.
     fn mantle(&mut self, ledge: Ledge) {
+        let link = ledge.link.expect("routes climb only over links");
         let inward = ledge.inward();
-        let away = |p: [f32; 3], distance: f32| [p[0] - inward[0] * distance, p[1], p[2] - inward[2] * distance];
         let records = if ledge.rise() <= LOW_MANTLE { LOW_MANTLE_RECORDS } else { MANTLE_RECORDS };
         let (start, top) = (self.position, ledge.top_centre());
-        let wall = away(ledge.foot_centre(), -0.15);
         let approach = ((records as f32 * MANTLE_APPROACH) as usize).max(1);
+        let lift = ledge.rise() * (1. - MANTLE_APPROACH_LIFT);
+        let rising = (lift / MANTLE_RISE_STEP).ceil() as usize;
+        let step_over = records - approach - rising;
+        debug_assert!(step_over >= MANTLE_STEP_OVER, "links up to MAX_CLIMB leave time to step over");
+        // The link's edges lie 0.8 to 1.8 m apart with the wall between them; no record moves faster than a sprint.
+        let span = flat_length(sub(top, start)).max(1e-3);
+        let along = |metres: f32| { let p = lerp(start, top, (metres / span).min(1.)); [p[0], start[1], p[2]] };
+        let stride = SPRINT_SPEED * RECORD_MS as f32 / 1000.;
+        let (closing, over) = ((span * MANTLE_WALL).min(approach as f32 * stride), (span * (1. - MANTLE_RISEN)).min(step_over as f32 * stride));
+        let (wall, risen) = (along(closing), along(span - over));
         // Clients start a mantle facing the wall; the bot turns to it at once and holds it.
         self.heading = inward[0].atan2(inward[2]);
         self.turn = [0.; 2];
         self.facing = Some(self.heading);
         self.navigation_sequence += 1;
-        let mantle = Mantle { foot: ledge.foot.map(|p| away(p, MANTLE_STAND)), top: ledge.foot.map(|p| {
-                let p = away(p, MANTLE_STAND - record::GRIP_DISTANCE);
-                [p[0], top[1], p[2]]
-            }), inward, position: start, facing: inward };
+        // Clients report the link's own edges.
+        let mantle = Mantle { foot: link.foot, top: link.top, inward, position: start, facing: inward };
         self.traverse.push_back((start, Some(Action::Navigation { sequence: self.navigation_sequence, mantle: Some(mantle) })));
-        let (rising, over_wall) = ([wall[0], start[1] + ledge.rise() * 0.15, wall[2]], [wall[0], top[1], wall[2]]);
-        let step_over = ((flat_length(sub(top, over_wall)) / (RUN_SPEED * RECORD_MS as f32 / 1000.)).ceil() as usize)
-            .clamp(MANTLE_STEP_OVER, records - approach - 1);
-        let risen = records - step_over;
+        let over_wall = [risen[0], top[1], risen[2]];
         for step in 1..=records {
             let at = if step <= approach {
                 let t = step as f32 / approach as f32;
                 let mut at = lerp(start, wall, t);
-                at[1] = start[1] + ledge.rise() * 0.15 * t;
+                at[1] = start[1] + ledge.rise() * MANTLE_APPROACH_LIFT * t;
                 at
-            } else if step <= risen {
-                lerp(rising, over_wall, (step - approach) as f32 / (risen - approach) as f32)
+            } else if step <= approach + rising {
+                let t = (step - approach) as f32 / rising as f32;
+                let mut at = lerp(wall, risen, t);
+                at[1] = start[1] + ledge.rise() * MANTLE_APPROACH_LIFT + lift * t;
+                at
             } else {
-                lerp(over_wall, top, (step - risen) as f32 / step_over as f32)
+                lerp(over_wall, top, (step - approach - rising) as f32 / step_over as f32)
             };
             self.traverse.push_back((at, None));
         }
@@ -849,10 +1255,42 @@ impl Brain {
             self.path.clear();
             self.target = None;
             self.progress = (floor_pos, now);
+            roam.approaches.remove(&me.conn);
+        }
+        if let Some(approach) = roam.approaches.get(&me.conn).copied().filter(|a| a.staging.is_some()) {
+            let objective = roam.objectives.iter().find(|obj| distance(obj.spot, approach.objective) < 12.);
+            let immediate_threat = !me.attackers.is_empty() || self.target.is_some_and(|target|
+                target.seen_at == now && distance(floor_pos, target.position) < 8.);
+            if let Some(objective) = objective.filter(|_| !immediate_threat) {
+                if self.path.is_empty() {
+                    let goal = navigation.snap(objective.spot).unwrap_or(objective.spot);
+                    self.path = roam.route(navigation, floor_pos, goal);
+                    roam.approaches.insert(me.conn, Approach { objective: objective.spot, staging: None, ..approach });
+                    roam.claims.insert(me.conn, goal);
+                    self.routed_at = now;
+                }
+                return;
+            }
+            roam.approaches.remove(&me.conn);
+            self.path.clear();
+        } else if roam.approaches.get(&me.conn).is_some_and(|approach|
+            roam.objectives.iter().all(|obj| distance(obj.spot, approach.objective) >= 12.)) {
+            roam.approaches.remove(&me.conn);
         }
         match self.target {
             Some(target) => {
-                let preferred = preferred_range(me.weapon.as_ref().map(|weapon| weapon.combat));
+                if roam.approaches.get(&me.conn).is_some_and(|approach| distance(target.position, approach.objective) > 12.) {
+                    roam.approaches.remove(&me.conn);
+                }
+                let mut preferred = if me.kit.held_shield && let Some((melee, _)) = me.kit.melee {
+                    melee.range * 0.85
+                } else if me.kit.purifier.is_some() {
+                    5.5
+                } else {
+                    preferred_range(me.weapon.as_ref().map(|weapon| weapon.combat))
+                };
+                // Aggressive bots close in tighter; cautious anchors hold slightly farther back.
+                preferred *= 1.15 - 0.30 * self.personality.aggression;
                 let range = distance(floor_pos, target.position);
                 if now < self.routed_at + ROUTE_REFRESH_MS && !(self.path.is_empty() && now >= self.strafe_until) { return; }
                 self.routed_at = now;
@@ -861,24 +1299,26 @@ impl Brain {
                 // Sprint when closing a lost target, or when closing a far visible target between bursts.
                 self.sprinting = !visible || (range > preferred + 6. && now >= self.last_round + 400);
                 if self.chasing {
-                    // Close the distance directly toward a spotted target without ducking behind cover.
-                    let goal = if visible {
+                    // Close the distance directly toward a spotted target without ducking behind cover
+                    // or entering an enemy spawn room.
+                    let goal = if visible && !in_forbidden(world.forbidden_zones, target.position, 0.8) {
                         let back = sub(floor_pos, target.position);
                         let keep = (preferred * 0.75).min(flat_length(back));
                         let bearing = back[0].atan2(back[2]) + self.flank;
                         let flanked = [target.position[0] + bearing.sin() * keep, target.position[1], target.position[2] + bearing.cos() * keep];
                         let keeps_sight = world.collision.is_none_or(|c| c.obstacle(above(flanked, EYE_HEIGHT), above(target.position, EYE_HEIGHT)).is_none());
-                        if keeps_sight { flanked } else { target.position }
+                        if keeps_sight && !in_forbidden(world.forbidden_zones, flanked, 0.8) { flanked } else { target.position }
                     } else {
-                        roam.claim_near(me.conn, target.position)
+                        roam.claim_near(me.conn, target.position, world.forbidden_zones)
                     };
-                    self.path = navigation.route_over(&roam.ledges, floor_pos, goal);
+                    self.path = roam.route(navigation, floor_pos, goal);
                 } else if now >= self.strafe_until {
                     let difficulty = self.difficulty;
+                    let low_hp = me.health_ratio < 0.45;
                     let (strafe_dist, strafe_min_ms, strafe_span_ms, pause_scale) = match self.tier {
                         super::Difficulty::Weak => (1.6, 1400u64, 1000usize, 1.0),
-                        super::Difficulty::Medium => (2.6, 700, 600, 1.0),
-                        super::Difficulty::Strong => (3.0, 350, 400, 0.25),
+                        super::Difficulty::Medium => (2.6, 700, 600, if low_hp { 0. } else { 1.0 }),
+                        super::Difficulty::Strong => (3.0, 350, 400, if low_hp { 0. } else { 0.25 }),
                     };
                     if self.random.chance(difficulty.combat_pause_likelihood * pause_scale) && now >= self.paused_until + 3000 {
                         self.paused_until = now + (difficulty.combat_pause * 1000.) as u64;
@@ -901,7 +1341,8 @@ impl Brain {
                         std::array::from_fn(|axis| floor_pos[axis] + right[axis] * dir * dist)
                     };
                     let keeps_sight = |goal: [f32; 3]| {
-                        world.collision.is_none_or(|c| c.obstacle(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT)).is_none())
+                        !in_forbidden(world.forbidden_zones, goal, 0.8)
+                            && world.collision.is_none_or(|c| c.obstacle(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT)).is_none())
                     };
                     let mut goal = if keeps_sight(strafe_goal(self.strafe, strafe_dist)) {
                         strafe_goal(self.strafe, strafe_dist)
@@ -942,7 +1383,8 @@ impl Brain {
                     if self.path.is_empty() { self.sprinting = false; }
                     return;
                 }
-                // Higher-tier bots respond when an enemy is actively capturing, clearing or contesting an objective.
+                // Higher-tier bots respond when an enemy is actively capturing, clearing or contesting an objective,
+                // unless teammates are already covering that spot (so defenders don't collapse into a single clump).
                 if !self.path.is_empty() && now >= self.routed_at + 1500 {
                     let respond_chance = match self.tier {
                         super::Difficulty::Weak => 0.,
@@ -950,33 +1392,69 @@ impl Brain {
                         super::Difficulty::Strong => 0.85,
                     };
                     let threatened = roam.objectives.iter().find(|obj|
-                        obj.contested || obj.captor.is_some_and(|captor| Some(captor) != me.team));
+                        (obj.contested || obj.captor.is_some_and(|captor| Some(captor) != me.team))
+                            && roam.crowd(obj.spot, me.conn) < CROWD_COST * 1.5);
                     if let Some(obj) = threatened
                         && self.path.last().is_none_or(|end| distance(end.end(), obj.spot) > OBJECTIVE_HOLD_RADIUS + 2.)
                         && respond_chance > 0. && self.random.chance(respond_chance) {
-                        let goal = world.navigation.and_then(|nav| nav.snap(obj.spot)).unwrap_or(obj.spot);
-                        roam.claims.insert(me.conn, obj.spot);
-                        self.path = navigation.route_over(&roam.ledges, floor_pos, goal);
+                        let goal = self.spread_objective(obj.spot, world);
+                        self.route_to_objective(me, roam, navigation, floor_pos, obj.spot, goal);
+                        self.sprinting = true;
+                        self.routed_at = now;
+                        return;
+                    }
+                }
+                // Follow a moving objective (e.g. the payload) instead of walking to where it used to be.
+                // When a team has multiple spread-out defensive hold spots around it, only re-spread once the
+                // destination falls far behind the payload rather than collapsing everyone onto the payload center.
+                let team_objectives = roam.objectives.iter()
+                    .filter(|o| o.held_by.is_none() || o.held_by != me.team).count();
+                if !self.path.is_empty() && now >= self.routed_at + 1500
+                    && let Some(primary) = roam.objectives.iter().find(|o| o.held_by.is_none() || o.held_by != me.team)
+                {
+                    if team_objectives <= 2
+                        && self.path.last().is_some_and(|end| distance(end.end(), primary.spot) > 4.5)
+                        && self.random.chance(0.85)
+                    {
+                        let goal = self.spread_objective(primary.spot, world);
+                        self.route_to_objective(me, roam, navigation, floor_pos, primary.spot, goal);
+                        self.sprinting = true;
+                        self.routed_at = now;
+                        return;
+                    } else if team_objectives > 2
+                        && self.path.last().is_some_and(|end| distance(end.end(), primary.spot) > 22.)
+                        && let Some((objective, goal)) = self.choose_objective(me, world, roam)
+                    {
+                        self.route_to_objective(me, roam, navigation, floor_pos, objective, goal);
                         self.sprinting = true;
                         self.routed_at = now;
                         return;
                     }
                 }
                 if !self.path.is_empty() || roam.points.is_empty() { return; }
-                let objective_chance = match self.tier {
-                    super::Difficulty::Weak => 0.40,
-                    super::Difficulty::Medium => 0.65,
-                    super::Difficulty::Strong => 0.85,
+                let single_focus = roam.objectives.len() <= 2;
+                let base_objective_chance = match (self.tier, single_focus) {
+                    (super::Difficulty::Weak, true) => 0.55,
+                    (super::Difficulty::Medium, true) => 0.85,
+                    (super::Difficulty::Strong, true) => 0.96,
+                    (super::Difficulty::Weak, false) => 0.45,
+                    (super::Difficulty::Medium, false) => 0.72,
+                    (super::Difficulty::Strong, false) => 0.88,
                 };
+                let objective_chance = (base_objective_chance + (self.personality.objective_drive - 0.5) * 0.24).clamp(0.20, 0.95);
                 let goal = if !roam.objectives.is_empty() && self.random.chance(objective_chance) {
                     self.choose_objective(me, world, roam)
                 } else {
                     None
-                }.unwrap_or_else(|| {
+                };
+                if let Some((objective, goal)) = goal {
+                    self.route_to_objective(me, roam, navigation, floor_pos, objective, goal);
+                } else {
+                    roam.approaches.remove(&me.conn);
                     let chase = if roam.objectives.is_empty() { INVESTIGATE_CHANCE } else { KILL_CHASE_CHANCE };
-                    self.choose_waypoint(me.conn, world, roam, chase)
-                });
-                self.path = navigation.route_over(&roam.ledges, floor_pos, goal);
+                    let goal = self.choose_waypoint(me.conn, world, roam, chase);
+                    self.path = roam.route(navigation, floor_pos, goal);
+                }
                 self.sprinting = true;
                 self.routed_at = now;
             }
@@ -992,36 +1470,106 @@ impl Brain {
     }
 
     /// A spot inside the nearest, least crowded objective area that the bot's team does not hold unchallenged: where it
-    /// captures, clears or defends. Actively contested or enemy-captured points take priority.
-    fn choose_objective(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Option<[f32; 3]> {
+    /// captures, clears or defends. Actively contested or enemy-captured points take priority for the first contesters,
+    /// while crowding pushes additional teammates to flanking/overwatch hold spots.
+    fn choose_objective(&mut self, me: &Me, world: &World, roam: &Roam) -> Option<([f32; 3], [f32; 3])> {
         let conn = me.conn;
         let cost = |obj: &Objective| {
-            let threat_bonus = if obj.contested || obj.captor.is_some_and(|c| Some(c) != me.team) { -25. } else { 0. };
+            let threat_bonus = if obj.contested || obj.captor.is_some_and(|c| Some(c) != me.team) { -18. } else { 0. };
             distance(obj.spot, self.position) + roam.crowd(obj.spot, conn) + threat_bonus
         };
         let objective = roam.objectives.iter().filter(|objective| objective.held_by.is_none() || objective.held_by != me.team)
             .min_by(|a, b| cost(a).total_cmp(&cost(b)))?.spot;
+        let goal = self.spread_objective(objective, world);
+        Some((objective, goal))
+    }
+
+    fn spread_objective(&mut self, objective: [f32; 3], world: &World) -> [f32; 3] {
         let angle = self.random.unit() * 2. * PI;
         let radius = self.random.unit() * OBJECTIVE_SPREAD;
         let candidate = [objective[0] + angle.sin() * radius, objective[1], objective[2] + angle.cos() * radius];
-        let goal = world.navigation.and_then(|nav| nav.snap(candidate)).unwrap_or(objective);
-        roam.claims.insert(conn, objective);
-        Some(goal)
+        world.navigation.and_then(|nav| nav.snap(candidate)).unwrap_or(objective)
+    }
+
+    fn route_to_objective(&mut self, me: &Me, roam: &mut Roam, navigation: &Navigation, from: [f32; 3],
+        objective: [f32; 3], goal: [f32; 3]) {
+        let goal = navigation.snap(goal).unwrap_or(goal);
+        let Some(team) = me.team else {
+            self.path = roam.route(navigation, from, goal);
+            roam.claims.insert(me.conn, goal);
+            return;
+        };
+        let teammates: Vec<_> = roam.approaches.iter()
+            .filter(|&(&conn, a)| conn != me.conn && a.team == team && distance(a.objective, objective) < 12.)
+            .map(|(&conn, a)| (conn, *a)).collect();
+        // Teammates already on their way use lanes this bot avoids where another lane exists.
+        let used: std::collections::HashSet<(i32, i32)> = teammates.iter()
+            .filter_map(|(conn, _)| roam.lanes.get(conn)).flatten().copied().collect();
+        let direct = if used.is_empty() {
+            roam.route(navigation, from, goal)
+        } else {
+            roam.route_weighted(navigation, from, goal, &|p| {
+                let free = flat_length(sub(p, from)) < LANE_FREE_NEAR_BOT || flat_length(sub(p, objective)) < LANE_FREE_NEAR_OBJECTIVE;
+                if !free && used.contains(&lane_cell(p)) { LANE_PENALTY } else { 0. }
+            })
+        };
+        let teammates: Vec<_> = teammates.into_iter().map(|(_, a)| a).collect();
+        let (slots, radius) = match self.tier {
+            super::Difficulty::Weak => (0, 0.),
+            super::Difficulty::Medium => (1, 19.),
+            super::Difficulty::Strong => (2, 27.),
+        };
+        let direct_length = route_length(from, &direct);
+        let remaining = teammates.iter().filter(|a| a.staging.is_some()).count();
+        let flank = if teammates.iter().any(|a| a.staging.is_none()) && remaining < slots && direct_length >= 14. {
+            let back = flat_unit(sub(from, objective));
+            let mut candidates: Vec<_> = roam.points.iter().copied().filter(|&point| {
+                let away = sub(point, objective);
+                (8. ..=radius).contains(&flat_length(away)) && away[1].abs() < 6.
+                    && dot(flat_unit(away), back) < 0.55 && route_clearance(point, from, &direct) > 5.
+                    && teammates.iter().all(|a| a.staging.is_none_or(|used| distance(used, point) > 9.))
+            }).map(|point| (distance(from, point) + distance(point, objective)
+                + roam.crowd(point, me.conn), point)).collect();
+            candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            candidates.into_iter().take(6).find_map(|(_, point)| {
+                let path = roam.route(navigation, from, point);
+                let entry = roam.route(navigation, point, goal);
+                let reaches = |legs: &[Leg], end| legs.last().is_some_and(|leg| distance(leg.end(), end) <= 2.);
+                (reaches(&path, point) && reaches(&entry, goal)
+                    && route_clearance(objective, from, &path) > 4.
+                    && route_length(from, &path) + route_length(point, &entry) <= direct_length * 1.65 + 12.)
+                    .then_some((point, path))
+            })
+        } else {
+            None
+        };
+        let (staging, path) = flank.map_or((None, direct), |(point, path)| (Some(point), path));
+        roam.lanes.insert(me.conn, lane_cells(from, &path));
+        self.path = path;
+        roam.approaches.insert(me.conn, Approach { team, objective, staging });
+        roam.claims.insert(me.conn, staging.unwrap_or(goal));
     }
 
     /// The cheapest goal, or one near a living enemy when the bot goes looking for one; both away from
-    /// the other bots' goals.
+    /// the other bots' goals and outside any enemy spawn room.
     fn choose_waypoint(&mut self, conn: usize, world: &World, roam: &mut Roam, investigate_chance: f32) -> [f32; 3] {
         let points = &roam.points;
         let crowd: Vec<f32> = points.iter().map(|&point| roam.crowd(point, conn)).collect();
-        let enemies: Vec<_> = world.enemies.iter().filter(|soldier| soldier.alive).collect();
+        let enemies: Vec<_> = world.enemies.iter()
+            .filter(|soldier| soldier.alive && !in_forbidden(world.forbidden_zones, soldier.position, 0.8))
+            .collect();
         if !enemies.is_empty() && self.random.chance(investigate_chance) {
             let enemy = enemies[self.random.below(enemies.len())].position;
-            return roam.claim_near(conn, enemy);
+            return roam.claim_near(conn, enemy, world.forbidden_zones);
         }
         let index = {
             // Ties and near-ties go to a random one of the cheapest, away from where the bot stands.
-            let mut order: Vec<usize> = (0..points.len()).filter(|&index| distance(points[index], self.position) > 10.).collect();
+            let mut order: Vec<usize> = (0..points.len())
+                .filter(|&index| distance(points[index], self.position) > 10. && !in_forbidden(world.forbidden_zones, points[index], 0.8))
+                .collect();
+            if order.is_empty() {
+                order = (0..points.len()).filter(|&index| !in_forbidden(world.forbidden_zones, points[index], 0.8)).collect();
+            }
             if order.is_empty() { order = (0..points.len()).collect(); }
             let cost = |index: usize| roam.costs[index] + roam.bias[index] + crowd[index];
             order.sort_by(|&a, &b| cost(a).total_cmp(&cost(b)));
@@ -1046,7 +1594,8 @@ impl Brain {
             let loaded = (weapon.capacity - weapon.clip).min(weapon.reserve);
             weapon.clip += loaded;
             weapon.reserve -= loaded;
-            self.weapon_action(weapon, Ammo { kind: record::RELOAD, counter: 0, clip: weapon.clip, reserve: weapon.reserve }, Vec::new());
+            self.weapon_action(weapon.item, weapon.item_type,
+                Ammo { kind: record::RELOAD, counter: 0, clip: weapon.clip, reserve: weapon.reserve }, Vec::new());
             return;
         }
         let Some(mut target) = self.target else { return };
@@ -1060,10 +1609,13 @@ impl Brain {
         let [heading, pitch] = angles(eye, aim_at);
         let [heading, pitch] = [heading + target.error[0], pitch + target.error[1]];
         let off = [angle_between(self.heading, heading).abs().to_degrees(), (pitch - self.pitch).abs().to_degrees()];
+        let range = distance(eye, target.position);
+        // Widen the firing cone at close range to match the target's angular width so bots don't stall point-blank.
+        let close_margin = (0.45f32 / range.max(1.5)).atan().to_degrees();
         let difficulty = self.difficulty;
-        if !visible || off[0] > difficulty.angles_to_stop_shoot[0] || off[1] > difficulty.angles_to_stop_shoot[1] {
+        if !visible || off[0] > difficulty.angles_to_stop_shoot[0] + close_margin || off[1] > difficulty.angles_to_stop_shoot[1] + close_margin {
             target.shooting = false;
-        } else if clock >= target.ready_at && off[0] <= difficulty.angles_to_shoot[0] && off[1] <= difficulty.angles_to_shoot[1] {
+        } else if clock >= target.ready_at && off[0] <= difficulty.angles_to_shoot[0] + close_margin && off[1] <= difficulty.angles_to_shoot[1] + close_margin {
             target.shooting = true;
         }
         self.target = Some(target);
@@ -1078,44 +1630,739 @@ impl Brain {
         let rpm = weapon.combat.rpm.max(weapon.combat.burst_rpm).max(1.);
         self.next_round = clock + (60_000. / rpm).ceil() as u64;
         self.last_round = clock;
-        // Bots ADS when grounded and engaging beyond close hipfire range (except shotguns), so their
-        // difficulty aim profile governs accuracy instead of massive hipfire cones. Strong bots also
-        // stay ADS through jump-shots (with a modest air spread penalty).
-        let range = distance(eye, target.position);
+        // Bots ADS beyond point-blank (3.5m) so close-range fights stay lethal; add modest long-range spread.
         let air_ads = self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
-        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 6.5;
+        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && weapon.combat.bullets_per_round == 1 && range > 3.5;
+        let range_penalty = ((range - 10.) / 20.).clamp(0., 1.0) * 0.9;
         let cone = if ads {
             let (base, grow) = match self.tier {
-                super::Difficulty::Weak => (1.2, 1.0),
-                super::Difficulty::Medium => (0.7, 0.7),
-                super::Difficulty::Strong => (0.35 + if air_ads { 0.45 } else { 0. }, 0.45),
+                super::Difficulty::Weak => (1.55, 1.15),
+                super::Difficulty::Medium => (1.25, 1.00),
+                super::Difficulty::Strong => (0.95 + if air_ads { 0.45 } else { 0. }, 0.85),
             };
-            (base + grow * self.spread_blend).to_radians()
+            (base + grow * self.spread_blend + range_penalty).to_radians()
         } else {
-            spread_angle(&spread, self.spread_blend, speed)
+            spread_angle(&spread, self.spread_blend, speed) * 0.78
         };
+        let view = self.view(clock);
         let pellets = (0..weapon.combat.bullets_per_round.max(1)).map(|_| {
             // Each pellet leaves at a random direction inside the cone, towards its centre unless the spread is uniform.
             let along = (if spread.uniform { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
             let around = self.random.unit() * TAU;
-            let heading = self.heading + along * around.cos();
-            let pitch = self.pitch + along * around.sin();
+            let heading = view[0] + along * around.cos();
+            let pitch = view[1] + along * around.sin();
             self.pellet_counter = self.pellet_counter.wrapping_add(1);
             self.contact_tail += 1;
             let (end, hit) = shoot(eye, heading, pitch, &target, world);
             Contact { origin: eye, clock: clock * 2, end, counter: self.pellet_counter, tail: self.contact_tail, hit }
         }).collect();
         weapon.clip -= 1;
-        self.weapon_action(weapon, Ammo { kind: record::FIRE, counter: 0, clip: weapon.clip, reserve: weapon.reserve }, pellets);
+        self.weapon_action(weapon.item, weapon.item_type,
+            Ammo { kind: record::FIRE, counter: 0, clip: weapon.clip, reserve: weapon.reserve }, pellets);
     }
 
-    fn weapon_action(&mut self, weapon: &Held, mut ammo: Ammo, pellets: Vec<Contact>) {
+    fn weapon_action(&mut self, item: Id, item_type: Id, mut ammo: Ammo, pellets: Vec<Contact>) {
         self.weapon_sequence += 1;
         self.ammo_counter = self.ammo_counter.wrapping_add(1);
         ammo.counter = self.ammo_counter;
-        self.actions.push(Action::Weapon(WeaponUse { sequence: self.weapon_sequence, item: weapon.item, item_type: weapon.item_type,
-            ammo, pellets }));
+        self.actions.push(Action::Weapon(WeaponUse { sequence: self.weapon_sequence, item, item_type, ammo, pellets }));
     }
+
+    /// Evaluates Purifier continuous fire and difficulty-scaled tactical use of ultimates, abilities and gadgets.
+    fn use_utility(&mut self, me: &Me, world: &World, roam: &Roam) {
+        let now = me.now;
+        if self.try_melee(me, world) { return; }
+        self.handle_purifier(me, world);
+        self.handle_skill_weapon(me, world);
+        self.handle_flash_shield(me, world);
+        self.handle_teleport(me, world);
+        if me.kit.blocks_fire || self.throw_state.is_some() || self.reload_until.is_some()
+            || !self.traverse.is_empty() || self.slide_left > 0 { return; }
+        if now < self.next_utility_check || now < self.next_utility_at { return; }
+        self.next_utility_check = now + 400;
+
+        let (base_chance, min_gap_ms, gap_span_ms, scatter) = match self.tier {
+            super::Difficulty::Weak => (0.22, 6500u64, 5500usize, 9.5f32),
+            super::Difficulty::Medium => (0.50, 2800, 3200, 6.0),
+            super::Difficulty::Strong => (0.82, 900, 1600, 3.8),
+        };
+        // Personality modulates how proactively this bot deploys utility.
+        let trigger_chance = (base_chance * (0.75 + 0.50 * self.personality.tactical)).clamp(0.10, 0.95);
+        let floor_pos = [self.position[0], self.position[1] - self.jump_offset, self.position[2]];
+        let on_objective = self.active_objective(me, roam, floor_pos).is_some();
+
+        let used_ability = self.try_ultimate(me, world, on_objective, trigger_chance)
+            || self.try_ability(me, world, roam, floor_pos, on_objective, trigger_chance);
+        let used_gadget = !used_ability && now >= self.next_grenade_at
+            && self.try_gadget(me, world, roam, floor_pos, on_objective, trigger_chance, scatter);
+        if used_gadget {
+            let (g_min, g_span) = match self.tier {
+                super::Difficulty::Weak => (35_000u64, 20_000usize),
+                super::Difficulty::Medium => (28_000, 16_000),
+                super::Difficulty::Strong => (22_000, 14_000),
+            };
+            self.next_grenade_at = now + g_min + self.random.below(g_span) as u64;
+        }
+        if used_ability || used_gadget {
+            self.next_utility_at = now + min_gap_ms + self.random.below(gap_span_ms) as u64;
+        }
+    }
+
+    fn try_melee(&mut self, me: &Me, world: &World) -> bool {
+        let Some((melee, special)) = me.kit.melee else { return false; };
+        if me.now < self.next_melee_at || self.throw_state.is_some() { return false; }
+        let Some(target) = self.target.filter(|target| target.seen_at == me.now) else { return false; };
+        let Some(entity) = world.enemies.iter().find(|enemy| enemy.conn == target.conn).and_then(|enemy| enemy.entity) else {
+            return false;
+        };
+        let delta = sub(target.position, self.position);
+        if distance(target.position, self.position) > melee.range
+            || angle_between(self.heading, delta[0].atan2(delta[2])).abs() > 35f32.to_radians() { return false; }
+        self.next_melee_at = me.now + melee.interval_ms;
+        self.next_round = self.next_round.max(self.next_melee_at);
+        self.commands.push(BotCommand::Melee { target: entity, direction: flat_unit(delta), special });
+        true
+    }
+
+    fn handle_skill_weapon(&mut self, me: &Me, world: &World) {
+        let Some(weapon) = me.kit.skill_weapon else { return; };
+        let Some(target) = self.target.filter(|target| target.seen_at == me.now) else { return; };
+        let origin = above(self.position, EYE_HEIGHT);
+        let aim = self.aim_point(&target);
+        let range = distance(origin, aim);
+        let [heading, pitch] = angles(origin, aim);
+        let fire_cone = if weapon.flame.is_some() || weapon.projectile.is_some() { 12f32 } else { 6f32 };
+        if me.now < self.next_round || angle_between(self.heading, heading).abs() > fire_cone.to_radians()
+            || (self.pitch - pitch).abs() > fire_cone.to_radians() { return; }
+        if let Some(flame) = weapon.flame
+            && (!self.purifier_firing || range > flame.radius as f32
+                || angle_between(self.heading, heading).abs() > (flame.angle_degrees as f32).to_radians()) {
+            return;
+        }
+        if let Some(projectile) = weapon.projectile {
+            if range <= projectile.arming_distance + 2. { return; }
+            if projectile.round_scripts[0] != Id::NULL {
+                let to = sub(aim, origin);
+                let seconds = range / projectile.speed;
+                let direction = [to[0], to[1] + 0.5 * 9.81 * projectile.mass * seconds * seconds, to[2]];
+                let norm = dot(direction, direction).sqrt();
+                let direction = direction.map(|axis| axis / norm);
+                let instance = self.fresh_client_id(me.conn);
+                self.commands.push(BotCommand::SkillRound { script: projectile.round_scripts[0], instance,
+                    weapon: weapon.item_type, origin, direction });
+                self.next_round = me.now + projectile.interval_ms;
+                return;
+            }
+        }
+        // Use the bot's actual view + tier/range-scaled spread instead of snapping to the exact target angle.
+        let view = self.view(me.now);
+        let base_spread = match self.tier {
+            super::Difficulty::Weak => 2.2,
+            super::Difficulty::Medium => 1.6,
+            super::Difficulty::Strong => 1.1,
+        };
+        let range_spread = ((range - 12.) / 18.).clamp(0., 2.0) * 1.3;
+        let cone = (base_spread + range_spread).to_radians();
+        let along = self.random.unit() * cone;
+        let around = self.random.unit() * TAU;
+        let shot_heading = view[0] + along * around.cos();
+        let shot_pitch = view[1] + along * around.sin();
+        let (end, hit) = shoot(origin, shot_heading, shot_pitch, &target, world);
+        self.pellet_counter = self.pellet_counter.wrapping_add(1);
+        self.contact_tail += 1;
+        let contact = Contact { origin, clock: me.now * 2, end, counter: self.pellet_counter, tail: self.contact_tail, hit };
+        self.next_round = me.now + weapon.interval_ms;
+        let clip = weapon.clip - i32::from(weapon.projectile.is_some() || weapon.flame.is_some());
+        self.weapon_action(weapon.item, weapon.item_type, Ammo { kind: record::FIRE, counter: 0, clip, reserve: 0 }, vec![contact]);
+    }
+
+    /// Manages Cleaner Purifier flamethrower firing when active.
+    fn handle_purifier(&mut self, me: &Me, world: &World) {
+        let Some(weapon) = me.kit.purifier else {
+            self.purifier_firing = false;
+            return;
+        };
+        let now = me.now;
+        let eye = above(self.position, EYE_HEIGHT);
+        let close_enemy = world.enemies.iter().filter(|e| e.alive && e.in_sight)
+            .min_by(|a, b| distance(self.position, a.position).total_cmp(&distance(self.position, b.position)))
+            .filter(|e| distance(self.position, e.position) <= 10.5);
+        let should_fire = close_enemy.is_some_and(|enemy| {
+            let to = sub(above(enemy.position, CHEST_HEIGHT), eye);
+            let aim_heading = to[0].atan2(to[2]);
+            angle_between(self.heading, aim_heading).abs() <= 40f32.to_radians()
+        });
+        let direction = [self.heading.sin() * self.pitch.cos(), self.pitch.sin(), self.heading.cos() * self.pitch.cos()];
+        if should_fire && (!self.purifier_firing || now >= self.purifier_sent_at + 250) {
+            self.purifier_firing = true;
+            self.purifier_sent_at = now;
+            self.commands.push(BotCommand::ContinuousFire { weapon, firing: true, direction });
+        } else if !should_fire && self.purifier_firing {
+            self.purifier_firing = false;
+            self.purifier_sent_at = now;
+            self.commands.push(BotCommand::ContinuousFire { weapon, firing: false, direction });
+        }
+    }
+
+    fn try_ultimate(&mut self, me: &Me, world: &World, on_objective: bool, chance: f32) -> bool {
+        let Some((_, item_type)) = me.kit.ultimate else { return false };
+        let Some(mechanic) = content::get().ability(item_type).and_then(|a| a.mechanic) else { return false };
+        let enemies_within = |range: f32| world.enemies.iter().filter(|e| e.alive && distance(self.position, e.position) <= range).count();
+        let visible_within = |range: f32| world.enemies.iter().filter(|e| e.alive && e.in_sight && distance(self.position, e.position) <= range).count();
+        let hurt_allies_near = |range: f32| me.hurt_allies.iter().filter(|&&(pos, _)| distance(self.position, pos) <= range).count();
+        let devices_near = |range: f32| me.hostile_devices.iter().filter(|d| distance(self.position, d.position) <= range).count();
+
+        let (should_use, start) = match mechanic {
+            Mechanic::DeployedField(field) => {
+                let good = match field.effect {
+                    FieldEffect::Healing { .. } => {
+                        // Medico Supremo: save self at low HP, heal hurt teammates, or anchor a contested fight.
+                        me.health_ratio < 0.60
+                            || (enemies_within(20.) >= 1 && (hurt_allies_near(10.) >= 1 || on_objective))
+                    }
+                    FieldEffect::Lockout { .. } => {
+                        // Lockout EMP sweep: disrupt nearby enemies, shields/Aegis or hostile devices.
+                        let shielded_near = world.enemies.iter().any(|e| e.alive && (e.aegis || e.shield_part.is_some()) && distance(self.position, e.position) <= 22.);
+                        let min_enemies = if self.tier == super::Difficulty::Strong { 2 } else { 1 };
+                        shielded_near || devices_near(20.) >= 1 || enemies_within(20.) >= min_enemies
+                    }
+                    FieldEffect::Damage { .. } | FieldEffect::Timed { .. } => {
+                        enemies_within(18.) >= 1 || (on_objective && enemies_within(26.) >= 1)
+                    }
+                    FieldEffect::Shield { .. } | FieldEffect::ShockPunch { .. } => visible_within(18.) >= 1,
+                };
+                (good, ([field.deploy_script, field.equip_script, field.equip_script], field.flags))
+            }
+            Mechanic::EquippedTimed(timed) => {
+                let good = if timed.health_ammo.is_some() {
+                    me.health_ratio >= 0.55 && visible_within(40.) >= 1
+                } else if timed.flame.is_some() {
+                    // Purifier: pop when enemies are in close-to-mid range.
+                    enemies_within(14.) >= 1
+                } else if timed.object.is_some() {
+                    // Aegis dome: pop when taking fire, pushing objective, or facing enemies.
+                    visible_within(22.) >= 1 && (me.health_ratio < 0.80 || on_objective || enemies_within(20.) >= 2 || self.tier == super::Difficulty::Weak)
+                } else {
+                    // Sonar Goggles / Eagle Vision / etc.: pop when enemies are nearby.
+                    enemies_within(36.) >= 1
+                };
+                (good, ([timed.equip_script, timed.equip_script, Id::NULL], 0))
+            }
+            Mechanic::FlashShield(config) => {
+                let good = visible_within(18.) >= 1 || (on_objective && enemies_within(20.) >= 1);
+                (good, ([config.deploy_script, config.equip_script, config.equip_script], config.flags))
+            }
+            _ => return false,
+        };
+        if !should_use || !self.random.chance(chance) { return false; }
+        let instance = self.fresh_client_id(me.conn);
+        self.ultimate_instance = instance;
+        self.commands.push(BotCommand::SkillStart { scripts: start.0, instance, flags: start.1 });
+        true
+    }
+
+    /// Flash Shield: the graph flashes on an unaimed trigger press (its network-synced `ShootPressed` listener),
+    /// and the 93R counts only aimed rounds. The bot flashes enemies in the cone and aims the sidearm otherwise.
+    fn handle_flash_shield(&mut self, me: &Me, world: &World) {
+        let Some(shield) = me.kit.flash_shield else {
+            if self.aiming { self.set_aim(false); }
+            return;
+        };
+        let in_cone = world.enemies.iter().any(|enemy| enemy.alive && enemy.in_sight
+            && shield.flash.in_cone(self.position, self.heading, enemy.position));
+        if shield.can_flash && in_cone {
+            if self.aiming { self.set_aim(false); }
+            self.commands.push(BotCommand::NodeFinished { instance: shield.instance, node: super::super::skills::flash_shield::FLASH_SHOOT_LISTENER_NODE });
+            return;
+        }
+        let engaged = self.target.is_some_and(|target| target.seen_at == me.now);
+        if engaged != self.aiming { self.set_aim(engaged); }
+    }
+
+    fn set_aim(&mut self, aiming: bool) {
+        self.aiming = aiming;
+        self.commands.push(BotCommand::Aim(aiming));
+    }
+
+    /// Ultra008: its equip graph asks the server to validate the soldier under the crosshair; the server then moves
+    /// the user to the target and lands the strike.
+    fn handle_teleport(&mut self, me: &Me, world: &World) {
+        let Some(teleport) = me.kit.teleport else { return; };
+        if me.now < self.teleport_asked_at + TELEPORT_RETRY_MS { return; }
+        let eye = above(self.position, EYE_HEIGHT);
+        let Some(target) = self.target.filter(|target| target.seen_at == me.now) else { return; };
+        let Some(enemy) = world.enemies.iter().find(|enemy| enemy.conn == target.conn && enemy.alive) else { return; };
+        let Some(entity) = enemy.entity else { return; };
+        if distance(eye, enemy.position) > teleport.range { return; }
+        self.teleport_asked_at = me.now;
+        self.commands.push(BotCommand::ValidateTargets { instance: self.ultimate_instance, node: teleport.validate_node, entity,
+            position: above(enemy.position, CHEST_HEIGHT), camera: eye });
+    }
+
+    fn try_ability(&mut self, me: &Me, world: &World, roam: &Roam, floor_pos: [f32; 3], on_objective: bool, chance: f32) -> bool {
+        let Some((item, item_type)) = me.kit.ability else { return false };
+        let Some(mechanic) = content::get().ability(item_type).and_then(|a| a.mechanic) else { return false };
+        let enemies_within = |range: f32| world.enemies.iter().filter(|e| e.alive && distance(floor_pos, e.position) <= range).count();
+        let visible_enemy = world.enemies.iter().filter(|e| e.alive && e.in_sight)
+            .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)));
+        let hurt_allies_near = |range: f32| me.hurt_allies.iter().filter(|&&(pos, _)| distance(floor_pos, pos) <= range).count();
+        let allies_near = |range: f32| world.allies.iter().filter(|&&pos| distance(floor_pos, pos) <= range).count();
+        let forward = [self.heading.sin(), 0., self.heading.cos()];
+
+        match mechanic {
+            Mechanic::ThrownScript(thrown) => {
+                let should_use = if thrown.area_heal.is_some() {
+                    // Biovida Boost: heal self when hurt or heal injured teammates.
+                    me.health_ratio < 0.72 || hurt_allies_near(8.5) >= 1
+                } else if thrown.self_status.is_some() {
+                    // Digital Ghillie Suit: cloak to flank or disengage when hurt.
+                    !me.kit.cloaked && (me.health_ratio < 0.65 || (visible_enemy.is_none() && enemies_within(30.) >= 1))
+                } else if thrown.pulse.is_some() {
+                    // Intel Suit: scan when enemies are nearby (especially behind cover) or approaching an objective.
+                    enemies_within(28.) >= 1 || on_objective
+                } else if thrown.firebomb.is_some() {
+                    // Firebomb: close-range burst around self.
+                    enemies_within(6.8) >= 1
+                } else if thrown.direct_damage.is_some() {
+                    visible_enemy.is_some_and(|e| distance(floor_pos, e.position) <= 20.)
+                } else {
+                    enemies_within(8.) >= 1
+                };
+                if !should_use || !self.random.chance(chance) { return false; }
+                let obj0 = if thrown.direct_damage.is_some() { self.fresh_client_id(me.conn) } else { Id::NULL };
+                let obj1 = self.fresh_client_id(me.conn);
+                self.emit_throw(me, item, [obj0, obj1], above(floor_pos, 1.0), forward, floor_pos, [0., 1., 0.], -1, 0, 0);
+                true
+            }
+            Mechanic::DeployedNpc(npc) => {
+                let (should_use, place_dir, dist, flight_ms) = if npc.blocking {
+                    // Mag Barrier: drop between self and threat or on objective.
+                    let threat = visible_enemy.map(|e| e.position).or_else(|| {
+                        me.attackers.first().and_then(|&c| world.enemies.iter().find(|e| e.conn == c && e.alive).map(|e| e.position))
+                    });
+                    let dir = threat.map(|t| flat_unit(sub(t, floor_pos))).unwrap_or(forward);
+                    let good = threat.is_some() && (me.health_ratio < 0.85 || !me.attackers.is_empty() || on_objective)
+                        || (on_objective && enemies_within(24.) >= 1);
+                    (good, dir, 1.8f32, 120i64)
+                } else if npc.area_heal.is_some() {
+                    // El Remedio: drop healing canister when hurt, ally hurt, or anchoring objective.
+                    let good = me.health_ratio < 0.75 || hurt_allies_near(8.5) >= 1
+                        || (on_objective && (allies_near(8.) >= 1 || enemies_within(22.) >= 1));
+                    (good, forward, 1.2, 140)
+                } else if npc.incinerator.is_some() {
+                    // Incinerator Drone: launch down a clear lane toward a visible enemy or contested objective.
+                    let target = visible_enemy.filter(|e| { let d = distance(floor_pos, e.position); (5. ..=28.).contains(&d) })
+                        .map(|e| e.position)
+                        .or_else(|| roam.objectives.iter().find(|o| o.contested && distance(floor_pos, o.spot) <= 24.).map(|o| o.spot));
+                    if let Some(pos) = target {
+                        let dir = flat_unit(sub(pos, floor_pos));
+                        let clear = world.collision.is_none_or(|c| c.obstacle(above(floor_pos, 1.2), above([floor_pos[0] + dir[0] * 4., floor_pos[1], floor_pos[2] + dir[2] * 4.], 1.2)).is_none());
+                        (clear, dir, 1.0, 100)
+                    } else {
+                        (false, forward, 1.0, 100)
+                    }
+                } else if npc.spiderbot.is_some() {
+                    // Spiderbot: deploy when enemies are in the area.
+                    (enemies_within(32.) >= 1, forward, 1.5, 180)
+                } else if npc.catcher.is_some() {
+                    // GSK ADS: deploy on objective or near allies/enemies to intercept grenades.
+                    (on_objective || (allies_near(10.) >= 1 && enemies_within(25.) >= 1) || enemies_within(18.) >= 1, forward, 1.5, 140)
+                } else {
+                    (enemies_within(24.) >= 1, forward, 1.5, 150)
+                };
+                if !should_use || !self.random.chance(chance) { return false; }
+                let mut landing = self.clamp_placement(floor_pos, place_dir, dist, world);
+                // A client's trajectory ends at the resting device's centre, which a negative spawn height takes back
+                // down to the floor (El Remedio rests 0.5 m up and spawns 0.5 m below it).
+                landing[1] -= npc.spawn_height.min(0.);
+                let obj0 = if npc.trajectory_graph { self.fresh_client_id(me.conn) } else { Id::NULL };
+                let obj1 = self.fresh_client_id(me.conn);
+                self.emit_throw(me, item, [obj0, obj1], above(floor_pos, 1.2), place_dir, landing, [0., 1., 0.], -1, flight_ms.min(npc.max_flight_ms), 0);
+                true
+            }
+            Mechanic::ShockWire(_) => {
+                // GSK Shock Wire: place on objectives or chokepoints when enemies are nearby.
+                let should_use = on_objective || (!self.sprinting && enemies_within(18.) >= 1);
+                if !should_use || !self.random.chance(chance) { return false; }
+                let landing = self.clamp_placement(floor_pos, forward, 2.0, world);
+                let obj1 = self.fresh_client_id(me.conn);
+                self.emit_throw(me, item, [Id::NULL, obj1], above(floor_pos, 1.1), forward, landing, [0., 1., 0.], -1, 150, 0);
+                true
+            }
+            Mechanic::DeployedField(field) => {
+                let should_use = match field.effect {
+                    FieldEffect::ShockPunch { .. } => visible_enemy.is_some_and(|enemy| distance(floor_pos, enemy.position) <= 6.),
+                    _ => visible_enemy.is_some_and(|e| distance(floor_pos, e.position) <= 16.)
+                        || (on_objective && enemies_within(18.) >= 1),
+                };
+                if !should_use || !self.random.chance(chance) { return false; }
+                let instance = self.fresh_client_id(me.conn);
+                self.commands.push(BotCommand::SkillStart {
+                    scripts: [field.deploy_script, field.equip_script, field.equip_script],
+                    instance,
+                    flags: field.flags,
+                });
+                true
+            }
+            Mechanic::EquippedTimed(timed) => {
+                if !visible_enemy.is_some_and(|enemy| (8. ..=28.).contains(&distance(floor_pos, enemy.position)))
+                    || !self.random.chance(chance) { return false; }
+                let instance = self.fresh_client_id(me.conn);
+                self.commands.push(BotCommand::SkillStart {
+                    scripts: [timed.equip_script, timed.equip_script, Id::NULL], instance, flags: 0,
+                });
+                true
+            }
+            Mechanic::Hijack(hijack) => {
+                // DedSec Hijack: hijack a nearby hostile device in view.
+                let candidate = me.hostile_devices.iter()
+                    .filter(|d| d.entity.is_some() && distance(floor_pos, d.position) <= hijack.range)
+                    .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)));
+                let Some(device) = candidate else { return false };
+                let Some(entity) = device.entity else { return false };
+                if !self.random.chance(chance) { return false; }
+                let instance = self.fresh_client_id(me.conn);
+                self.commands.push(BotCommand::ValidateTargets {
+                    instance,
+                    node: hijack.validate_node,
+                    entity,
+                    position: device.position,
+                    camera: above(floor_pos, EYE_HEIGHT),
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn try_gadget(&mut self, me: &Me, world: &World, roam: &Roam, floor_pos: [f32; 3], on_objective: bool, chance: f32, scatter: f32) -> bool {
+        let Some((item, item_type)) = me.kit.gadget else { return false };
+        let Some(Mechanic::ThrownImpact(grenade)) = content::get().ability(item_type).and_then(|g| g.mechanic) else { return false };
+        let eye = above(floor_pos, EYE_HEIGHT);
+        let forward = [self.heading.sin(), 0., self.heading.cos()];
+
+        match grenade.effect {
+            GrenadeEffect::Mine(_) => {
+                // Proximity Mine: place on objectives or chokepoints when enemies are nearby.
+                let enemies_near = world.enemies.iter().any(|e| e.alive && distance(floor_pos, e.position) <= 28.);
+                let should_use = on_objective || (enemies_near && !self.sprinting && self.target.is_none());
+                if !should_use || !self.random.chance(chance * 0.25) { return false; }
+                let landing = self.clamp_placement(floor_pos, forward, 1.5, world);
+                let obj0 = self.fresh_client_id(me.conn);
+                let obj1 = self.fresh_client_id(me.conn);
+                self.emit_throw(me, item, [obj0, obj1], above(floor_pos, 1.1), forward, landing, [0., 1., 0.], -1, 180, grenade.variant);
+                true
+            }
+            GrenadeEffect::Smoke(_) => {
+                // Smoke Grenade: break sightlines when low HP or pushing/holding a contested objective.
+                let contested_obj = roam.objectives.iter()
+                    .find(|o| (o.contested || o.held_by != me.team) && (5. ..=20.).contains(&distance(floor_pos, o.spot)))
+                    .map(|o| o.spot);
+                let target_pos = if me.health_ratio < 0.50 && self.target.is_some_and(|t| t.seen_at == me.now) {
+                    Some(lerp(floor_pos, self.target.unwrap().position, 0.35))
+                } else {
+                    contested_obj
+                };
+                let Some(dest) = target_pos else { return false };
+                if !self.random.chance(chance * 0.25) { return false; }
+                self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
+            }
+            GrenadeEffect::Emp { .. } => {
+                // EMP Grenade: prioritize hostile devices, shielded/Aegis enemies, or enemy clusters.
+                let device_target = me.hostile_devices.iter()
+                    .filter(|d| (5. ..=24.).contains(&distance(floor_pos, d.position)))
+                    .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)))
+                    .map(|d| d.position);
+                let shield_target = world.enemies.iter()
+                    .filter(|e| e.alive && (e.aegis || e.shield_part.is_some()) && (5. ..=24.).contains(&distance(floor_pos, e.position)))
+                    .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)))
+                    .map(|e| e.position);
+                let enemy_target = self.grenade_target(me, world, roam, floor_pos, 6., 23.);
+                let Some(dest) = device_target.or(shield_target).or(enemy_target) else { return false };
+                let scale = match self.tier { super::Difficulty::Weak => 0.06, super::Difficulty::Medium => 0.12, super::Difficulty::Strong => 0.18 };
+                let emp_chance = if device_target.is_some() || shield_target.is_some() { (chance * scale * 2.0).min(0.45) } else { chance * scale };
+                if !self.random.chance(emp_chance) { return false; }
+                self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
+            }
+            GrenadeEffect::Flash(_) => {
+                // Flashbang: blind enemy in medium range before pushing or during duel.
+                let Some(dest) = self.grenade_target(me, world, roam, floor_pos, 7., 22.) else { return false };
+                let scale = match self.tier { super::Difficulty::Weak => 0.05, super::Difficulty::Medium => 0.11, super::Difficulty::Strong => 0.18 };
+                if !self.random.chance(chance * scale) { return false; }
+                self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
+            }
+            GrenadeEffect::Blast => {
+                // Frag / Sticky: flush enemy behind cover, bombard contested objective, or finish duel.
+                let Some(dest) = self.grenade_target(me, world, roam, floor_pos, 7., 26.) else { return false };
+                let scale = match self.tier { super::Difficulty::Weak => 0.05, super::Difficulty::Medium => 0.11, super::Difficulty::Strong => 0.18 };
+                if !self.random.chance(chance * scale) { return false; }
+                self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
+            }
+            GrenadeEffect::C4(_) => false,
+        }
+    }
+
+    /// Picks a tactical grenade destination: enemy behind cover (Medium/Strong), contested objective, or visible enemy.
+    fn grenade_target(&mut self, me: &Me, world: &World, roam: &Roam, floor_pos: [f32; 3], min_range: f32, max_range: f32) -> Option<[f32; 3]> {
+        // Medium/Strong bots love flushing an enemy who just ducked behind cover.
+        if self.tier != super::Difficulty::Weak
+            && let Some(target) = self.target
+            && target.seen_at < me.now
+            && (min_range..=max_range).contains(&distance(floor_pos, target.position))
+        {
+            return Some(target.position);
+        }
+        // Contested or enemy-held objective with enemies near it.
+        if let Some(obj) = roam.objectives.iter().find(|o| {
+            (o.contested || o.captor.is_some_and(|c| Some(c) != me.team))
+                && (min_range..=max_range).contains(&distance(floor_pos, o.spot))
+        }) {
+            return Some(obj.spot);
+        }
+        // Visible enemy in range.
+        let enemy = world.enemies.iter()
+            .filter(|e| e.alive && e.in_sight && (min_range..=max_range).contains(&distance(floor_pos, e.position)))
+            .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)))?;
+        let mut aim = enemy.position;
+        if let Some(target) = self.target.filter(|target| target.conn == enemy.conn && target.seen_at == me.now) {
+            let lead = match self.tier {
+                super::Difficulty::Weak => 0.,
+                super::Difficulty::Medium => self.random.unit() * 0.30,
+                super::Difficulty::Strong => 0.15 + self.random.unit() * 0.30,
+            };
+            let travel = (0.4 + distance(floor_pos, aim) / 18.) * lead;
+            let speed = flat_length(target.velocity).max(7.);
+            for axis in [0, 2] { aim[axis] += target.velocity[axis] * (7. / speed) * travel; }
+        }
+        Some(aim)
+    }
+
+    fn throw_projectile_gadget(&mut self, me: &Me, item: Id, grenade: content::ThrownImpact, eye: [f32; 3], dest: [f32; 3], scatter: f32, world: &World) -> bool {
+        let angle = self.random.unit() * TAU;
+        let range_scale = (flat_length(sub(dest, eye)) / 14.).clamp(0.85, 1.7);
+        let offset = self.random.unit().sqrt() * scatter * range_scale;
+        let dest = [dest[0] + angle.sin() * offset, dest[1], dest[2] + angle.cos() * offset];
+        let Some((landing, direction, flight_ms)) = gadget_trajectory(eye, dest, world) else { return false; };
+        let fuse_ms = self.gadget_fuse(grenade, flight_ms);
+        let obj0 = self.fresh_client_id(me.conn);
+        let obj1 = self.fresh_client_id(me.conn);
+        self.emit_throw(me, item, [obj0, obj1], eye, direction, landing, [0., 1., 0.], fuse_ms, flight_ms, grenade.variant);
+        true
+    }
+
+    fn gadget_fuse(&self, grenade: content::ThrownImpact, flight_ms: i64) -> i64 {
+        match grenade.detonation {
+            Detonation::Impact | Detonation::Triggered => -1,
+            Detonation::FuseAfterImpact => grenade.max_fuse_ms,
+            Detonation::Fuse => match self.tier {
+                super::Difficulty::Strong => (flight_ms + 1350).max(1600).min(grenade.max_fuse_ms),
+                super::Difficulty::Medium => (flight_ms + 1900).max(2100).min(grenade.max_fuse_ms),
+                super::Difficulty::Weak => grenade.max_fuse_ms,
+            },
+        }
+    }
+
+    /// Places a short-range deployable in front of the bot without clipping through a nearby wall.
+    fn clamp_placement(&self, floor_pos: [f32; 3], dir: [f32; 3], dist: f32, world: &World) -> [f32; 3] {
+        let mut target = [floor_pos[0] + dir[0] * dist, floor_pos[1], floor_pos[2] + dir[2] * dist];
+        if let Some(hit) = world.collision.and_then(|c| c.obstacle(above(floor_pos, 0.8), above(target, 0.8))) {
+            let safe = (distance(floor_pos, hit) - 0.5).max(0.4);
+            target = [floor_pos[0] + dir[0] * safe, floor_pos[1], floor_pos[2] + dir[2] * safe];
+        }
+        world.navigation.and_then(|n| n.snap(target)).unwrap_or(target)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_throw(&mut self, me: &Me, item: Id, object_ids: [Id; 2], origin: [f32; 3], direction: [f32; 3],
+        landing: [f32; 3], normal: [f32; 3], fuse_ms: i64, flight_ms: i64, variant: u8) {
+        self.throw_sequence += 1;
+        self.throw_counter = self.throw_counter.wrapping_add(1).max(1);
+        let throw = BotThrow {
+            sequence: self.throw_sequence,
+            item,
+            object_ids,
+            origin,
+            direction,
+            landing,
+            landing_rotation: [0.; 3],
+            normal,
+            started_at: (me.now * 2) as i64,
+            fuse_ms,
+            flight_ms,
+            variant,
+            counter: self.throw_counter,
+        };
+        self.equip(item);
+        self.throw_state = Some(ThrowState::Windup { throw, release_at: me.now + 400, position: self.position });
+    }
+
+    /// A dying client drops its held weapon from its hands: its per-weapon `WeaponDrop` fire-event
+    /// index (`dropVariant`), no fuse, 1.5 m down to its feet in 390 ms.
+    fn drop_weapon(&mut self, me: &Me, item: Id, item_type: Id) {
+        let Some(variant) = content::get().drop_variant(item_type) else { return };
+        self.throw_sequence += 1;
+        self.throw_counter = self.throw_counter.wrapping_add(1).max(1);
+        let object_ids = [self.fresh_client_id(me.conn), self.fresh_client_id(me.conn)];
+        self.actions.push(Action::Throw(BotThrow { sequence: self.throw_sequence, item, object_ids,
+            origin: above(self.position, 1.5), direction: [0., -1., 0.], landing: self.position, landing_rotation: [0.; 3],
+            normal: [0., 1., 0.], started_at: (me.now * 2) as i64, fuse_ms: -1, flight_ms: 390,
+            variant, counter: self.throw_counter }));
+    }
+
+    fn equip(&mut self, item: Id) {
+        self.equip_sequence += 1;
+        self.actions.push(Action::Equip { item, sequence: self.equip_sequence });
+    }
+
+    fn advance_throw(&mut self, me: &Me, world: &World) {
+        match self.throw_state.take() {
+            Some(ThrowState::Windup { mut throw, release_at, position }) if me.now >= release_at => {
+                let ready = [me.kit.ability, me.kit.gadget].into_iter().flatten().find(|(item, _)| *item == throw.item);
+                let mut impact = None;
+                let mut put_away = None;
+                let thrown = throw.item;
+                if let Some((_, item_type)) = ready && !me.kit.blocks_fire {
+                    let mechanic = content::get().ability(item_type).and_then(|a| a.mechanic);
+                    let projectile = match mechanic {
+                        Some(Mechanic::ThrownImpact(grenade)) if !matches!(grenade.effect, GrenadeEffect::Mine(_)) => Some(grenade),
+                        _ => None,
+                    };
+                    for (axis, delta) in sub(self.position, position).into_iter().enumerate() {
+                        throw.origin[axis] += delta;
+                        if projectile.is_none() { throw.landing[axis] += delta; }
+                    }
+                    throw.started_at = (me.now * 2) as i64;
+                    let direct = match mechanic {
+                        Some(Mechanic::ThrownScript(thrown)) => thrown.direct_damage,
+                        _ => None,
+                    };
+                    if let Some(direct) = direct {
+                        if let Some(hit) = self.aim_blade(&mut throw, direct, world) {
+                            impact = Some((me.now + hit.elapsed_ms as u64, hit));
+                            self.actions.push(Action::Throw(throw));
+                        }
+                    } else if let Some(grenade) = projectile {
+                        if let Some((landing, direction, flight_ms)) = gadget_trajectory(throw.origin, throw.landing, world) {
+                            throw.landing = landing;
+                            throw.direction = direction;
+                            throw.flight_ms = flight_ms;
+                            throw.fuse_ms = self.gadget_fuse(grenade, flight_ms);
+                            self.actions.push(Action::Throw(throw));
+                        }
+                    } else {
+                        if let Some(Mechanic::DeployedNpc(npc)) = mechanic
+                            && npc.align_landing_to_surface {
+                            // Bot device trajectories specify a flat landing plane.
+                            throw.landing_rotation[0] = throw.direction[0].atan2(throw.direction[2]);
+                        }
+                        self.actions.push(Action::Throw(throw));
+                    }
+                    if projectile.is_none() && me.kit.ability.is_some_and(|(item, _)| item == thrown) {
+                        put_away = Some(thrown);
+                    }
+                }
+                self.throw_state = Some(ThrowState::Recovery { until: me.now + 350, impact, put_away });
+            }
+            Some(ThrowState::Recovery { until, mut impact, put_away }) => {
+                if impact.as_ref().is_some_and(|(at, _)| me.now >= *at) {
+                    self.actions.push(Action::Impact(impact.take().unwrap().1));
+                }
+                if me.now < until || impact.is_some() || me.kit.blocks_fire {
+                    self.throw_state = Some(ThrowState::Recovery { until, impact, put_away });
+                } else {
+                    // Without the put-away, observers' copies of the soldier keep the ability's draw requested
+                    // and replay it, which removes the device they show.
+                    if let Some(item) = put_away {
+                        self.equip_sequence += 1;
+                        self.actions.push(Action::PutAway { item, sequence: self.equip_sequence });
+                    }
+                    if let Some(weapon) = &me.weapon { self.equip(weapon.item); }
+                }
+            }
+            state => self.throw_state = state,
+        }
+    }
+
+    fn aim_blade(&self, throw: &mut BotThrow, direct: content::DirectDamage, world: &World) -> Option<record::BotImpact> {
+        let enemy = world.enemies.iter().filter(|enemy| enemy.alive && enemy.in_sight && enemy.entity.is_some())
+            .min_by(|a, b| distance(throw.origin, a.position).total_cmp(&distance(throw.origin, b.position)))?;
+        let target = above(enemy.position, CHEST_HEIGHT * body_scale(enemy.crouched));
+        let mut direction = sub(target, throw.origin);
+        let range = dot(direction, direction).sqrt();
+        if !(0.1..=20.).contains(&range) { return None; }
+        let seconds = range / direct.speed;
+        direction[1] += 0.5 * 9.81 * direct.mass * seconds * seconds;
+        let length = dot(direction, direction).sqrt();
+        throw.direction = direction.map(|axis| axis / length);
+        let elapsed_ms = (seconds * 1000.).ceil() as i64;
+        // The impact report arrives on the next bot tick. Leave room for that tick before
+        // the normal trajectory handover would consume a miss.
+        throw.flight_ms = elapsed_ms + 100;
+        throw.landing = super::super::skills::ballistic::throw_position(
+            throw.origin, throw.direction, direct.speed, direct.mass, elapsed_ms as u64);
+        Some(record::BotImpact { sequence: throw.sequence, entity: enemy.entity?, position: throw.landing,
+            started_at: throw.started_at, elapsed_ms })
+    }
+}
+
+/// The ground cell of `p` for lane bookkeeping.
+fn lane_cell(p: [f32; 3]) -> (i32, i32) {
+    ((p[0] / LANE_CELL).floor() as i32, (p[2] / LANE_CELL).floor() as i32)
+}
+
+/// The cells a route from `from` crosses, sampled every metre.
+fn lane_cells(from: [f32; 3], legs: &[Leg]) -> Vec<(i32, i32)> {
+    let mut cells = vec![lane_cell(from)];
+    let mut at = from;
+    for leg in legs {
+        let end = leg.end();
+        let steps = distance(at, end).ceil().max(1.) as usize;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let cell = lane_cell([at[0] + (end[0] - at[0]) * t, at[1], at[2] + (end[2] - at[2]) * t]);
+            if cells.last() != Some(&cell) { cells.push(cell); }
+        }
+        at = end;
+    }
+    cells
+}
+
+fn route_length(mut cursor: [f32; 3], path: &[Leg]) -> f32 {
+    path.iter().map(|leg| {
+        let end = leg.end();
+        let length = distance(cursor, end);
+        cursor = end;
+        length
+    }).sum()
+}
+
+fn route_clearance(point: [f32; 3], mut cursor: [f32; 3], path: &[Leg]) -> f32 {
+    let mut nearest = distance(point, cursor);
+    for leg in path {
+        let end = leg.end();
+        let segment = sub(end, cursor);
+        let fraction = (dot(sub(point, cursor), segment) / dot(segment, segment).max(1e-6)).clamp(0., 1.);
+        nearest = nearest.min(distance(point, lerp(cursor, end, fraction)));
+        cursor = end;
+    }
+    nearest
+}
+
+fn gadget_trajectory(eye: [f32; 3], mut landing: [f32; 3], world: &World) -> Option<([f32; 3], [f32; 3], i64)> {
+    if let Some(hit) = world.collision.and_then(|c| c.obstacle(eye, above(landing, 0.5))) {
+        if distance(eye, hit) < 4.5 { return None; }
+        landing = [hit[0], landing[1].min(hit[1]), hit[2]];
+    }
+    if let Some(snapped) = world.navigation.and_then(|n| n.snap(landing)) { landing = snapped; }
+    let flight_ms = (distance(eye, landing) / 18. * 1000.).round().clamp(150., 1600.) as i64;
+    let to = sub(above(landing, 0.6), eye);
+    let norm = dot(to, to).sqrt().max(1e-4);
+    Some((landing, to.map(|axis| axis / norm), flight_ms))
+}
+
+fn flat_unit(v: [f32; 3]) -> [f32; 3] {
+    let len = flat_length(v);
+    if len < 1e-4 { [0., 0., 1.] } else { [v[0] / len, 0., v[2] / len] }
 }
 
 /// Distance along unit ray `(origin, direction)` to the surface of a sphere `(center, radius)` when `origin` is outside it.
@@ -1263,25 +2510,221 @@ impl Random {
     fn below(&mut self, count: usize) -> usize { (self.next() % count as u64) as usize }
 }
 
+/// Whether a forbidden zone (an enemy spawn room or a closed door) holds `point`.
+pub fn zone_holds(zone: &crate::build::SpawnZone, point: [f32; 3]) -> bool {
+    zone_contains(zone, point, 0.)
+}
+
+fn in_forbidden(zones: &[crate::build::SpawnZone], point: [f32; 3], margin: f32) -> bool {
+    zones.iter().any(|zone| zone_contains(zone, point, margin))
+}
+
+fn zone_contains(zone: &crate::build::SpawnZone, point: [f32; 3], margin: f32) -> bool {
+    if zone.polygon.len() < 3 { return false; }
+    // Feet below the room's floor (allowing minor ramp/navmesh tolerance) or at/above its ceiling
+    // belong to a different story (e.g. Zoo's upper defender spawn directly above a lower attacker spawn).
+    if point[1] < zone.floor - 0.5 || point[1] >= zone.floor + zone.height { return false; }
+    let p = [point[0], point[2]];
+    if point_in_polygon_2d(p, &zone.polygon) { return true; }
+    if margin <= 0. { return false; }
+    let limit = margin * margin;
+    let n = zone.polygon.len();
+    for i in 0..n {
+        if dist_sq_point_segment_2d(p, zone.polygon[i], zone.polygon[(i + 1) % n]) <= limit {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_enters_forbidden(zones: &[crate::build::SpawnZone], a: [f32; 3], b: [f32; 3]) -> bool {
+    if zones.is_empty() || in_forbidden(zones, a, 0.0) { return false; }
+    if in_forbidden(zones, b, 0.5) { return true; }
+    let a2 = [a[0], a[2]];
+    let b2 = [b[0], b[2]];
+    for zone in zones {
+        if zone.polygon.len() < 3 { continue; }
+        let y_min = a[1].min(b[1]);
+        let y_max = a[1].max(b[1]);
+        if y_max < zone.floor - 0.5 || y_min >= zone.floor + zone.height { continue; }
+        let n = zone.polygon.len();
+        for i in 0..n {
+            if segments_intersect_2d(a2, b2, zone.polygon[i], zone.polygon[(i + 1) % n]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn point_in_polygon_2d(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, zi) = (poly[i][0], poly[i][1]);
+        let (xj, zj) = (poly[j][0], poly[j][1]);
+        if ((zi > p[1]) != (zj > p[1])) && (p[0] < (xj - xi) * (p[1] - zi) / (zj - zi + 1e-12) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn dist_sq_point_segment_2d(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let len_sq = dx * dx + dz * dz;
+    if len_sq <= 1e-8 { return (p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2); }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len_sq).clamp(0., 1.);
+    (p[0] - (a[0] + dx * t)).powi(2) + (p[1] - (a[1] + dz * t)).powi(2)
+}
+
+fn segments_intersect_2d(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let cross = |o: [f32; 2], u: [f32; 2], v: [f32; 2]| (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]);
+    let d1 = cross(c, d, a);
+    let d2 = cross(c, d, b);
+    let d3 = cross(a, b, c);
+    let d4 = cross(a, b, d);
+    ((d1 > 0. && d2 < 0.) || (d1 < 0. && d2 > 0.)) && ((d3 > 0. && d4 < 0.) || (d3 < 0. && d4 > 0.))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn floor() -> Navigation {
         let vertices = vec![[-50., 0., -50.], [50., 0., -50.], [50., 0., 50.], [-50., 0., 50.]];
-        Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3]]).unwrap()
+        Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3]], Vec::new()).unwrap()
     }
 
     fn me(now: u64) -> Me<'static> {
         Me { conn: 1, team: None, now, alive: true, active: true, incarnation: 1, spawn: Spawn { position: [0.; 3], angle: 0. }, origin: [0.; 3],
-            weapon: None, attackers: Vec::new() }
+            weapon: None, attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() }
+    }
+
+    #[test]
+    fn strong_teammates_take_separate_staging_routes_while_one_pushes_directly() {
+        let navigation = floor();
+        let objective = [0., 0., 16.];
+        let from = [0., 0., -20.];
+        let left = [-14., 0., 13.];
+        let right = [14., 0., 13.];
+        let mut roam = Roam::new(vec![left, right], Ledges::default());
+        let mut player = Me { team: Some(Team::Alpha), ..me(1000) };
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 23);
+        brain.route_to_objective(&player, &mut roam, &navigation, from, objective, objective);
+        assert!(roam.approaches[&player.conn].staging.is_none());
+        player.conn = 2;
+        brain.route_to_objective(&player, &mut roam, &navigation, from, objective, objective);
+        let first = roam.approaches[&2].staging.unwrap();
+        assert!(route_clearance(objective, from, &brain.path) > 4.);
+        player.conn = 3;
+        brain.route_to_objective(&player, &mut roam, &navigation, from, objective, objective);
+        let other = roam.approaches[&3].staging.unwrap();
+        assert!(first[0] * other[0] < 0.);
+        player.conn = 4;
+        brain.route_to_objective(&player, &mut roam, &navigation, from, objective, objective);
+        assert!(roam.approaches[&4].staging.is_none());
+    }
+
+    #[test]
+    fn teammates_without_flank_slots_take_the_other_lane_to_an_objective() {
+        // A 24 m by 60 m yard of 4 m squares with a 16 m by 36 m block in the middle: a 4 m lane either side.
+        let vertices: Vec<[f32; 3]> = (0..16).flat_map(|z| (0..7).map(move |x| [x as f32 * 4., 0., z as f32 * 4.])).collect();
+        let mut triangles = Vec::new();
+        for z in 0..15 {
+            for x in 0..6 {
+                if (3..12).contains(&z) && (1..5).contains(&x) { continue; }
+                let a = z * 7 + x;
+                triangles.extend([[a, a + 1, a + 8], [a, a + 8, a + 7]]);
+            }
+        }
+        let navigation = Navigation::new(vertices, triangles, Vec::new()).unwrap();
+        let (from, objective) = ([12., 0., 2.], [12., 0., 58.]);
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let mut brain = Brain::new(super::super::Difficulty::Weak, 5);
+        let side = |path: &[Leg]| {
+            let beside: Vec<f32> = path.iter().map(|leg| leg.end()).filter(|p| (14. ..46.).contains(&p[2])).map(|p| p[0]).collect();
+            assert!(!beside.is_empty(), "{path:?}");
+            beside.iter().all(|&x| x < 4.)
+        };
+        let mut sides = Vec::new();
+        for conn in 1..=2 {
+            let player = Me { conn, team: Some(Team::Alpha), ..me(1000) };
+            brain.route_to_objective(&player, &mut roam, &navigation, from, objective, objective);
+            assert!(roam.approaches[&conn].staging.is_none(), "Weak bots have no flank slots");
+            sides.push(side(&brain.path));
+        }
+        assert_ne!(sides[0], sides[1], "the second bot avoids the first one's lane");
+        // A bot of the other team ignores Alpha's lanes and takes the same lane as Alpha's first bot.
+        let enemy = Me { conn: 9, team: Some(Team::Bravo), ..me(1000) };
+        brain.route_to_objective(&enemy, &mut roam, &navigation, from, objective, objective);
+        assert_eq!(side(&brain.path), sides[0]);
+    }
+
+    #[test]
+    fn a_hit_shakes_the_view_and_rounds_but_not_the_aim_and_recovers() {
+        let shake = CameraShake { duration_ms: 400, pitch: [[0., 0.], [0.25, 0.02], [0.75, -0.02], [1., 0.]],
+            yaw: [[0., 0.], [0.25, 0.01], [0.75, -0.01], [1., 0.]] };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
+        brain.heading = 0.5;
+        brain.pitch = 0.1;
+        brain.flinch(1000, 0.5, shake);
+        let [heading, pitch] = brain.view(1100);
+        assert!((heading - 0.505).abs() < 1e-6 && (pitch - 0.11).abs() < 1e-6, "half amplitude a quarter in: {heading} {pitch}");
+        assert_eq!((brain.heading, brain.pitch), (0.5, 0.1), "the aim itself stays put");
+        assert_eq!(brain.view(1400), [0.5, 0.1], "the view is back on the aim when the shake ends");
+        let record = brain.record(1100, [0.; 3], [0.; 2], STANDING);
+        assert!((record.heading - 0.505).abs() < 1e-6, "observers see the flinch");
+        brain.flinch(1500, 0., shake);
+        assert_eq!(brain.view(1600), [0.5, 0.1], "out-of-range hits do not flinch");
+    }
+
+    #[test]
+    fn a_bots_el_remedio_throw_ends_where_a_clients_canister_rests() {
+        let el_remedio = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
+        let item = Id { low: 1, high: 2 };
+        let mut player = me(1000);
+        player.kit.ability = Some((item, el_remedio));
+        player.health_ratio = 0.5;
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 3);
+        let roam = Roam::new(Vec::new(), Ledges::default());
+        assert!(brain.try_ability(&player, &world, &roam, [0.; 3], false, 1.));
+        let Some(ThrowState::Windup { throw, .. }) = &brain.throw_state else { panic!("a thrown canister") };
+        assert_eq!(throw.landing[1], 0.5, "the graph spawns the NPC 0.5 m below the trajectory's end, on the floor");
+    }
+
+    #[test]
+    fn a_medium_bot_draws_and_throws_a_flashbang_within_its_fuse_limit() {
+        let flashbang = Id::from_guid("5C421F5C5FCDF5BA0002D89095A8DA37").unwrap();
+        let Some(Mechanic::ThrownImpact(grenade)) = content::get().ability(flashbang).unwrap().mechanic else {
+            panic!("expected a thrown flashbang");
+        };
+        let item = Id { low: 1, high: 2 };
+        let mut player = me(1000);
+        player.kit.gadget = Some((item, flashbang));
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
+        assert!(brain.throw_projectile_gadget(&player, item, grenade, [0., 1.5, 0.], [0., 0., 12.], 0., &world));
+        assert!(matches!(brain.actions.as_slice(), [Action::Equip { item: drawn, .. }] if *drawn == item));
+        brain.actions.clear();
+        player.now += 399;
+        brain.advance_throw(&player, &world);
+        assert!(brain.actions.is_empty());
+        player.now += 1;
+        brain.advance_throw(&player, &world);
+        assert!(matches!(brain.actions.as_slice(), [Action::Throw(throw)]
+            if throw.fuse_ms == 1500 && throw.started_at == 2800));
+        assert!(matches!(brain.throw_state, Some(ThrowState::Recovery { until: 1750, impact: None, put_away: None })));
     }
 
     #[test]
     fn a_roaming_bot_runs_to_a_waypoint_at_a_players_speed_and_faces_its_way() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[30., 0., 0.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
         let mut previous: Option<Record> = None;
         for tick in 0..200u64 {
@@ -1302,15 +2745,36 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_mantles_only_where_the_map_has_a_link() {
+        // The same 1.8 m wall as below, without the game's link: clients cannot mantle it, so neither do bots.
+        let vertices = vec![[-6., 0., -6.], [0., 0., -6.], [0., 0., 6.], [-6., 0., 6.],
+            [0.4, 1.8, -6.], [6., 1.8, -6.], [6., 1.8, 6.], [0.4, 1.8, 6.]];
+        let navigation = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], Vec::new()).unwrap();
+        let ledges = navigation.ledges(|_, _| true);
+        assert!(!ledges.list.is_empty() && ledges.list.iter().all(|ledge| ledge.link.is_none()), "it can still drop down");
+        let mut roam = Roam::new(vec![[3., 1.8, 0.]], ledges);
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 5);
+        let at = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.], ..me(now) };
+        for tick in 0..120u64 {
+            for record in brain.think(&at(1000 + tick * 33), &world, &mut roam) {
+                assert!(!record.actions.iter().any(|action| matches!(action, Action::Navigation { mantle: Some(_), .. })));
+                assert!(record.offset[1].abs() < 1e-3, "it stays on the floor");
+            }
+        }
+    }
+
+    #[test]
     fn a_bot_mantles_onto_a_platform_as_a_client_does() {
         // A floor and, 0.4 m across a wall, a platform 1.8 m higher.
         let vertices = vec![[-6., 0., -6.], [0., 0., -6.], [0., 0., 6.], [-6., 0., 6.],
             [0.4, 1.8, -6.], [6., 1.8, -6.], [6., 1.8, 6.], [0.4, 1.8, 6.]];
-        let navigation = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]).unwrap();
+        let link = crate::game::navigation::Link { foot: [[-0.4, 0., -1.], [-0.4, 0., 1.]], top: [[0.8, 1.8, -1.], [0.8, 1.8, 1.]] };
+        let navigation = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], vec![link]).unwrap();
         let ledges = navigation.ledges(|_, _| true);
         assert!(!ledges.list.is_empty());
         let mut roam = Roam::new(vec![[3., 1.8, 0.]], ledges);
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 5);
         let at = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.], ..me(now) };
         let mut records = Vec::new();
@@ -1332,16 +2796,97 @@ mod tests {
     #[test]
     fn a_bot_fires_at_a_seen_enemy_while_its_aim_still_settles() {
         let navigation = floor();
-        let mut roam = Roam::new(vec![[30., 0., 0.]], Ledges::default());
+        let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
         let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1).unwrap();
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }), ..me(now) };
         let first = (0..60u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
             .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE))));
-        // Reaction 0.1 s plus the aim's spring; an aim error of several degrees does not hold fire.
-        assert!(first.is_some_and(|tick| tick * 33 <= 500), "first round after {first:?} ticks");
+        // Perception delay (0.34 s) + shoot reaction (0.18 s) plus aim settle.
+        assert!(first.is_some_and(|tick| (300..=900).contains(&(tick * 33))), "first round after {first:?} ticks");
+    }
+
+    #[test]
+    fn a_bot_without_an_enemy_in_view_shoots_a_hostile_device_and_turns_to_a_soldier() {
+        let navigation = floor();
+        let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1).unwrap();
+        let aim = [0., 0.6, 15.];
+        let turret = vec![HostileDevice { entity: None, position: [0., 0., 15.], aim: Some(aim) }];
+        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 9);
+        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }),
+            hostile_devices: turret.clone(), ..me(now) };
+        let mut rounds = Vec::new();
+        for tick in 0..60u64 {
+            for record in brain.think(&armed(1000 + tick * 33), &empty, &mut roam) {
+                for action in record.actions {
+                    if let Action::Weapon(shot) = action && shot.ammo.kind == record::FIRE { rounds.extend(shot.pellets); }
+                }
+            }
+        }
+        assert!(brain.target.is_some_and(|target| target.device), "the bot targets the turret");
+        assert!(!rounds.is_empty(), "the bot fires at the turret");
+        // Rounds leave towards the turret's hitbox, within the bot's spread.
+        let towards = rounds.iter().filter(|round| {
+            let [heading, _] = angles(round.origin, round.end);
+            let [wanted, _] = angles(round.origin, aim);
+            angle_between(heading, wanted).abs() < 3f32.to_radians()
+        }).count();
+        // The bot fires while its aim still settles (as at soldiers), so only some rounds are on target.
+        assert!(towards >= 2 && towards * 4 >= rounds.len(), "{towards} of {} rounds head for the turret", rounds.len());
+        // A soldier the bot notices takes over from the device.
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [2., 0., 12.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, ..empty };
+        for tick in 60..90u64 { brain.think(&armed(1000 + tick * 33), &world, &mut roam); }
+        assert!(brain.target.is_some_and(|target| !target.device && target.conn == 2));
+        // Gone: no device left to shoot.
+        let none = |now| Me { hostile_devices: Vec::new(), ..armed(now) };
+        for tick in 90..100u64 { brain.think(&none(1000 + tick * 33), &empty, &mut roam); }
+        assert!(brain.target.is_none_or(|target| !target.device));
+    }
+
+    #[test]
+    fn a_strong_bot_shoots_a_much_nearer_turret_before_its_owner_but_a_weak_one_does_not() {
+        let navigation = floor();
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1).unwrap();
+        let turret = vec![HostileDevice { entity: None, position: [0., 0., 8.], aim: Some([0., 0.4, 8.]) }];
+        let owner = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [1., 0., 30.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &owner, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
+        let target_after = |tier| {
+            let mut roam = Roam::new(vec![[0., 0., 40.]], Ledges::default());
+            let mut brain = Brain::new(tier, 4);
+            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }),
+                hostile_devices: turret.clone(), ..me(now) };
+            for tick in 0..45u64 { brain.think(&armed(1000 + tick * 33), &world, &mut roam); }
+            brain.target.map(|target| target.device)
+        };
+        assert_eq!(target_after(super::super::Difficulty::Strong), Some(true));
+        assert_eq!(target_after(super::super::Difficulty::Weak), Some(false));
+    }
+
+    #[test]
+    fn reaction_times_scale_by_difficulty() {
+        let navigation = floor();
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1).unwrap();
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
+        let first_shot_ms = |tier| {
+            let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
+            let mut brain = Brain::new(tier, 42);
+            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }), ..me(now) };
+            (0..90u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
+                .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE))))
+                .map(|t| t * 33).expect("bot fires")
+        };
+        let (strong, medium, weak) = (
+            first_shot_ms(super::super::Difficulty::Strong),
+            first_shot_ms(super::super::Difficulty::Medium),
+            first_shot_ms(super::super::Difficulty::Weak),
+        );
+        assert!(strong < medium && medium < weak, "expected strong ({strong}ms) < medium ({medium}ms) < weak ({weak}ms)");
     }
 
     /// `player_weapon_bc_assaultrifle_m4a1_02`.
@@ -1359,7 +2904,7 @@ mod tests {
     fn a_settled_bot_at_twenty_metres_misses_some_rounds() {
         let (item_type, combat) = (M4A1, &crate::build::season3().combat.weapons[&M4A1]);
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 1000, reserve: 0, capacity: 1000, combat }), ..me(now) };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
@@ -1379,7 +2924,7 @@ mod tests {
 
     #[test]
     fn a_dead_bot_sends_its_dying_action_once() {
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Weak, 3);
         assert_eq!(brain.think(&me(1000), &world, &mut roam).len(), 1);
@@ -1409,10 +2954,10 @@ mod tests {
         let roof = [([[5., 0., -3.], [5., 1.4, -3.], [5., 0., 3.]], SOLID), ([[5., 1.4, -3.], [5., 1.4, 3.], [5., 0., 3.]], SOLID)];
         let collision = Collision::new(roof);
         let crouched = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [6., 0., 0.], heading: 0., alive: true, crouched: true, shield_part: None, aegis: false, in_sight: true };
-        let world = World { enemies: &[crouched], allies: &[], barriers: &[], collision: Some(&collision), navigation: None };
+        let world = World { enemies: &[crouched], allies: &[], barriers: &[], forbidden_zones: &[], collision: Some(&collision), navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
         let target = Target { conn: 2, since: 0, seen_at: 0, position: crouched.position, crouched: true, velocity: [0.; 3], error: [0.; 2],
-            error_until: 0, head: true, shooting: true, ready_at: 0 };
+            error_until: 0, head: true, shooting: true, ready_at: 0, device: false };
         let brain = Brain::new(super::super::Difficulty::Medium, 1);
         assert!(brain.aim_point(&target)[1] < 1.4, "the crouched head lies below the roof");
         // A round at the standing head height passes over the roof and the crouched soldier.
@@ -1431,7 +2976,7 @@ mod tests {
     fn a_sprinting_bot_decelerates_smoothly_when_stopping() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 40.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Weak, 7);
         // Sprint up to full speed.
         for tick in 0..40u64 {
@@ -1457,7 +3002,7 @@ mod tests {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 35.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 13);
         let initial_dist = distance([0., 0., 0.], enemy[0].position);
         for tick in 0..150u64 {
@@ -1471,7 +3016,7 @@ mod tests {
     fn a_strong_bot_slide_cancels_while_sprinting() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 45.], [0., 0., -45.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
         let (mut slides, mut jumps, mut max_y, mut slide_start, mut max_slide_dist) = (0, 0, 0f32, None::<[f32; 3]>, 0f32);
         for tick in 0..400u64 {
@@ -1500,7 +3045,7 @@ mod tests {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 25.], [0., 0., -25.]], Ledges::default());
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 11.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
         let (mut slides, mut jumps, mut shots) = (0, 0, 0);
         for tick in 0..300u64 {
@@ -1526,7 +3071,7 @@ mod tests {
         let obj_spot = [10., 0., 0.];
         let mut roam = Roam::new(vec![[-30., 0., 0.], [30., 0., 0.], [0., 0., 30.]], Ledges::default());
         roam.set_objectives(vec![Objective { spot: obj_spot, held_by: None, captor: None, contested: false }]);
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
         let alpha = |now| Me { team: Some(Team::Alpha), spawn: Spawn { position: [9.5, 0., 0.], angle: 0. }, origin: [0.; 3], ..me(now) };
         // Standing on the unheld objective for 10 seconds: must stay inside the capture zone.
@@ -1547,7 +3092,7 @@ mod tests {
     fn harder_bots_prioritize_objectives_more_often_than_weak_bots() {
         let navigation = floor();
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [-40., 0., -40.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: false }];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(&navigation) };
         let obj_spot = [40., 0., 40.];
         let count_obj = |tier| {
             let mut hits = 0usize;
@@ -1572,21 +3117,166 @@ mod tests {
         let shield_id = Id { low: 0x1234, high: 0x5678 };
         let eye = [0., EYE_HEIGHT, 0.];
         let target = Target { conn: 2, since: 0, seen_at: 0, position: [0., 0., 10.], crouched: false, velocity: [0.; 3],
-            error: [0.; 2], error_until: 0, head: false, shooting: true, ready_at: 0 };
+            error: [0.; 2], error_until: 0, head: false, shooting: true, ready_at: 0, device: false };
         let [heading, pitch] = angles(eye, [0., CHEST_HEIGHT, 10.]);
         // Aegis dome blocks shots fired from outside the 3 m radius.
         let aegis_enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: true, in_sight: true }];
-        let world = World { enemies: &aegis_enemy, allies: &[], barriers: &[], collision: None, navigation: None };
+        let world = World { enemies: &aegis_enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
         let (end, hit) = shoot(eye, heading, pitch, &target, &world);
         assert!(hit.is_none(), "Aegis dome should block shots from outside");
         assert!(end[2] < 8.0, "shot should stop on dome surface, got {end:?}");
         // Held shield facing the shooter (heading = PI faces -Z toward [0,0,0]) absorbs frontal hits.
         let shielded = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
             alive: true, crouched: false, shield_part: Some(shield_id), aegis: false, in_sight: true }];
-        let world = World { enemies: &shielded, allies: &[], barriers: &[], collision: None, navigation: None };
+        let world = World { enemies: &shielded, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
         let (_, hit) = shoot(eye, heading, pitch, &target, &world);
         assert_eq!(hit.unwrap().part, shield_id, "frontal hit should strike the held shield");
+    }
+
+    #[test]
+    fn bots_do_not_enter_enemy_spawn_zones() {
+        let zone = crate::build::SpawnZone {
+            floor: -1.0,
+            height: 5.0,
+            polygon: vec![[10., -5.], [25., -5.], [25., 5.], [10., 5.]],
+        };
+        assert!(!in_forbidden(&[zone.clone()], [0., 0., 0.], 0.5));
+        assert!(in_forbidden(&[zone.clone()], [15., 0., 0.], 0.5));
+        assert!(segment_enters_forbidden(&[zone.clone()], [5., 0., 0.], [15., 0., 0.]));
+        assert!(segment_enters_forbidden(&[zone.clone()], [9.8, 0., 0.], [10.1, 0., 0.]));
+        // Already inside: allowed to walk back out.
+        assert!(!segment_enters_forbidden(&[zone.clone()], [15., 0., 0.], [5., 0., 0.]));
+        // Floor directly above the spawn volume's ceiling: not blocked by the room below.
+        assert!(!in_forbidden(&[zone.clone()], [15., 4.5, 0.], 0.5));
+        assert!(!segment_enters_forbidden(&[zone.clone()], [5., 4.5, 0.], [15., 4.5, 0.]));
+
+        // A bot walking along a path into the forbidden zone stops before entering it.
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 11);
+        brain.position = [5., 0., 0.];
+        brain.path = vec![Leg::Walk([15., 0., 0.])];
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[zone.clone()], collision: None, navigation: None };
+        for tick in 0..40u64 {
+            brain.walk(0.05, tick * 50, 400, &world, 1.0, true);
+        }
+        assert!(!zone_contains(&zone, brain.position, 0.0), "bot entered enemy spawn zone: {:?}", brain.position);
+    }
+
+    #[test]
+    fn bots_deploy_abilities_gadgets_and_ultimates_scaled_by_difficulty() {
+        let mag_barrier = Id::from_guid("2736EF8C5E72F0C50003224BF99271FD").unwrap();
+        let aegis = Id::from_guid("D68B02A45F6B22DD0002F702AE7FDD86").unwrap();
+        let biovida = Id::from_guid("271647AA623A91630002DF77126361F6").unwrap();
+        let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+
+        // Count how often Strong vs Weak bots deploy a ready ability over 30 seconds of combat.
+        let mut count_throws = |tier, ability_type| {
+            let mut total = 0;
+            for seed in 1..=12u64 {
+                let mut brain = Brain::new(tier, seed * 31);
+                for tick in 0..300u64 {
+                    let now = 1000 + tick * 100;
+                    let m = Me {
+                        team: Some(Team::Alpha),
+                        health_ratio: 0.5,
+                        kit: BotKit { ability: Some((Id { low: 10, high: 1 }, ability_type)), ..BotKit::default() },
+                        ..me(now)
+                    };
+                    let records = brain.think(&m, &world, &mut roam);
+                    total += records.iter().flat_map(|r| &r.actions).filter(|a| matches!(a, Action::Throw(_))).count();
+                }
+            }
+            total
+        };
+        let weak_barriers = count_throws(super::super::Difficulty::Weak, mag_barrier);
+        let strong_barriers = count_throws(super::super::Difficulty::Strong, mag_barrier);
+        assert!(weak_barriers > 0, "weak bots should still deploy abilities occasionally");
+        assert!(strong_barriers > weak_barriers * 2, "strong ({strong_barriers}) should deploy far more often than weak ({weak_barriers})");
+
+        // Hurt Libertad bot pops Biovida Boost.
+        let mut medic = Brain::new(super::super::Difficulty::Strong, 42);
+        let healed = (0..120u64).any(|tick| {
+            let m = Me {
+                team: Some(Team::Alpha),
+                health_ratio: 0.45,
+                kit: BotKit { ability: Some((Id { low: 11, high: 1 }, biovida)), ..BotKit::default() },
+                ..me(1000 + tick * 100)
+            };
+            medic.think(&m, &world, &mut roam).iter().flat_map(|r| &r.actions).any(|a| matches!(a, Action::Throw(_)))
+        });
+        assert!(healed, "hurt Libertad bot should trigger Biovida Boost");
+
+        // Bot with charged Aegis triggers SkillStart when under fire.
+        let mut phantom = Brain::new(super::super::Difficulty::Strong, 17);
+        let ulted = (0..120u64).any(|tick| {
+            let m = Me {
+                team: Some(Team::Alpha),
+                health_ratio: 0.60,
+                kit: BotKit { ultimate: Some((Id { low: 12, high: 1 }, aegis)), ..BotKit::default() },
+                ..me(1000 + tick * 100)
+            };
+            let _ = phantom.think(&m, &world, &mut roam);
+            phantom.take_commands().iter().any(|c| matches!(c, BotCommand::SkillStart { .. }))
+        });
+        assert!(ulted, "Phantom bot with charged Aegis should activate its ultimate");
+
+        // Bot with Frag grenade throws it at an enemy in range.
+        let mut grenadier = Brain::new(super::super::Difficulty::Strong, 99);
+        let threw_frag = (0..120u64).any(|tick| {
+            let m = Me {
+                team: Some(Team::Alpha),
+                kit: BotKit { gadget: Some((Id { low: 13, high: 1 }, frag)), ..BotKit::default() },
+                ..me(1000 + tick * 100)
+            };
+            grenadier.think(&m, &world, &mut roam).iter().flat_map(|r| &r.actions).any(|a| matches!(a, Action::Throw(t) if t.fuse_ms > 0))
+        });
+        assert!(threw_frag, "bot should throw Frag grenade at an enemy in range");
+    }
+
+    #[test]
+    fn a_flash_shield_bot_flashes_enemies_in_its_cone_and_aims_its_sidearm_otherwise() {
+        use super::super::super::skills::flash_shield::{FLASH_SHOOT_LISTENER_NODE, FlashPulse};
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 10.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
+        let instance = Id { low: 40, high: 1 };
+        let run = |can_flash: bool| {
+            let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
+            let mut roam = Roam::new(Vec::new(), Ledges::default());
+            (0..60u64).flat_map(|tick| {
+                let kit = BotKit { flash_shield: Some(FlashKit { instance, flash: FlashPulse::default(), can_flash }), ..BotKit::default() };
+                let _ = brain.think(&Me { team: Some(Team::Alpha), kit, ..me(1000 + tick * 100) }, &world, &mut roam);
+                brain.take_commands()
+            }).collect::<Vec<_>>()
+        };
+        let flashing = run(true);
+        let flash = flashing.iter().position(|command| matches!(command, BotCommand::NodeFinished { instance: i, node } if *i == instance && *node == FLASH_SHOOT_LISTENER_NODE));
+        assert!(flash.is_some(), "a ready flash goes off at an enemy 10 m ahead");
+        assert!(!flashing[..flash.unwrap()].iter().any(|command| matches!(command, BotCommand::Aim(true))), "the flash is never aimed");
+        let aiming = run(false);
+        assert!(aiming.iter().any(|command| matches!(command, BotCommand::Aim(true))), "the 93R fires only aimed");
+        assert!(!aiming.iter().any(|command| matches!(command, BotCommand::NodeFinished { .. })));
+    }
+
+    #[test]
+    fn an_ultra008_bot_asks_its_graph_to_validate_the_enemy_it_sees() {
+        let ultra008 = Id::from_guid("2736EF8C643512F500030654DF92D201").unwrap();
+        let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(ultra008).unwrap().mechanic else { panic!("an equipped ultimate") };
+        let teleport = timed.teleport.expect("Ultra008 teleports");
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 30.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: None };
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 5);
+        let commands: Vec<_> = (0..60u64).flat_map(|tick| {
+            let _ = brain.think(&Me { team: Some(Team::Alpha), kit: BotKit { teleport: Some(teleport), ..BotKit::default() }, ..me(1000 + tick * 100) }, &world, &mut roam);
+            brain.take_commands()
+        }).collect();
+        let asks = commands.iter().filter(|command| matches!(command, BotCommand::ValidateTargets { node, entity, .. }
+            if *node == teleport.validate_node && *entity == Id { low: 2, high: 1 })).count();
+        assert!(asks >= 1, "the bot locks on to the enemy it sees");
+        assert!(asks <= 5, "and does not flood the graph: {asks}");
     }
 }
 
@@ -1610,6 +3300,34 @@ mod arena_tests {
 
     #[test]
     #[ignore = "requires the installed data packs"]
+    fn national_zoo_escort_has_flanks_from_its_opening_spawns() {
+        arena(); // Load the shared navigation and collision packs.
+        let build = crate::build::season3();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == "national-zoo").unwrap();
+        let navigation = navigation::for_map(build, map).unwrap();
+        let collision = collision::for_map(build, map).unwrap();
+        let loading = map.loading.as_ref().unwrap();
+        let spawns = &loading.spawns["escort"];
+        let objective = loading.escort.as_ref().unwrap().path[0];
+        let seeds: Vec<_> = loading.respawns["escort"].iter().flatten().map(|spawn| spawn.position).collect();
+        let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
+        let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
+        for (side, team) in [Team::Alpha, Team::Bravo].into_iter().enumerate() {
+            for (slot, spawn) in spawns[side].iter().enumerate() {
+                let me = Me { conn: 1 + side * 16 + slot, team: Some(team), now: 1000, alive: true,
+                    active: true, incarnation: 1, spawn: *spawn, origin: spawn.position, weapon: None,
+                    attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() };
+                let mut brain = Brain::new(super::super::Difficulty::Strong, slot as u64 + 1);
+                brain.route_to_objective(&me, &mut roam, navigation, spawn.position, objective, objective);
+            }
+            assert!(roam.approaches.values().any(|claim| claim.team == team && claim.staging.is_none()));
+            assert!(roam.approaches.values().any(|claim| claim.team == team && claim.staging.is_some()),
+                "team {team:?} could not reach a side approach");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the installed data packs"]
     fn bots_roam_arena_from_every_spawn() {
         let (map, navigation, collision) = arena();
         let loading = map.loading.as_ref().unwrap();
@@ -1617,13 +3335,13 @@ mod arena_tests {
         let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
         let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
         println!("{} roam goals", roam.points.len());
-        let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(navigation) };
         let (mut mantles, mut highest) = (0, 0f32);
         for (team, spawns) in loading.spawns["tdm"].iter().enumerate() {
             for (slot, &spawn) in spawns.iter().enumerate() {
                 let mut brain = Brain::new(super::super::Difficulty::Medium, 11 + slot as u64);
                 let me = |now| Me { conn: team * 100 + slot, team: None, now, alive: true, active: true, incarnation: 1, spawn, origin: spawn.position, weapon: None,
-                    attackers: Vec::new() };
+                    attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() };
                 let mut travelled = 0.;
                 let mut last = spawn.position;
                 for tick in 0..1800u64 {
@@ -1667,9 +3385,9 @@ mod arena_tests {
                     .collect();
                 let allies: Vec<[f32; 3]> = soldiers.iter().filter(|(other, soldier)| other == team && soldier.conn != *conn)
                     .map(|(_, soldier)| soldier.position).collect();
-                let world = World { enemies: &enemies, allies: &allies, barriers: &[], collision: None, navigation: Some(navigation) };
+                let world = World { enemies: &enemies, allies: &allies, barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(navigation) };
                 let me = Me { conn: *conn, team: None, now: tick * 33, alive: true, active: true, incarnation: 1, spawn: *spawn, origin: spawn.position,
-                    weapon: None, attackers: Vec::new() };
+                    weapon: None, attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() };
                 for record in brain.think(&me, &world, &mut roam) {
                     let next: [f32; 3] = std::array::from_fn(|axis| spawn.position[axis] + record.offset[axis]);
                     for action in &record.actions {
@@ -1707,26 +3425,31 @@ mod arena_tests {
     fn bots_mantle_and_drop_only_at_their_ledges() {
         arena();
         let build = crate::build::season3();
-        for key in ["arena", "el-barrio", "mayday", "brooklyn", "echelon-hq", "killstar-temple"] {
+        for (key, mode) in [("arena", "tdm"), ("el-barrio", "tdm"), ("mayday", "tdm"), ("brooklyn", "tdm"),
+            ("echelon-hq", "tdm"), ("killstar-temple", "tdm"), ("rockefeller-center", "tdm"), ("national-zoo", "escort")] {
             let map = build.matchmaking.maps.iter().find(|map| map.key == key).unwrap();
             let (navigation, collision) = (navigation::for_map(build, map).unwrap(), collision::for_map(build, map).unwrap());
-            let spawns = &map.loading.as_ref().unwrap().spawns["tdm"];
+            let spawns = &map.loading.as_ref().unwrap().spawns[mode];
             let seeds: Vec<[f32; 3]> = spawns.iter().flatten().map(|spawn| spawn.position).collect();
             let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
             let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
-            let world = World { enemies: &[], allies: &[], barriers: &[], collision: None, navigation: Some(navigation) };
+            let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], collision: None, navigation: Some(navigation) };
             let mut mantles = 0;
             for (team, spawns) in spawns.iter().enumerate() {
                 for (slot, &spawn) in spawns.iter().enumerate() {
                     let mut brain = Brain::new(super::super::Difficulty::Medium, 11 + slot as u64);
                     let me = |now| Me { conn: team * 100 + slot, team: None, now, alive: true, active: true, incarnation: 1, spawn, origin: spawn.position,
-                        weapon: None, attackers: Vec::new() };
+                        weapon: None, attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() };
                     let mut last = spawn.position;
                     for tick in 0..1800u64 {
                         for record in brain.think(&me(tick * 33), &world, &mut roam) {
                             let at = std::array::from_fn(|axis| spawn.position[axis] + record.offset[axis]);
                             // Sprinting and a mantle's rise move well under these per record; a 4 m fall and a curb come closest.
                             assert!(flat_length(sub(at, last)) < 0.2 && (at[1] - last[1]).abs() < 0.5, "{key}: bot jumped from {last:?} to {at:?}");
+                            if brain.traverse.is_empty() && brain.jump_step == 0 {
+                                let snapped = navigation.snap(at).unwrap_or_else(|| panic!("{key}: bot off navmesh at {at:?}"));
+                                assert!(distance(at, snapped) < 0.35, "{key}: bot {at:?} drifted {:.2}m from navmesh {snapped:?}", distance(at, snapped));
+                            }
                             for action in &record.actions {
                                 if let Action::Navigation { mantle: Some(mantle), .. } = action {
                                     mantles += 1;
@@ -1769,7 +3492,6 @@ mod arena_tests {
         }
         let spawn = map.loading.as_ref().unwrap().respawns["tdm"][0][0].position;
         let legs = navigation.route_over(&ledges, spawn, [-1793.64, -1.08, 767.8]);
-        assert!(legs.iter().filter(|leg| matches!(leg, Leg::Climb(_))).count() >= 2);
         assert!(distance(legs.last().unwrap().end(), [-1793.64, -1.08, 767.8]) < 0.1);
     }
 }

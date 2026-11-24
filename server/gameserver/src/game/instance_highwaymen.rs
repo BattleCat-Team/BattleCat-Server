@@ -331,6 +331,14 @@ impl Instance {
                 let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { continue };
                 let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
                 if distance(origin, eyes) > flash.radius || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                if let Some(brain) = &member.brain {
+                    if blinds {
+                        let heading = brain.heading();
+                        let camera = above(gameplay.player.position.position, EYE_HEIGHT);
+                        gameplay.blind_bot(build, &mut member.ids, flash, position, camera, [heading.sin(), 0., heading.cos()], now);
+                    }
+                    continue;
+                }
                 let instance = gameplay.player.inventory.instance();
                 gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position, blinds, until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
@@ -367,6 +375,12 @@ impl Instance {
                 let victim_pos = gameplay.player.position.position;
                 let eyes = above(victim_pos, BODY_HEIGHT);
                 if !pulse.in_cone(pos, heading, victim_pos) || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                if let Some(brain) = &member.brain {
+                    let vheading = brain.heading();
+                    let camera = above(victim_pos, EYE_HEIGHT);
+                    gameplay.blind_bot(build, &mut member.ids, flash, origin, camera, [vheading.sin(), 0., vheading.cos()], now);
+                    continue;
+                }
                 let instance = gameplay.player.inventory.instance();
                 gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);

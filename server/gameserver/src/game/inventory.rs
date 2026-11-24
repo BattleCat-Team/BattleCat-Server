@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use anyhow::{Context, ensure};
 
 use crate::build::{Build, Codec, CombatBonus};
-use crate::content::{self, Ammo, Loadout, LoadoutWeapon, Mechanic, ThrownImpact};
+use crate::content::{self, Ammo, Loadout, LoadoutWeapon, Mechanic, ThrownImpact, WeaponGroup};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::actions::{EquipRequest, ThrowRequest, WeaponAction};
@@ -316,6 +316,10 @@ impl Inventory {
         self.skills.map(|[ability, _]| (ability.instance, ability.item_type))
     }
 
+    pub fn gadget_item(&self) -> Option<(Id, Id, i32)> {
+        self.gadget.map(|gadget| (gadget.instance, gadget.item_type, self.gadget_ammo.map_or(0, |ammo| ammo.clip)))
+    }
+
     /// Slot 9 maps to native idle mode 10, clearing a remote soldier's requested skill draw.
     pub fn put_away_ability(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
         let item = self.skills.expect("granted ability")[0];
@@ -336,6 +340,30 @@ impl Inventory {
                 && item.item_type == request.item_type && item.slot == request.slot)
             || self.sidearm.as_ref().is_some_and(|weapon| weapon.item.item_type == request.item_type
                 && (weapon.item.instance == Id::NULL || weapon.item.instance == request.item))
+    }
+
+    /// A bot's equip request for a granted item; `put_away` writes the client's request that puts a thrown
+    /// ability away (action 3 in the idle slot 9).
+    pub(super) fn write_bot_equip(&self, w: &mut Writer, codec: Codec, instance: Id, sequence: u32, put_away: bool) {
+        let (item, modifiers) = self.weapons.iter().flatten()
+            .find(|weapon| weapon.item.instance == instance)
+            .map(|weapon| (weapon.item, weapon.modifiers.as_slice()))
+            .or_else(|| self.gadget.filter(|item| item.instance == instance).map(|item| (item, &[][..])))
+            .or_else(|| self.skills.iter().flatten().zip(&self.skill_modules)
+                .find(|(item, _)| item.instance == instance).map(|(item, module)| (*item, module.as_slice())))
+            .expect("the bot equips a granted item");
+        w.uint(sequence);
+        w.int(EQUIP);
+        w.int(if put_away { PUT_AWAY } else { EQUIP_ITEM });
+        w.raw_id(super::world::LOCAL_PLAYER);
+        if put_away {
+            write_item_in_pouch(w, &Item { slot: 9, ..item }, modifiers, codec, SKILL_POUCH);
+        } else {
+            write_item(w, &item, modifiers, codec);
+        }
+        w.uint(1);
+        w.uint(0);
+        w.byte(sequence as u8);
     }
 
     /// The item in `other` that stands for `instance` here: the same item type at the same place
@@ -535,6 +563,12 @@ impl Inventory {
         self.sidearm.take().map(|weapon| weapon.item.instance).filter(|&id| id != Id::NULL)
     }
 
+    /// The shield sidearm once its item is granted, as a held weapon.
+    pub fn sidearm_weapon(&self) -> Option<HeldWeapon> {
+        let weapon = self.sidearm.as_ref().filter(|weapon| weapon.item.instance != Id::NULL)?;
+        Some(HeldWeapon { item: weapon.item.instance, item_type: weapon.item.item_type, ammo: weapon.ammo, capacity: weapon.capacity })
+    }
+
     #[cfg(test)]
     pub fn has_sidearm(&self) -> bool {
         self.sidearm.is_some()
@@ -582,6 +616,65 @@ impl Inventory {
         }
     }
 
+    /// A loadout weapon's group and ammunition.
+    pub fn loadout_weapon(&self, item: Id) -> Option<(WeaponGroup, Ammo)> {
+        let weapon = self.weapons.iter().flatten().find(|weapon| weapon.item.instance == item)?;
+        Some((content::get().weapon_group(weapon.item.item_type)?, weapon.ammo))
+    }
+
+    pub(super) fn dropped_weapon(&self, item: Id) -> Option<super::weapon_drops::Weapon> {
+        let weapon = self.weapons.iter().flatten().find(|weapon| weapon.item.instance == item)?;
+        weapon.dropped()
+    }
+
+    pub(super) fn swap_weapon(&mut self, build: &Build, instance: Id, incoming: &super::weapon_drops::Weapon,
+        ids: &mut IdTable) -> anyhow::Result<Option<(super::weapon_drops::Weapon, Vec<u8>)>> {
+        let Some(old) = self.weapons[self.selected_weapon].as_ref() else { return Ok(None) };
+        let Some(mut dropped) = old.dropped() else { return Ok(None) };
+        let fitted = Fitted::new(&incoming.loadout, old.item.slot)?;
+        let agent = super::world::LOCAL_PLAYER;
+        let item = Item { instance, item_type: fitted.item_type, slot: fitted.slot };
+        let modifiers: Vec<_> = fitted.modifiers.iter().map(|&(item_type, socket)|
+            Modifier { instance: self.instance(), item_type, socket, pouch: 0 }).collect();
+        let wanted: Vec<_> = [agent, item.instance, item.item_type].into_iter()
+            .chain(modifiers.iter().flat_map(|modifier| [modifier.instance, modifier.item_type])).collect();
+        let mut frames = events::announce(build, ids, &wanted);
+        let add = Route { codec: build.codec, delimiter: build.events.inventory_add, agent };
+        let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+        frames.extend(add_item(add, self.sequence(), &item, &modifiers, (self.selected_weapon + 1) as u16, ids));
+        frames.extend(equip_item(equip, self.sequence(), &item, &modifiers, EQUIP_WEAPON, ids));
+
+        let mut replacement = Weapon::new(build, item, fitted.ammo, modifiers);
+        replacement.ammo = incoming.ammo;
+        if dropped.group == incoming.group {
+            // Walk-over pickup may already have moved rounds from this magazine to the soldier.
+            replacement.ammo.clip += dropped.take_rounds(incoming.original_clip - replacement.ammo.clip);
+            replacement.ammo.reserve += dropped.take_rounds(replacement.starting_reserve - replacement.ammo.reserve);
+        }
+        dropped.original_clip = dropped.ammo.clip;
+        let old = self.weapons[self.selected_weapon].replace(replacement).expect("selected weapon");
+        for instance in old.attachments().chain([old.item.instance]) {
+            frames.extend(destroy_item(build.codec, build.events.inventory_destroy, agent, self.sequence(), instance, ids));
+        }
+        frames.extend(self.snapshot(build, agent, ids));
+        Ok(Some((dropped, frames)))
+    }
+
+    /// How many rounds the first eligible weapon of this group can take.
+    pub fn reserve_room(&self, group: WeaponGroup) -> i32 {
+        self.weapons.iter().flatten().find(|weapon| weapon.ammo.reserve < weapon.starting_reserve
+            && content::get().weapon_group(weapon.item.item_type) == Some(group))
+            .map_or(0, |weapon| weapon.starting_reserve - weapon.ammo.reserve)
+    }
+
+    /// Adds picked-up rounds to the reserve of the loadout weapon of `group`, up to its starting reserve.
+    pub fn take_rounds(&mut self, group: WeaponGroup, rounds: i32) {
+        if let Some(weapon) = self.weapons.iter_mut().flatten().find(|weapon| weapon.ammo.reserve < weapon.starting_reserve
+            && content::get().weapon_group(weapon.item.item_type) == Some(group)) {
+            weapon.ammo.reserve = weapon.ammo.reserve.saturating_add(rounds).min(weapon.starting_reserve);
+        }
+    }
+
     /// Practice replenishes reserve rounds without changing the magazine or reload state.
     pub fn replenish_reserves(&mut self) {
         for weapon in self.weapons.iter_mut().flatten() {
@@ -612,6 +705,13 @@ impl Weapon {
 
     fn attachments(&self) -> impl Iterator<Item = Id> + '_ {
         self.modifiers.iter().map(|modifier| modifier.instance)
+    }
+
+    fn dropped(&self) -> Option<super::weapon_drops::Weapon> {
+        let group = content::get().weapon_group(self.item.item_type)?;
+        let loadout = LoadoutWeapon { item_type: self.item.item_type,
+            modifiers: self.modifiers.iter().map(|modifier| modifier.item_type).collect() };
+        Some(super::weapon_drops::Weapon { loadout, group, ammo: self.ammo, original_clip: self.ammo.clip })
     }
 }
 
@@ -662,6 +762,11 @@ pub(super) struct Modifier {
 fn write_item_base(w: &mut Writer, instance: Id, item_type: Id, pouch: i32) {
     w.id(instance);
     w.id(item_type);
+    write_item_properties(w);
+    w.int(pouch); // +40 InventoryItemPouchType.
+}
+
+pub(super) fn write_item_properties(w: &mut Writer) {
     // Properties 18ba460: four raw bytes, +16 = 1, +20, +24 = -1, two bytes, +28 = 17, two flags.
     w.raw(&[0; 4]);
     w.uint(1);
@@ -672,7 +777,6 @@ fn write_item_base(w: &mut Writer, instance: Id, item_type: Id, pouch: i32) {
     w.int(17);
     w.boolean(false);
     w.boolean(false);
-    w.int(pouch); // +40 InventoryItemPouchType.
 }
 
 /// Item 168da40 with its attachments (modifier items 168d960: base, socket +88, nested list).
@@ -1833,5 +1937,27 @@ mod tests {
 
         assert_eq!(inventory.clear_sidearm(), Some(sidearm_id));
         assert!(!inventory.has_sidearm());
+    }
+
+    #[test]
+    fn picked_up_rounds_fill_only_the_same_group_up_to_the_starting_reserve() {
+        let mut inventory = Inventory::default();
+        inventory.grant(season3(), LOCAL_PLAYER, &content::get().loadouts[0], &mut table()).unwrap();
+        let primary = inventory.held_weapon().unwrap();
+        let group = content::get().weapon_group(primary.item_type).unwrap();
+        assert_eq!(inventory.loadout_weapon(primary.item).unwrap().0, group);
+        let start = primary.ammo.reserve;
+        assert!(inventory.reserve_room(group) == 0, "a full reserve has no room");
+        for weapon in inventory.weapons.iter_mut().flatten() { weapon.ammo.reserve -= 1; }
+        inventory.weapons[0].as_mut().unwrap().ammo.reserve = start - 60;
+        let groups = [WeaponGroup::AssaultRifle, WeaponGroup::SubMachinegun, WeaponGroup::LightMachinegun, WeaponGroup::Rifle,
+            WeaponGroup::SniperRifle, WeaponGroup::Shotgun, WeaponGroup::Pistol];
+        let absent = groups.into_iter().find(|&other| inventory.reserve_room(other) == 0).unwrap();
+        inventory.take_rounds(absent, 50);
+        assert_eq!(inventory.held_weapon().unwrap().ammo.reserve, start - 60, "another group's rounds do not fit");
+        inventory.take_rounds(group, 50);
+        assert_eq!(inventory.held_weapon().unwrap().ammo.reserve, start - 10);
+        inventory.take_rounds(group, 10_000);
+        assert_eq!(inventory.held_weapon().unwrap().ammo.reserve, start);
     }
 }

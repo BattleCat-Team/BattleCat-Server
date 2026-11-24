@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { Ballot, candidates } = require("../src/ballot.cjs");
 const { Matchmaking } = require("../src/matchmaking.cjs");
 const { Playlists } = require("../src/playlists.cjs");
-const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
+const { CATALOGS, nativeGuid, playableModes } = require("../src/match-catalog.cjs");
 const store = new Playlists(require("node:path").resolve(__dirname, "../../server.ini"));
 
 test("random nomination prefers distinct maps and preserves published playlist indices", () => {
@@ -35,7 +35,9 @@ test("the native random option resolves to an unlisted eligible pair and rejects
   assert.throws(() => ballot.vote("q", "m0", "mode", 0), /closed/);
 });
 
-for (const catalog of CATALOGS) test(`${catalog.name} publishes session-bound ballots, removes departed votes and freezes the winner`, () => {
+// A ballot needs at least three playable TDM maps (Season 2 has one).
+const voting = CATALOGS.filter(c => c.maps.filter(map => playableModes(c, map).includes("tdm")).length >= 3);
+for (const catalog of voting) test(`${catalog.name} publishes session-bound ballots, removes departed votes and freezes the winner`, () => {
   let now = 1000;
   const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, votingMs: 5000, clock: () => now, choose: () => 0 });
   const playlist = store.forBuild(catalog.build).find(p => p.key === "tdm");

@@ -55,6 +55,8 @@ pub struct Gameplay {
     /// The smoke status: its rule instance, its action and when it runs out unless renewed.
     pub(super) smoked: Option<(Id, Id, u64)>,
     pub(super) burning: Option<super::skills::fire::Burning>,
+    /// Hot Shot's status while this player is the Hot Shot.
+    pub(super) hot_shot: Option<super::skills::UserStatus>,
     pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.
     pub(super) swept_by: Vec<(usize, Id)>,
@@ -79,6 +81,9 @@ pub struct Gameplay {
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
     hijacks: Vec<(super::skills::Targets, content::Hijack)>,
     teleports: Vec<(super::skills::Targets, content::Teleport)>,
+    /// The life (incarnation) whose weapon this match player dropped, and a drop the world has yet to place.
+    dropped_in: Option<u64>,
+    weapon_drop: Option<super::weapon_drops::Thrown>,
     /// Accepted Ultra008 teleports whose damage waits for the client's dash to arrive.
     pub(super) teleport_strikes: Vec<TeleportStrike>,
     /// Kills of range targets and players share the local Kill popup.
@@ -120,10 +125,10 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
-            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
@@ -134,15 +139,16 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
     }
 
     pub(super) fn take_shots(&mut self) -> Vec<AcceptedShot> { std::mem::take(&mut self.shots) }
+    pub(super) fn take_weapon_drop(&mut self) -> Option<super::weapon_drops::Thrown> { self.weapon_drop.take() }
 
     /// Queues Hijack's candidates for the world, which knows the other players' devices.
     pub fn on_hijack_targets(&mut self, build: &Build, body: &[u8], now: u64) -> anyhow::Result<()> {
@@ -188,6 +194,26 @@ impl Gameplay {
                 frames
             }
         })
+    }
+
+    /// Computes blind duration directly for a bot from its position and heading (bots have no client camera report).
+    pub fn blind_bot(&mut self, build: &Build, ids: &mut IdTable, flash: content::Flash, source_pos: [f32; 3], camera: [f32; 3], view: [f32; 3], now: u64) {
+        if !self.player.alive() { return; }
+        let dist = super::skills::ballistic::distance(source_pos, self.player.position.position);
+        let Some(duration) = flash.blind_ms(source_pos, dist, camera, view) else { return };
+        let until = now + duration;
+        match self.blind.as_mut() {
+            Some(blind) => blind.until = blind.until.max(until),
+            None => {
+                let instance = self.player.inventory.instance();
+                let _ = super::events::announce(build, ids, &[flash.status_action, instance]);
+                self.blind = Some(super::talents::Blind { flash, instance, graph: None, until });
+            }
+        }
+    }
+
+    pub fn is_blinded(&self, now: u64) -> bool {
+        self.blind.is_some_and(|blind| now < blind.until)
     }
 
     pub fn on_hijack_outputs(&mut self, build: &Build, outputs: &super::skills::NodeOutputs) -> anyhow::Result<()> {
@@ -292,11 +318,14 @@ impl Gameplay {
         if let Some(stations) = &mut self.stations { stations.horde = Some(super::practice_horde::Horde::new(props, skip_buttons)); }
     }
 
+    /// Pre-match placement (reason 1) completes on TeleportFinished during selection; the PvP
+    /// transition (reason 3) completes on InitialSpawnState::Completed once the match is running.
     pub fn on_teleport_finished(&mut self) {
-        if self.initial_spawn == InitialSpawn::Placing { self.initial_spawn = InitialSpawn::Placed; }
+        if self.initial_spawn == InitialSpawn::Placing {
+            self.initial_spawn = InitialSpawn::Placed;
+        }
     }
 
-    /// Placement finishes before the countdown; the PvP transition completes at match start.
     pub fn on_spawn_completed(&mut self) {
         if self.initial_spawn != InitialSpawn::Requested { return; }
         self.initial_spawn = InitialSpawn::Completed;
@@ -339,7 +368,7 @@ impl Gameplay {
 
     /// Whether the player stands at their match spawn, from the pre-match placement on.
     pub fn placed(&self) -> bool {
-        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
+        matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
     }
 
     /// Whether the player died after their first spawn completed; before it, health is still zero.
@@ -426,7 +455,7 @@ impl Gameplay {
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
         let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
-            shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
+            dropped_in, weapon_drop, shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
         let mut reply = input::receipts(build, &batch.received_sequences);
@@ -555,7 +584,21 @@ impl Gameplay {
                     confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
                 }
             }
-            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &batch.throws, ids, server_clock, clock, player.position.position));
+            // A dying client throws its held weapon; the world places it for pickups.
+            let (drops, throws): (Vec<_>, Vec<_>) = batch.throws.iter().cloned()
+                .partition(|request| player.inventory.loadout_weapon(request.item).is_some());
+            for request in drops {
+                if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation) { continue; }
+                let Some(weapon) = player.inventory.dropped_weapon(request.item) else { continue };
+                let Some(variant) = content::get().drop_variant(weapon.loadout.item_type) else { continue };
+                if !super::weapon_drops::plausible(&request, player.position.position, variant) { continue; }
+                *dropped_in = Some(player.incarnation);
+                *weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
+                echoes.extend(events::announce(build, ids, &request.echo.ids()));
+                echoes.extend(request.confirmation(ids, build, clock));
+                player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
+            }
+            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &throws, ids, server_clock, clock, player.position.position));
             for request in &batch.equip_requests {
                 if request.action == 3 && request.slot == 9
                     && player.inventory.ability() == Some((request.item, request.item_type))
@@ -608,17 +651,29 @@ impl Gameplay {
                 }
             }
         }
-        if player.phase == Phase::Playing && checkpoint.is_some()
-            && ((*initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()))
-                || (*initial_spawn == InitialSpawn::Placed && *match_started)) {
-            let reason = if *match_started { events::SpawnReason::PvP } else { events::SpawnReason::Placement };
-            if *initial_spawn == InitialSpawn::WaitingForCharacter {
+        // Pre-match placement uses reason 1 (skips S3 `11e9e90` phase 2's InGame gate so the first-person
+        // weapon is visible during countdown) plus S3 event 452 (`prestream_spawn`) to populate streaming
+        // focus slot 0 and finish cell-mesh streaming during the countdown. At InGame (11), reason 3
+        // (`SpawnReason::PvP`) sees slot 0 already active (`sub_7FF72C83A8B0`), skips re-clearing the
+        // streaming gate, and completes `InitialSpawnState = 2` in ~1 frame so later `ExitAfterlife`
+        // respawns skip the 2 s streaming timeout. Late-joiners go straight to reason 3.
+        if player.phase == Phase::Playing && checkpoint.is_some() {
+            if *initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
                 player.position = *spawn;
                 player.trail.clear();
                 player.position_correction = Some(*spawn);
+                if *match_started {
+                    echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids));
+                    *initial_spawn = InitialSpawn::Requested;
+                } else {
+                    echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
+                    echoes.extend(events::prestream_spawn(build, 0, player.position.position));
+                    *initial_spawn = InitialSpawn::Placing;
+                }
+            } else if *match_started && *initial_spawn == InitialSpawn::Placed {
+                echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids));
+                *initial_spawn = InitialSpawn::Requested;
             }
-            echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, reason, ids));
-            *initial_spawn = if *match_started { InitialSpawn::Requested } else { InitialSpawn::Placing };
         }
         let Some(checkpoint) = checkpoint else {
             reply.extend(echoes);
@@ -895,67 +950,44 @@ mod tests {
     }
 
     #[test]
-    fn pregame_placement_finishes_before_the_pvp_spawn_without_regranting_equipment() {
+    fn a_pregame_selection_requests_the_pvp_spawn_once_without_regranting_equipment() {
         for build in all() {
-            for match_starts_before_placement_finishes in [false, true] {
-                let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
-                let mut game = Gameplay::for_match(plan, HashMap::new());
-                let mut table = ids();
-                table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
-                game.on_player_ready(build, &table, 0).unwrap();
-                game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
-                game.on_teleport_finished();
-                assert_eq!(game.initial_spawn, InitialSpawn::WaitingForCharacter);
-                let reply = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
-                let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
-                assert_eq!(transition.body[2], events::SpawnReason::Placement as u8);
-                let at = |opcode| reply.iter().position(|message| message.opcode == opcode).unwrap();
-                assert!(at(build.events.input_ack) < at(build.events.spawn_transition));
-                let inventory = game.player.inventory.clone();
-                game.on_spawn_completed();
-                assert_eq!(game.initial_spawn, InitialSpawn::Placing, "PvP reports cannot finish an outstanding placement");
-                game.selection_open = false;
-                game.match_started = match_starts_before_placement_finishes;
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = game.on_input(build, &body, &mut table, 200).unwrap().unwrap();
-                assert!(!opcodes(&reply).contains(&build.events.spawn_transition), "placement must finish before another transition is queued");
-                game.on_teleport_finished();
-                if !game.match_started {
-                    let body = empty_input_after(build, game.player.input.unwrap());
-                    let reply = game.on_input(build, &body, &mut table, 300).unwrap().unwrap();
-                    assert!(!opcodes(&reply).contains(&build.events.spawn_transition), "PvP completion waits for the match start");
-                    game.match_started = true;
-                }
-                let prepared = content::Spawn { position: [plan.spawn.position[0], plan.spawn.position[1] - 0.013,
-                    plan.spawn.position[2]], angle: 1.25 };
-                game.player.position = prepared;
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = messages(&game.on_input(build, &body, &mut table, 400).unwrap().unwrap());
-                let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
-                assert_eq!(transition.body[2], events::SpawnReason::PvP as u8);
-                assert_eq!(game.player.position, prepared, "match start preserves the prepared position and viewing direction");
-                let mut spawn = Reader::new(&transition.body);
-                spawn.uint().unwrap(); assert_eq!(spawn.int().unwrap(), 2); spawn.byte().unwrap();
-                spawn.i64().unwrap(); spawn.i64().unwrap(); spawn.int().unwrap();
-                assert_eq!(spawn.finite_vec3().unwrap(), prepared.position);
-                assert_eq!(spawn.f32().unwrap(), prepared.angle); spawn.finish().unwrap();
-                let ack = reply.iter().find(|m| m.opcode == build.events.input_ack).unwrap();
-                let mut ack = Reader::new(&ack.body);
-                ack.uint().unwrap(); ack.int().unwrap(); ack.i64().unwrap(); ack.byte().unwrap(); ack.int().unwrap();
-                for _ in 0..if build.codec == Codec::Season2 { 6 } else { 5 } { assert!(!ack.boolean().unwrap()); }
-                ack.finish().unwrap();
-                assert_eq!(game.player.inventory, inventory, "the PvP transition neither grants equipment nor refills ammunition");
-                assert!(reply.iter().position(|m| m.opcode == build.events.input_ack).unwrap()
-                    < reply.iter().position(|m| m.opcode == build.events.spawn_transition).unwrap());
-                game.on_teleport_finished();
-                assert_eq!(game.initial_spawn, InitialSpawn::Requested, "a repeated placement report cannot complete the PvP spawn");
-                game.on_spawn_completed();
-                assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-                let body = empty_input_after(build, game.player.input.unwrap());
-                let reply = game.on_input(build, &body, &mut table, 500).unwrap().unwrap();
-                assert!(!opcodes(&reply).contains(&build.events.spawn_transition));
-                assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 501).unwrap().is_none());
-            }
+            let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+            let mut game = Gameplay::for_match(plan, HashMap::new());
+            let mut table = ids();
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            assert_eq!(game.initial_spawn, InitialSpawn::WaitingForCharacter);
+            let reply = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
+            let transition = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(transition.body[2], events::SpawnReason::Placement as u8, "pre-match selection uses reason 1 so the weapon appears during the countdown");
+            let mut spawn = Reader::new(&transition.body);
+            spawn.uint().unwrap(); assert_eq!(spawn.int().unwrap(), 2); spawn.byte().unwrap();
+            spawn.i64().unwrap(); spawn.i64().unwrap(); spawn.int().unwrap();
+            assert_eq!(spawn.finite_vec3().unwrap(), plan.spawn.position);
+            assert_eq!(spawn.f32().unwrap(), plan.spawn.angle); spawn.finish().unwrap();
+            let at = |opcode| reply.iter().position(|message| message.opcode == opcode).unwrap();
+            assert!(at(build.events.input_ack) < at(build.events.spawn_transition));
+            assert_eq!(game.initial_spawn, InitialSpawn::Placing);
+            assert!(game.placed() && !game.spawned());
+            let inventory = game.player.inventory.clone();
+            game.on_teleport_finished();
+            assert_eq!(game.initial_spawn, InitialSpawn::Placed);
+            game.selection_open = false;
+            game.match_started = true;
+            let body = empty_input_after(build, game.player.input.unwrap());
+            let reply = messages(&game.on_input(build, &body, &mut table, 200).unwrap().unwrap());
+            let pvp = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8, "match start completes the PvP initial spawn state");
+            assert_eq!(game.initial_spawn, InitialSpawn::Requested);
+            game.on_spawn_completed();
+            assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+            let body = empty_input_after(build, game.player.input.unwrap());
+            let reply = game.on_input(build, &body, &mut table, 300).unwrap().unwrap();
+            assert!(!opcodes(&reply).contains(&build.events.spawn_transition));
+            assert_eq!(game.player.inventory, inventory, "the spawn neither grants equipment nor refills ammunition");
+            assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 301).unwrap().is_none());
         }
     }
 
@@ -1918,7 +1950,7 @@ mod tests {
                 if ready { practice.on_player_ready(build, &table, 0).unwrap(); }
                 assert!(practice.player.admin_health(build, 0, &table, 100).is_err());
                 assert!(practice.player.admin_heal(build, &table, 100).is_err());
-                assert!(practice.player.admin_refill(build, &table).is_err());
+                assert!(practice.player.admin_refill(build, &mut table).is_err());
                 assert!(practice.respawn(build, content::get().practice_zone.spawn, &mut table, 100).is_err());
             }
         }
@@ -2280,5 +2312,47 @@ mod tests {
         let ack = messages(&reply).into_iter().find(|m| m.opcode == season3().events.input_ack).unwrap().body;
         let mut r = Reader::new(&ack);
         assert_eq!((r.varint().unwrap(), r.int().unwrap()), (1, 11));
+    }
+
+    #[test]
+    fn prematch_placement_prestreams_and_ingame_completes_pvp_spawn_so_respawns_use_exit_afterlife() {
+        for build in all() {
+            let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+            let mut game = Gameplay::for_match(plan, HashMap::new());
+            let mut table = ids();
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            let placement = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
+            let transition = placement.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(transition.body[2], events::SpawnReason::Placement as u8);
+            if let Some(opcode) = build.events.prestream_spawn {
+                let prestream = placement.iter().find(|m| m.opcode == opcode)
+                    .expect("S3 pre-match placement sends prestream_spawn (452)");
+                let mut r = Reader::new(&prestream.body);
+                assert_eq!(r.uint().unwrap(), 0);
+                assert_eq!(r.finite_vec3().unwrap(), plan.spawn.position);
+                r.finish().unwrap();
+            }
+            assert_eq!(game.initial_spawn, InitialSpawn::Placing);
+            game.on_teleport_finished();
+            assert_eq!(game.initial_spawn, InitialSpawn::Placed);
+
+            // At InGame, reason 3 completes InitialSpawnState = 2 without re-triggering the streaming wait.
+            game.selection_open = false;
+            game.match_started = true;
+            let body = empty_input_after(build, game.player.input.unwrap());
+            let start = messages(&game.on_input(build, &body, &mut table, 200).unwrap().unwrap());
+            let pvp = start.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8);
+            assert_eq!(game.initial_spawn, InitialSpawn::Requested);
+            game.on_spawn_completed();
+            assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+
+            // Every respawn uses only ExitAfterlife (no spawn_transition).
+            let respawn = messages(&game.respawn(build, plan.spawn, &mut table, 300).unwrap());
+            assert!(!respawn.iter().any(|m| m.opcode == build.events.spawn_transition));
+            assert!(respawn.iter().any(|m| m.opcode == build.events.exit_afterlife));
+        }
     }
 }

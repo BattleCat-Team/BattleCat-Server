@@ -14,6 +14,7 @@
     "spawnNode": 22,
     "trajectoryGraph": true,
     "spawnInChild": true,
+    "spawnDelayMs": 200,
     "lifetimeMs": 30000,
     "cooldownMs": 40000,
     "maxFlightMs": 10000,

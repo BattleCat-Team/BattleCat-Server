@@ -39,12 +39,16 @@ mod talents;
 mod team;
 pub(crate) mod skills;
 pub mod world;
+mod time;
 mod world_info;
 mod world_layers;
 mod zone_control;
 mod domination;
+mod occupy;
+mod hot_shot;
 mod escort;
 mod trophy;
+mod weapon_drops;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -152,6 +156,10 @@ pub struct Member {
     overtime_active: bool,
     /// Next selection resend for an Escort late joiner who has yet to deploy.
     escort_join_selection_at: Option<u64>,
+    /// This client has received the payload NPC and still needs its spline.
+    escort_spline_pending: bool,
+    /// The client has reported a completed spawn or acknowledged an authoritative respawn.
+    native_spawn_confirmed: bool,
     /// Session time at which the Practice session's time is up.
     session_ends_at: Option<u64>,
     /// Stand-ins for other players shown to this player (admin `bot`).
@@ -225,8 +233,10 @@ impl Member {
             }
             practice
         });
-        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: Instant::now(),
-            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None, session_ends_at: None, bots: 0, mirror: None, relayed: None,
+        Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
+            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
+            escort_spline_pending: false, native_spawn_confirmed: false,
+            session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
@@ -281,7 +291,7 @@ impl Member {
         let state = match_info::GameModeState::FactionAndLoadoutSelection;
         let plan = self.match_plan().expect("an Escort member has a match plan");
         match_world::Snapshot { state, duration: Duration::from_millis(plan.rules.state_durations_ms[state as usize]),
-            elapsed: Duration::ZERO, overtime: None }
+            elapsed: Duration::ZERO, paused: false, overtime: None }
     }
 
     /// Where this player's S3 input positions are measured from.
@@ -359,10 +369,15 @@ impl Member {
     /// repeated; the member's next change tries again.
     fn update_remote(&mut self, conn: usize, appearance: &player::Appearance) -> anyhow::Result<Vec<u8>> {
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
-        let frames = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
+        let selected = remote.inventory.selected_weapon;
+        let mut result = remote_player::dress(self.build, remote.entity, &mut remote.inventory, Some(&remote.appearance), appearance,
             &mut self.ids);
+        if let Ok(frames) = &mut result && remote.inventory.selected_weapon != selected {
+            remote.inventory.selected_weapon = selected;
+            frames.extend(remote.inventory.draw_weapons(self.build, remote.entity, &self.ids));
+        }
         remote.appearance = appearance.clone();
-        frames
+        result
     }
 
     fn respawn_remote(&mut self, other: &Shared) -> anyhow::Result<Vec<u8>> {
@@ -398,13 +413,16 @@ impl Member {
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
             }
+            if let Some(status) = practice.hot_shot {
+                shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
+            }
             shown
         })
     }
 
     /// Uses of other members held back for this tick.
     fn render_pending(&mut self) -> Vec<u8> {
-        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let server_clock = u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX);
         let Some(practice) = &self.gameplay else { return Vec::new() };
         let clock = practice.player.snapshot_clock(self.build, server_clock);
         let mut frames = Vec::new();
@@ -428,7 +446,7 @@ impl Member {
         }
         let shown = &shown;
         let Some(Some(remote)) = self.remotes.get_mut(&conn) else { anyhow::bail!("the member is not shown to this player") };
-        let server_clock = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let server_clock = u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX);
         let clock = self.gameplay.as_ref().context("only gameplay worlds show other players")?.player.snapshot_clock(self.build, server_clock);
         remote.render(self.build, shown, &mut self.ids, &mut self.remote_npcs, clock)
     }
@@ -451,13 +469,17 @@ impl Member {
 
     /// Milliseconds since the player joined.
     pub fn server_clock(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(crate::game::time::since(self.started).as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
         let gameplay = self.gameplay.as_mut()?;
         let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        if self.brain.is_some() {
+            let player = &mut gameplay.player;
+            player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids);
+        }
         // The client can receive the first selection state before its world UI is listening.
         if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {
             self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
@@ -519,7 +541,9 @@ impl Member {
         } else if opcode == events.teleport_finished && self.gameplay.is_some() {
             match events::teleport_finished(&event.message.body) {
                 Ok(()) => {
-                    self.gameplay.as_mut().expect("gameplay").on_teleport_finished();
+                    let gameplay = self.gameplay.as_mut().expect("gameplay");
+                    gameplay.on_teleport_finished();
+                    self.native_spawn_confirmed |= gameplay.spawned();
                     None
                 }
                 Err(error) => self.rejected(event, error),
@@ -527,7 +551,11 @@ impl Member {
         } else if opcode == events.client_spawn_state && self.gameplay.is_some() {
             match events::spawn_completed(&event.message.body) {
                 Ok(completed) => {
-                    if completed { self.gameplay.as_mut().expect("gameplay").on_spawn_completed(); }
+                    if completed {
+                        let gameplay = self.gameplay.as_mut().expect("gameplay");
+                        gameplay.on_spawn_completed();
+                        self.native_spawn_confirmed |= gameplay.spawned();
+                    }
                     None
                 }
                 Err(error) => self.rejected(event, error),
@@ -869,7 +897,7 @@ mod tests {
             assert!(member.handle(&completed, 0).is_none(), "completion before a server spawn is ignored");
             member.on_player_ready(0).unwrap();
             member.match_state(&match_world::Snapshot { state: match_info::GameModeState::InGame,
-                duration: Duration::from_secs(600), elapsed: Duration::from_secs(1), overtime: None });
+                duration: Duration::from_secs(600), elapsed: Duration::from_secs(1), paused: false, overtime: None });
             member.gameplay.as_mut().unwrap().on_loadout(build, loadout::LoadoutId::Custom(0), &mut member.ids).unwrap().unwrap();
             assert!(member.handle(&completed, 0).is_none(), "an automatic loadout alone does not request the initial spawn");
             assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());

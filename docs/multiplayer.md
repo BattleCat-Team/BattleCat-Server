@@ -102,8 +102,8 @@ streaming-tag indices, navigation states and six initial placements per team
 and reconstructed mode. Missing loading data is reported in the panel and
 prevents an assignment. Season 3 has loading data for all 33 maps
 ([how it is extracted](assets.md#map-loading-profiles)); Season 2 only for Arena. A pair can start when its map has
-team spawns and the mode's required objectives. TDM can start on every TDM map, Escort on the linear maps, and
-Zone Control on the linear maps except Jorvik. Other catalog entries remain selectable for lobby/voting tests.
+team spawns and the mode's required objectives. Playlists, lobby pools and votes use only playable pairs; a preset playlist without one starts disabled, and the
+host's lobby editor can still target any compatible pair for lobby and voting tests.
 
 Zone Control (`game/zone_control.rs`) plays two rounds. Alpha attacks first. Roles precede the spawn doors.
 Defender doors open at PlayerPreparation, attacker doors at InGame, and later doors open with their phase.
@@ -112,7 +112,9 @@ zone in a phase opens the next phase and enables its respawn sectors. Captures e
 activity can keep a round alive in overtime. The second attack has the first team's score or clear time to beat.
 See the [Zone Control protocol notes](protocol.md#zone-control).
 
-Escort (`game/escort.rs`) uses the same two-round attack/defend flow. The attackers push the payload NPC along the map's baked spline; defenders at it stop it, and after 20 s without an attacker it rolls back to the last reached checkpoint. Checkpoints hold the payload, add round time, open their gates and move both teams' spawns forward. A team's score is its best progress in thousandths. See the [Escort protocol notes](protocol.md#escort).
+Escort (`game/escort.rs`) uses the same two-round attack/defend flow. The attackers push the payload NPC along the map's baked spline; defenders at it stop it, and after 20 s without an attacker it rolls back to the last reached checkpoint. Checkpoints hold the payload, add round time, open their gates and move both teams' spawns forward. A reached checkpoint's doors animate open: their interaction carries a 5 s cooldown deadline. Bots treat an unreached checkpoint's doors as walls: no route crosses them and no step enters them. A team's score is the payload's current progress in thousandths, so it falls while the payload rolls back. See the [Escort protocol notes](protocol.md#escort).
+
+Hot Shot (`game/hot_shot.rs`) plays on the 22 arena maps. A killed soldier drops a bounty where they fell; an enemy bounty scores a point for the collector's team, an allied one is denied. The soldier who first holds three points in one life becomes the Hot Shot: their pickups count triple, they drop three bounties and everyone sees them on the minimap until they die. The first team to 125 wins; when time runs out with a Hot Shot whose team does not lead, overtime lasts until that Hot Shot dies or their team leads. Bots go after bounties. See the [Hot Shot protocol notes](protocol.md#hot-shot).
 
 Gameplay reuses equipment, movement, abilities and remote-player replication.
 Match players receive their authored spawn in WorldInfo before PlayerReady;
@@ -180,5 +182,5 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 
 1. Live-test the remaining Season 3 maps; extract Season 2's loading profiles from its own archives.
 2. Complete the TDM loop: killer names, the death screen's respawn countdown and match completion. Parties follow verified membership.
-3. Zone Control's round summary. Occupy, Hot Shot and Capture the Flag objectives; Escort's escort score events, payload interaction and bots; Domination's ranked neutral state, mercy rule and objective XP. Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match ends.
+3. Zone Control's round summary. Capture the Flag objectives; Hot Shot's playlist variants; Escort's escort score events, payload interaction and bots; Domination's ranked neutral state, mercy rule and objective XP. Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match ends.
 4. Scaling: game servers report their load to the proxy, which spreads new matches over processes or machines.

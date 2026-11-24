@@ -4,11 +4,48 @@
 use crate::build::{Build, MatchMap};
 use anyhow::{Context, ensure};
 use std::{
+    cell::RefCell,
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     path::Path,
     sync::OnceLock,
 };
+
+struct SearchScratch {
+    stamp: u32,
+    seen: Vec<u32>,
+    closed: Vec<u32>,
+    costs: Vec<f32>,
+    previous: Vec<Option<(usize, Step)>>,
+    queue: BinaryHeap<(Reverse<i64>, usize)>,
+}
+
+impl SearchScratch {
+    fn new() -> Self {
+        Self { stamp: 0, seen: Vec::new(), closed: Vec::new(), costs: Vec::new(), previous: Vec::new(), queue: BinaryHeap::new() }
+    }
+
+    fn reset(&mut self, len: usize) -> u32 {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.seen.fill(0);
+            self.closed.fill(0);
+            self.stamp = 1;
+        }
+        if self.seen.len() < len {
+            self.seen.resize(len, 0);
+            self.closed.resize(len, 0);
+            self.costs.resize(len, f32::INFINITY);
+            self.previous.resize(len, None);
+        }
+        self.queue.clear();
+        self.stamp
+    }
+}
+
+thread_local! {
+    static SEARCH_SCRATCH: RefCell<SearchScratch> = RefCell::new(SearchScratch::new());
+}
 
 type Point = [f32; 3];
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), Navigation>> = OnceLock::new();
@@ -22,12 +59,17 @@ const MIN_CELL_AREA: f32 = 6.;
 /// across; players mantle 1.26 to 2.12 m and drop from higher.
 const LEDGE_GAP: std::ops::RangeInclusive<f32> = 0.25..=0.55;
 const MIN_RISE: f32 = 1.;
+/// Links also cover low walls below `MIN_RISE`.
+const MIN_LINK_RISE: f32 = 0.5;
 pub const MAX_CLIMB: f32 = 2.15;
+/// How far a link's edge centre may lie from the floor it starts or ends on.
+const LINK_SNAP: f32 = 0.3;
 const MAX_DROP: f32 = 4.;
 /// A ledge's edges must overlap this far to fit a soldier.
 const MIN_LEDGE_WIDTH: f32 = 0.4;
 /// Route costs of crossing a ledge on top of its distance, in metres.
-const CLIMB_COST: f32 = 3.;
+const CLIMB_COST: f32 = 9.;
+const CLIMB_RISE_WEIGHT: f32 = 2.;
 /// How far inside its edge a route walks to a ledge, and how close it must get to mantle or drop there.
 const LEDGE_INSET: f32 = 0.05;
 const LEDGE_REACH: f32 = 0.2;
@@ -38,15 +80,18 @@ const DROP_COST: f32 = 1.;
 pub fn load(data: &Path) -> anyhow::Result<()> {
     let mut maps = HashMap::new();
     for build in crate::build::all() {
-        let keys = build.matchmaking.maps.iter().filter(|map| map.loading.is_some()).map(|map| map.key.as_str()).chain([PRACTICE]);
-        for key in keys {
+        let mut entries: Vec<(&str, &[[[f32; 4]; 3]])> = build.matchmaking.maps.iter()
+            .filter_map(|map| map.loading.as_ref().map(|loading| (map.key.as_str(), loading.kill_volumes.as_slice())))
+            .collect();
+        entries.push((PRACTICE, &[]));
+        for (key, kill_volumes) in entries {
             let path = data.join("navigation").join(&build.name).join(format!("{key}.bcnav"));
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
             };
-            maps.insert((build.name.as_str(), key), Navigation::read(&bytes).with_context(|| format!("invalid {}", path.display()))?);
+            maps.insert((build.name.as_str(), key), Navigation::read_filtered(&bytes, kill_volumes).with_context(|| format!("invalid {}", path.display()))?);
         }
     }
     MAPS.set(maps).map_err(|_| anyhow::anyhow!("navigation is already loaded"))
@@ -80,16 +125,40 @@ struct Triangle {
     neighbors: [Option<usize>; 3],
 }
 
-pub struct Navigation {
-    triangles: Vec<Triangle>,
+/// Spatial grid cell size (metres) for fast nearest-triangle lookup.
+const GRID_CELL: f32 = 4.;
+
+fn grid_cell(p: Point) -> (i32, i32) {
+    ((p[0] / GRID_CELL).floor() as i32, (p[2] / GRID_CELL).floor() as i32)
 }
 
-/// A wall soldiers mantle up and drop down: the navigation's boundary edge at its foot and the one on its top,
-/// trimmed to where they face each other, with the triangles they bound.
+fn distance_sq(a: Point, b: Point) -> f32 {
+    let d = sub(a, b);
+    dot(d, d)
+}
+
+pub struct Navigation {
+    triangles: Vec<Triangle>,
+    links: Vec<Link>,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+}
+
+/// One of the game's navigation links, the only places clients mantle: the foot edge they stand at and the top
+/// edge they grip, as a client's mantle reports them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Link {
+    pub foot: [Point; 2],
+    pub top: [Point; 2],
+}
+
+/// A wall soldiers drop down or, over one of the game's links, mantle up: the navigation's boundary edge at its
+/// foot and the one on its top, trimmed to where they face each other, or the link's own edges, with the
+/// triangles they bound.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ledge {
     pub foot: [Point; 2],
     pub top: [Point; 2],
+    pub link: Option<Link>,
     lower: usize,
     upper: usize,
 }
@@ -111,7 +180,7 @@ impl Ledge {
         [to[0] / length, 0., to[2] / length]
     }
     fn climbable(&self) -> bool {
-        self.rise() <= MAX_CLIMB
+        self.link.is_some()
     }
 }
 
@@ -149,7 +218,7 @@ enum Step {
 }
 
 impl Navigation {
-    pub(crate) fn new(vertices: Vec<Point>, indices: Vec<[usize; 3]>) -> anyhow::Result<Self> {
+    pub(crate) fn new(vertices: Vec<Point>, indices: Vec<[usize; 3]>, links: Vec<Link>) -> anyhow::Result<Self> {
         let mut triangles: Vec<_> = indices
             .iter()
             .map(|t| {
@@ -178,20 +247,40 @@ impl Navigation {
                 }
             }
         }
-        Ok(Self { triangles })
+        let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (index, triangle) in triangles.iter().enumerate() {
+            let min_p = std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min));
+            let max_p = std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max));
+            let lo = grid_cell(min_p);
+            let hi = grid_cell(max_p);
+            for x in lo.0..=hi.0 {
+                for z in lo.1..=hi.1 {
+                    grid.entry((x, z)).or_default().push(index);
+                }
+            }
+        }
+        Ok(Self { triangles, links, grid })
     }
 
-    /// `BCNAV1\0\0`, u32 vertex count, Y-up vertices as three f32, u32 triangle count, triangles as three u32
-    /// vertex indices; all little-endian.
+    #[cfg(test)]
     fn read(bytes: &[u8]) -> anyhow::Result<Self> {
+        Self::read_filtered(bytes, &[])
+    }
+
+    /// `BCNAV2\0\0`, u32 vertex count, Y-up vertices as three f32, u32 triangle count, triangles as three u32
+    /// vertex indices, u32 link count, links as foot and top edges of two Y-up points each; all little-endian.
+    fn read_filtered(bytes: &[u8], kill_volumes: &[[[f32; 4]; 3]]) -> anyhow::Result<Self> {
         let mut r = crate::wire::Reader::new(bytes);
-        ensure!(r.bytes(8)? == b"BCNAV1\0\0", "not a BattleCat navigation file");
+        ensure!(r.bytes(8)? == b"BCNAV2\0\0", "not a BattleCat navigation file");
+        let point = |r: &mut crate::wire::Reader| -> anyhow::Result<Point> {
+            let point = [r.f32()?, r.f32()?, r.f32()?];
+            ensure!(point.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.), "invalid navigation point");
+            Ok(point)
+        };
         let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
         let mut vertices = Vec::with_capacity(count.min(bytes.len() / 12));
         for _ in 0..count {
-            let point = [r.f32()?, r.f32()?, r.f32()?];
-            ensure!(point.iter().all(|v| v.is_finite() && v.abs() < 1_000_000.), "invalid navigation vertex");
-            vertices.push(point);
+            vertices.push(point(&mut r)?);
         }
         let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
         let mut indices = Vec::with_capacity(count.min(bytes.len() / 12));
@@ -201,10 +290,23 @@ impl Navigation {
                 *index = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
             }
             ensure!(triangle.iter().all(|&index| index < vertices.len()), "navigation vertex index out of range");
+            if !kill_volumes.is_empty() {
+                let pts = triangle.map(|v| vertices[v]);
+                let centre = std::array::from_fn(|axis| (pts[0][axis] + pts[1][axis] + pts[2][axis]) / 3.);
+                let lethal = |p: Point| kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, p));
+                if lethal(centre) || pts.iter().any(|&p| lethal(p)) {
+                    continue;
+                }
+            }
             indices.push(triangle);
         }
+        let count = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
+        let mut links = Vec::with_capacity(count.min(bytes.len() / 48));
+        for _ in 0..count {
+            links.push(Link { foot: [point(&mut r)?, point(&mut r)?], top: [point(&mut r)?, point(&mut r)?] });
+        }
         r.finish()?;
-        Self::new(vertices, indices)
+        Self::new(vertices, indices, links)
     }
 
     fn weights(&self, triangle: usize, p: Point) -> Option<[f32; 3]> {
@@ -219,10 +321,34 @@ impl Navigation {
         Some([1. - u - v, u, v])
     }
 
+    fn locate_nearby(&self, p: Point) -> Option<(usize, Point)> {
+        let (cx, cz) = grid_cell(p);
+        let mut best: Option<(usize, Point, f32)> = None;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let Some(bucket) = self.grid.get(&(cx + dx, cz + dz)) else { continue };
+                if let Some((i, at)) = self.nearest(bucket.iter().copied(), p) {
+                    let d2 = distance_sq(at, p);
+                    if best.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                        best = Some((i, at, d2));
+                    }
+                }
+            }
+        }
+        best.map(|(i, at, _)| (i, at))
+    }
+
     fn locate(&self, p: Point) -> Option<(usize, Point)> {
-        self.triangles
-            .iter()
-            .enumerate()
+        if let Some((i, at)) = self.locate_nearby(p) && distance_sq(at, p) <= GRID_CELL * GRID_CELL {
+            return Some((i, at));
+        }
+        self.nearest(0..self.triangles.len(), p)
+    }
+
+    /// The point of `candidates` nearest to `p`, with its triangle.
+    fn nearest(&self, candidates: impl Iterator<Item = usize>, p: Point) -> Option<(usize, Point)> {
+        candidates
+            .map(|i| (i, &self.triangles[i]))
             .filter_map(|(i, t)| {
                 let weights = self.weights(i, p)?;
                 let candidate = if weights.iter().all(|&w| w >= -1e-5) {
@@ -234,18 +360,19 @@ impl Navigation {
                             let d = sub(b, a);
                             lerp(a, b, (dot(sub(p, a), d) / dot(d, d)).clamp(0., 1.))
                         })
-                        .min_by(|a, b| distance(*a, p).total_cmp(&distance(*b, p)))?
+                        .min_by(|a, b| distance_sq(*a, p).total_cmp(&distance_sq(*b, p)))?
                 };
-                Some((i, candidate))
+                Some((i, candidate, distance_sq(candidate, p)))
             })
-            .min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(i, at, _)| (i, at))
     }
 
     /// A straight ground trace crosses only shared triangle edges. Every height change remains
     /// a waypoint; it cannot shortcut a wall, a hole, or a different floor.
     fn trace(&self, mut triangle: usize, from: Point, to: Point) -> Option<(usize, Vec<Point>)> {
         let (mut progress, mut points) = (0., Vec::new());
-        for _ in 0..self.triangles.len() {
+        for _ in 0..self.triangles.len().min(256) {
             let end = self.weights(triangle, to)?;
             let height = |weights: [f32; 3]| weights.iter().zip(self.triangles[triangle].points).map(|(w, p)| w * p[1]).sum::<f32>();
             if end.iter().all(|&w| w >= -1e-5) {
@@ -308,8 +435,9 @@ impl Navigation {
         cells.into_iter().map(|(_, (_, _, centre))| centre).collect()
     }
 
-    /// The ledges soldiers mantle and drop: pairs of facing boundary edges 1 to 4 m apart in height and a wall's
-    /// width apart across, where `clear` (from foot to top, above both) finds nothing in the way.
+    /// The ledges soldiers drop down: pairs of facing boundary edges 1 to 4 m apart in height and a wall's width
+    /// apart across; and the game's links, which they also mantle up. `clear` (from foot to top, above both) must
+    /// find nothing in the way.
     pub fn ledges(&self, clear: impl Fn(Point, Point) -> bool) -> Ledges {
         struct Border {
             triangle: usize,
@@ -341,7 +469,20 @@ impl Navigation {
         for (index, border) in borders.iter().enumerate() {
             grid.entry(cell(lerp(border.a, border.b, 0.5))).or_default().push(index);
         }
+        let fits = |ledge: &Ledge| {
+            let (bottom, upper) = (ledge.foot_centre(), ledge.top_centre());
+            let above = |p: Point, height: f32| [p[0], upper[1] + height, p[2]];
+            clear(above(bottom, 1.), above(upper, 1.))
+                && clear(above(upper, 0.2), above(upper, 1.7))
+                && clear(above(bottom, 1.), [bottom[0], bottom[1] + 0.3, bottom[2]])
+        };
         let mut ledges = Ledges::default();
+        let mut add = |ledge: Ledge| {
+            let index = ledges.list.len();
+            ledges.list.push(ledge);
+            ledges.exits.entry(ledge.lower).or_default().push(index);
+            ledges.exits.entry(ledge.upper).or_default().push(index);
+        };
         for foot in &borders {
             let along = sub(foot.b, foot.a);
             let length = along[0].hypot(along[2]);
@@ -373,22 +514,39 @@ impl Navigation {
                 let ledge = Ledge {
                     foot: [lerp(foot.a, foot.b, low / length), lerp(foot.a, foot.b, high / length)],
                     top: [on_top(low), on_top(high)],
+                    link: None,
                     lower: foot.triangle,
                     upper: top.triangle,
                 };
                 let rise = ledge.rise();
-                if !(MIN_RISE..=MAX_DROP).contains(&rise) {
-                    continue;
+                if (MIN_RISE..=MAX_DROP).contains(&rise) && fits(&ledge) {
+                    add(ledge);
                 }
-                let (bottom, upper) = (ledge.foot_centre(), ledge.top_centre());
-                let above = |p: Point, height: f32| [p[0], upper[1] + height, p[2]];
-                if !clear(above(bottom, 1.), above(upper, 1.)) || !clear(above(upper, 0.2), above(upper, 1.7)) {
-                    continue;
-                }
-                let index = ledges.list.len();
-                ledges.list.push(ledge);
-                ledges.exits.entry(ledge.lower).or_default().push(index);
-                ledges.exits.entry(ledge.upper).or_default().push(index);
+            }
+        }
+        // Each link climbs from the floor at its foot edge to the one at its top edge.
+        let mut floors: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            let low = cell(std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min)));
+            let high = cell(std::array::from_fn(|axis| triangle.points.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max)));
+            for x in low.0..=high.0 {
+                for z in low.1..=high.1 { floors.entry((x, z)).or_default().push(index); }
+            }
+        }
+        let floor = |p: Point| {
+            let (triangle, at) = self.nearest(floors.get(&cell(p))?.iter().copied(), p)?;
+            (distance(at, p) <= LINK_SNAP).then_some(triangle)
+        };
+        for &link in &self.links {
+            let rise = lerp(link.top[0], link.top[1], 0.5)[1] - lerp(link.foot[0], link.foot[1], 0.5)[1];
+            if !(MIN_LINK_RISE..=MAX_DROP).contains(&rise) {
+                continue;
+            }
+            let ledge = Ledge { foot: link.foot, top: link.top, link: (rise <= MAX_CLIMB).then_some(link), lower: 0, upper: 0 };
+            let (Some(lower), Some(upper)) = (floor(ledge.foot_centre()), floor(ledge.top_centre())) else { continue };
+            let ledge = Ledge { lower, upper, ..ledge };
+            if lower != upper && fits(&ledge) {
+                add(ledge);
             }
         }
         ledges
@@ -396,7 +554,7 @@ impl Navigation {
 
     /// The walkable point nearest to `p`, if one lies within 2 m.
     pub fn snap(&self, p: Point) -> Option<Point> {
-        self.locate(p).map(|(_, at)| at).filter(|&at| distance(at, p) <= 2.)
+        self.locate_nearby(p).map(|(_, at)| at).filter(|&at| distance_sq(at, p) <= 4.)
     }
 
     /// The walked points from `from` towards `to`; without a way there, towards the reached triangle nearest to it.
@@ -404,17 +562,32 @@ impl Navigation {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, None);
+        let (corridor, destination) = self.search(start, goal, destination, None, &|_| 0., &|_, _| false);
         let triangles: Vec<usize> = corridor.iter().map(|&(triangle, _)| triangle).collect();
         self.walk(&triangles, origin, from, destination)
     }
 
     /// `route` that also mantles up and drops down `ledges`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn route_over(&self, ledges: &Ledges, from: Point, to: Point) -> Vec<Leg> {
+        self.route_over_weighted(ledges, from, to, &|_| 0.)
+    }
+
+    /// `route_over` where crossing near a point `p` costs `1 + extra(p)` times its length, `extra(p) >= 0`: a route
+    /// that avoids areas without forbidding them.
+    pub fn route_over_weighted(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32) -> Vec<Leg> {
+        self.route_over_avoiding(ledges, from, to, extra, &|_, _| false)
+    }
+
+    /// `route_over_weighted` that never steps from one triangle (or ledge end) to the next across a segment for
+    /// which `blocked(from, to)` holds, such as a closed door: without another way, the route ends at the reached
+    /// triangle nearest the goal.
+    pub fn route_over_avoiding(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32,
+        blocked: &dyn Fn(Point, Point) -> bool) -> Vec<Leg> {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, Some(ledges));
+        let (corridor, destination) = self.search(start, goal, destination, Some(ledges), extra, blocked);
         let mut legs = Vec::new();
         let (mut at, mut stand) = (origin, from);
         let mut piece = vec![corridor[0].0];
@@ -452,56 +625,74 @@ impl Navigation {
         Some((start, origin, goal, destination))
     }
 
-    /// A* over triangle centres, and over `ledges` when given. Returns the corridor with how it enters each
-    /// triangle, ending at the goal or the reached triangle nearest to it, and the point to walk to there.
-    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<&Ledges>) -> (Vec<(usize, Step)>, Point) {
+    /// A* over triangle centres, and over `ledges` when given; a step towards a triangle costs `1 + extra` of its
+    /// centre times its length. Returns the corridor with how it enters each triangle, ending at the goal or the
+    /// reached triangle nearest to it, and the point to walk to there.
+    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<&Ledges>, extra: &dyn Fn(Point) -> f32,
+        blocked: &dyn Fn(Point, Point) -> bool) -> (Vec<(usize, Step)>, Point) {
         let heuristic = |i: usize| distance(self.triangles[i].centre, destination);
-        let mut queue = BinaryHeap::from([(Reverse((heuristic(start) * 1000.) as i64), start)]);
-        let mut costs = vec![f32::INFINITY; self.triangles.len()];
-        costs[start] = 0.;
-        let mut previous: Vec<Option<(usize, Step)>> = vec![None; self.triangles.len()];
-        let mut best = start;
-        while let Some((_, current)) = queue.pop() {
-            if heuristic(current) < heuristic(best) {
-                best = current;
-            }
-            if current == goal {
-                best = goal;
-                break;
-            }
-            let centre = self.triangles[current].centre;
-            let edges = self.triangles[current].neighbors.into_iter().flatten()
-                .map(|next| (next, Step::Edge, distance(centre, self.triangles[next].centre)));
-            let crossings = ledges.into_iter().flat_map(|ledges| {
-                ledges.exits.get(&current).into_iter().flatten().filter_map(move |&index| {
-                    let ledge = ledges.list[index];
-                    if ledge.lower == current && ledge.climbable() {
-                        Some((ledge.upper, Step::Ledge(index, true), distance(centre, ledge.foot_centre()) + ledge.rise() + CLIMB_COST))
-                    } else if ledge.upper == current {
-                        Some((ledge.lower, Step::Ledge(index, false), distance(centre, ledge.top_centre()) + ledge.rise() + DROP_COST))
-                    } else {
-                        None
-                    }
-                })
-            });
-            for (next, step, length) in edges.chain(crossings) {
-                let cost = costs[current] + length;
-                if cost >= costs[next] {
+        SEARCH_SCRATCH.with(|cell| {
+            let mut s = cell.borrow_mut();
+            let stamp = s.reset(self.triangles.len());
+            s.seen[start] = stamp;
+            s.costs[start] = 0.;
+            s.previous[start] = None;
+            s.queue.push((Reverse((heuristic(start) * 1000.) as i64), start));
+            let mut best = start;
+            let mut best_h = heuristic(start);
+            while let Some((_, current)) = s.queue.pop() {
+                if s.closed[current] == stamp {
                     continue;
                 }
-                costs[next] = cost;
-                previous[next] = Some((current, step));
-                queue.push((Reverse(((cost + heuristic(next)) * 1000.) as i64), next));
+                s.closed[current] = stamp;
+                let ch = heuristic(current);
+                if ch < best_h {
+                    best = current;
+                    best_h = ch;
+                }
+                if current == goal {
+                    best = goal;
+                    break;
+                }
+                let centre = self.triangles[current].centre;
+                let base_cost = s.costs[current];
+                let edges = self.triangles[current].neighbors.into_iter().flatten()
+                    .map(|next| (next, Step::Edge, distance(centre, self.triangles[next].centre)));
+                let crossings = ledges.into_iter().flat_map(|ledges| {
+                    ledges.exits.get(&current).into_iter().flatten().filter_map(move |&index| {
+                        let ledge = ledges.list[index];
+                        if ledge.lower == current && ledge.climbable() {
+                            Some((ledge.upper, Step::Ledge(index, true), distance(centre, ledge.foot_centre()) + ledge.rise() * CLIMB_RISE_WEIGHT + CLIMB_COST))
+                        } else if ledge.upper == current {
+                            Some((ledge.lower, Step::Ledge(index, false), distance(centre, ledge.top_centre()) + ledge.rise() + DROP_COST))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                for (next, step, length) in edges.chain(crossings) {
+                    if s.closed[next] == stamp || blocked(centre, self.triangles[next].centre) {
+                        continue;
+                    }
+                    let cost = base_cost + length * (1. + extra(self.triangles[next].centre).max(0.));
+                    if s.seen[next] == stamp && cost >= s.costs[next] {
+                        continue;
+                    }
+                    s.seen[next] = stamp;
+                    s.costs[next] = cost;
+                    s.previous[next] = Some((current, step));
+                    s.queue.push((Reverse(((cost + heuristic(next)) * 1000.) as i64), next));
+                }
             }
-        }
-        let destination = if best == goal { destination } else { self.triangles[best].centre };
-        let mut corridor = vec![(best, Step::Edge)];
-        while let Some((triangle, step)) = previous[corridor.last().unwrap().0] {
-            corridor.last_mut().unwrap().1 = step;
-            corridor.push((triangle, Step::Edge));
-        }
-        corridor.reverse();
-        (corridor, destination)
+            let destination = if best == goal { destination } else { self.triangles[best].centre };
+            let mut corridor = vec![(best, Step::Edge)];
+            while let Some((triangle, step)) = s.previous[corridor.last().unwrap().0] {
+                corridor.last_mut().unwrap().1 = step;
+                corridor.push((triangle, Step::Edge));
+            }
+            corridor.reverse();
+            (corridor, destination)
+        })
     }
 
     /// The walked points through a corridor of neighbouring triangles from `origin`, the walkable point under
@@ -521,7 +712,8 @@ impl Navigation {
         }
         while index < portals.len() {
             let mut chosen = None;
-            for next in (index..portals.len()).rev() {
+            let limit = (index + 16).min(portals.len());
+            for next in (index..limit).rev() {
                 if let Some(trace) = self.trace(triangle, at, portals[next].1) {
                     chosen = Some((next, trace));
                     break;
@@ -563,7 +755,7 @@ mod tests {
     #[test]
     fn a_trace_from_a_shared_edge_continues_into_the_next_triangle() {
         // A square of two triangles; the start lies on their shared diagonal, rounded just outside the first.
-        let mesh = Navigation::new(vec![[0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]], vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+        let mesh = Navigation::new(vec![[0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]], vec![[0, 1, 2], [0, 2, 3]], Vec::new()).unwrap();
         let (end, points) = mesh.trace(0, [1., 0., 1.0001], [0.5, 0., 1.5]).expect("the trace crosses the diagonal");
         assert_eq!(end, 1);
         assert_eq!(points.last(), Some(&[0.5, 0., 1.5]));
@@ -573,7 +765,7 @@ mod tests {
     fn an_edge_with_a_third_triangle_links_only_the_first_two() {
         // Three triangles fan out from the edge 0-1, as stacked walkways do in the game's navigation.
         let vertices = vec![[0., 0., 0.], [1., 0., 0.], [0.5, 0., 1.], [0.5, 0., -1.], [0.5, 1., 0.5]];
-        let mesh = Navigation::new(vertices, vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]]).unwrap();
+        let mesh = Navigation::new(vertices, vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]], Vec::new()).unwrap();
         assert_eq!(mesh.triangles[0].neighbors[2], Some(1));
         assert_eq!(mesh.triangles[1].neighbors[2], Some(0));
         assert_eq!(mesh.triangles[2].neighbors, [None; 3]);
@@ -586,6 +778,7 @@ mod tests {
             let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/navigation").join(build);
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
+                if path.extension().is_none_or(|extension| extension != "bcnav") { continue; }
                 let mesh = Navigation::read(&std::fs::read(&path).unwrap()).unwrap();
                 assert!(!mesh.triangles.is_empty(), "{}", path.display());
             }
@@ -604,7 +797,52 @@ mod tests {
                 triangles.extend([[a, a + 1, a + 5], [a, a + 5, a + 4]]);
             }
         }
-        Navigation::new(vertices, triangles).unwrap()
+        Navigation::new(vertices, triangles, Vec::new()).unwrap()
+    }
+
+    /// Two lanes 1 m wide either side of a 3 m wide pillar, between open rows at z = 0..1 and z = 9..10.
+    fn two_lanes() -> Navigation {
+        let vertices: Vec<Point> = (0..11).flat_map(|z| (0..6).map(move |x| [x as f32, 0., z as f32])).collect();
+        let mut triangles = Vec::new();
+        for z in 0..10 {
+            for x in 0..5 {
+                if (1..9).contains(&z) && (1..4).contains(&x) { continue; }
+                let a = z * 6 + x;
+                triangles.extend([[a, a + 1, a + 7], [a, a + 7, a + 6]]);
+            }
+        }
+        Navigation::new(vertices, triangles, Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn a_weighted_route_takes_the_other_lane() {
+        let mesh = two_lanes();
+        let ledges = Ledges::default();
+        let (from, to) = ([1.5, 0., 0.5], [1.5, 0., 9.5]);
+        // The corners between the end rows sit beside the pillar: x < 1 on the left lane, x > 4 on the right.
+        let lane = |legs: &[Leg]| legs[1..legs.len() - 1].first().map(|leg| leg.end()[0] > 2.5);
+        let plain = mesh.route_over(&ledges, from, to);
+        assert_eq!(lane(&plain), Some(false), "the left lane is shorter: {plain:?}");
+        let avoided = mesh.route_over_weighted(&ledges, from, to, &|p| if p[0] < 1. && (1. ..9.).contains(&p[2]) { 2. } else { 0. });
+        assert_eq!(lane(&avoided), Some(true), "{avoided:?}");
+        assert!(distance(avoided.last().unwrap().end(), to) < 0.001);
+    }
+
+    #[test]
+    fn a_blocked_crossing_sends_the_route_down_the_other_lane_or_stops_it() {
+        let mesh = two_lanes();
+        let ledges = Ledges::default();
+        let (from, to) = ([1.5, 0., 0.5], [1.5, 0., 9.5]);
+        let lane = |legs: &[Leg]| legs[1..legs.len() - 1].first().map(|leg| leg.end()[0] > 2.5);
+        // A closed door across the left lane: the route takes the right one.
+        let left_door = |a: Point, b: Point| a[0] < 2.5 && b[0] < 2.5 && (a[2] - 5.) * (b[2] - 5.) < 0.;
+        let around = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &left_door);
+        assert_eq!(lane(&around), Some(true), "{around:?}");
+        assert!(distance(around.last().unwrap().end(), to) < 0.001);
+        // Doors across both lanes: the route ends short of the goal instead of passing through.
+        let both = |a: Point, b: Point| (a[2] - 5.) * (b[2] - 5.) < 0.;
+        let stopped = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &both);
+        assert!(stopped.iter().all(|leg| leg.end()[2] < 5.), "{stopped:?}");
     }
 
     #[test]
@@ -632,6 +870,7 @@ mod tests {
         let mesh = Navigation::new(
             vec![[0., 0., 0.], [2., 0., 0.], [0., 0., 2.], [0., 3., 0.], [2., 3., 0.], [0., 3., 2.]],
             vec![[0, 1, 2], [3, 4, 5]],
+            Vec::new(),
         )
         .unwrap();
         assert!(mesh.trace(0, [0.25, 0., 0.25], [0.5, 3., 0.5]).is_none());
@@ -640,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_baked_file_reads_into_connected_triangles() {
-        let mut bytes = b"BCNAV1\0\0".to_vec();
+        let mut bytes = b"BCNAV2\0\0".to_vec();
         bytes.extend(4u32.to_le_bytes());
         for vertex in [[0f32, 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]] {
             for coordinate in vertex { bytes.extend(coordinate.to_le_bytes()); }
@@ -649,12 +888,18 @@ mod tests {
         for triangle in [[0u32, 1, 2], [0, 2, 3]] {
             for index in triangle { bytes.extend(index.to_le_bytes()); }
         }
+        let mut outside = bytes.clone();
+        *outside.last_mut().unwrap() = 1;
+        outside.extend(0u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        for point in [[0f32, 0., 0.], [0., 0., 1.], [1., 1.5, 0.], [1., 1.5, 1.]] {
+            for coordinate in point { bytes.extend(coordinate.to_le_bytes()); }
+        }
         let mesh = Navigation::read(&bytes).unwrap();
         assert_eq!(mesh.triangles.len(), 2);
         assert!(mesh.triangles[0].neighbors.contains(&Some(1)), "the shared edge links both triangles");
+        assert_eq!(mesh.links, [Link { foot: [[0., 0., 0.], [0., 0., 1.]], top: [[1., 1.5, 0.], [1., 1.5, 1.]] }]);
         assert!(Navigation::read(&bytes[..bytes.len() - 1]).is_err());
-        let mut outside = bytes.clone();
-        *outside.last_mut().unwrap() = 1;
         assert!(Navigation::read(&outside).is_err(), "an index past the vertices");
     }
 

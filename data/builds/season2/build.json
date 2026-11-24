@@ -38,6 +38,7 @@
     "inputReceipt": null,
     "healthSnapshot": 14,
     "damageFeedback": 19,
+    "gameplayStatisticsUpdate": 21,
     "deathInfo": 31,
     "killReaction": 474,
     "gameClock": 331,
@@ -112,7 +113,7 @@
     "8": 120
   },
   "factionBurnMitigation": { "0": 0.3 },
-  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
+  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000, "talent": "271647AA61FB81410009788458411A87" } },
   "burnStatus": {
     "statusAction": "30EB6A0F5A7B1F97000060FB43076955",
     "statusScript": "777869BC5457BBB300001FCF66E35816"

@@ -38,13 +38,15 @@ struct Share {
     progress: f32,
     /// Time on the point toward its next progress event.
     time: Duration,
+    /// Time on the point while contested toward the next contesting-time second.
+    contest_time: Duration,
     /// On the point while it is contested; Contesting scores once per contest.
     contesting: bool,
 }
 
 impl Share {
     fn new(team: Team) -> Self {
-        Self { team, progress: 0., time: Duration::ZERO, contesting: false }
+        Self { team, progress: 0., time: Duration::ZERO, contest_time: Duration::ZERO, contesting: false }
     }
 }
 
@@ -54,6 +56,8 @@ pub struct Update {
     pub captured: Vec<(i32, Team)>,
     /// Score events for players (connections), with the point they concern.
     pub events: Vec<(usize, Kind, Id)>,
+    /// Whole seconds each player spent contesting a point this tick.
+    pub contesting_seconds: Vec<usize>,
     /// Score the owned points earned on the shared score timer.
     pub score: [i32; 2],
     pub points_changed: bool,
@@ -139,13 +143,21 @@ impl Domination {
                         share.time = Duration::ZERO;
                         if !share.contesting { update.events.push((conn, Kind::Contesting, element(index))); }
                         share.contesting = true;
+                        share.contest_time += elapsed;
+                        while share.contest_time >= PROGRESS_EVENT {
+                            share.contest_time -= PROGRESS_EVENT;
+                            update.contesting_seconds.push(conn);
+                        }
                     }
                     if *state != before { self.dirty = true; }
                     continue;
                 }
             };
             state.contested = false;
-            for share in shares.values_mut() { share.contesting = false; }
+            for share in shares.values_mut() {
+                share.contesting = false;
+                share.contest_time = Duration::ZERO;
+            }
             let updates = elapsed.as_secs_f32() * 1000. / point.update_ms as f32;
             match present {
                 Some((team, agents)) => {
@@ -334,7 +346,7 @@ mod tests {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
         dom.activate();
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let (a, away) = (feet(&data.points[0]), feet(&data.points[2]));
         // Two Alpha soldiers capture together at 1.25 times one's rate; the second leaves after 4 s, having added 25 %.
         let together = run(&mut dom, &mut now, 4_050, &[(Team::Alpha, a), (Team::Alpha, a)]);
@@ -360,7 +372,7 @@ mod tests {
     fn kills_in_a_point_defend_it_for_its_owner_and_attack_it_otherwise() {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let (a, b) = (feet(&data.points[0]), feet(&data.points[1]));
         let open = [a[0] + 500., a[1], a[2]];
         dom.activate();
@@ -375,7 +387,7 @@ mod tests {
     fn a_neutral_point_takes_ten_seconds_alone_and_scores_every_second() {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let a = feet(&data.points[0]);
         assert_eq!(run(&mut dom, &mut now, 20_000, &[(Team::Alpha, a)]), Update::default(),
             "nothing happens before InGame");
@@ -391,7 +403,7 @@ mod tests {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
         dom.activate();
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let b = feet(&data.points[1]);
         run(&mut dom, &mut now, 10_200, &[(Team::Alpha, b)]);
         assert_eq!(dom.points[1].owner, Some(Team::Alpha));
@@ -416,7 +428,7 @@ mod tests {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
         dom.activate();
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         let c = feet(&data.points[2]);
         run(&mut dom, &mut now, 10_200, &[(Team::Bravo, c)]);
         run(&mut dom, &mut now, 2_500, &[(Team::Alpha, c)]);
@@ -442,7 +454,7 @@ mod tests {
         let data = broadcast_center();
         let mut dom = Domination::new(data);
         dom.activate();
-        let mut now = Instant::now();
+        let mut now = crate::game::time::now();
         run(&mut dom, &mut now, 10_200, &[(Team::Alpha, feet(&data.points[0]))]);
         run(&mut dom, &mut now, 3_000, &[(Team::Bravo, feet(&data.points[1]))]);
         run(&mut dom, &mut now, 100, &[(Team::Alpha, feet(&data.points[2])), (Team::Bravo, feet(&data.points[2]))]);

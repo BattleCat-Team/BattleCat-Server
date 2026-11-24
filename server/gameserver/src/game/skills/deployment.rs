@@ -60,7 +60,8 @@ pub struct Deployment {
     phase: Phase,
     origin: [f32; 3],
     end: TrajectoryEnd,
-    heading: f32,
+    launch_yaw: f32,
+    landing_rotation: [f32; 3],
     counter: u8,
     npc: DeployedNpc,
     weapon: Id,
@@ -74,7 +75,7 @@ pub struct Deployment {
     /// When the device was linked, and whether its animation commands went out (they wait for the client's animation system).
     linked_at: u64,
     animated: bool,
-    /// The way it faces now; `heading` stays the throw's, which the deployment graph's transform uses.
+    /// The way it faces now, which moving devices can change after spawning.
     yaw: f32,
     drone: Option<DroneFlight>,
     next_shot: u64,
@@ -102,19 +103,25 @@ impl Deployment {
         let elapsed = input_clock.saturating_sub(request.input_clock).max(0);
         let flight = request.end.elapsed_ms.saturating_sub(elapsed).max(0) as u64;
         let deploy_at = now + flight + npc.spawn_delay_ms;
-        let heading = request.direction[0].atan2(request.direction[2]);
+        let launch_yaw = request.direction[0].atan2(request.direction[2]);
+        let landing_rotation = if npc.blocking || npc.incinerator.is_some() || npc.flying_turret.is_some() {
+            [launch_yaw, 0., 0.]
+        } else {
+            request.landing_rotation
+        };
+        let yaw = landing_rotation[0];
         let drone = npc.incinerator.map(|drone| {
             let mut origin = request.end.position;
             origin[1] += npc.spawn_height;
-            DroneFlight { origin, goal: [origin[0] + heading.sin() * drone.range, origin[1], origin[2] + heading.cos() * drone.range],
+            DroneFlight { origin, goal: [origin[0] + launch_yaw.sin() * drone.range, origin[1], origin[2] + launch_yaw.cos() * drone.range],
                 next_patch: now + flight, plan: 0, patches: 0, reported_hit: None }
         });
         Self { instance, entity, deploy_at, expires_at: npc.lifetime_ms.map_or(u64::MAX, |lifetime| deploy_at + lifetime),
             phase: Phase::Flying, origin: request.origin, end: request.end,
-            heading: request.direction[0].atan2(request.direction[2]), counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
+            launch_yaw, landing_rotation, counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(if npc.flying_turret.is_some() { above(request.end.position, npc.spawn_height) } else { request.end.position },
-                |drone| drone.origin), stepped_at: now + flight, linked_at: 0, animated: false, yaw: heading, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(heading), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
+                |drone| drone.origin), stepped_at: deploy_at, linked_at: 0, animated: false, yaw, drone,
+            next_shot: 0, tracking: super::turret::Tracking::new(yaw), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -382,6 +389,19 @@ impl Deployment {
 
     pub fn position(&self) -> [f32; 3] { self.pos }
 
+    /// Whether rounds can damage the device now: linked, alive and not a blocking barrier.
+    pub fn shootable(&self) -> bool { self.phase == Phase::Linked && self.alive() && !self.blocking() }
+
+    /// The world centre of the device's largest hitbox, where `hit` traces rounds: what a bot aims at.
+    pub fn aim_point(&self) -> [f32; 3] {
+        let volume = |size: [f32; 3]| size[0] * size[1] * size[2];
+        let hitbox = self.npc.hitboxes.iter().max_by(|a, b| volume(a.size).total_cmp(&volume(b.size))).expect("three hitboxes");
+        // Inverse of `intersect_segment`'s world-to-local rotation by the device's yaw.
+        let (sin, cos) = self.yaw.sin_cos();
+        let [x, y, z] = hitbox.center;
+        [self.pos[0] + cos * x + sin * z, self.pos[1] + y, self.pos[2] - sin * x + cos * z]
+    }
+
     pub fn emp_stun(&self) -> bool { self.npc.emp_stun }
     pub fn disrupted(&self, now: u64) -> bool { now < self.disrupted_until }
     pub fn remaining_health(&self) -> f32 { self.health }
@@ -450,7 +470,7 @@ impl Deployment {
         if self.disrupted(now) { return None; }
         if !self.linked() || !self.alive() || self.expired(now) { return None; }
         let origin = above(self.end.position, self.npc.spawn_height);
-        let direction = [self.heading.sin(), 0., self.heading.cos()];
+        let direction = [self.launch_yaw.sin(), 0., self.launch_yaw.cos()];
         let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
         let range = collision.and_then(|map| map.obstacle(origin, goal))
             .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
@@ -666,17 +686,27 @@ impl Deployment {
         events::health_snapshot(build, self.entity, clock, self.health.ceil() as i32, ids)
     }
 
+    /// Removes the device from another player's client. El Remedio's deploy graph there outlives its NPC and keeps
+    /// showing the canister until the server stops it; only the owner's client ends its own copy.
+    pub fn remove_remote(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
+        if self.phase == Phase::Flying { return Vec::new(); }
+        let mut frames = if self.npc.remote_script.is_some() { super::stop(build, actor, self.instance, ids) } else { Vec::new() };
+        frames.extend(self.remove(build, actor, ids));
+        frames
+    }
+
     pub fn remove(&self, build: &Build, actor: Id, ids: &IdTable) -> Vec<u8> {
         if self.phase == Phase::Flying { return Vec::new(); }
-        let mut frames = events::remove_entity(build, self.entity, ids);
+        let mut frames = Vec::new();
         if let Some(proxy) = self.proxy() {
-            frames.extend(events::remove_entity(build, proxy, ids));
             frames.extend(super::stop(build, proxy, super::first_child(self.instance), ids));
             frames.extend(super::stop(build, actor, self.instance, ids));
+            frames.extend(events::remove_entity(build, proxy, ids));
         }
         // The turret's and the hunting Spiderbot's deploy graphs wait for a death or lifetime they never see
         // once the NPC is gone and keep the HUD active until they time out; the server's cooldown takes over.
         if self.npc.turret.is_some() || self.hunter.is_some() || self.npc.flying_turret.is_some() || self.npc.legion.is_some() { frames.extend(super::stop(build, actor, self.instance, ids)); }
+        frames.extend(events::remove_entity(build, self.entity, ids));
         frames
     }
 
@@ -684,16 +714,26 @@ impl Deployment {
         let [x, y, z] = self.end.position;
         let [dx, dy, dz] = self.end.direction;
         let [nx, ny, nz] = self.end.normal;
-        let (s, c) = self.heading.sin_cos();
+        let [yaw, pitch, roll] = self.landing_rotation;
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let (sr, cr) = roll.sin_cos();
+        // The trajectory stores Y-X-Z Euler angles. SpawnNPC reads the resulting matrix.
+        let right = [cy * cr + sy * sp * sr, cp * sr, -sy * cr + cy * sp * sr];
+        let up = [-cy * sr + sy * sp * cr, cp * cr, sy * sr + cy * sp * cr];
+        let forward = [sy * cp, -sp, cy * cp];
+        let [rx, ry, rz] = right;
+        let [ux, uy, uz] = up;
+        let [fx, fy, fz] = forward;
         let text = format!(
             "{{ BodyPartUID = #00000000000000000000000000000000, HitEntity = #00000000000000000000000000000000, \
             HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, \
             HitSurfaceNormal = {nx} {ny} {nz}, ThrowId = {}, TimeLeftMS = -1, \
             TrajectoryDirectionOnEnd = {dx} {dy} {dz}, \
-            Transform = {{ {c} 0 {s} {x}, 0 1 0 {y}, {} 0 {c} {z}, 0 0 0 1, }}, Type = \"Ballistic\", \
+            Transform = {{ {rx} {ux} {fx} {x}, {ry} {uy} {fy} {y}, {rz} {uz} {fz} {z}, 0 0 0 1, }}, Type = \"Ballistic\", \
             WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
             myInitialOrientation = {} 0 0, myOvercooked = false, myTimedOut = false, }}",
-            self.counter, -s, self.weapon.to_guid(), self.heading);
+            self.counter, self.weapon.to_guid(), self.launch_yaw);
         // Native child graphs inherit their equipment resource for HUD lookup.
         let equip = self.npc.equip_script;
         StartRequest { actor, scripts: [self.npc.deploy_script, equip, equip], instance: self.instance,
@@ -840,7 +880,7 @@ mod tests {
         assert_eq!(action.hits[0].entity, entity);
         let ray = &action.rays[0];
         assert!(ray.agents.contains(&entity));
-        let spawn = crate::content::Spawn { position: barrier.end.position, angle: barrier.heading };
+        let spawn = crate::content::Spawn { position: barrier.end.position, angle: barrier.yaw };
         assert!(practice_targets::intersect_boxes(ray, spawn, &npc.hitboxes).is_none(),
             "the client stops on the blocking mesh before the server's authored panels");
 
@@ -891,6 +931,19 @@ mod tests {
     }
 
     #[test]
+    fn mag_barrier_faces_the_throw_direction_even_with_zero_landing_rotation() {
+        let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.direction = [1., 0., 0.];
+        request.landing_rotation = [0., 0., 0.];
+        let barrier = Deployment::accepted(&request, items::deployed_npc(), MAG_BARRIER, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        let expected = std::f32::consts::FRAC_PI_2;
+        assert!((barrier.yaw - expected).abs() < 1e-4, "expected yaw {expected}, got {}", barrier.yaw);
+        assert!((barrier.landing_rotation[0] - expected).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_turret_round_meets_a_linked_barrier_before_the_soldier_behind_it() {
         let frame = Message::parse(&fixture!("season3-barrier-throw-input")).unwrap();
         let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
@@ -913,7 +966,7 @@ mod tests {
         let mut ids = IdTable::default();
         let mut barrier = Deployment { instance: Id { low: 0x201, high: 0x100000000 },
             entity: Id { low: 0x200, high: 0x100000000 }, deploy_at: 0, expires_at: npc.lifetime_ms.unwrap(),
-            phase: Phase::Spawning, heading: 0.25, counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
+            phase: Phase::Spawning, launch_yaw: 0.25, landing_rotation: [0.25, 0., 0.], counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
             next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };

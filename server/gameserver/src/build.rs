@@ -27,6 +27,8 @@ pub struct Incendiary {
     pub damage: u32,
     pub tick_ms: u64,
     pub burn_ms: u64,
+    /// Passive talent UID (`factionattribute_ApplyBurnOnShotsFired`) attributed for burn ticks and kills.
+    pub talent: Id,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -56,6 +58,10 @@ pub struct Events {
     pub client_player_ready: u16,
     pub enter_world: u16,
     pub spawn_transition: u16,
+    /// Pre-streams the upcoming spawn position (S3 452, `sub_7FF72C840600` -> `sub_7FF72C2211E0`),
+    /// setting streaming focus slot 0 so the InGame PvP spawn transition skips the cell-mesh wait.
+    #[serde(default)]
+    pub prestream_spawn: Option<u16>,
     pub teleport_finished: u16,
     pub client_spawn_state: u16,
     pub stream_tags: u16,
@@ -99,6 +105,9 @@ pub struct Events {
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
+    /// Live update of GameplayStatisticInstance counters (S3 24, S2 21), driving the HUD killstreak counter.
+    #[serde(default)]
+    pub gameplay_statistics_update: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
@@ -124,6 +133,10 @@ pub struct Events {
     /// `PvPGameModeTeamRole` (None, Attacker, Defender) of each of the twelve native teams.
     pub team_roles: Option<u16>,
     pub game_mode_overtime: Option<u16>,
+    /// The secondary countdown timer (S3 487, `OrganizedPvP:GetPvPSecondaryTimerInfo`), used by Occupy for zone
+    /// unlock and expiration countdowns.
+    #[serde(default)]
+    pub game_mode_secondary_timer: Option<u16>,
     pub game_mode_round: Option<u16>,
     pub game_mode_notification: Option<u16>,
     /// The game mode's dynamic props (S3 469, `BCShared_GameModeDynamicPropManagerNetworkEvent`): the props players
@@ -145,6 +158,7 @@ pub struct Events {
     pub npc_spline_progress: Option<u16>,
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
+    pub weapon_pickup: Option<u16>,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,
@@ -580,6 +594,61 @@ pub struct MatchRules {
     /// Escort's payload: the attackers push it along the map's path.
     #[serde(default)]
     pub escort: Option<EscortRules>,
+    /// Occupy (`scr_pvp_hdp`): a single rotating capture zone with an unlock countdown and a score tick.
+    #[serde(default)]
+    pub occupy: Option<OccupyRules>,
+    /// Hot Shot (`scr_pvp_gm_012`): killed soldiers drop bounties that score for the team that collects them.
+    #[serde(default)]
+    pub hot_shot: Option<HotShotRules>,
+}
+
+/// `scr_pvp_gm_012` and its `pvp_gamemodes_dictionnary` HotShot attributes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HotShotRules {
+    /// The `DynamicPropSpawnInfo` of a bounty, which `HotShot_TokenProp` selects.
+    pub bounty_prop: String,
+    /// `HotShot_ValueForStandardToken`: team score of an enemy bounty.
+    pub bounty_value: i32,
+    /// `GM012_HVTMultiplier`: the Hot Shot's pickups score this many times the bounty value.
+    pub hot_shot_multiplier: i32,
+    /// `HotShot_PlayerMaxBountiesDropped`.
+    pub player_bounties: usize,
+    /// `HotShot_HotShotMaxBountiesDropped`.
+    pub hot_shot_bounties: usize,
+    /// `HotShot_HVTMinRequiredStreak`: enemy bounties a life needs to become the Hot Shot.
+    pub hot_shot_streak: i32,
+    /// `HotShot_DenialsEnabled`: an allied bounty can be picked up to deny it.
+    pub denials: bool,
+    /// `ultimate_settings.juice` Hotshot `TrophyPickedUp`.
+    pub pickup_charge: i32,
+    /// The Hot Shot's status (`Adrenaline`): movement and reload bonuses, trails and the Hot Shot screen.
+    pub status: crate::content::SelfStatus,
+    /// Network IDs of the replicated `_bc_metadata.juice` variables the mode sets.
+    pub metadata: HotShotMetadata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HotShotMetadata {
+    /// `GameMode_100_TotalTagPickedup` on a soldier: the points collected this life, which the HUD shows.
+    pub held: i32,
+    /// `GameMode_100_EnemyTagPickedup` on a bounty: its value.
+    pub value: i32,
+    /// `GameMode_100_TagSourceTeam` on a bounty: the team of the soldier who dropped it, which colors it.
+    pub source_team: i32,
+}
+
+/// `scr_pvp_hdp` and `GameMode_101CapturePointSettings` rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OccupyRules {
+    /// `rotationTime`: how long each hill remains active and unlocked before rotating (60 s).
+    pub rotation_ms: u64,
+    /// `lockTime`: how long the opening hill stays locked at InGame, and how early the next hill previews locked (10 s).
+    pub lock_ms: u64,
+    /// `myTimeBetweenScoreUpdates`: interval between +1 team score ticks while held uncontested (1 s).
+    pub score_ms: u64,
 }
 
 /// `pvp_gamemodes_dictionnary` Escort attributes.
@@ -635,8 +704,10 @@ pub struct MapLoading {
     pub spawns: HashMap<String, [Vec<crate::content::Spawn>; 2]>,
     /// Per mode, the authored respawn sectors (BCSpawnPointSector type 3 and above) and their points.
     pub respawns: HashMap<String, Vec<Vec<crate::content::Spawn>>>,
-    /// The MVP stage's NPC portal; the stage's sequence entities place the NPC.
-    pub mvp_stage: Option<crate::content::Spawn>,
+    /// Every MVP stage's NPC portal (`MvpPosition`); the stages' sequence entities place the NPC. Carlyle's Lab
+    /// and Skell City have none.
+    #[serde(default)]
+    pub mvp_stages: Vec<crate::content::Spawn>,
     /// Row-major asset matrices from scr_bc_player_presentation_setup, in input order.
     pub player_presentation_transforms: Vec<[[f32; 4]; 4]>,
     /// The phases of the map's `scr_pvp_ctrl2` root.
@@ -645,12 +716,22 @@ pub struct MapLoading {
     pub team_elimination: Option<TeamElimination>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
+    /// The rotating hills of the map's `scr_pvp_HDP` root.
+    pub occupy: Option<Occupy>,
     /// The payload path and checkpoints of the map's `scr_pvp_ESC` root.
     pub escort: Option<Escort>,
 }
 
 /// Escort (`scr_pvp_esc`): the payload NPC follows the baked spline from its start; checkpoints along it add time and
 /// move the spawns forward. The path's end is the destination.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpawnZone {
+    pub floor: f32,
+    pub height: f32,
+    pub polygon: Vec<[f32; 2]>,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Escort {
@@ -661,6 +742,16 @@ pub struct Escort {
     /// Doors of the opening spawn areas (pins 222 and 223).
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    /// Team barrier props (`vfx_gamemode_spawn_barrier_plane_1m`, pin 103) of the opening spawn areas.
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    /// Spawn area volumes (pin 102) of the opening spawn areas, used to keep enemy bots out.
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
     /// The spline sampled into world points, at most a metre apart.
     pub path: Vec<[f32; 3]>,
     pub checkpoints: Vec<EscortCheckpoint>,
@@ -684,6 +775,30 @@ pub struct EscortCheckpoint {
     /// Doors of the spawn areas the checkpoint activates (pins 113 and 114).
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    /// Team barrier props (pin 103) of the spawn areas the checkpoint activates.
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    /// Spawn area volumes (pin 102) of the spawn areas the checkpoint activates.
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
+    /// The doorways the checkpoint props close until the payload arrives, measured on the baked collision by
+    /// `analysis/maps/extract_checkpoint_doors.py`.
+    #[serde(default)]
+    pub doors: Vec<CheckpointDoor>,
+}
+
+/// A closed doorway as a vertical wall from `a` to `b` (x, z), `height` metres above `floor`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckpointDoor {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub floor: f32,
+    pub height: f32,
 }
 
 fn one_round() -> i32 { 1 }
@@ -707,6 +822,14 @@ pub struct ZonePhase {
     pub zones: Vec<CaptureZone>,
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
+    #[serde(default)]
+    pub attacker_barriers: Vec<Id>,
+    #[serde(default)]
+    pub defender_barriers: Vec<Id>,
+    #[serde(default)]
+    pub attacker_spawn_zones: Vec<SpawnZone>,
+    #[serde(default)]
+    pub defender_spawn_zones: Vec<SpawnZone>,
 }
 
 /// A capture volume (`GenericPolygonEntity` with `VolumeModifier_CapturePoint`) and its
@@ -770,6 +893,30 @@ pub struct DominationPoint {
     pub max_agents: u32,
 }
 
+/// Occupy (`scr_pvp_hdp`): ordered hills (root pin 171) and each hill's eligible respawn sectors (pins 180-184).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Occupy {
+    pub hills: Vec<OccupyHill>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccupyHill {
+    pub volume: Id,
+    pub label: i32,
+    pub floor: f32,
+    pub height: f32,
+    /// The footprint for markers and bots; a polygon or cylinder volume's own outline.
+    pub polygon: Vec<[f32; 2]>,
+    /// A `GenericBoxEntity` volume, which can be tilted: world-to-local rows whose local cube is [-1, 1].
+    #[serde(rename = "box")]
+    pub box_bounds: Option<[[f32; 4]; 3]>,
+    /// Indices into `respawns["occupy"]` eligible while this hill is active.
+    #[serde(default)]
+    pub respawn_sectors: Vec<usize>,
+}
+
 /// Values of the data-defined `BCShared_EventActionType` enum (`tracked_statistics.fruit`) that
 /// key a match player's statistics.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -798,6 +945,61 @@ pub struct Combat {
     pub melee: Option<MeleeCombat>,
     pub weapons: HashMap<Id, WeaponCombat>,
     pub modifiers: HashMap<Id, CombatBonus>,
+    /// `OnDamagedShake` (shake_presets.juice), the hit camera shake of a soldier whose weapon has none of its own;
+    /// only builds with player bots need it.
+    pub damaged_shake: Option<CameraShake>,
+}
+
+/// A camera shake's view rotation: pitch (up positive) and yaw keys of (share of `duration_ms`, radians), with the
+/// preset's amplitudes applied. Its other channels move the camera without turning the aim.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraShake {
+    pub duration_ms: u64,
+    pub pitch: [[f32; 2]; 4],
+    pub yaw: [[f32; 2]; 4],
+}
+
+impl CameraShake {
+    fn valid(&self) -> bool {
+        let keys = || self.pitch.iter().chain(&self.yaw);
+        self.duration_ms > 0 && keys().all(|[at, angle]| (0. ..=1.).contains(at) && angle.is_finite())
+            && [self.pitch, self.yaw].iter().all(|keys| keys.windows(2).all(|pair| pair[0][0] < pair[1][0]))
+    }
+
+    /// The view's pitch and yaw offset `elapsed_ms` into the shake, interpolated linearly between keys.
+    pub fn offset(&self, elapsed_ms: u64) -> [f32; 2] {
+        let at = elapsed_ms as f32 / self.duration_ms as f32;
+        let sample = |keys: &[[f32; 2]; 4]| {
+            if at >= 1. { return 0.; }
+            keys.windows(2).find(|pair| at <= pair[1][0])
+                .map_or(0., |pair| pair[0][1] + (pair[1][1] - pair[0][1]) * (at - pair[0][0]) / (pair[1][0] - pair[0][0]).max(1e-6))
+        };
+        [sample(&self.pitch), sample(&self.yaw)]
+    }
+}
+
+/// A weapon's hit flinch (its juice and parents). Its hits play the victim's hit camera shake at `amplitude[1]` up to
+/// its first range, falling linearly to `amplitude[0]` at its second, and not at all beyond its third
+/// (`myCameraShakeAmplitudeMax`/`Min` over its short, medium and long ranges). `shake` is the shake its holder plays
+/// when hit (`myHitProjectileDamageCameraShake`) instead of the combat's `damaged_shake`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitFlinch {
+    pub amplitude: [f32; 2],
+    pub shake: Option<CameraShake>,
+}
+
+impl WeaponCombat {
+    /// How strongly this weapon's hit from `range` metres away shakes its victim's view; 1 without flinch data.
+    pub fn flinch_amplitude(&self, range: f32) -> f32 {
+        let Some(flinch) = self.flinch else { return 1. };
+        let [short, medium, long] = self.ranges;
+        let [min, max] = flinch.amplitude;
+        if range > long { 0. } else if range > medium { min } else if range > short {
+            max + (min - max) * (range - short) / (medium - short).max(1e-6)
+        } else { max }
+    }
 }
 
 /// Native melee damage and range with the server's minimum swing interval.
@@ -833,6 +1035,8 @@ pub struct WeaponCombat {
     pub burst_rpm: f32,
     /// Hip-fire spread and sprint delays; only builds with player bots need them.
     pub hip_fire: Option<HipFire>,
+    /// Hit flinch; only builds with player bots need it.
+    pub flinch: Option<HitFlinch>,
 }
 
 /// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
@@ -948,7 +1152,14 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                     && (1..=rules.rounds).contains(&rules.rounds_to_win) && rules.rounds <= 32
                     && rules.elimination_draws.is_none_or(|draws| draws > 0 && !rules.attack_defend)
                     && rules.escort.as_ref().is_none_or(|escort| rules.attack_defend && escort.speed > 0. && escort.radius > 0.
-                        && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.)),
+                        && escort.height > 0. && escort.speed_multipliers.iter().all(|m| *m >= 1.))
+                    && rules.occupy.as_ref().is_none_or(|occupy| !rules.attack_defend && !rules.capture_points
+                        && occupy.rotation_ms > occupy.lock_ms && occupy.lock_ms > 0 && occupy.score_ms > 0)
+                    && rules.hot_shot.as_ref().is_none_or(|hot_shot| !rules.attack_defend && !rules.capture_points
+                        && rules.occupy.is_none() && rules.kill_score == 0 && hot_shot.bounty_value > 0
+                        && hot_shot.hot_shot_multiplier > 0 && (1..=5).contains(&hot_shot.player_bounties)
+                        && (1..=5).contains(&hot_shot.hot_shot_bounties) && hot_shot.hot_shot_streak > 0
+                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty()),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
@@ -1012,6 +1223,16 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                             && point.polygon.iter().flatten().chain([&point.floor, &point.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
                         "invalid Domination data for {} in {}", map.key, path.display());
                 }
+                if let Some(occupy) = &loading.occupy {
+                    let sector_count = loading.respawns.get("occupy").map_or(0, Vec::len);
+                    anyhow::ensure!(map.modes.iter().any(|m| m == "occupy") && loading.spawns.contains_key("occupy")
+                        && (2..=16).contains(&occupy.hills.len())
+                        && occupy.hills.iter().all(|hill| hill.volume != Id::NULL && (3..=64).contains(&hill.polygon.len())
+                            && hill.height > 0. && hill.box_bounds.iter().flatten().flatten().all(|n| n.is_finite())
+                            && hill.polygon.iter().flatten().chain([&hill.floor, &hill.height]).all(|n| n.is_finite() && n.abs() < 100000.)
+                            && hill.respawn_sectors.iter().all(|&index| index < sector_count)),
+                        "invalid Occupy data for {} in {}", map.key, path.display());
+                }
                 for (mode, teams) in &loading.spawns {
                     anyhow::ensure!(map.modes.contains(mode) && teams.iter().all(|team| team.len() == 6 && team.iter().all(|p|
                         p.position.iter().chain(std::iter::once(&p.angle)).all(|n| n.is_finite() && n.abs() < 100000.))),
@@ -1029,12 +1250,20 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                 && (1..=64).contains(&weapon.bullets_per_round), "invalid weapon combat data in {}", path.display());
             anyhow::ensure!(weapon.hip_fire.is_some() || !build.matchmaking.player_bots, "player bots need every weapon's hip fire in {}",
                 path.display());
+            anyhow::ensure!(weapon.flinch.is_some() || !build.matchmaking.player_bots, "player bots need every weapon's flinch in {}",
+                path.display());
+            if let Some(flinch) = weapon.flinch {
+                anyhow::ensure!(flinch.amplitude.iter().all(|n| (0. ..=1.).contains(n)) && flinch.shake.is_none_or(|shake| shake.valid()),
+                    "invalid weapon flinch in {}", path.display());
+            }
             if let Some(spread) = weapon.hip_fire {
                 anyhow::ensure!([spread.min, spread.max, spread.movement, spread.movement_threshold].iter().all(|n| n.is_finite() && *n >= 0.)
                     && spread.min <= spread.max && spread.movement_speed_cap > 0. && spread.grow_ms > 0 && spread.recover_ms > 0,
                     "invalid weapon spread in {}", path.display());
             }
         }
+        anyhow::ensure!(build.combat.damaged_shake.map_or(!build.matchmaking.player_bots, |shake| shake.valid()),
+            "player bots need a valid damagedShake in {}", path.display());
         for bonus in build.combat.modifiers.values() {
             anyhow::ensure!([bonus.damage, bonus.head_flat, bonus.head_mod].iter().chain(&bonus.ranges)
                 .all(|n| n.is_finite()), "non-finite weapon modifier in {}", path.display());
@@ -1082,6 +1311,23 @@ mod tests {
         assert_eq!(revved.rpm(0, true), 0.);
         assert_eq!(revved.rpm(2, false), 0.05);
         assert_eq!(revved.rpm(4, true), 0.075 + 0.375);
+    }
+
+    #[test]
+    fn hit_flinch_follows_the_shooters_range_and_the_victims_shake() {
+        let combat = &season3().combat;
+        let ak47 = &combat.weapons[&Id::from_guid("DD5C99645E55979300030891AEDA3051").unwrap()];
+        assert_eq!(ak47.ranges, [29., 43., 300.]);
+        assert_eq!([10., 29., 36., 43., 100., 301.].map(|range| ak47.flinch_amplitude(range)), [0.25, 0.25, 0.2, 0.15, 0.15, 0.]);
+        let shake = ak47.flinch.unwrap().shake.unwrap();
+        assert_eq!(shake.duration_ms, 400);
+        let [pitch, yaw] = shake.offset(100);
+        assert!((pitch - 0.02).abs() < 1e-6 && (yaw - 0.02).abs() < 1e-6, "2.0 x 0.01 rad a quarter in");
+        assert_eq!(shake.offset(200), [0., 0.]);
+        assert_eq!(shake.offset(400), [0., 0.]);
+        let tac50 = &combat.weapons[&Id::from_guid("6ACD23B05EE02ED30003EAB4FBB06551").unwrap()];
+        assert!((tac50.flinch.unwrap().shake.unwrap().offset(125)[0] + 0.16).abs() < 1e-6, "snipers kick -4.0 x 0.04 rad");
+        assert_eq!(combat.damaged_shake.unwrap().duration_ms, 200);
     }
 
     #[test]

@@ -62,6 +62,9 @@ async fn main() -> anyhow::Result<()> {
     for build in build::all() { content::check_build(build)?; }
     let missing_collision = game::collision::load(&data)?;
     game::navigation::load(&data)?;
+    if std::env::args().nth(1).as_deref() == Some("simulate") {
+        return game::instance::sim::run_cli(std::env::args().skip(2));
+    }
     let config = Config::from_env()?;
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);

@@ -77,6 +77,18 @@ impl Ammo {
     }
 }
 
+/// A weapon's `myWeaponGroup`. A dropped weapon's rounds go only to a weapon of the same group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum WeaponGroup {
+    AssaultRifle,
+    SubMachinegun,
+    LightMachinegun,
+    Rifle,
+    SniperRifle,
+    Shotgun,
+    Pistol,
+}
+
 /// An attachment fits the socket whose tag it lists; the client drops an attachment sent
 /// for any other socket.
 #[derive(Debug, Deserialize)]
@@ -505,6 +517,9 @@ pub struct DeployedNpc {
     /// Keep the thrown model through its authored post-impact lifetime before creating the NPC.
     #[serde(default)]
     pub spawn_delay_ms: u64,
+    /// The projectile's `myAlignWithHitNormalOnEnd` setting, used to orient synthetic bot landings.
+    #[serde(default)]
+    pub align_landing_to_surface: bool,
     /// The deployment graph's offset of the NPC from the impact point.
     pub spawn_height: f32,
     pub max_health: u16,
@@ -1051,6 +1066,9 @@ pub struct Content {
     pub characters: HashMap<Id, Character>,
     pub loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
+    weapon_groups: HashMap<Id, WeaponGroup>,
+    /// `myFireEvents` index of `ThrowableFireEvent` (`WeaponDrop`) per loadout weapon.
+    drop_variants: HashMap<Id, u8>,
     /// Accepted tags per socket index; an empty set is an untyped socket.
     sockets: HashMap<Id, SocketEntry>,
     attachments: HashMap<Id, Attachment>,
@@ -1102,7 +1120,7 @@ pub struct BotHero {
     #[serde(flatten)]
     pub look: BotLook,
     pub loadout: Id,
-    pub blocked_ability: Id,
+    pub blocked_ability: Option<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1135,7 +1153,21 @@ pub struct BotDifficulty {
     pub combat_pause: f32,
     pub head_aim: f32,
     pub min_range_for_headshot: f32,
+    /// Base perception delay (seconds) before a newly visible enemy in the centre of view is noticed.
+    #[serde(default)]
+    pub perception_delay: f32,
+    /// Multiplier on `perception_delay` at the vision cone's periphery and long range.
+    #[serde(default = "default_one")]
+    pub periphery_multiplier: f32,
+    /// Shorter perception delay (seconds) when re-acquiring an enemy seen moments ago.
+    #[serde(default)]
+    pub reacquire_delay: f32,
+    /// Reaction delay (seconds) before turning toward an attacker who shot the bot from outside awareness.
+    #[serde(default)]
+    pub surprise_reaction: f32,
 }
+
+fn default_one() -> f32 { 1. }
 
 impl Content {
     /// A map by name, or any map by its 32-digit GUID.
@@ -1160,6 +1192,16 @@ impl Content {
 
     pub fn ammo(&self, item_type: Id) -> Option<Ammo> {
         self.ammo.get(&item_type).copied()
+    }
+
+    /// The group of a loadout weapon; gadgets and ability weapons have none.
+    pub fn weapon_group(&self, item_type: Id) -> Option<WeaponGroup> {
+        self.weapon_groups.get(&item_type).copied()
+    }
+
+    /// The `myFireEvents` index of `ThrowableFireEvent` (`WeaponDrop`) for a loadout weapon.
+    pub fn drop_variant(&self, item_type: Id) -> Option<u8> {
+        self.drop_variants.get(&item_type).copied()
     }
 
     pub fn ability(&self, item_type: Id) -> Option<&Ability> {
@@ -1265,6 +1307,8 @@ struct AmmoFile {
 struct AmmoEntry {
     clip_size: i32,
     reserve: i32,
+    weapon_group: Option<WeaponGroup>,
+    drop_variant: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -1359,7 +1403,12 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         secondary: weapon(entry.secondary, entry.secondary_modifiers),
         gadget: entry.gadget.map(|gadget| gadget.id),
     }).collect();
-    let ammo = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?.weapons.into_iter()
+    let ammo_file = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?;
+    let weapon_groups = ammo_file.weapons.iter()
+        .filter_map(|(&item_type, entry)| Some((item_type, entry.weapon_group?))).collect();
+    let drop_variants = ammo_file.weapons.iter()
+        .filter_map(|(&item_type, entry)| Some((item_type, entry.drop_variant?))).collect();
+    let ammo = ammo_file.weapons.into_iter()
         .map(|(item_type, entry)| (item_type, Ammo { clip: entry.clip_size, reserve: entry.reserve })).collect();
     let attachments: AttachmentFile = read(&folder.join("weapons/attachments.json"))?;
     let mut abilities = HashMap::new();
@@ -1381,7 +1430,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     }
     for hero in &bots.heroes {
         anyhow::ensure!(preset(&hero.loadout), "bot hero {}'s loadout is not a preset loadout", hero.look.name);
-        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| ability != hero.blocked_ability),
+        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| Some(ability) != hero.blocked_ability),
             "bot hero {} has no ability left", hero.look.name);
     }
     anyhow::ensure!(bots.allies.names.len() + bots.heroes.len() <= 0x1_0000, "bots need at most 65536 names");
@@ -1392,6 +1441,8 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         characters,
         loadouts,
         ammo,
+        weapon_groups,
+        drop_variants,
         sockets: attachments.weapons,
         attachments: attachments.mods,
         abilities,

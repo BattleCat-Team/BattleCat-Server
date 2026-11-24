@@ -92,7 +92,7 @@ test("automatic handoff allows winner publication; unsupported maps remain in th
   f.advance(1999); f.allocator.tick(); assert.equal(f.matches.size, 0);
   f.advance(1); f.allocator.tick(); assert.equal(f.matches.size, 2);
   const g = setup(); g.join(); g.join();
-  g.maker.edit(g.lobby.id, "domination", "echelon-hq", 12);
+  g.maker.edit(g.lobby.id, "capture-the-flag", "arena", 12);
   assert.match(g.allocator.reason(g.lobby), /not been reconstructed/);
   g.advance(3000); g.allocator.tick(); assert.equal(g.matches.size, 0);
 });
@@ -108,6 +108,32 @@ test("Escort is playable with its own objectives on Jorvik", () => {
   const match = f.allocator.start(f.lobby.id);
   assert.equal(match.mode, "escort");
   assert.equal(match.map, "jorvik");
+});
+
+test("Occupy is playable with its own objectives on Air & Space", () => {
+  const f = setup();
+  f.join();
+  f.join();
+  f.maker.edit(f.lobby.id, "occupy", "air-space", 12);
+  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
+  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
+  assert(catalog.maps.find(map => map.key === "air-space").playable.includes("occupy"));
+  const match = f.allocator.start(f.lobby.id);
+  assert.equal(match.mode, "occupy");
+  assert.equal(match.map, "air-space");
+});
+
+test("Hot Shot is playable on Arena", () => {
+  const f = setup();
+  f.join();
+  f.join();
+  f.maker.edit(f.lobby.id, "hot-shot", "arena", 12);
+  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
+  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
+  assert(catalog.maps.find(map => map.key === "arena").playable.includes("hot-shot"));
+  const match = f.allocator.start(f.lobby.id);
+  assert.equal(match.mode, "hot-shot");
+  assert.equal(match.map, "arena");
 });
 
 test("match leases track gameplay, reject foreign reports and release empty or abandoned matches", () => {

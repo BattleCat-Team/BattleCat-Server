@@ -129,7 +129,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
             }
         }
         if flags & 2 != 0 {
-            // Yaw as in S3: raw little-endian u16 in 2π/65536 steps; the ZigZag int after it is pitch.
+            // Yaw as in S3: raw little-endian u16 in 2Ï€/65536 steps; the ZigZag int after it is pitch.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
             batch.headings.push((sequence, if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }));
@@ -199,7 +199,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         }
         let heading = if flags & 2 != 0 {
             let at = r.position();
-            // Yaw: raw little-endian u16 in 2π/65536 steps, the spawn heading's convention. The
+            // Yaw: raw little-endian u16 in 2Ï€/65536 steps, the spawn heading's convention. The
             // ZigZag int after it follows vertical look (pitch), not the facing.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
@@ -1370,13 +1370,82 @@ mod log_scan {
             let Ok(message) = Message::parse(&frame) else { continue };
             match decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
                 Ok(batch) => {
-                    for throw in &batch.throws { eprintln!("{} {} {:?}", value["utc"], value["hex"], throw.end); }
+                    for throw in &batch.throws { eprintln!("{} {:?} objects {:?} item {:?} counter {} started {} input {} fuse {}", value["utc"], throw.end, throw.object_ids, throw.item, throw.counter, throw.started_at, throw.input_clock, throw.fuse_ms); eprintln!("FIELDS {:?}", throw.echo); }
                     for dash in &batch.dashes { eprintln!("{} DASH {dash:?}", value["utc"]); }
                     if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
                 }
                 Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
             }
         }
+    }
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints player navigation actions (mantles).
+    #[test]
+    #[ignore]
+    fn print_logged_mantles() {
+        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
+        let conn: u64 = conn.parse().unwrap();
+        let mut latest = None;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let Ok(message) = Message::parse(&frame) else { continue };
+            if let Ok(batch) = decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
+                for nav in &batch.navigation_actions {
+                    if nav.kind == 14 {
+                        eprintln!("{} NAV kind={} echo={:?}", value["utc"], nav.kind, nav.echo);
+                    }
+                }
+                if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod shot_scan {
+    use super::*;
+    use crate::game::collision::{self, Query};
+    use crate::game::world::LOCAL_PLAYER;
+    use crate::wire::Message;
+
+    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> BATTLECAT_SCAN_MAP=<map key>
+    /// prints each hit a client reported whose segment the map's collision blocks for shots or sight, and where.
+    #[test]
+    #[ignore]
+    fn print_logged_shot_blocks() {
+        let (Ok(path), Ok(conn), Ok(key)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN"),
+            std::env::var("BATTLECAT_SCAN_MAP")) else { return };
+        let _ = collision::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let build = crate::build::season3();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == key).unwrap();
+        let collision = collision::for_map(build, map).unwrap();
+        let conn: u64 = conn.parse().unwrap();
+        let (mut latest, mut hits, mut blocked) = (None, 0, 0);
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
+            let Ok(message) = Message::parse(&frame) else { continue };
+            let Ok(batch) = decode(build, &message.body, LOCAL_PLAYER, latest) else { continue };
+            if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
+            for (origin, impact) in batch.weapon_actions.iter().flat_map(|action| &action.rays)
+                .filter_map(|ray| Some((ray.origin?, &ray.hits))).flat_map(|(origin, hits)| hits.iter().map(move |hit| (origin, hit.impact))) {
+                hits += 1;
+                let range = (0..3).map(|axis| (impact[axis] - origin[axis]).powi(2)).sum::<f32>().sqrt();
+                let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
+                // The server's own clearances at both ends (`instance::shot_violation`).
+                let (from, to) = (along(0.1 / range), along((range - 0.3) / range));
+                let [shot, sight] = [Query::Shot, Query::Sight].map(|query| collision.blocked_beyond_panes(from, to, query));
+                if shot || sight {
+                    blocked += 1;
+                    eprintln!("{} origin {origin:?} impact {impact:?} range {range:.1} shot {:?} sight {:?}", value["utc"],
+                        shot.then(|| collision.impact(from, to, Query::Shot)).flatten(), sight.then(|| collision.impact(from, to, Query::Sight)).flatten());
+                }
+            }
+        }
+        eprintln!("{blocked} of {hits} reported hits blocked");
     }
 }
 

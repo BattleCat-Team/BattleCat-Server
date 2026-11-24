@@ -40,6 +40,30 @@ pub struct Stats {
     pub savior_kills: i32,
     /// Seconds spent pushing Escort's payload forward.
     pub escorting: i32,
+    /// Seconds spent capturing/holding objectives (Domination, Occupy, Zone Control).
+    pub capturing_time: i32,
+    /// Seconds spent capturing in Zone Control (`LinearControlCapturingTime`).
+    pub linear_capturing_time: i32,
+    /// Zones or points captured.
+    pub captures: i32,
+    /// Seconds spent contesting objectives.
+    pub contesting_time: i32,
+    /// Enemy bounties collected in Hot Shot (`TrophyPickedUp` / `TokensCollected`).
+    pub tokens_collected: i32,
+    /// Allied bounties denied in Hot Shot (`TokenDenials`).
+    pub token_denials: i32,
+    /// Seconds spent as the Hot Shot (`TimeAsHighValueTarget`).
+    pub time_as_hvt: i32,
+    /// Total objective score earned (`GameModeObjectives`).
+    pub objective_score: i32,
+    /// Kills earned while attacking an objective.
+    pub offensive_kills: i32,
+    /// Kills earned while defending an objective.
+    pub defensive_kills: i32,
+    /// Health restored by healing abilities and fields (`HealingDone`).
+    pub healing_done: i32,
+    /// Seconds survived during active play (`SurviveDuration`).
+    pub survive_duration: i32,
 }
 
 pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> Vec<u8> {

@@ -286,10 +286,10 @@
             ]
           ]
         ],
-        "mvpStage": {
+        "mvpStages": [{
           "position": [-1793.759, -3.525, 783.162],
           "angle": 3.1415927
-        },
+        }],
         "streamTags": [
           56,
           57,

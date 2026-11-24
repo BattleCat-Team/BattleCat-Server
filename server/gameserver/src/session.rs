@@ -24,8 +24,11 @@ pub type Outgoing = (&'static str, Vec<u8>);
 
 const RUNTIME_STREAMS: [u16; 3] = [2, 3, 4];
 const QUEUE_CAPACITY: usize = 32;
-/// Room for the replies to a burst of inputs while the stream is briefly blocked.
-const OUTGOING_CAPACITY: usize = 256;
+/// Room for several seconds of frames while the stream is blocked by a client hitch or packet loss: a full
+/// 6v6 sends ~20 frames per 33 ms tick, so the former 256 slots overflowed (DELTA-24) after a 0.5 s stall.
+const OUTGOING_CAPACITY: usize = 8192;
+/// Queued frames written to the stream in one call once it unblocks.
+const WRITE_BATCH: usize = 256;
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const LATENCY_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
@@ -262,24 +265,30 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
 
 async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
     progress: Option<tokio::sync::watch::Sender<&'static str>>) {
-    while let Some((name, frames)) = queue.recv().await {
-        if let Err(error) = send.write_all(&frames).await {
+    let mut batch = Vec::with_capacity(WRITE_BATCH);
+    let mut bytes = Vec::new();
+    while queue.recv_many(&mut batch, WRITE_BATCH).await != 0 {
+        bytes.clear();
+        for (_, frames) in &batch { bytes.extend_from_slice(frames); }
+        if let Err(error) = send.write_all(&bytes).await {
             log.event("runtime-stream-error", json!({"conn": conn, "type": 2, "error": error.to_string()}));
             return;
         }
-        log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
-        let phase = match name {
-            "match-enter-world" => Some("ready"),
-            "match-in-game" => Some("playing"),
-            "practice-session-ended" => Some("ended"),
-            _ => None,
-        };
-        if let (Some(progress), Some(next)) = (&progress, phase) {
-            progress.send_if_modified(|current| {
-                if *current == next { return false; }
-                *current = next;
-                true
-            });
+        for (name, frames) in batch.drain(..) {
+            log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
+            let phase = match name {
+                "match-enter-world" => Some("ready"),
+                "match-in-game" => Some("playing"),
+                "practice-session-ended" => Some("ended"),
+                _ => None,
+            };
+            if let (Some(progress), Some(next)) = (&progress, phase) {
+                progress.send_if_modified(|current| {
+                    if *current == next { return false; }
+                    *current = next;
+                    true
+                });
+            }
         }
     }
 }

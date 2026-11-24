@@ -17,6 +17,7 @@
     "cooldownMs": 20000,
     "maxFlightMs": 10000,
     "spawnDelayMs": 350,
+    "alignLandingToSurface": true,
     "spawnHeight": 0,
     "maxHealth": 200,
     "baseHealth": 100,

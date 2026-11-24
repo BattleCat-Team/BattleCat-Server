@@ -22,13 +22,17 @@ const SAVIOR_BLOCKING: i32 = 20;
 const OFFENSIVE: i32 = 3;
 const DEFENSIVE: i32 = 4;
 const OBJECTIVE_BONUS_SCORE: i32 = 50;
+/// Hot Shot's kill bonus (`score_bonus.juice` "High Value Target", bonus 8, 100).
+const HIGH_VALUE_TARGET: i32 = 8;
+const HIGH_VALUE_TARGET_SCORE: i32 = 100;
 
 /// A kill's objective bonus. The game data names the bonuses but not their rules (server policy): a kill in a point
-/// the killer's team owns defends it, a kill in any other point attacks it.
+/// the killer's team owns defends it, a kill in any other point attacks it. Killing the Hot Shot has its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectiveBonus {
     Offensive,
     Defensive,
+    HotShot,
 }
 
 /// The score event type a popup lists.
@@ -57,6 +61,12 @@ pub enum Kind {
     PayloadCheckpointAssist,
     PayloadRetreatInitiated,
     PayloadRetreatStopped,
+    /// Hot Shot's events: an enemy bounty, the killer's assist when a teammate collects it, an allied bounty denied,
+    /// and each interval as the Hot Shot.
+    BountyPickUp,
+    PickUpAssist,
+    BountyDenied,
+    HotShot,
 }
 
 impl Kind {
@@ -86,6 +96,10 @@ impl Kind {
             Kind::PayloadCheckpointAssist => 41,
             Kind::PayloadRetreatInitiated => 42,
             Kind::PayloadRetreatStopped => 43,
+            Kind::BountyPickUp => 44,
+            Kind::PickUpAssist => 45,
+            Kind::BountyDenied => 46,
+            Kind::HotShot => 47,
         }
     }
 
@@ -105,6 +119,9 @@ impl Kind {
             Kind::PayloadReachedCheckpoint => 500,
             Kind::PayloadCheckpointAssist => 100,
             Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 200,
+            Kind::BountyPickUp | Kind::BountyDenied => 50,
+            Kind::PickUpAssist => 25,
+            Kind::HotShot => 10,
         }
     }
 
@@ -114,7 +131,8 @@ impl Kind {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
-                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => 1.,
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
+                | Kind::BountyDenied | Kind::HotShot => 1.,
             Kind::Heal => 10.,
             Kind::Blocking => 50.,
         }
@@ -126,24 +144,45 @@ impl Kind {
             Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
-                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped => (SAVIOR, 50),
+                | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
+                | Kind::BountyDenied | Kind::HotShot => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
     }
 }
 
-/// `BCShared_ScoreEventTypeBonus` of an objective bonus.
-fn objective_bonus(bonus: ObjectiveBonus) -> i32 {
+/// `BCShared_ScoreEventTypeBonus` of an objective bonus and its score.
+fn objective_bonus(bonus: ObjectiveBonus) -> (i32, i32) {
     match bonus {
-        ObjectiveBonus::Offensive => OFFENSIVE,
-        ObjectiveBonus::Defensive => DEFENSIVE,
+        ObjectiveBonus::Offensive => (OFFENSIVE, OBJECTIVE_BONUS_SCORE),
+        ObjectiveBonus::Defensive => (DEFENSIVE, OBJECTIVE_BONUS_SCORE),
+        ObjectiveBonus::HotShot => (HIGH_VALUE_TARGET, HIGH_VALUE_TARGET_SCORE),
     }
 }
 
 /// A kill's objective bonus score.
 pub fn objective_score(bonus: Option<ObjectiveBonus>) -> i32 {
-    if bonus.is_some() { OBJECTIVE_BONUS_SCORE } else { 0 }
+    bonus.map_or(0, |bonus| objective_bonus(bonus).1)
+}
+
+/// `PvPStatistic "Default - Kills without Dying"` (`pvp_statistics.juice`).
+/// `bc_pvp_hud_kill_counter` reads this stat via `OrganizedPvP:GetPvPStats` to show the top-right
+/// killstreak counter (when >= 1) and trigger `Play_PF_KillStreak_5_10_etc` (at 10 and 20).
+pub const KILLS_WITHOUT_DYING: Id = Id { low: 0x9F7DE20C6509D38D, high: 0x00033101F5E75292 };
+
+/// Encodes a GameplayStatistics live update (S3 event 24, S2 event 21) for one integer stat.
+pub fn pvp_stat_update(build: &Build, ids: &mut IdTable, stat: Id, value: u32) -> Vec<u8> {
+    let Some(opcode) = build.events.gameplay_statistics_update else { return Vec::new(); };
+    let mut frames = super::events::announce(build, ids, &[stat]);
+    let mut w = Writer::with_ids(ids);
+    w.uint(1);
+    w.id(stat);
+    w.uint(value);
+    w.uint(0);
+    w.uint(0);
+    frames.extend(w.into_message(opcode));
+    frames
 }
 
 /// The Kill Streak bonus of a life's `streak`th kill.
@@ -171,7 +210,7 @@ impl Record {
         let streak = streak_bonus(self.streak);
         (streak > 0).then_some((KILL_STREAK, streak)).into_iter()
             .chain(self.savior.then_some(kind.savior()))
-            .chain(self.objective.map(|bonus| (objective_bonus(bonus), OBJECTIVE_BONUS_SCORE)))
+            .chain(self.objective.map(objective_bonus))
             .chain(self.kill_assist.then_some((KILL_ASSIST, 0))).collect()
     }
 
@@ -356,6 +395,26 @@ mod tests {
             let message = crate::wire::Message::parse(&records(build, Kind::Kill, &[], 1, &[], &IdTable::default())).unwrap();
             assert_eq!(message.opcode, build.events.score_feedback);
             assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn pvp_stat_update_encodes_kills_without_dying_for_each_build() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL]);
+        for (build, expected_opcode) in [(crate::build::season2(), 21u16), (crate::build::season3(), 24u16)] {
+            let mut frames = crate::wire::FrameReader::default();
+            frames.push(&pvp_stat_update(build, &mut ids, KILLS_WITHOUT_DYING, 5));
+            let last = std::iter::from_fn(|| frames.next_frame().unwrap()).last().unwrap();
+            let msg = crate::wire::Message::parse(&last).unwrap();
+            assert_eq!(msg.opcode, expected_opcode);
+            let mut r = crate::wire::Reader::new(&msg.body);
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), ids.index(KILLS_WITHOUT_DYING).unwrap());
+            assert_eq!(r.uint().unwrap(), 5);
+            assert_eq!(r.uint().unwrap(), 0);
+            assert_eq!(r.uint().unwrap(), 0);
+            r.finish().unwrap();
         }
     }
 }

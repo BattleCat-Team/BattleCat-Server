@@ -73,7 +73,17 @@ const CATALOGS = BUILDS.map(readCatalog);
 
 function objectivesReady(rules, loading) {
   const attackObjective = rules.escort ? loading.escort : loading.zoneControl;
-  return (!rules.attackDefend || Boolean(attackObjective)) && (!rules.capturePoints || Boolean(loading.domination));
+  return (!rules.attackDefend || Boolean(attackObjective))
+    && (!rules.capturePoints || Boolean(loading.domination))
+    && (!rules.occupy || Boolean(loading.occupy));
 }
 
-module.exports = { CATALOGS, nativeGuid, objectivesReady };
+/** The modes a map can host: the mode's spawns, reconstructed rules and objectives. */
+function playableModes(catalog, map) {
+  return map.modes.filter(mode => {
+    const rules = catalog.modes.find(m => m.key === mode).rules;
+    return Boolean(map.loading?.spawns[mode] && rules && objectivesReady(rules, map.loading));
+  });
+}
+
+module.exports = { CATALOGS, nativeGuid, objectivesReady, playableModes };

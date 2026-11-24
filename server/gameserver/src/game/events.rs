@@ -96,7 +96,7 @@ pub fn enter_world(build: &Build) -> Vec<u8> {
 
 #[derive(Debug, Clone, Copy)]
 pub enum SpawnReason {
-    /// Completes placement without waiting for the PvP match to start.
+    /// Completes placement during pre-match without waiting for InGame (11).
     Placement = 1,
     /// Completes the native PvP initial-spawn state once the match is running.
     PvP = 3,
@@ -113,6 +113,18 @@ pub fn spawn_transition(build: &Build, agent: Id, spawn: crate::content::Spawn, 
     for coordinate in spawn.position { w.float(coordinate); }
     w.float(spawn.angle);
     w.into_message(build.events.spawn_transition)
+}
+
+/// Pre-streams `position` into native streaming focus slot 0 (S3 452, `sub_7FF72C840600`).
+/// Sending this during pre-match lets cell-mesh streaming finish during the countdown so the
+/// subsequent `SpawnReason::PvP` transition at `InGame` sees slot 0 already active (`sub_7FF72C83A8B0`)
+/// and completes without re-clearing the movement/streaming gate.
+pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec<u8> {
+    let Some(opcode) = build.events.prestream_spawn else { return Vec::new() };
+    let mut w = Writer::default();
+    w.uint(timestamp);
+    for coordinate in position { w.float(coordinate); }
+    w.into_message(opcode)
 }
 
 /// The owner finished a native teleport, independently of the PvP initial-spawn state.
@@ -434,7 +446,7 @@ mod tests {
     #[test]
     fn the_respawn_timer_stamps_its_delays_with_the_game_clock_it_sets() {
         let rules = crate::build::MatchRules { state_durations_ms: [0; 22], score_limit: 100, kill_score: 1,
-            respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800, attack_defend: false, capture_points: false, rounds: 1, rounds_to_win: 1, elimination_draws: None, later_selection_ms: None, capture_bonus_ms: 0, escort: None,
+            respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800, attack_defend: false, capture_points: false, rounds: 1, rounds_to_win: 1, elimination_draws: None, later_selection_ms: None, capture_bonus_ms: 0, escort: None, occupy: None, hot_shot: None,
             overtime_depletion_ms: 0, overtime_max_active_ms: 0, between_rounds_ms: 0, trophy: None };
         // S2 331/478 and S3 334/480 have the same layouts (`1a79360`/`1a567a0`, `217d0c0`/`2177f80`).
         for (build, clock_event, timer_event) in [(season2(), 331, 478), (season3(), 334, 480)] {
