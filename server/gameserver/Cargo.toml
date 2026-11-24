@@ -17,6 +17,5 @@ tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "net", "t
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std", "tracing-log"] }
 x448 = "0.6.0"
 
-# Patched quinn-proto retains the initial client CID; see the XDefiant patch in connection/mod.rs.
 [patch.crates-io]
 quinn-proto = { path = "vendor/quinn-proto" }

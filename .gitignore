@@ -1,7 +1,3 @@
-# ---------------------------------------------------------------------------
-# Private research material: notes, captures, dumps and analysis databases are
-# kept locally and are not part of the published code.
-# ---------------------------------------------------------------------------
 /research/
 /investigation/
 /logs/
@@ -12,8 +8,6 @@
 /vmp-analysis/
 /probe-server/
 /ida/
-
-# Client binaries, dumps and captured data
 *.i64
 *.idb
 *.id0
@@ -23,8 +17,6 @@
 *.til
 *.bin
 *.dmp
-
-# Secrets and machine-local configuration
 /tools/debug_mcp/debug-mcp.json
 /tools/debug_mcp/.venv/
 .env
@@ -32,7 +24,6 @@
 *.env
 !.env.example
 *.pem
-# A public test certificate without its key.
 !client/launcher/test/server-certificate.pem
 *.key
 *.pfx
@@ -52,8 +43,6 @@ certs/
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
-
-# Build output
 /build/
 /out/
 /output/
@@ -98,8 +87,6 @@ target/
 node_modules/
 __pycache__/
 *.pyc
-
-# Service logs
 /backend/logs/
 /backend/data/
 /server/certs/
@@ -107,13 +94,7 @@ __pycache__/
 /server/backend/logs/
 /server/logs/
 /tools/build-out/
-
-# Vendored third-party binaries
-# Third-party dependencies are built from source; no prebuilt libraries.
 **/session.bin
 **/session.bin.*
-
-# Tauri writes its permission schemas while building the launcher.
 client/launcher/gen/
-# Map collision baked from local game files
 /data/collision/

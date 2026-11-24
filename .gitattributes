@@ -1,4 +1,3 @@
-# Normalise line endings: LF in the repository, CRLF where Windows tools need it.
 * text=auto eol=lf
 *.sln text eol=crlf
 *.vcxproj text eol=crlf
