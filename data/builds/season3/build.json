@@ -387,23 +387,6 @@
       "pendingWorld": "0x978",
       "loadRequested": "0x998",
       "requestLoad": "0x137c1b0",
-      "playerReady": {
-        "request": "0x1384600",
-        "localPlayer": {
-          "player": "0x4c8",
-          "controller": "0x30",
-          "handle": "0xfe0",
-          "reference": "0x20",
-          "referencedAgent": "0x30",
-          "agent": "0x8"
-        },
-        "worldFirst": "0x5d0",
-        "worldSecond": "0x5d8",
-        "managerFirst": "0x918",
-        "managerSecond": "0x920",
-        "worldXor": "0x7abe9754c3a072e7",
-        "managerSubtract": "0x5706c69c8d5ef847"
-      },
       "streaming": {
         "manager": "0x1e0",
         "flags": "0x30",

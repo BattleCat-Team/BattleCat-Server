@@ -129,7 +129,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
             }
         }
         if flags & 2 != 0 {
-            // Yaw as in S3: raw little-endian u16 in 2Ï€/65536 steps; the ZigZag int after it is pitch.
+            // Yaw as in S3: raw little-endian u16 in 2π/65536 steps; the ZigZag int after it is pitch.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;
             batch.headings.push((sequence, if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else { yaw }));
@@ -199,7 +199,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         }
         let heading = if flags & 2 != 0 {
             let at = r.position();
-            // Yaw: raw little-endian u16 in 2Ï€/65536 steps, the spawn heading's convention. The
+            // Yaw: raw little-endian u16 in 2π/65536 steps, the spawn heading's convention. The
             // ZigZag int after it follows vertical look (pitch), not the facing.
             let yaw = r.bytes(2)?;
             let yaw = f32::from(u16::from_le_bytes([yaw[0], yaw[1]])) * std::f32::consts::TAU / 65536.;

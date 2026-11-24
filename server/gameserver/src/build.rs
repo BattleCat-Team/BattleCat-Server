@@ -785,8 +785,8 @@ pub struct EscortCheckpoint {
     pub attacker_spawn_zones: Vec<SpawnZone>,
     #[serde(default)]
     pub defender_spawn_zones: Vec<SpawnZone>,
-    /// The doorways the checkpoint props close until the payload arrives, measured on the baked collision by
-    /// `analysis/maps/extract_checkpoint_doors.py`.
+    /// The doorways the checkpoint props close until the payload arrives, measured on the baked collision
+    /// (docs/assets.md).
     #[serde(default)]
     pub doors: Vec<CheckpointDoor>,
 }

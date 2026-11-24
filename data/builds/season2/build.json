@@ -336,7 +336,6 @@
       "pendingWorld": "0x9d0",
       "loadRequested": "0xa14",
       "requestLoad": "0x26a1710",
-      "playerReady": null,
       "streaming": null,
       "context": {
         "cipher": "XorBias",

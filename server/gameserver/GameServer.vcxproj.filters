@@ -284,6 +284,9 @@
     <None Include="src\game\instance_highwaymen.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_sim.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_wolves.rs">
       <Filter>src\game</Filter>
     </None>
@@ -401,7 +404,13 @@
     <None Include="src\game\team.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\time.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\trophy.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\weapon_drops.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\world.rs">
@@ -1320,6 +1329,18 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-ultra008-dash-input.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-weapon-loot-accepted.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-weapon-loot-claimed.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-weapon-loot-create.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-weapon-loot-remove.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-zone-control-doors-raw.hex">
