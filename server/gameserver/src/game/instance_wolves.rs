@@ -2,6 +2,7 @@ use super::*;
 
 impl Instance {
     pub(super) fn legions(&mut self) {
+        let opened = self.opened_checkpoints();
         for owner in 0..self.members.len() {
             let member = &self.members[owner].member;
             let now = member.server_clock();
@@ -9,7 +10,7 @@ impl Instance {
             let Some(config) = device.legion(now) else { continue; };
             let (controller, side) = device.taken_by().unwrap_or((member.conn(), member.team));
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == controller) else { continue; };
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let target = self.members.iter().filter_map(|seat| {
                 if side.is_none() || seat.member.team.is_none() || seat.member.team == side { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;

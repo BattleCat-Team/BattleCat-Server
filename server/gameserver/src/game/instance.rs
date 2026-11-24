@@ -746,6 +746,7 @@ impl Instance {
     /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and
     /// no smoke cloud hides them. Only changes are sent; a dead observer or target keeps what the sensor last held.
     fn sense(&mut self) {
+        let opened = self.opened_checkpoints();
         let clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
             let (build, now) = (seat.member.build, seat.member.server_clock());
             let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
@@ -765,7 +766,7 @@ impl Instance {
                 member.sensor.incarnation = gameplay.player.incarnation;
                 member.sensor.targets.clear();
             }
-            let collision = collision::for_map(member.build, plan.map);
+            let collision = collision::for_map(member.build, plan.map, opened);
             let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
             let seen: Vec<_> = soldiers.iter().filter_map(|&(conn, team, soldier)| {
                 let remote = member.remotes.get(&conn)?.as_ref()?;
@@ -862,9 +863,10 @@ impl Instance {
     /// Answers Ultra008's target request: the first hostile, living soldier the aim names within range and sight is
     /// valid; the user dashes to it, so the movement check allows the distance, and the target takes the damage.
     fn teleport(&mut self, index: usize, targets: &super::skills::Targets, teleport: crate::content::Teleport) {
+        let opened = self.opened_checkpoints();
         let user = &self.members[index].member;
         let (conn, team, now) = (user.conn(), user.team, user.server_clock());
-        let collision = user.match_plan().and_then(|plan| collision::for_map(user.build, plan.map));
+        let collision = user.match_plan().and_then(|plan| collision::for_map(user.build, plan.map, opened));
         let player = &user.gameplay.as_ref().expect("a teleporter plays").player;
         let eye = above(player.position.position, EYE_HEIGHT);
         let able = team.is_some() && player.alive() && !player.abilities.locked(now);
@@ -941,13 +943,14 @@ impl Instance {
     /// hijacker's team and healer when it lies within the aim's range and sight; a hijacker under a
     /// disruption or still on cooldown takes nothing.
     fn hijack(&mut self, index: usize, targets: &super::skills::Targets, hijack: &crate::content::Hijack) {
+        let opened = self.opened_checkpoints();
         enum HijackTarget {
             Deployment { kill: bool },
             ShockWire(Id),
         }
         let hijacker = &self.members[index].member;
         let (conn, team, now) = (hijacker.conn(), hijacker.team, hijacker.server_clock());
-        let collision = hijacker.match_plan().and_then(|plan| collision::for_map(hijacker.build, plan.map));
+        let collision = hijacker.match_plan().and_then(|plan| collision::for_map(hijacker.build, plan.map, opened));
         let player = &hijacker.gameplay.as_ref().expect("a hijacker plays").player;
         let able = team.is_some() && player.alive() && !player.abilities.locked(now) && player.abilities.hijack_ready(now);
         let taken: Vec<(usize, HijackTarget, (Id, [f32; 3]))> = if !able { Vec::new() } else {
@@ -1266,6 +1269,7 @@ impl Instance {
     /// Each pellet damages the first hostile soldier it reports hitting. Its reported body part
     /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions.
     fn damage_players(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
+        let opened = self.opened_checkpoints();
         let sender = &self.members[shooter].member;
         let Some(team) = sender.team else { return; };
         let Some(weapon) = sender.build.combat.weapons.get(&shot.action.item_type) else { return; };
@@ -1273,7 +1277,7 @@ impl Instance {
         let player = &sender.gameplay.as_ref().expect("a shooter plays").player;
         let trail = player.positions(sender.server_clock()).filter(|&(age, _)| age <= SHOOTER_WINDOW_MS).map(|(_, at)| at).collect::<Vec<_>>();
         let rewind = plausibility::rewind(sender.latency.rtt(), player.arrivals.jitter());
-        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
+        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map, opened));
         let victims: Vec<(Id, usize, bool)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
             let player = &seat.member.gameplay.as_ref()?.player;
@@ -1452,6 +1456,7 @@ impl Instance {
     /// RShared_MeleePushNetworkEvent: the client names the soldier its melee reached. This is also
     /// Blitz Shield's bash; `myCanImpact` is off, so the shield adds no impact damage of its own.
     fn melee(&mut self, index: usize, body: &[u8]) {
+        let opened = self.opened_checkpoints();
         let sender = &self.members[index].member;
         let season3 = sender.build.codec == crate::build::Codec::Season3;
         // S3 follows the swing direction with its kind: 1 a tap (MeleePush), 2 a held swing (MeleeSpecial).
@@ -1481,7 +1486,7 @@ impl Instance {
             damage
         } else { melee.damage };
         let origin = player.position.position;
-        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map));
+        let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map, opened));
         enum MeleeTarget {
             Soldier(usize, [f32; 3]),
             Deployment(usize, [f32; 3]),
@@ -1724,6 +1729,7 @@ impl Instance {
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
             "part": format!("{:?}", hit.part), "damage": applied, "killed": killed, "rewind": hit.rewind,
+            "weapon": weapon.to_guid(), "burn": burn, "origin": hit.origin, "impact": hit.impact, "victimFeet": position,
             "rtt": self.members[shooter].member.latency.rtt(),
             "jitter": self.members[shooter].member.gameplay.as_ref().expect("a shooter plays").player.arrivals.jitter()}));
         if killed {
@@ -2250,6 +2256,11 @@ impl Instance {
     }
 
     /// Living match soldiers: connection, team and feet.
+    /// Escort checkpoints whose doors stand open, which sight and hit checks see through.
+    fn opened_checkpoints(&self) -> usize {
+        self.escort.as_ref().map_or(0, |escort| escort.opened(crate::game::time::now()))
+    }
+
     fn living_soldiers(&self) -> Vec<(usize, team::Team, [f32; 3])> {
         self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
@@ -3211,12 +3222,13 @@ impl Instance {
     }
 
     fn drones(&mut self) {
+        let opened = self.opened_checkpoints();
         use super::skills::fire::FirePatch;
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
             let now = member.server_clock();
             let (conn, build) = (member.conn(), member.build);
-            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let frames = gameplay.player.abilities.fly_turret(build, now, collision, &member.ids);
             if !frames.is_empty() { self.members[owner].send(("stolas-flight", frames), &self.log); }
@@ -3314,6 +3326,7 @@ impl Instance {
 
     /// Aegis's shot damages every enemy within its radius of the shooter, the dome included, unless a wall is between.
     fn area_weapons(&mut self) {
+        let opened = self.opened_checkpoints();
         for source in 0..self.members.len() {
             let member = &mut self.members[source].member;
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
@@ -3322,7 +3335,7 @@ impl Instance {
             let Some((_, weapon)) = gameplay.player.inventory.skill_items().map(|items| items[0]) else { continue; };
             let origin = above(gameplay.player.position.position, BODY_HEIGHT);
             let team = member.team;
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3338,6 +3351,7 @@ impl Instance {
     }
 
     fn flames(&mut self) {
+        let opened = self.opened_checkpoints();
         use super::skills::fire::{Burning, in_cone};
         for victim in 0..self.members.len() {
             let member = &mut self.members[victim].member;
@@ -3358,7 +3372,7 @@ impl Instance {
             let origin = above(gameplay.player.position.position, EYE_HEIGHT);
             let Some((_, weapon)) = gameplay.player.inventory.skill_items().map(|items| items[0]) else { continue; };
             let (team, conn) = (member.team, member.conn());
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3393,7 +3407,7 @@ impl Instance {
             let (conn, team, build) = (member.conn(), member.team, member.build);
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let firebombs = gameplay.player.abilities.take_firebombs(now);
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             for (grenade, blast) in firebombs {
                 let fire = grenade.firebomb.expect("a Firebomb");
                 let explosion = build.blasts[&grenade.weapon()];
@@ -3775,8 +3789,9 @@ impl Instance {
     }
 
     fn resolve_member_shock_wires(&mut self, owner: usize) {
+        let opened = self.opened_checkpoints();
         let member = &mut self.members[owner].member;
-        let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+        let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         let frames = gameplay.player.abilities.resolve_shock_wires(member.build, collision, &member.ids);
         if !frames.is_empty() {
@@ -3816,6 +3831,7 @@ impl Instance {
     }
 
     fn shock_wires(&mut self) {
+        let opened = self.opened_checkpoints();
         use super::{abilities::ShockVictim, events::{self, TalentRuleState}};
         struct ActiveWire {
             owner: usize,
@@ -3833,7 +3849,7 @@ impl Instance {
         for (victim, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
             let (team, now, build) = (member.team, member.server_clock(), member.build);
-            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let player = &mut gameplay.player;
             let pos = player.position.position;
@@ -4023,6 +4039,7 @@ impl Instance {
     }
 
     fn ads_interceptions(&mut self) {
+        let opened = self.opened_checkpoints();
         use super::skills::ads::CatchEvent;
         let mut catches: Vec<CatchEvent> = Vec::new();
         for target_owner in 0..self.members.len() {
@@ -4031,7 +4048,7 @@ impl Instance {
                 let Some(gameplay) = &member.gameplay else { continue; };
                 let now = member.server_clock();
                 let prev_now = gameplay.player.abilities.last_clock().min(now);
-                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
                 (member.team, now, prev_now, collision, member.build)
             };
             let Some(target_team) = target_team else { continue; };
@@ -4116,6 +4133,7 @@ impl Instance {
 
     /// Moves every standing Spiderbot toward the player it serves.
     fn spiderbots(&mut self) {
+        let opened = self.opened_checkpoints();
         for index in 0..self.members.len() {
             let member = &self.members[index].member;
             let Some(deployment) = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment) else { continue };
@@ -4133,7 +4151,7 @@ impl Instance {
             let team = deployment.taken_by().map_or(member.team, |(_, team)| team);
             // The v1 bot hunts the nearest hostile soldier it can see; otherwise it stays with its controller.
             let prey = deployment.hunter().and_then(|hunter| {
-                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
                 let eye = above(deployment.position(), 0.3);
                 self.members.iter().filter(|seat| team.is_some() && seat.member.team.is_some() && seat.member.team != team)
                     .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| (seat.member.conn(), &gameplay.player)))
@@ -4164,7 +4182,7 @@ impl Instance {
                 .find_map(|seat| seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive()).map(|gameplay| gameplay.player.position.position))) else { continue };
             let member = &mut self.members[index].member;
             let (build, now) = (member.build, member.server_clock());
-            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
             let navigation = member.match_plan().and_then(|plan| super::navigation::for_map(build, plan.map));
             let practice = member.gameplay.as_mut().expect("device owner");
             let frames = practice.player.abilities.steer_deployment(build, target, collision, navigation, now, &member.ids);
@@ -4211,6 +4229,7 @@ impl Instance {
 
     /// Plays each bot's input of this tick as its client would send it.
     fn run_bots(&mut self) {
+        let opened = self.opened_checkpoints();
         let clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
             let (build, now) = (seat.member.build, seat.member.server_clock());
             let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
@@ -4247,8 +4266,9 @@ impl Instance {
                 .or_else(|| self.zone_control.as_ref().map(|z| z.enemy_spawn_zones(team::Team::Bravo)))
                 .unwrap_or_default(),
         ];
+        let spawn_barriers: Vec<_> = enemy_spawn_zones.iter().flatten().cloned().collect();
         // Closed checkpoint doors: routes go around them and no bot steps through.
-        let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones()).unwrap_or_default();
+        let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones(crate::game::time::now())).unwrap_or_default();
         for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
         if let Some(roam) = self.roam.as_mut() { roam.get().set_doors(closed_doors); }
         let headless = self.instances.headless;
@@ -4266,10 +4286,10 @@ impl Instance {
                 .filter(|&&(device_team, _)| device_team.is_some() && device_team != team)
                 .map(|&(_, device)| device).collect();
             let forbidden = team.map_or(&[][..], |t| &enemy_spawn_zones[t as usize]);
-            let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
+            let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map, opened));
             let roam = self.roam.as_mut().expect("bots roam their match").get();
             let mut timing = headless.then(sim::BotTiming::start);
-            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden, prep_move,
+            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden, &spawn_barriers, collision, prep_move,
                 |from, to, scale| {
                     let check = || collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale));
                     match &timing { Some(timing) => timing.sight(check), None => check() }

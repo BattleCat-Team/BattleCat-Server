@@ -3,6 +3,7 @@ use super::super::skills::ballistic::{distance, soldier};
 
 impl Instance {
     pub(super) fn turrets(&mut self) {
+        let opened = self.opened_checkpoints();
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
             let now = member.server_clock();
@@ -15,7 +16,7 @@ impl Instance {
             let weapon = deployment.weapon();
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == conn) else { continue; };
             let member = &self.members[owner].member;
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let target = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -64,12 +65,13 @@ impl Instance {
     }
 
     pub(super) fn ballistic_weapons(&mut self) {
+        let opened = self.opened_checkpoints();
         for source in 0..self.members.len() {
             let member = &mut self.members[source].member;
             let (now, team) = (member.server_clock(), member.team);
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let flights = std::mem::take(&mut gameplay.player.abilities.projectiles);
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let build = member.build;
             let mut active = Vec::new();
             for mut flight in flights {
@@ -135,6 +137,7 @@ impl Instance {
     /// Accepts a sticky grenade's reported hit when it names a living soldier, as the thrower sees them, within
     /// `STICK_DISTANCE` of the hit; otherwise the grenade lands where its client predicted.
     pub(super) fn stuck_grenades(&mut self) {
+        let opened = self.opened_checkpoints();
         const STICK_DISTANCE: f32 = 2.;
         for thrower in 0..self.members.len() {
             let Some(hits) = self.members[thrower].member.gameplay.as_ref().map(|gameplay| gameplay.player.abilities.pending_hits()) else { continue };
@@ -142,7 +145,7 @@ impl Instance {
                 let stuck = grenade.stuck.expect("pending hit");
                 let member = &self.members[thrower].member;
                 let direct = grenade.direct_damage();
-                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+                let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
                 if let Some(direct) = direct {
                     let range = distance(grenade.origin, stuck.position);
                     let position_at = |time| super::super::skills::ballistic::throw_position(grenade.origin, grenade.direction, direct.speed, direct.mass, time);
@@ -208,10 +211,11 @@ impl Instance {
     }
 
     pub(super) fn grenade_blasts(&mut self) {
+        let opened = self.opened_checkpoints();
         for source in 0..self.members.len() {
             let member = &mut self.members[source].member;
             let build = member.build;
-            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             for grenade in gameplay.player.abilities.take_detonated() {
                 let weapon = grenade.weapon();
@@ -238,6 +242,7 @@ impl Instance {
 
     /// An armed mine goes off when a living hostile soldier is within its trigger radius and in its sight.
     pub(super) fn mine_triggers(&mut self) {
+        let opened = self.opened_checkpoints();
         for owner in 0..self.members.len() {
             let member = &self.members[owner].member;
             let now = member.server_clock();
@@ -245,7 +250,7 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_ref() else { continue; };
             let mines = gameplay.player.abilities.armed_mines(now);
             if mines.is_empty() || team.is_none() { continue; }
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let triggered: Vec<Id> = mines.into_iter().filter(|&(_, position, radius)| {
                 let origin = above(position, 0.1);
                 self.members.iter().any(|seat| {
@@ -308,6 +313,7 @@ impl Instance {
     /// the server blinds the thrower and hostile victims from that (`Gameplay::on_flash_camera`): the `Blind` rule
     /// keeps its owner (`myOwner` default TRUE) and filters out friendlies.
     pub(super) fn flash_victims(&mut self) {
+        let opened = self.opened_checkpoints();
         use super::super::skills::{Argument, StartRequest};
         let flashes: Vec<(usize, super::super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
             let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flashes());
@@ -316,7 +322,7 @@ impl Instance {
         for (source, grenade) in flashes {
             let crate::content::GrenadeEffect::Flash(flash) = grenade.effect else { continue };
             let member = &self.members[source].member;
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let position = grenade.position();
             let origin = above(position, 0.5);
             let (thrower, team) = (member.conn(), member.team);
@@ -359,7 +365,7 @@ impl Instance {
         for (source, pulse) in shield_flashes {
             let member = &self.members[source].member;
             let Some(gameplay) = member.gameplay.as_ref() else { continue };
-            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map));
+            let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let pos = gameplay.player.position.position;
             let heading = gameplay.player.position.angle;
             let origin = above(pos, BODY_HEIGHT);
@@ -442,7 +448,7 @@ impl Instance {
             let damage = match spares_crouched { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
             // The mine's damage group gives nothing to a soldier whose raised shield faces it.
             let damage = if mine.is_some() && player.abilities.shield_part().is_some() && faces(player.position.angle, feet, origin) { 0. } else { damage };
-            (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
+            (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot) && !map.blocked(origin, impact, Query::Sight)))
                 .then_some((index, impact, damage))
         }).collect();
         for (victim, impact, amount) in victims {

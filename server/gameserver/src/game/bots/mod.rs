@@ -19,6 +19,7 @@ use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message};
 
 use super::loadout::LoadoutId;
+use super::collision::Collision;
 use super::navigation::Ledges;
 use super::match_world::Plan;
 use super::world::{World, WorldKind};
@@ -193,7 +194,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
 /// The map's ledges and roam goals spread over the walkable area reachable from its respawn points.
 pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
-    let collision = super::collision::for_map(build, plan.map);
+    let collision = super::collision::for_map(build, plan.map, 0);
     let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
     let sectors = if plan.rules.elimination_draws.is_some() { &plan.loading.spawns[&plan.mode.key][..] } else { plan.respawns };
     let seeds: Vec<[f32; 3]> = sectors.iter().flatten().map(|spawn| spawn.position).collect();
@@ -259,17 +260,17 @@ impl Member {
     /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
     /// another's, whose body has the given share of a standing one's height.
     pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
-        in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], collision: Option<&Collision>,
+        prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let Some(mut brain) = self.brain.take() else { return Vec::new() };
-        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, prep_move, in_sight, roam);
+        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, spawn_barriers, collision, prep_move, in_sight, roam);
         self.brain = Some(brain);
         events
     }
 
     fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], prep_move: bool,
-        in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], collision: Option<&Collision>,
+        prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team) = (self.build, self.server_clock(), self.team);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
         // A bot's client would finish each placement and spawn as soon as the server asks.
@@ -381,8 +382,8 @@ impl Member {
             health_ratio, kit, hurt_allies, hostile_devices };
         let allies: Vec<[f32; 3]> = others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn)
             .map(|other| other.position).collect();
-        let world = brain::World { enemies: &enemies, allies: &allies, barriers, forbidden_zones,
-            collision: super::collision::for_map(build, plan.map),
+        let world = brain::World { enemies: &enemies, allies: &allies, barriers, forbidden_zones, spawn_barriers,
+            collision,
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);
         let kit_items = [me.kit.ability, me.kit.ultimate, me.kit.gadget];

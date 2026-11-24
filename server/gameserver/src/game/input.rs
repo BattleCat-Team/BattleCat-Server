@@ -1420,7 +1420,7 @@ mod shot_scan {
         let _ = collision::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
         let build = crate::build::season3();
         let map = build.matchmaking.maps.iter().find(|map| map.key == key).unwrap();
-        let collision = collision::for_map(build, map).unwrap();
+        let collision = collision::for_map(build, map, 0).unwrap();
         let conn: u64 = conn.parse().unwrap();
         let (mut latest, mut hits, mut blocked) = (None, 0, 0);
         for line in std::fs::read_to_string(path).unwrap().lines() {

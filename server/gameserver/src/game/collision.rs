@@ -1,15 +1,15 @@
 //! Static map collision: a triangle bounding-volume hierarchy for line-of-sight and shot segment queries.
 
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::OnceLock};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, OnceLock}};
 
-
-use crate::build::{Build, MatchMap};
+use crate::build::{Build, CheckpointDoor, MatchMap};
 
 type Vec3 = [f32; 3];
 
 /// Baked collision files by build and match map, each read when a match first needs it: every map's tree together
 /// would hold several gigabytes. The service launcher verifies the files' digests before the server starts.
-static MAPS: OnceLock<HashMap<(&'static str, &'static str), (PathBuf, OnceLock<Collision>)>> = OnceLock::new();
+/// A map holds one view per number of opened Escort checkpoints, all sharing its tree.
+static MAPS: OnceLock<HashMap<(&'static str, &'static str), (PathBuf, OnceLock<Vec<Collision>>)>> = OnceLock::new();
 
 /// Finds `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
 /// at startup. Returns the maps without a baked file: their matches see no enemies and test no walls.
@@ -29,15 +29,79 @@ pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
     Ok(missing)
 }
 
-pub fn for_map(build: &'static Build, map: &'static MatchMap) -> Option<&'static Collision> {
-    let (path, collision) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
-    Some(collision.get_or_init(|| {
+/// The map's collision with the doors of its first `opened` Escort checkpoints open. The bake keeps every
+/// checkpoint door closed, while clients remove an opened one.
+pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: usize) -> Option<&'static Collision> {
+    let (path, views) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
+    let views = views.get_or_init(|| {
         let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        Collision::read(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()))
-    }))
+        let mut triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
+        let checkpoints = map.loading.as_ref().and_then(|loading| loading.escort.as_ref()).map_or(&[][..], |escort| &escort.checkpoints[..]);
+        // Breakable walls close some doorways without any baked collision, so every door also stands as a wall.
+        triangles.extend(checkpoints.iter().flat_map(|checkpoint| &checkpoint.doors).flat_map(door_wall));
+        let mut collision = Collision::new(triangles);
+        collision.mark_doors(checkpoints.iter().map(|checkpoint| &checkpoint.doors[..]));
+        (0..=checkpoints.len()).map(|opened| Collision { shape: collision.shape.clone(), opened: opened as u8 }).collect()
+    });
+    views.get(opened).or(views.last())
 }
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn add(a: Vec3, b: Vec3) -> Vec3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+
+/// Our map collision file: magic, quantization origin and step, vertex and triangle counts, u16 vertices,
+/// each triangle corner's vertex index as the ZigZag varint difference to the corner before it, and one flag
+/// byte per triangle (bit 0 blocks sight, bit 1 blocks shots).
+fn read_triangles(bytes: &[u8]) -> anyhow::Result<Vec<([Vec3; 3], Blocks)>> {
+    let mut r = crate::wire::Reader::new(bytes);
+    anyhow::ensure!(r.bytes(8)? == b"BCCOL2\0\0", "not a BattleCat collision file");
+    let mut float = || -> anyhow::Result<f32> { Ok(f32::from_le_bytes(r.bytes(4)?.try_into()?)) };
+    let (origin, step) = ([float()?, float()?, float()?], [float()?, float()?, float()?]);
+    anyhow::ensure!(origin.iter().chain(&step).all(|v| v.is_finite()) && step.iter().all(|&s| s >= 0.), "invalid collision quantization");
+    let count = |r: &mut crate::wire::Reader| -> anyhow::Result<usize> { Ok(u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize) };
+    let (vertices, triangles) = (count(&mut r)?, count(&mut r)?);
+    anyhow::ensure!(vertices <= 1 << 24 && triangles <= 1 << 24, "collision file too large");
+    let vertex_bytes = r.bytes(6 * vertices)?;
+    let points: Vec<Vec3> = vertex_bytes.chunks_exact(6).map(|v| std::array::from_fn(|axis| {
+        origin[axis] + f32::from(u16::from_le_bytes([v[2 * axis], v[2 * axis + 1]])) * step[axis]
+    })).collect();
+    let mut corners = Vec::with_capacity(3 * triangles);
+    let mut index = 0i64;
+    for _ in 0..3 * triangles {
+        let delta = r.varint()?;
+        index = index.wrapping_add((delta >> 1) as i64 ^ -((delta & 1) as i64));
+        let point = usize::try_from(index).ok().and_then(|index| points.get(index))
+            .ok_or_else(|| anyhow::anyhow!("collision triangle index out of range"))?;
+        corners.push(*point);
+    }
+    let flags = r.bytes(triangles)?;
+    r.finish()?;
+    let mut list = Vec::with_capacity(triangles);
+    for (corners, &flag) in corners.chunks_exact(3).zip(flags) {
+        anyhow::ensure!(flag & !3 == 0 && flag != 0, "invalid collision triangle flags");
+        list.push(([corners[0], corners[1], corners[2]], Blocks { sight: flag & 1 != 0, shots: flag & 2 != 0 }));
+    }
+    Ok(list)
+}
+
+/// A closed door as a solid wall: two triangles from `a` to `b`, `height` metres above `floor`.
+fn door_wall(door: &CheckpointDoor) -> [([Vec3; 3], Blocks); 2] {
+    let (top, solid) = (door.floor + door.height, Blocks { sight: true, shots: true });
+    let corners = [[door.a[0], door.floor, door.a[1]], [door.b[0], door.floor, door.b[1]], [door.b[0], top, door.b[1]], [door.a[0], top, door.a[1]]];
+    [([corners[0], corners[1], corners[2]], solid), ([corners[0], corners[2], corners[3]], solid)]
+}
+
+/// Whether `point` lies in a door's block: up to 30 cm past its ends, 50 cm above its top, 1.2 m below its floor and
+/// 1.4 m to either side. Some doors are several panels deep, and their panels reach below the floor.
+fn in_door(door: &CheckpointDoor, point: Vec3) -> bool {
+    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+    let length = dx.hypot(dz);
+    let (rx, rz) = (point[0] - door.a[0], point[2] - door.a[1]);
+    let along = (rx * dx + rz * dz) / length;
+    let across = (rz * dx - rx * dz) / length;
+    (-0.3..=length + 0.3).contains(&along) && across.abs() <= 1.4
+        && (door.floor - 1.2..=door.floor + door.height + 0.5).contains(&point[1])
+}
 fn dot(a: Vec3, b: Vec3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn cross(a: Vec3, b: Vec3) -> Vec3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 
@@ -115,6 +179,8 @@ struct Triangle {
     ab: Vec3,
     ac: Vec3,
     blocks: Blocks,
+    /// The Escort checkpoint whose door this triangle belongs to, counted from 1; 0 for the rest of the map.
+    door: u8,
 }
 
 /// Which surfaces a query tests.
@@ -125,6 +191,12 @@ pub enum Query {
 }
 
 pub struct Collision {
+    shape: Arc<Shape>,
+    /// Checkpoints whose door triangles stop nothing.
+    opened: u8,
+}
+
+struct Shape {
     triangles: Vec<Triangle>,
     nodes: Vec<Node>,
 }
@@ -137,7 +209,7 @@ const MAX_DEPTH: usize = 60;
 impl Collision {
     pub fn new(triangles: impl IntoIterator<Item = ([Vec3; 3], Blocks)>) -> Self {
         let mut triangles: Vec<Triangle> = triangles.into_iter()
-            .map(|([a, b, c], blocks)| Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks })
+            .map(|([a, b, c], blocks)| Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks, door: 0 })
             .filter(|t| cross(t.ab, t.ac) != [0.; 3])
             .collect();
         let mut nodes = Vec::with_capacity(2 * triangles.len() / LEAF_SIZE + 1);
@@ -145,47 +217,33 @@ impl Collision {
             let count = triangles.len();
             build(&mut triangles, 0, count, 0, &mut nodes);
         }
-        Self { triangles, nodes }
+        Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0 }
     }
 
-    /// Our map collision file: magic, quantization origin and step, vertex and triangle counts, u16 vertices,
-    /// each triangle corner's vertex index as the ZigZag varint difference to the corner before it, and one flag
-    /// byte per triangle (bit 0 blocks sight, bit 1 blocks shots).
-    pub fn read(bytes: &[u8]) -> anyhow::Result<Self> {
-        let mut r = crate::wire::Reader::new(bytes);
-        anyhow::ensure!(r.bytes(8)? == b"BCCOL2\0\0", "not a BattleCat collision file");
-        let mut float = || -> anyhow::Result<f32> { Ok(f32::from_le_bytes(r.bytes(4)?.try_into()?)) };
-        let (origin, step) = ([float()?, float()?, float()?], [float()?, float()?, float()?]);
-        anyhow::ensure!(origin.iter().chain(&step).all(|v| v.is_finite()) && step.iter().all(|&s| s >= 0.), "invalid collision quantization");
-        let count = |r: &mut crate::wire::Reader| -> anyhow::Result<usize> { Ok(u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize) };
-        let (vertices, triangles) = (count(&mut r)?, count(&mut r)?);
-        anyhow::ensure!(vertices <= 1 << 24 && triangles <= 1 << 24, "collision file too large");
-        let vertex_bytes = r.bytes(6 * vertices)?;
-        let points: Vec<Vec3> = vertex_bytes.chunks_exact(6).map(|v| std::array::from_fn(|axis| {
-            origin[axis] + f32::from(u16::from_le_bytes([v[2 * axis], v[2 * axis + 1]])) * step[axis]
-        })).collect();
-        let mut corners = Vec::with_capacity(3 * triangles);
-        let mut index = 0i64;
-        for _ in 0..3 * triangles {
-            let delta = r.varint()?;
-            index = index.wrapping_add((delta >> 1) as i64 ^ -((delta & 1) as i64));
-            let point = usize::try_from(index).ok().and_then(|index| points.get(index))
-                .ok_or_else(|| anyhow::anyhow!("collision triangle index out of range"))?;
-            corners.push(*point);
+    /// Tags the upright triangles inside each checkpoint's doors, by checkpoint; the floor beneath stays.
+    fn mark_doors<'a>(&mut self, checkpoints: impl Iterator<Item = &'a [CheckpointDoor]>) {
+        let shape = Arc::get_mut(&mut self.shape).expect("doors are marked before the views share the tree");
+        for (index, doors) in checkpoints.enumerate() {
+            let door = u8::try_from(index + 1).expect("few checkpoints");
+            for triangle in &mut shape.triangles {
+                let normal = cross(triangle.ab, triangle.ac);
+                if normal[1].abs() > 0.7 * dot(normal, normal).sqrt() { continue; }
+                let corners = [triangle.a, add(triangle.a, triangle.ab), add(triangle.a, triangle.ac)];
+                if doors.iter().any(|doorway| corners.iter().all(|&corner| in_door(doorway, corner))) {
+                    triangle.door = door;
+                }
+            }
         }
-        let flags = r.bytes(triangles)?;
-        r.finish()?;
-        let mut list = Vec::with_capacity(triangles);
-        for (corners, &flag) in corners.chunks_exact(3).zip(flags) {
-            anyhow::ensure!(flag & !3 == 0 && flag != 0, "invalid collision triangle flags");
-            list.push(([corners[0], corners[1], corners[2]], Blocks { sight: flag & 1 != 0, shots: flag & 2 != 0 }));
-        }
-        Ok(Self::new(list))
+    }
+
+    fn stops(&self, triangle: &Triangle, query: Query) -> bool {
+        (triangle.door == 0 || triangle.door > self.opened)
+            && match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots }
     }
 
     /// Whether a surface of the query's kind lies strictly between `from` and `to`.
     pub fn blocked(&self, from: Vec3, to: Vec3, query: Query) -> bool {
-        if self.nodes.is_empty() { return false; }
+        if self.shape.nodes.is_empty() { return false; }
         let direction = sub(to, from);
         let inverse = direction.map(|d| 1. / d);
         let mut stack = [0u32; MAX_DEPTH + 2];
@@ -193,11 +251,11 @@ impl Collision {
         while depth > 0 {
             depth -= 1;
             let index = stack[depth];
-            let node = &self.nodes[index as usize];
+            let node = &self.shape.nodes[index as usize];
             if node.bounds.enter(from, inverse).is_none() { continue; }
             if node.count > 0 {
-                let triangles = &self.triangles[node.start as usize..(node.start + node.count) as usize];
-                let applies = |t: &&Triangle| match query { Query::Sight => t.blocks.sight, Query::Shot => t.blocks.shots };
+                let triangles = &self.shape.triangles[node.start as usize..(node.start + node.count) as usize];
+                let applies = |t: &&Triangle| self.stops(t, query);
                 if triangles.iter().filter(applies).any(|t| intersect(t, from, direction)) { return true; }
                 continue;
             }
@@ -213,7 +271,7 @@ impl Collision {
     /// The bake keeps glass as solid cover, which clients see and shoot through (Skell Complex's windows are
     /// 6 cm slabs); sight and hit checks must agree with them, while thrown devices still bounce off glass.
     pub fn blocked_beyond_panes(&self, from: Vec3, to: Vec3, query: Query) -> bool {
-        if self.nodes.is_empty() { return false; }
+        if self.shape.nodes.is_empty() { return false; }
         let direction = sub(to, from);
         let length_sq = dot(direction, direction);
         if length_sq <= 1e-12 { return false; }
@@ -226,7 +284,7 @@ impl Collision {
         let mut found = false;
         let mut stack = [(0u32, 0f32); MAX_DEPTH + 2];
         let mut depth = 0usize;
-        if let Some(t) = self.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
+        if let Some(t) = self.shape.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
             stack[0] = (0, t);
             depth = 1;
         }
@@ -234,10 +292,10 @@ impl Collision {
             depth -= 1;
             let (index, enter_t) = stack[depth];
             if enter_t > nearest_t { continue; }
-            let node = &self.nodes[index as usize];
+            let node = &self.shape.nodes[index as usize];
             if node.count > 0 {
-                for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
-                    let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let applies = self.stops(triangle, query);
                     if !applies { continue; }
                     if let Some((hit, entering)) = intersect_hit(triangle, from, direction) && hit < nearest_t {
                         nearest_t = hit;
@@ -248,8 +306,8 @@ impl Collision {
                 continue;
             }
             let (left, right) = (index + 1, node.start);
-            let tl = self.nodes[left as usize].bounds.enter_range(from, inverse, 0., nearest_t);
-            let tr = self.nodes[right as usize].bounds.enter_range(from, inverse, 0., nearest_t);
+            let tl = self.shape.nodes[left as usize].bounds.enter_range(from, inverse, 0., nearest_t);
+            let tr = self.shape.nodes[right as usize].bounds.enter_range(from, inverse, 0., nearest_t);
             match (tl, tr) {
                 (Some(tl), Some(tr)) => {
                     // Push farther child first so the nearer child is popped first.
@@ -277,17 +335,17 @@ impl Collision {
         let mut has_partner = false;
         let mut pstack = [0u32; MAX_DEPTH + 2];
         let mut pdepth = 0usize;
-        if self.nodes[0].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+        if self.shape.nodes[0].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
             pstack[0] = 0;
             pdepth = 1;
         }
         while pdepth > 0 {
             pdepth -= 1;
             let index = pstack[pdepth];
-            let node = &self.nodes[index as usize];
+            let node = &self.shape.nodes[index as usize];
             if node.count > 0 {
-                for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
-                    let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+                for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let applies = self.stops(triangle, query);
                     if !applies { continue; }
                     if let Some((hit, entering)) = intersect_hit(triangle, from, direction)
                         && entering != nearest_entering
@@ -301,11 +359,11 @@ impl Collision {
                 continue;
             }
             let (left, right) = (index + 1, node.start);
-            if self.nodes[left as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+            if self.shape.nodes[left as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
                 pstack[pdepth] = left;
                 pdepth += 1;
             }
-            if self.nodes[right as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
+            if self.shape.nodes[right as usize].bounds.enter_range(from, inverse, lo_t, hi_t).is_some() {
                 pstack[pdepth] = right;
                 pdepth += 1;
             }
@@ -319,7 +377,7 @@ impl Collision {
         while pdepth > 0 {
             pdepth -= 1;
             let index = pstack[pdepth];
-            let node = &self.nodes[index as usize];
+            let node = &self.shape.nodes[index as usize];
             if node.bounds.enter(from, inverse).is_none() { continue; }
             if node.count == 0 {
                 pstack[pdepth] = index + 1;
@@ -327,8 +385,8 @@ impl Collision {
                 pdepth += 2;
                 continue;
             }
-            for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
-                let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+            for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                let applies = self.stops(triangle, query);
                 if !applies { continue; }
                 if let Some((hit, entering)) = intersect_hit(triangle, from, direction) {
                     crossings.push((hit * length, entering));
@@ -393,13 +451,13 @@ impl Collision {
         let mut nearest = 1.;
         let mut contact = None;
         let mut stack = vec![0usize];
-        if self.nodes.is_empty() { return None; }
+        if self.shape.nodes.is_empty() { return None; }
         while let Some(index) = stack.pop() {
-            let node = &self.nodes[index];
+            let node = &self.shape.nodes[index];
             if node.bounds.enter(from, inverse).is_none_or(|t| t > nearest) { continue; }
             if node.count == 0 { stack.extend([index + 1, node.start as usize]); continue; }
-            for triangle in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
-                let applies = match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots };
+            for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                let applies = self.stops(triangle, query);
                 if !applies || !intersect(triangle, from, direction) { continue; }
                 let normal = cross(triangle.ab, triangle.ac);
                 let fraction = dot(sub(triangle.a, from), normal) / dot(direction, normal);
@@ -508,6 +566,37 @@ fn build(triangles: &mut [Triangle], start: usize, end: usize, level: usize, nod
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn opened_checkpoint_doors_stop_nothing() {
+        let _ = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let build = crate::build::season3();
+        for map in &build.matchmaking.maps {
+            let Some(escort) = map.loading.as_ref().and_then(|loading| loading.escort.as_ref()) else { continue };
+            for (index, checkpoint) in escort.checkpoints.iter().enumerate() {
+                for door in &checkpoint.doors {
+                    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+                    let length = dx.hypot(dz);
+                    // Across the door at `along` metres from `a`, 1.8 m to either side.
+                    let point = |along: f32, side: f32| [door.a[0] + (dx * along - dz * side) / length, door.floor + 1.2,
+                        door.a[1] + (dz * along + dx * side) / length];
+                    let blocked = |along: f32, opened: usize| {
+                        let view = for_map(build, map, opened).unwrap();
+                        [Query::Sight, Query::Shot].map(|query| view.blocked(point(along, -1.8), point(along, 1.8), query))
+                    };
+                    assert_eq!(blocked(length / 2., index), [true; 2], "{} checkpoint {index}'s closed doorway", map.key);
+                    assert_eq!(blocked(length / 2., index + 1), [false; 2], "{} checkpoint {index}'s opened doorway", map.key);
+                    // The walls beside the door stay, where no other door of the checkpoint stands.
+                    let other_door = |along: f32| checkpoint.doors.iter().filter(|&other| !std::ptr::eq(other, door))
+                        .any(|other| (-18..=18).any(|side| in_door(other, point(along, side as f32 / 10.))));
+                    for along in [-1.5, length + 1.5].into_iter().filter(|&along| !other_door(along)) {
+                        assert_eq!(blocked(along, index + 1), blocked(along, index), "{} checkpoint {index}: the wall beside its door", map.key);
+                    }
+                }
+            }
+        }
+    }
+
     const SOLID: Blocks = Blocks { sight: true, shots: true };
 
     fn wall(x: f32, blocks: Blocks) -> [([Vec3; 3], Blocks); 2] {
@@ -564,14 +653,14 @@ mod tests {
         // Corners 0, 1, 2, 0, 2, 3 as ZigZag differences: 0, +1, +1, -2, +2, +1.
         file.extend([0, 2, 2, 3, 4, 2]);
         file.extend([2, 3]);
-        let world = Collision::read(&file).unwrap();
+        let world = Collision::new(read_triangles(&file).unwrap());
         assert!(world.blocked([0., 1., -4.], [4., 1., -4.], Query::Shot), "the first triangle stops shots");
         assert!(world.blocked([0., 1., 2.], [4., 1., 2.], Query::Sight), "the second triangle also blocks sight");
         assert!(!world.blocked([0., 1., -4.], [4., 1., -4.], Query::Sight), "but not sight");
         file.pop();
-        assert!(Collision::read(&file).is_err(), "truncated");
+        assert!(read_triangles(&file).is_err(), "truncated");
         file.push(4);
-        assert!(Collision::read(&file).is_err(), "unknown flags");
+        assert!(read_triangles(&file).is_err(), "unknown flags");
     }
 
     #[test]
@@ -581,8 +670,8 @@ mod tests {
             let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision").join(build);
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
-                let world = Collision::read(&std::fs::read(&path).unwrap()).unwrap();
-                assert!(!world.nodes.is_empty(), "{}", path.display());
+                let world = Collision::new(read_triangles(&std::fs::read(&path).unwrap()).unwrap());
+                assert!(!world.shape.nodes.is_empty(), "{}", path.display());
             }
         }
     }
@@ -598,8 +687,9 @@ mod tests {
             ([p(&mut random), p(&mut random), p(&mut random)], SOLID)
         }).collect();
         let world = Collision::new(triangles.clone());
-        let flat = Collision { triangles: world.triangles.clone(), nodes: vec![Node { bounds: world.nodes[0].bounds, start: 0,
-            count: world.triangles.len() as u32 }] };
+        let shape = Shape { triangles: world.shape.triangles.clone(), nodes: vec![Node { bounds: world.shape.nodes[0].bounds, start: 0,
+            count: world.shape.triangles.len() as u32 }] };
+        let flat = Collision { shape: Arc::new(shape), opened: 0 };
         for _ in 0..500 {
             let from = [random() * 100., random() * 20., random() * 100.];
             let to = [random() * 100., random() * 20., random() * 100.];
@@ -627,4 +717,6 @@ mod tests {
     }
 
 }
+
+
 

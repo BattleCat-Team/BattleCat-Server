@@ -407,9 +407,16 @@ impl Escort {
         zones
     }
 
-    /// The doorways of the checkpoints the payload has not reached, as thin zones no bot route crosses.
-    pub fn closed_door_zones(&self) -> Vec<crate::build::SpawnZone> {
-        self.data.checkpoints[self.reached..].iter().flat_map(|checkpoint| &checkpoint.doors).map(door_zone).collect()
+    /// The checkpoints whose doors stand open: those reached, except the one the payload waits at while the
+    /// clients play its door's opening.
+    pub fn opened(&self, now: Instant) -> usize {
+        let opening = self.hold_until.is_some_and(|until| now < until);
+        self.reached - usize::from(opening)
+    }
+
+    /// The doorways of the checkpoints not yet opened, as thin zones no bot route crosses.
+    pub fn closed_door_zones(&self, now: Instant) -> Vec<crate::build::SpawnZone> {
+        self.data.checkpoints[self.opened(now)..].iter().flat_map(|checkpoint| &checkpoint.doors).map(door_zone).collect()
     }
 
     /// Publishes the current door and checkpoint-prop interaction states:
@@ -612,16 +619,19 @@ mod tests {
         let mut escort = Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap());
         let doors: Vec<usize> = escort.data.checkpoints.iter().map(|checkpoint| checkpoint.doors.len()).collect();
         assert!(doors.iter().all(|&count| count > 0), "every Zoo checkpoint has a measured door: {doors:?}");
-        assert_eq!(escort.closed_door_zones().len(), doors.iter().sum::<usize>());
+        let mut now = crate::game::time::now();
+        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>());
         // Zoo's first gate stands across the path at x = -1340.66: a bot walking along the path is stopped there.
-        let zones = escort.closed_door_zones();
+        let zones = escort.closed_door_zones(now);
         let door = &escort.data.checkpoints[0].doors[0];
         let middle = [(door.a[0] + door.b[0]) / 2., door.floor + 0.5, (door.a[1] + door.b[1]) / 2.];
         assert!(zones.iter().any(|zone| crate::game::bots::zone_holds(zone, middle)));
-        let mut now = crate::game::time::now();
         escort.open_attackers(now);
-        while escort.reached == 0 { run(&mut escort, &mut now, 1., &[(1, Team::Alpha, [0.; 3])]); }
-        assert_eq!(escort.closed_door_zones().len(), doors[1..].iter().sum::<usize>(), "the reached gate no longer blocks");
+        while escort.reached == 0 { run(&mut escort, &mut now, 0.1, &[(1, Team::Alpha, [0.; 3])]); }
+        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>(), "the gate stays shut while it opens");
+        let waiting = escort.data.checkpoints[0].waiting_ms as f32 / 1000.;
+        run(&mut escort, &mut now, waiting, &[]);
+        assert_eq!(escort.closed_door_zones(now).len(), doors[1..].iter().sum::<usize>(), "the opened gate no longer blocks");
     }
 
     fn run(escort: &mut Escort, now: &mut Instant, seconds: f32, soldiers: &[(usize, Team, [f32; 3])]) -> Vec<Update> {

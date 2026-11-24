@@ -103,6 +103,8 @@ pub struct MatchReport {
     /// Half-second samples of living bots more than `CLUMP_AWAY` from the payload, and how many of them had a living
     /// teammate within `CLUMP_RADIUS` that was also away from it: bots travelling in a clump.
     pub travel_samples: u64,
+    /// Half-second samples of living bots.
+    pub alive_samples: u64,
     pub clumped_samples: u64,
     /// Times a living soldier stood inside an unreached checkpoint's closed doorway (each entry counted once).
     pub closed_door_entries: u64,
@@ -236,7 +238,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     instance.fill_bots(build, plan);
     ensure!(!instance.members.is_empty(), "no bots were spawned for {}/{}", config.map, config.mode);
     // Pre-warm collision BVH and wait for roam/ledge setup before timing ticks.
-    let _ = crate::game::collision::for_map(build, plan.map);
+    let _ = crate::game::collision::for_map(build, plan.map, 0);
     if let Some(roam) = &mut instance.roam {
         roam.wait();
     }
@@ -249,7 +251,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut zone_control_captures = Vec::new();
     let mut domination_captures = Vec::new();
 
-    let (mut travel_samples, mut clumped_samples) = (0u64, 0u64);
+    let (mut travel_samples, mut clumped_samples, mut alive_samples) = (0u64, 0u64, 0u64);
     let mut closed_door_entries = 0u64;
     let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut last_state = None;
@@ -320,7 +322,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
             let round_elapsed = vnow.saturating_duration_since(round_start).as_secs_f64();
 
             if let Some(escort) = &instance.escort {
-                let doors = escort.closed_door_zones();
+                let doors = escort.closed_door_zones(vnow);
                 for seat in &instance.members {
                     let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
                     let inside = doors.iter().any(|zone| crate::game::bots::zone_holds(zone, player.position.position));
@@ -330,6 +332,8 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
             }
             if let Some(escort) = &instance.escort && in_game_ticks.is_multiple_of(15) {
                 let payload = escort.position();
+                alive_samples += instance.members.iter()
+                    .filter(|seat| seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive())).count() as u64;
                 let away: Vec<_> = instance.members.iter().filter_map(|seat| {
                     let player = &seat.member.gameplay.as_ref()?.player;
                     (player.alive() && distance(player.position.position, payload) > CLUMP_AWAY)
@@ -450,6 +454,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         zone_control_captures,
         domination_captures,
         travel_samples,
+        alive_samples,
         clumped_samples,
         closed_door_entries,
         tick_mean_us,
@@ -485,6 +490,7 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
         if r.travel_samples > 0 {
             println!("  clumped while travelling: {:.1}% of {} samples (teammate within {CLUMP_RADIUS} m, both over {CLUMP_AWAY} m from the payload)",
                 100. * r.clumped_samples as f64 / r.travel_samples as f64, r.travel_samples);
+            println!("  away from the payload: {:.1}% of {} living samples", 100. * r.travel_samples as f64 / r.alive_samples as f64, r.alive_samples);
         }
         for er in &r.escort_rounds {
             let def_avg = if er.defender_dists_at_open.is_empty() { 0.0 }
