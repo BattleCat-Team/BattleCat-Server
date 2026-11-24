@@ -9,6 +9,12 @@ use crate::{build::Build, wire::{Id, IdTable, Writer}};
 #[repr(u8)]
 pub enum Team { Alpha, Bravo }
 
+impl Team {
+    pub fn opponent(self) -> Team {
+        match self { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+    }
+}
+
 /// Fill the smaller team on entry; a tie starts with Alpha. Existing players keep their team.
 pub fn for_join(teams: impl Iterator<Item = Option<Team>>) -> Team {
     let mut counts = [0usize; 2];

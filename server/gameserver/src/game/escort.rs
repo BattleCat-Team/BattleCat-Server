@@ -98,7 +98,7 @@ impl Escort {
     }
 
     fn defender(&self) -> Team {
-        match self.attacker { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+        self.attacker.opponent()
     }
 
     /// Puts the payload back at the start for the next attacking team.

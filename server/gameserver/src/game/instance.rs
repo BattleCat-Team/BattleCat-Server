@@ -1960,7 +1960,7 @@ impl Instance {
         flow.knock_out(winner);
         self.log.event("round-knockout", json!({"instance": self.id, "winner": winner, "round": flow.round()}));
         if let Some(team) = winner {
-            let victim = knocked_out[1 - team as usize];
+            let victim = knocked_out[team.opponent() as usize];
             self.notify_elimination(|member| {
                 use super::match_info::EliminationNotice::*;
                 victim.and_then(|conn| agent_in_view(member, conn)).map_or(RoundEnd, Knockout)
@@ -4255,8 +4255,8 @@ impl Instance {
         // Attack/defend defenders move only during the countdown; InGame makes every bot active anyway.
         let preparing = self.match_flow.as_ref().is_some_and(|flow|
             flow.current(crate::game::time::now()).state == super::match_info::GameModeState::PlayerPreparation);
-        let prep_defender = self.escort.as_ref().filter(|e| preparing && e.preparation_started()).map(|e| match e.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha })
-            .or_else(|| self.zone_control.as_ref().filter(|z| preparing && z.preparation_started()).map(|z| match z.attacker() { team::Team::Alpha => team::Team::Bravo, team::Team::Bravo => team::Team::Alpha }));
+        let prep_defender = self.escort.as_ref().filter(|e| preparing && e.preparation_started()).map(|e| e.attacker().opponent())
+            .or_else(|| self.zone_control.as_ref().filter(|z| preparing && z.preparation_started()).map(|z| z.attacker().opponent()));
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }

@@ -506,11 +506,7 @@ impl Flow {
                     }
                     self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner, scores: self.scores });
                 } else if self.rules.attack_defend {
-                    let winner = if score_reached {
-                        self.attacker()
-                    } else {
-                        match self.attacker() { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
-                    };
+                    let winner = if score_reached { self.attacker() } else { self.attacker().opponent() };
                     self.completed_rounds.push(RoundResult { duration: self.game_duration, elapsed: took, winner: Some(winner), scores: self.scores });
                 }
                 self.since = if self.paused_at.take().is_some() { now } else { self.since + took };

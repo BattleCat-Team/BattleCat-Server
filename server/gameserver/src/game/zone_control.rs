@@ -83,7 +83,7 @@ impl ZoneControl {
     }
 
     fn defender(&self) -> Team {
-        match self.attacker { Team::Alpha => Team::Bravo, Team::Bravo => Team::Alpha }
+        self.attacker.opponent()
     }
 
     /// Resets capture progress and the server's spawn-door schedule for the next attacking team.

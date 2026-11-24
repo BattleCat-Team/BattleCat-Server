@@ -106,7 +106,7 @@ impl HotShot {
     /// An expired match goes on while the Hot Shot's team does not lead (`scr_pvp_gm_012` "Stop Overtime Streak");
     /// the Hot Shot's death or their team taking the lead ends it.
     pub fn holds_overtime(&self, scores: [i32; 2]) -> bool {
-        self.hot_shot.is_some_and(|(_, team)| scores[team as usize] <= scores[1 - team as usize])
+        self.hot_shot.is_some_and(|(_, team)| scores[team as usize] <= scores[team.opponent() as usize])
     }
 
     pub fn in_overtime(&self) -> bool { self.overtime }

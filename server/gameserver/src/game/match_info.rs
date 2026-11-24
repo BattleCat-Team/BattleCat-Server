@@ -488,7 +488,7 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
     // The post-game MVP scene shows the best player even without kills; its name and card come from this team.
     let mvp = ranked.first().map(|row| row.team);
     let local = results.local.map_or(0, |team| results.scores[team as usize]);
-    let other = results.local.map_or(0, |team| results.scores[1 - team as usize]);
+    let other = results.local.map_or(0, |team| results.scores[team.opponent() as usize]);
     let mut w = Writer::with_ids(ids);
     for _ in 0..8 { w.int(0); } // Best score and XP overall and per category.
     w.uint(0); // Best XP per award.
