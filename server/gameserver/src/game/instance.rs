@@ -4268,23 +4268,16 @@ impl Instance {
             let forbidden = team.map_or(&[][..], |t| &enemy_spawn_zones[t as usize]);
             let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map));
             let roam = self.roam.as_mut().expect("bots roam their match").get();
-            let t0 = headless.then(Instant::now);
-            let sight_ns = std::cell::Cell::new(0u64);
+            let mut timing = headless.then(sim::BotTiming::start);
             let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden, prep_move,
                 |from, to, scale| {
-                    let ts = headless.then(Instant::now);
-                    let ok = collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale));
-                    if let Some(ts) = ts { sight_ns.set(sight_ns.get() + ts.elapsed().as_nanos() as u64); }
-                    ok
+                    let check = || collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale));
+                    match &timing { Some(timing) => timing.sight(check), None => check() }
                 }, roam);
-            let t1 = headless.then(Instant::now);
+            if let Some(timing) = &mut timing { timing.thought(); }
             let conn = seat.member.conn();
             for event in events { self.handle(Input::Client { conn, event }); }
-            if let (Some(t0), Some(t1)) = (t0, t1) {
-                let think_total = t1.duration_since(t0).as_nanos() as u64;
-                let s = sight_ns.get();
-                sim::add_profile(s, think_total.saturating_sub(s), t1.elapsed().as_nanos() as u64);
-            }
+            if let Some(timing) = timing { timing.handled(); }
         }
     }
 

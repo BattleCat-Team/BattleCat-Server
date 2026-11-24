@@ -1,6 +1,7 @@
 //! Headless match simulator: runs full bot-only matches on a virtual clock to measure
 //! tick cost, mantle frequency, kill-volume deaths, implausible moves, and objective pacing.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,10 +11,36 @@ static PROF_SIGHT_NS: AtomicU64 = AtomicU64::new(0);
 static PROF_THINK_NS: AtomicU64 = AtomicU64::new(0);
 static PROF_HANDLE_NS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn add_profile(sight_ns: u64, think_ns: u64, handle_ns: u64) {
-    PROF_SIGHT_NS.fetch_add(sight_ns, Ordering::Relaxed);
-    PROF_THINK_NS.fetch_add(think_ns, Ordering::Relaxed);
-    PROF_HANDLE_NS.fetch_add(handle_ns, Ordering::Relaxed);
+/// Splits one bot's tick into its sight checks, the rest of its thinking and the handling of its input.
+pub(super) struct BotTiming {
+    started: Instant,
+    sight: Cell<Duration>,
+    thought: Duration,
+}
+
+impl BotTiming {
+    pub fn start() -> Self {
+        Self { started: Instant::now(), sight: Cell::new(Duration::ZERO), thought: Duration::ZERO }
+    }
+
+    pub fn sight(&self, check: impl FnOnce() -> bool) -> bool {
+        let started = Instant::now();
+        let visible = check();
+        self.sight.set(self.sight.get() + started.elapsed());
+        visible
+    }
+
+    pub fn thought(&mut self) {
+        self.thought = self.started.elapsed();
+    }
+
+    pub fn handled(self) {
+        let nanos = |duration: Duration| duration.as_nanos() as u64;
+        let sight = self.sight.get();
+        PROF_SIGHT_NS.fetch_add(nanos(sight), Ordering::Relaxed);
+        PROF_THINK_NS.fetch_add(nanos(self.thought.saturating_sub(sight)), Ordering::Relaxed);
+        PROF_HANDLE_NS.fetch_add(nanos(self.started.elapsed() - self.thought), Ordering::Relaxed);
+    }
 }
 
 use anyhow::{Context, bail, ensure};
