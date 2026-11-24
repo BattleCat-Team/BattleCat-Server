@@ -46,6 +46,7 @@
     "inputReceipt": 4,
     "healthSnapshot": 17,
     "damageFeedback": 22,
+    "gameplayStatisticsUpdate": 24,
     "deathInfo": 34,
     "killReaction": 476,
     "gameClock": 334,
@@ -137,7 +138,7 @@
     "8": 115
   },
   "factionBurnMitigation": { "0": 0.3 },
-  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000 } },
+  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000, "talent": "271647AA61FB81410009788458411A87" } },
   "turretAcquireMetadata": 78,
   "adsDestroyedGadgetMetadata": 66,
   "flashShieldWaitNode": 45690,

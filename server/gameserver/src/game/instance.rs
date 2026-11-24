@@ -361,6 +361,12 @@ struct PlayerHit {
     hard_headed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DamageKind {
+    Standard,
+    Burn { death_weapon: Id },
+}
+
 struct DeploymentView {
     owner: usize,
     instance: Id,
@@ -1433,7 +1439,7 @@ impl Instance {
         for (victim, hit) in hits {
             let origin = hit.origin;
             self.damage_player(shooter, victim, shot.action.item_type, hit);
-            if let Some(burn) = incendiary { self.ignite(shooter, victim, shot.action.item_type, origin, burn.damage, burn.tick_ms, burn.burn_ms); }
+            if let Some(burn) = incendiary { self.ignite(shooter, victim, burn.talent, shot.action.item_type, origin, burn.damage, burn.tick_ms, burn.burn_ms); }
         }
         let shooter_conn = self.members[shooter].member.conn();
         for (victim, hit) in shield_hits {
@@ -1607,6 +1613,12 @@ impl Instance {
     }
 
     fn damage_player(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit) {
+        self.damage_player_kind(shooter, victim, weapon, hit, DamageKind::Standard);
+    }
+
+    fn damage_player_kind(&mut self, shooter: usize, victim: usize, weapon: Id, hit: PlayerHit, kind: DamageKind) {
+        let burn = matches!(kind, DamageKind::Burn { .. });
+        let damage_type = if burn { super::damage_feedback::DAMAGE_TYPE_BURN } else { super::damage_feedback::DAMAGE_TYPE_PHYSICAL };
         let (shooter_conn, victim_conn) = (self.members[shooter].member.conn(), self.members[victim].member.conn());
         let member = &mut self.members[victim].member;
         let now = member.server_clock();
@@ -1640,11 +1652,13 @@ impl Instance {
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
+            frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, 0));
         }
         let feedback = |source, target| super::damage_feedback::Hit { source, target, weapon, origin: hit.origin,
             position: hit.impact, part: hit.part, damage: applied, health_lost, killed };
         if let Some(Some(remote)) = member.remotes.get(&shooter_conn) {
-            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed));
+            frames.extend(feedback(remote.entity, LOCAL_PLAYER).message_with_options(
+                member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed, damage_type, burn));
         }
         self.members[victim].send(("player-damage", frames), &self.log);
         if own {
@@ -1652,7 +1666,7 @@ impl Instance {
             if killed {
                 for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
                 self.sync_match_roster(true);
-                self.report_death(shooter, victim, weapon, &hit, incarnation, position);
+                self.report_death(shooter, victim, weapon, &hit, kind, incarnation, position);
                 self.drop_bounties(victim_conn, self.members[victim].member.team, None, position);
             }
             return;
@@ -1694,7 +1708,8 @@ impl Instance {
         let now = member.server_clock();
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
-        let mut frames = feedback(LOCAL_PLAYER, target).message_with_critical(member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed);
+        let mut frames = feedback(LOCAL_PLAYER, target).message_with_options(
+            member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed, damage_type, burn);
         if killed {
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let sources = &member.build.event_sources;
@@ -1704,6 +1719,7 @@ impl Instance {
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
             frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
                 super::abilities::ChargeEvent::Kill, &member.ids));
+            frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -1714,7 +1730,7 @@ impl Instance {
             for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
             self.sync_match_roster(true);
-            self.report_death(shooter, victim, weapon, &hit, incarnation, position);
+            self.report_death(shooter, victim, weapon, &hit, kind, incarnation, position);
             self.drop_bounties(victim_conn, self.members[victim].member.team, Some(shooter_conn), position);
         }
     }
@@ -2655,7 +2671,10 @@ impl Instance {
     }
 
     /// Every member who sees both players learns of the death in their own IDs.
-    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, hit: &PlayerHit, incarnation: u64, position: [f32; 3]) {
+    fn report_death(&mut self, shooter: usize, victim: usize, weapon: Id, hit: &PlayerHit, kind: DamageKind, incarnation: u64, position: [f32; 3]) {
+        use super::damage_feedback::{COMBAT_SOURCE_ENVIRONMENT, COMBAT_SOURCE_INVALID, COMBAT_SOURCE_MELEE,
+            COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN, DAMAGE_TYPE_FALL, DAMAGE_TYPE_INVALID};
+        use crate::content::WeaponGroup::*;
         // One death per life: the victim's place and life name the record.
         let record = Id { low: 0x6_0000_0000 | self.members[victim].slot << 20 | incarnation & 0xF_FFFF, ..LOCAL_PLAYER };
         self.members[victim].member.death_record = Some(record);
@@ -2663,6 +2682,27 @@ impl Instance {
         let (attacker_conn, victim_conn) = (attacker.conn(), victim.conn());
         let (attacker_team, victim_team) = (attacker.team, victim.team);
         let (attacker_profile, victim_profile) = (attacker.admission.player.profile.clone(), victim.admission.player.profile.clone());
+        let firearm = matches!(crate::content::get().weapon_group(weapon),
+            Some(Pistol | AssaultRifle | SubMachinegun | LightMachinegun | Shotgun | SniperRifle | Rifle));
+        let (death_weapon, skill, combat_source, damage_type, was_killed_by_skill) = if hit.melee {
+            (weapon, Id::NULL, COMBAT_SOURCE_MELEE, DAMAGE_TYPE_INVALID, false)
+        } else if let DamageKind::Burn { death_weapon } = kind {
+            // `bc_deathscreen` N317565 shows `Loc_Incendiary` ("Incendiary Rounds") when `skill` is null and
+            // `damage_type == BURN`, and `bc_kill_screen` N317068 explicitly keeps firearm-ignited burns on
+            // the 3D weapon preview (Incendiary Rounds has no 2D killcam texture in the client assets).
+            // Keep `was_killed_by_skill = false` so the killfeed shows only the single burn icon.
+            (death_weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN, false)
+        } else if weapon == Id::NULL && attacker_conn == victim_conn {
+            (Id::NULL, Id::NULL, COMBAT_SOURCE_ENVIRONMENT, DAMAGE_TYPE_FALL, false)
+        } else if firearm || weapon == Id::NULL {
+            (weapon, Id::NULL, COMBAT_SOURCE_INVALID, DAMAGE_TYPE_INVALID, false)
+        } else if let Some(crate::content::Mechanic::ThrownImpact(grenade)) = crate::content::get().ability(weapon).and_then(|a| a.mechanic) {
+            // Grenades carry their native impact SkillScript UID so `bc_deathscreen` N317565 resolves their
+            // localized name and N303474 skips `bc_weapon_group_name(Grenade)` ("Empty") in favor of `DEVICE`.
+            (weapon, grenade.impact_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID, false)
+        } else {
+            (weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID, false)
+        };
         let log = &self.log;
         for seat in &mut self.members {
             let member = &mut seat.member;
@@ -2672,8 +2712,9 @@ impl Instance {
             };
             let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
-                victim_profile: &victim_profile, attacker_team, victim_team, weapon, position, melee: hit.melee,
-                headshot: hit.part == TargetPart::Head }.message(member.build, &mut member.ids);
+                victim_profile: &victim_profile, attacker_team, victim_team, skill, weapon: death_weapon, position,
+                combat_source, damage_type, melee: hit.melee, headshot: hit.part == TargetPart::Head,
+                was_killed_by_skill }.message(member.build, &mut member.ids);
             // The victim's own client dies from its health snapshot.
             let killed = (member.conn() != victim_conn).then(|| {
                 let clock = member.server_clock() as i64;
@@ -3221,7 +3262,7 @@ impl Instance {
     }
 
     /// Sets a living victim on fire; a stronger or longer burn that is already running is kept.
-    fn ignite(&mut self, source: usize, victim: usize, weapon: Id, origin: [f32; 3], damage: u32, tick_ms: u64, burn_ms: u64) {
+    fn ignite(&mut self, source: usize, victim: usize, weapon: Id, death_weapon: Id, origin: [f32; 3], damage: u32, tick_ms: u64, burn_ms: u64) {
         use super::skills::fire::Burning;
         let conn = self.members[source].member.conn();
         let member = &mut self.members[victim].member;
@@ -3229,13 +3270,13 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { return; };
         match &mut gameplay.burning {
             Some(burn) if burn.incarnation == gameplay.player.incarnation => {
-                if damage >= burn.damage { burn.weapon = weapon; burn.damage = damage; }
+                if damage >= burn.damage { burn.weapon = weapon; burn.death_weapon = death_weapon; burn.damage = damage; }
                 burn.incendiary = true;
                 burn.source = conn;
                 burn.origin = origin;
                 burn.until = burn.until.max(now + burn_ms);
             }
-            _ => gameplay.burning = Some(Burning { incendiary: true, source: conn, weapon, incarnation: gameplay.player.incarnation,
+            _ => gameplay.burning = Some(Burning { incendiary: true, source: conn, weapon, death_weapon, incarnation: gameplay.player.incarnation,
                 origin, until: now + burn_ms, next_tick: now, damage, tick_ms, status: None }),
         }
     }
@@ -3336,10 +3377,11 @@ impl Instance {
                 match &mut gameplay.burning {
                     Some(burn) if burn.incarnation == gameplay.player.incarnation => {
                         burn.weapon = weapon;
+                        burn.death_weapon = weapon;
                         burn.damage = flame.burn_damage;
                         burn.refresh(conn, origin, now, flame.burn_ms);
                     }
-                    _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon, incarnation: gameplay.player.incarnation,
+                    _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon, death_weapon: weapon, incarnation: gameplay.player.incarnation,
                         origin, until: now + flame.burn_ms, next_tick: now + flame.burn_tick_ms,
                         damage: flame.burn_damage, tick_ms: flame.burn_tick_ms, status: None }),
                 }
@@ -3379,10 +3421,11 @@ impl Instance {
                         match &mut gameplay.burning {
                             Some(burn) if burn.incarnation == gameplay.player.incarnation => {
                                 burn.weapon = grenade.weapon();
+                                burn.death_weapon = grenade.weapon();
                                 burn.damage = fire.patch_damage;
                                 burn.refresh(conn, origin, now, fire.burn_ms);
                             }
-                            _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon: grenade.weapon(), incarnation: gameplay.player.incarnation,
+                            _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon: grenade.weapon(), death_weapon: grenade.weapon(), incarnation: gameplay.player.incarnation,
                                 origin, until: now + fire.burn_ms, next_tick: now + fire.tick_ms,
                                 damage: fire.patch_damage, tick_ms: fire.tick_ms, status: None }),
                         }
@@ -3412,7 +3455,7 @@ impl Instance {
                 if !player.alive() || distance(patch.position, player.position.position) > patch.radius { continue; }
                 let next_tick = gameplay.burning.filter(|burn| burn.incarnation == player.incarnation)
                     .map_or(now + patch.tick_ms, |burn| burn.next_tick);
-                gameplay.burning = Some(Burning { incendiary: gameplay.burning.is_some_and(|burn| burn.incendiary), source: patch.source, weapon: patch.weapon, incarnation: player.incarnation,
+                gameplay.burning = Some(Burning { incendiary: gameplay.burning.is_some_and(|burn| burn.incendiary), source: patch.source, weapon: patch.weapon, death_weapon: patch.weapon, incarnation: player.incarnation,
                     origin: patch.position, until: now + patch.burn_ms, next_tick, damage: patch.damage, tick_ms: patch.tick_ms,
                     status: gameplay.burning.and_then(|burn| burn.status) });
             }
@@ -3434,8 +3477,9 @@ impl Instance {
                 let member = &self.members[victim].member;
                 let mitigation = member.gameplay.as_ref().filter(|_| !burn.incendiary).and_then(|gameplay| gameplay.player.applied)
                     .and_then(|applied| member.build.faction_burn_mitigation.get(&applied.faction)).copied().unwrap_or(0.);
-                self.damage_player(source, victim, burn.weapon, PlayerHit { origin: burn.origin, impact,
-                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false, hard_headed: false });
+                self.damage_player_kind(source, victim, burn.weapon, PlayerHit { origin: burn.origin, impact,
+                    part: TargetPart::Body, amount: burn.damage as f32 * (1. - mitigation), rewind: 0, melee: false, hard_headed: false },
+                    DamageKind::Burn { death_weapon: burn.death_weapon });
             }
         }
     }

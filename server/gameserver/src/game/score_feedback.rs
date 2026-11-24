@@ -166,6 +166,25 @@ pub fn objective_score(bonus: Option<ObjectiveBonus>) -> i32 {
     bonus.map_or(0, |bonus| objective_bonus(bonus).1)
 }
 
+/// `PvPStatistic "Default - Kills without Dying"` (`pvp_statistics.juice`).
+/// `bc_pvp_hud_kill_counter` reads this stat via `OrganizedPvP:GetPvPStats` to show the top-right
+/// killstreak counter (when >= 1) and trigger `Play_PF_KillStreak_5_10_etc` (at 10 and 20).
+pub const KILLS_WITHOUT_DYING: Id = Id { low: 0x9F7DE20C6509D38D, high: 0x00033101F5E75292 };
+
+/// Encodes a GameplayStatistics live update (S3 event 24, S2 event 21) for one integer stat.
+pub fn pvp_stat_update(build: &Build, ids: &mut IdTable, stat: Id, value: u32) -> Vec<u8> {
+    let Some(opcode) = build.events.gameplay_statistics_update else { return Vec::new(); };
+    let mut frames = super::events::announce(build, ids, &[stat]);
+    let mut w = Writer::with_ids(ids);
+    w.uint(1);
+    w.id(stat);
+    w.uint(value);
+    w.uint(0);
+    w.uint(0);
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
 /// The Kill Streak bonus of a life's `streak`th kill.
 pub fn streak_bonus(streak: i32) -> i32 {
     STREAK_SCORE * (streak - 1).max(0)
@@ -376,6 +395,26 @@ mod tests {
             let message = crate::wire::Message::parse(&records(build, Kind::Kill, &[], 1, &[], &IdTable::default())).unwrap();
             assert_eq!(message.opcode, build.events.score_feedback);
             assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
+    fn pvp_stat_update_encodes_kills_without_dying_for_each_build() {
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL]);
+        for (build, expected_opcode) in [(crate::build::season2(), 21u16), (crate::build::season3(), 24u16)] {
+            let mut frames = crate::wire::FrameReader::default();
+            frames.push(&pvp_stat_update(build, &mut ids, KILLS_WITHOUT_DYING, 5));
+            let last = std::iter::from_fn(|| frames.next_frame().unwrap()).last().unwrap();
+            let msg = crate::wire::Message::parse(&last).unwrap();
+            assert_eq!(msg.opcode, expected_opcode);
+            let mut r = crate::wire::Reader::new(&msg.body);
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), ids.index(KILLS_WITHOUT_DYING).unwrap());
+            assert_eq!(r.uint().unwrap(), 5);
+            assert_eq!(r.uint().unwrap(), 0);
+            assert_eq!(r.uint().unwrap(), 0);
+            r.finish().unwrap();
         }
     }
 }

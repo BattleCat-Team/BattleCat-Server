@@ -41,7 +41,10 @@ pub struct Burning {
     /// Incendiary Rounds: the status also cancels health regeneration and ignores burn mitigation.
     pub incendiary: bool,
     pub source: usize,
+    /// Passive talent or burn source ID reported on burn damage ticks.
     pub weapon: Id,
+    /// Weapon that ignited the burn (reported in DeathInfo so `bc_deathscreen` shows `Loc_Incendiary` + weapon).
+    pub death_weapon: Id,
     pub incarnation: u64,
     pub origin: [f32; 3],
     pub until: u64,

@@ -27,6 +27,8 @@ pub struct Incendiary {
     pub damage: u32,
     pub tick_ms: u64,
     pub burn_ms: u64,
+    /// Passive talent UID (`factionattribute_ApplyBurnOnShotsFired`) attributed for burn ticks and kills.
+    pub talent: Id,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -103,6 +105,9 @@ pub struct Events {
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
+    /// Live update of GameplayStatisticInstance counters (S3 24, S2 21), driving the HUD killstreak counter.
+    #[serde(default)]
+    pub gameplay_statistics_update: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.

@@ -5,7 +5,19 @@ use crate::{build::{Build, Codec}, content::TargetPart, wire::{Id, IdTable, Read
 
 use super::team::{self, Team};
 
-const COMBAT_SOURCE_MELEE: i32 = 4;
+pub const COMBAT_SOURCE_INVALID: i32 = 0;
+pub const COMBAT_SOURCE_SKILLSCRIPT: i32 = 1;
+pub const COMBAT_SOURCE_ENVIRONMENT: i32 = 3;
+pub const COMBAT_SOURCE_MELEE: i32 = 4;
+
+pub const DAMAGE_TYPE_PHYSICAL: i32 = 0;
+pub const DAMAGE_TYPE_BURN: i32 = 3;
+pub const DAMAGE_TYPE_FALL: i32 = 11;
+pub const DAMAGE_TYPE_INVALID: i32 = 14;
+
+/// Bit 6 of the packed hit-flag byte (`sub_7FF72D1C9480` -> `sub_7FF72C336500` -> `sub_7FF72C326F70`):
+/// marks non-directional damage (such as burn ticks) so the HUD skips the directional damage indicator.
+const HIT_FLAG_SUPPRESS_DIRECTION: u8 = 0x40;
 
 pub struct Hit {
     pub source: Id,
@@ -27,19 +39,29 @@ impl Hit {
     /// Encodes hit feedback with an explicit critical-hitmarker flag (set to `false` when Hard Hat
     /// negates the headshot multiplier while still preserving `TargetPart::Head` for helmet-spark VFX).
     pub fn message_with_critical(&self, build: &Build, ids: &mut IdTable, critical: bool) -> Vec<u8> {
+        self.message_with_options(build, ids, critical, DAMAGE_TYPE_PHYSICAL, false)
+    }
+
+    /// Encodes hit feedback with an explicit damage type and directional-indicator suppression flag.
+    pub fn message_with_options(&self, build: &Build, ids: &mut IdTable, critical: bool, damage_type: i32, suppress_direction: bool) -> Vec<u8> {
         let part = body_part(self.part);
         let mut frames = super::events::announce(build, ids, &[self.weapon, part]);
         let mut w = Writer::with_ids(ids);
-        self.write(build.codec, &mut w, part, critical);
+        self.write_with(build.codec, &mut w, part, critical, damage_type, suppress_direction);
         frames.extend(w.into_message(build.events.damage_feedback));
         frames
     }
 
+    #[cfg(test)]
     fn write(&self, codec: Codec, w: &mut Writer<'_>, part: Id, critical: bool) {
+        self.write_with(codec, w, part, critical, DAMAGE_TYPE_PHYSICAL, false);
+    }
+
+    fn write_with(&self, codec: Codec, w: &mut Writer<'_>, part: Id, critical: bool, damage_type: i32, suppress_direction: bool) {
         w.id(self.source);
         for value in self.origin { w.float(value); }
-        // Native packed hit flags: bit 1 is a hit, bits 3..5 hold normal/critical.
-        let flags = 2 | if critical { 2 << 3 } else { 1 << 3 };
+        // Native packed hit flags: bit 1 is a hit, bits 3..5 hold normal/critical, bit 6 suppresses the direction marker.
+        let flags = 2 | if critical { 2 << 3 } else { 1 << 3 } | if suppress_direction { HIT_FLAG_SUPPRESS_DIRECTION } else { 0 };
         w.byte(flags);
         // S2's original serializer writes the first hit flag byte twice.
         if codec == Codec::Season2 { w.byte(flags); }
@@ -52,7 +74,7 @@ impl Hit {
         // The client negates these damage amounts into health deltas itself.
         w.int(self.health_lost);
         w.uint(1);
-        w.int(0); // PHYSICAL damage component.
+        w.int(damage_type);
         w.int(0); // HEALTH_ONLY resource.
         w.float(self.damage);
         if codec == Codec::Season2 {
@@ -75,10 +97,14 @@ pub struct Death<'a> {
     pub victim_profile: &'a str,
     pub attacker_team: Option<Team>,
     pub victim_team: Option<Team>,
+    pub skill: Id,
     pub weapon: Id,
     pub position: [f32; 3],
+    pub combat_source: i32,
+    pub damage_type: i32,
     pub melee: bool,
     pub headshot: bool,
+    pub was_killed_by_skill: bool,
 }
 
 /// A victim's emoji reaction to their death. The S3 handler (17fc530 → 1b70df0) sets the emoji on
@@ -111,7 +137,7 @@ impl Reaction {
 
 impl Death<'_> {
     pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
-        let mut frames = super::events::announce(build, ids, &[self.record, self.attacker, self.victim, self.weapon]);
+        let mut frames = super::events::announce(build, ids, &[self.record, self.attacker, self.victim, self.skill, self.weapon]);
         let mut w = Writer::with_ids(ids);
         self.write(build.codec, &mut w);
         frames.extend(w.into_message(build.events.death_info));
@@ -130,21 +156,22 @@ impl Death<'_> {
         w.int(team::native(self.victim_team));
         w.id(self.attacker);
         w.id(self.victim);
-        w.id(Id::NULL); // Skill.
+        w.id(self.skill);
         w.id(self.weapon);
         if codec == Codec::Season3 { w.id(Id::NULL); } // Source object.
         w.uint(0); // Attachments.
         // S3's SOURCE_MELEE (+296) carries an extra byte; the death screen and kill feed name it. S2's
         // serializer (`1b21040`) has no such field.
-        w.int(if self.melee { COMBAT_SOURCE_MELEE } else { 0 });
-        if self.melee && codec == Codec::Season3 { w.byte(0); }
-        w.int(14);
+        let source = if self.melee { COMBAT_SOURCE_MELEE } else { self.combat_source };
+        w.int(source);
+        if source == COMBAT_SOURCE_MELEE && codec == Codec::Season3 { w.byte(0); }
+        w.int(self.damage_type);
         w.int(0);
         // S3 +312 marks the kill feed entry (`1804070`, flag bit 0) and the death screen's IsHeadshot (DeathInfo
         // +640); +313 and +314 follow, the latter WasKilledBySkill.
         w.boolean(self.headshot);
         w.boolean(false);
-        w.boolean(false);
+        w.boolean(self.was_killed_by_skill);
         if codec == Codec::Season3 { w.uint(0); } // Assists.
     }
 }
@@ -332,7 +359,9 @@ mod tests {
         let death = Death { record, attacker, victim: super::super::world::LOCAL_PLAYER,
             attacker_profile: "12345678-1234-5678-9012-345678901234", victim_profile: "87654321-4321-8765-2109-876543210987",
             attacker_team: Some(Team::Bravo), victim_team: Some(Team::Alpha),
-            weapon, position: [-779.84, 26.55, 278.03], melee: false, headshot: false };
+            skill: Id::NULL, weapon, position: [-779.84, 26.55, 278.03],
+            combat_source: COMBAT_SOURCE_INVALID, damage_type: DAMAGE_TYPE_INVALID,
+            melee: false, headshot: false, was_killed_by_skill: false };
         for (codec, original, alpha_kill) in [
             (Codec::Season2, fixture!("season2-player-death-raw"), fixture!("season2-player-death-alpha-raw")),
             (Codec::Season3, fixture!("season3-player-death-raw"), fixture!("season3-player-death-alpha-raw")),
@@ -364,6 +393,46 @@ mod tests {
         let mut w = Writer::with_ids(ids);
         death.write(codec, &mut w);
         w.into_bytes().len()
+    }
+
+    #[test]
+    fn burn_hit_sets_burn_damage_type_and_suppresses_direction_indicator() {
+        let talent = Id::from_guid("271647AA61FB81410009788458411A87").unwrap();
+        let hit = Hit {
+            source: super::super::world::LOCAL_PLAYER,
+            target: Id { low: 0x10000, high: 0x100000000 },
+            weapon: talent,
+            origin: [1.0, 2.0, 3.0],
+            position: [4.0, 5.0, 6.0],
+            part: TargetPart::Body,
+            damage: 2.0,
+            health_lost: 2,
+            killed: false,
+        };
+        let part = body_part(TargetPart::Body);
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, hit.source, hit.target, talent, part]);
+        for build in crate::build::all() {
+            let mut w = Writer::with_ids(&ids);
+            hit.write_with(build.codec, &mut w, part, false, DAMAGE_TYPE_BURN, true);
+            let bytes = w.into_bytes();
+            let mut r = Reader::new(&bytes);
+            assert_eq!(r.uint().unwrap(), ids.index(hit.source).unwrap());
+            assert_eq!(r.finite_vec3().unwrap(), hit.origin);
+            let flags = r.byte().unwrap();
+            assert_eq!(flags & HIT_FLAG_SUPPRESS_DIRECTION, HIT_FLAG_SUPPRESS_DIRECTION, "bit 6 suppresses direction indicator");
+            if build.codec == Codec::Season2 { assert_eq!(r.byte().unwrap(), flags); }
+            assert_eq!(r.uint().unwrap(), ids.index(talent).unwrap());
+            assert_eq!(r.finite_vec3().unwrap(), hit.position);
+            assert_eq!(r.uint().unwrap(), ids.index(part).unwrap());
+            assert_eq!(r.uint().unwrap(), ids.index(Id::NULL).unwrap());
+            assert_eq!(r.uint().unwrap(), ids.index(hit.target).unwrap());
+            assert_eq!(r.byte().unwrap(), 0);
+            assert_eq!(r.int().unwrap(), 2);
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.int().unwrap(), DAMAGE_TYPE_BURN);
+            assert_eq!(r.int().unwrap(), 0);
+        }
     }
 
     #[test]
