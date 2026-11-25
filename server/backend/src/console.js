@@ -17,6 +17,7 @@ const HELP = [
   "The last argument takes the rest of the line.",
 ];
 const MAX_LINE = 16384;
+const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
 /// may contain spaces.
@@ -81,6 +82,8 @@ export function createConsole({ address, auth, config, logger }) {
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
         if (Buffer.byteLength(line) > MAX_LINE) { socket.destroy(); return; }
+        // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
+        if (HTTP_REQUEST.test(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
         let answer;
         try { answer = `ok ${JSON.stringify(run(line))}\n`; }

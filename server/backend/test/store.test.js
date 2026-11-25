@@ -432,6 +432,16 @@ test("the console answers one command per line on loopback", async (t) => {
     socket.on("close", resolve); socket.on("error", reject);
   });
   assert.deepEqual(auth.inventory(profile), [], "an oversized complete line cannot change ownership");
+  const fromBrowser = await new Promise((resolve, reject) => {
+    let received = "";
+    const socket = net.connect(backendConsole.server.address().port, "127.0.0.1", () =>
+      socket.end(`POST / HTTP/1.1\r\nHost: 127.0.0.1:20098\r\nContent-Type: text/plain\r\n\r\ngrant ${profile} PlayerCards\n`));
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => { received += chunk; });
+    socket.on("close", () => resolve(received)); socket.on("error", reject);
+  });
+  assert.equal(fromBrowser, "", "an HTTP request closes the console before its body runs");
+  assert.deepEqual(auth.inventory(profile), []);
   assert.equal(await ask(`grant ${profile} PlayerCards`), "ok {}\n");
   const player = JSON.parse((await ask(`player ${profile} main_1963`)).slice(3));
   assert.equal(player.owned.length, released("main_1963").filter((item) => item.category === "PlayerCards").length);

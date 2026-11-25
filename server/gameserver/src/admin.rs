@@ -144,6 +144,8 @@ async fn client(socket: tokio::net::TcpStream, server: &Server) -> anyhow::Resul
             return Ok(());
         }
         ensure!(line.ends_with('\n'), "admin command exceeds {MAX_LINE} bytes");
+        // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
+        ensure!(!http_request(&line), "HTTP request on the admin console");
         if line.trim() == "watch" {
             write.write_all(b"ok {\"watching\":true}\n").await?;
             return watch(write, server).await;
@@ -154,6 +156,13 @@ async fn client(socket: tokio::net::TcpStream, server: &Server) -> anyhow::Resul
         };
         write.write_all(answer.as_bytes()).await?;
     }
+}
+
+/// `<METHOD> <target> HTTP/<version>`, the first line of every HTTP/1 request.
+fn http_request(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    matches!(words.as_slice(), [method, _, version]
+        if method.bytes().all(|byte| byte.is_ascii_uppercase()) && version.starts_with("HTTP/"))
 }
 
 async fn watch(mut write: OwnedWriteHalf, server: &Server) -> anyhow::Result<()> {
@@ -288,6 +297,15 @@ mod tests {
         for (verb, args) in [("send", &[][..]), ("send", &["x", "00"]), ("send", &["70000", "00"]), ("send", &["1", "0", "1"]),
             ("raw", &["zz"]), ("raw", &[])] {
             assert!(frames(verb, args).is_err(), "{verb} {args:?}");
+        }
+    }
+
+    #[test]
+    fn http_request_lines_are_recognized() {
+        assert!(http_request("POST / HTTP/1.1\r\n"));
+        assert!(http_request("GET /status HTTP/1.0\n"));
+        for line in ["status\n", "raw all 0a0b\n", "send all 17 0102\n", "kick 7\n"] {
+            assert!(!http_request(line), "{line}");
         }
     }
 

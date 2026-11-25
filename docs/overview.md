@@ -40,7 +40,7 @@ Layers, from bytes to gameplay:
 
 **Limits.** Input and output queues hold at most 32 messages each; incoming frames are limited to 1 MiB. Malformed frames close the connection.
 
-**Consoles.** Each service has a loopback console with one command per line (`help` lists them; answers are `ok <json>` or `error <message>`). The panel and `tools/gs-admin.py` use them.
+**Consoles.** Each service has a loopback console with one command per line (`help` lists them; answers are `ok <json>` or `error <message>`). An HTTP request line closes the connection, so a web page cannot run commands through them. The panel and `tools/gs-admin.py` use them.
 
 | Service | Address | Examples |
 | --- | --- | --- |

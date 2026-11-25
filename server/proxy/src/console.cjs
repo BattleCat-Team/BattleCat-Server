@@ -3,6 +3,8 @@
 const net = require("node:net");
 const { returnToMenu } = require("./services/group.cjs");
 
+const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
+
 const HELP = [
   "help",
   "debug-match <build> <mode> <map> <profile,...>: authenticated direct debug match",
@@ -100,6 +102,8 @@ function createConsole({ address, state, settings, log }) {
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
         if (Buffer.byteLength(line) > limit(line)) { socket.destroy(); return; }
+        // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
+        if (HTTP_REQUEST.test(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
         if (line.startsWith("lobby-watch ")) {
           try {

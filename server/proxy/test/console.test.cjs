@@ -170,6 +170,16 @@ test("the console rejects oversized complete and incomplete lines before executi
   }
 });
 
+test("an HTTP request closes the console before its body runs", { timeout: 5000 }, async t => {
+  const { socket } = await connect(t, { matches: new Map(), groupChannels: new Set() });
+  let received = "";
+  socket.on("data", chunk => { received += chunk; });
+  const closed = once(socket, "close");
+  socket.write("POST / HTTP/1.1\r\nHost: 127.0.0.1:20097\r\n\r\nhelp\n");
+  await closed;
+  assert.equal(received, "");
+});
+
 test("the console only accepts valid loopback addresses", () => {
   for (const address of ["127.0.0.1:20097", "::1:20097", "[::1]:20097"]) {
     const { host, port } = createConsole({ address });
