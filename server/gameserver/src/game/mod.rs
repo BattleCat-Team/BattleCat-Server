@@ -538,21 +538,19 @@ impl Member {
             self.on_input(event, server_clock)
         } else if opcode == events.client_player_ready {
             self.on_player_ready(server_clock)
-        } else if opcode == events.teleport_finished && self.gameplay.is_some() {
+        } else if opcode == events.teleport_finished && let Some(gameplay) = self.gameplay.as_mut() {
             match events::teleport_finished(&event.message.body) {
                 Ok(()) => {
-                    let gameplay = self.gameplay.as_mut().expect("gameplay");
                     gameplay.on_teleport_finished();
                     self.native_spawn_confirmed |= gameplay.spawned();
                     None
                 }
                 Err(error) => self.rejected(event, error),
             }
-        } else if opcode == events.client_spawn_state && self.gameplay.is_some() {
+        } else if opcode == events.client_spawn_state && let Some(gameplay) = self.gameplay.as_mut() {
             match events::spawn_completed(&event.message.body) {
                 Ok(completed) => {
                     if completed {
-                        let gameplay = self.gameplay.as_mut().expect("gameplay");
                         gameplay.on_spawn_completed();
                         self.native_spawn_confirmed |= gameplay.spawned();
                     }

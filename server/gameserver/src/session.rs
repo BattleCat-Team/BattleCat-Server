@@ -42,10 +42,9 @@ pub async fn run(connection: quinn::Connection, build: &'static Build, server: A
     }
     server.sessions.unregister(conn);
     connection.close(0u32.into(), b"session ended");
-    if let Some((game_session, id)) = match_lease {
-        if let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
-            server.log.event("match-release-ended", json!({"conn": conn, "reason": error.to_string()}));
-        }
+    if let Some((game_session, id)) = match_lease
+        && let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
+        server.log.event("match-release-ended", json!({"conn": conn, "reason": error.to_string()}));
     }
 }
 

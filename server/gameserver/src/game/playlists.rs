@@ -24,7 +24,7 @@ impl Definition {
         let p = self;
         ensure!(p.id != crate::wire::Id::NULL && p.label != crate::wire::Id::NULL && !p.name.is_empty()
             && p.name.len() <= 128 && p.minimum_players >= 2 && p.maximum_players <= 12
-            && p.minimum_players <= p.maximum_players && p.maximum_players % 2 == 0 && [3, 6, 7].contains(&p.screen)
+            && p.minimum_players <= p.maximum_players && p.maximum_players.is_multiple_of(2) && [3, 6, 7].contains(&p.screen)
             && (p.screen != 6 || p.maximum_players <= 6)
             && !p.items.is_empty() && p.items.len() <= 256, "invalid playlist definition");
         for item in &p.items {

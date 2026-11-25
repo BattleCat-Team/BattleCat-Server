@@ -599,7 +599,7 @@ mod tests {
         zc.open_attackers();
         assert!(!zc.points(build, &ids).is_empty());
         assert!(!zc.doors(build, &ids).is_empty());
-        assert_eq!(zc.roles(build).len() > 0, build.events.team_roles.is_some());
+        assert_eq!(!zc.roles(build).is_empty(), build.events.team_roles.is_some());
     }
 
     /// A kill box spans the entity matrix's [-0.5, 0.5] cube: at twice that size, the large boxes over 28 maps' skies

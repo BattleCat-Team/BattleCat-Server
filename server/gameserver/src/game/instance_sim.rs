@@ -346,16 +346,14 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                     }
                 }
             }
-            if let Some(escort) = &instance.escort {
-                if let Some(current_round) = escort_rounds.last_mut() {
-                    current_round.distance = escort.distance();
-                    let phase = escort.phase();
-                    if phase > last_escort_phase {
-                        for p in (last_escort_phase + 1)..=phase {
-                            current_round.checkpoints.push((p, round_elapsed));
-                        }
-                        last_escort_phase = phase;
+            if let Some(escort) = &instance.escort && let Some(current_round) = escort_rounds.last_mut() {
+                current_round.distance = escort.distance();
+                let phase = escort.phase();
+                if phase > last_escort_phase {
+                    for p in (last_escort_phase + 1)..=phase {
+                        current_round.checkpoints.push((p, round_elapsed));
                     }
+                    last_escort_phase = phase;
                 }
             }
             if let Some(zc) = &instance.zone_control {

@@ -253,7 +253,7 @@ mod tests {
         let message = Message::parse(&kill.message(season3(), &mut ids)).unwrap();
         assert_eq!((older.opcode, &older.body), (season2().events.health_snapshot, &message.body), "both native codecs read this body");
         assert_eq!(message.opcode, season3().events.health_snapshot);
-        let index = |id| u64::try_from(ids.index(id).unwrap()).unwrap();
+        let index = |id| u64::from(ids.index(id).unwrap());
         let mut r = Reader::new(&message.body);
         assert_eq!(u64::from(r.uint().unwrap()), index(victim));
         assert_eq!((r.byte().unwrap(), r.u64().unwrap(), r.i64().unwrap()), (2, 0x14, 52105));

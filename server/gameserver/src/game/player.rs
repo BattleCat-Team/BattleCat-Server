@@ -20,8 +20,6 @@ use super::skills::{self, StartRequest};
 use super::talents::Talents;
 use super::world::LOCAL_PLAYER;
 
-/// The client reports held melee about every 0.5 s or slower.
-
 pub const INITIAL_HEALTH: i32 = 100;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -535,10 +533,10 @@ impl Player {
         }
         let sequence = self.faction.map_or(0, |(_, _, sequence)| sequence);
         self.faction = Some((faction, ability, sequence));
-        if !self.characters.contains_key(&faction) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.characters.entry(faction) {
             let character = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
                 .map(|(&id, _)| id).min_by_key(|id| (id.high, id.low));
-            if let Some(character) = character { self.characters.insert(faction, (character, 0)); }
+            if let Some(character) = character { slot.insert((character, 0)); }
         }
         Ok(())
     }
@@ -623,7 +621,7 @@ mod debug_tests {
         let request = FactionRequest { sequence: 41, kind: FactionUpdate::FACTION_ON_RESPAWN,
             faction: 8, ability: phantoms.abilities[1], character: Id::NULL, outfit: Id::NULL,
             echo: captured.echo };
-        player.on_faction_requests(&[request.clone()]);
+        player.on_faction_requests(std::slice::from_ref(&request));
         assert_eq!(player.faction, Some((8, phantoms.abilities[1], 41)));
         let stale = FactionRequest { sequence: 40, faction: 2, ability: wolves.abilities[0], ..request.clone() };
         player.on_faction_requests(&[stale]);

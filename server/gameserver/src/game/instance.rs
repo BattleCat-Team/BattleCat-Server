@@ -5228,8 +5228,8 @@ mod tests {
             for (index, queue) in queues.iter_mut().enumerate() {
                 let sent = packets(queue, build.events.match_player);
                 assert_eq!(sent.len(), 2, "self and peer are present without an appearance or input checkpoint");
-                for slot in 0..2 {
-                    entry(&instance.members[index].member, &sent[slot],
+                for (slot, packet) in sent.iter().enumerate() {
+                    entry(&instance.members[index].member, packet,
                         if index == slot { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot as u64, ..LOCAL_PLAYER } },
                         &format!("Player{slot}"), if slot == 0 { team::Team::Alpha } else { team::Team::Bravo }, false);
                 }
@@ -7384,7 +7384,7 @@ mod tests {
             assert!(!frames.is_empty(), "case {case}");
             let impact = crate::game::actions::ImpactRequest { object: target, position: hit,
                 impact_at: if case == 4 || case == 5 { captured_hit.started_at + 1000 } else { captured_hit.impact_at }, ..captured_hit.clone() };
-            gameplay.player.abilities.on_impacts(&[impact.clone()]);
+            gameplay.player.abilities.on_impacts(std::slice::from_ref(&impact));
             if case == 4 { instance.members[0].member.started -= Duration::from_millis(1000); }
             instance.stuck_grenades();
             if case >= 6 {

@@ -480,8 +480,7 @@ impl Escort {
         w.float(self.speed);
         for value in self.position() { w.float(value); }
         w.float(self.progress());
-        let frames = w.into_message(opcode);
-        frames
+        w.into_message(opcode)
     }
 
     pub fn track_position(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -707,7 +706,7 @@ mod tests {
         let first_score = (first / escort.length * SCORE_SCALE) as i32;
         assert!(pushed_score > first_score);
         assert_eq!(escort.reported_score, first_score);
-        assert_eq!(updates.iter().filter_map(|u| u.score).last(), Some(first_score));
+        assert_eq!(updates.iter().filter_map(|u| u.score).next_back(), Some(first_score));
     }
 
     #[test]

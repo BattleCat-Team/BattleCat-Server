@@ -864,7 +864,7 @@ impl Brain {
                 .min_by(|a, b| distance(eye, a.position).total_cmp(&distance(eye, b.position)));
             match (attacker.copied().or(nearest), device) {
                 (Some(soldier), _) if !device_first(&soldier) => self.engage(soldier, now),
-                (_, Some(aim)) => if self.target.is_none() { self.engage_device(aim, now) },
+                (_, Some(aim)) if self.target.is_none() => self.engage_device(aim, now),
                 _ => {}
             }
         } else if self.tier != super::Difficulty::Weak && let Some(current) = self.target {
@@ -1093,10 +1093,9 @@ impl Brain {
                 } else {
                     self.start_jump(clock);
                 }
-            } else if sprint && self.speed >= 6.0 && ahead >= 5.5 && clock >= self.next_slide_at && self.random.chance(slide_chance) {
-                self.start_slide(clock, true);
-            } else if self.tier == super::Difficulty::Strong && fighting && ahead >= 2.2 && self.speed >= STRAFE_SPEED * 0.8
-                && clock >= self.next_slide_at && self.random.chance(0.05) {
+            } else if (sprint && self.speed >= 6.0 && ahead >= 5.5 && clock >= self.next_slide_at && self.random.chance(slide_chance))
+                || (self.tier == super::Difficulty::Strong && fighting && ahead >= 2.2 && self.speed >= STRAFE_SPEED * 0.8
+                    && clock >= self.next_slide_at && self.random.chance(0.05)) {
                 self.start_slide(clock, true);
             }
         }
@@ -3407,21 +3406,21 @@ mod tests {
             height: 5.0,
             polygon: vec![[10., -5.], [25., -5.], [25., 5.], [10., 5.]],
         };
-        assert!(!in_forbidden(&[zone.clone()], [0., 0., 0.], 0.5));
-        assert!(in_forbidden(&[zone.clone()], [15., 0., 0.], 0.5));
-        assert!(segment_enters_forbidden(&[zone.clone()], [5., 0., 0.], [15., 0., 0.]));
-        assert!(segment_enters_forbidden(&[zone.clone()], [9.8, 0., 0.], [10.1, 0., 0.]));
+        assert!(!in_forbidden(std::slice::from_ref(&zone), [0., 0., 0.], 0.5));
+        assert!(in_forbidden(std::slice::from_ref(&zone), [15., 0., 0.], 0.5));
+        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [5., 0., 0.], [15., 0., 0.]));
+        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [9.8, 0., 0.], [10.1, 0., 0.]));
         // Already inside: allowed to walk back out.
-        assert!(!segment_enters_forbidden(&[zone.clone()], [15., 0., 0.], [5., 0., 0.]));
+        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [15., 0., 0.], [5., 0., 0.]));
         // Floor directly above the spawn volume's ceiling: not blocked by the room below.
-        assert!(!in_forbidden(&[zone.clone()], [15., 4.5, 0.], 0.5));
-        assert!(!segment_enters_forbidden(&[zone.clone()], [5., 4.5, 0.], [15., 4.5, 0.]));
+        assert!(!in_forbidden(std::slice::from_ref(&zone), [15., 4.5, 0.], 0.5));
+        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [5., 4.5, 0.], [15., 4.5, 0.]));
 
         // A bot walking along a path into the forbidden zone stops before entering it.
         let mut brain = Brain::new(super::super::Difficulty::Medium, 11);
         brain.position = [5., 0., 0.];
         brain.path = vec![Leg::Walk([15., 0., 0.])];
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[zone.clone()], spawn_barriers: &[], collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: std::slice::from_ref(&zone), spawn_barriers: &[], collision: None, navigation: None };
         for tick in 0..40u64 {
             brain.walk(0.05, tick * 50, 400, &world, 1.0, true);
         }

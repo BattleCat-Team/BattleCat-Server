@@ -109,7 +109,7 @@ impl Roster {
                 let rem_w = 3usize.saturating_sub(self.weak[team]);
                 let total = rem_s + rem_m + rem_w;
                 if total == 0 {
-                    return if mixed % 2 == 0 { Difficulty::Medium } else { Difficulty::Weak };
+                    return if mixed.is_multiple_of(2) { Difficulty::Medium } else { Difficulty::Weak };
                 }
                 let pick = mixed % total;
                 if pick < rem_s {

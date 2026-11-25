@@ -501,19 +501,6 @@ fn segment_distance(point: [f32; 3], from: [f32; 3], to: [f32; 3]) -> f32 {
     distance(point, std::array::from_fn(|i| from[i] + t * along[i]))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::segment_distance;
-
-    #[test]
-    fn a_bullet_path_passes_a_point_at_its_closest_approach() {
-        assert_eq!(segment_distance([5., 0.2, 0.], [0., 0., 0.], [10., 0., 0.]), 0.2);
-        // Beyond either end the nearest point is that end.
-        assert_eq!(segment_distance([12., 0., 0.], [0., 0., 0.], [10., 0., 0.]), 2.);
-        assert_eq!(segment_distance([1., 1., 1.], [1., 1., 1.], [1., 1., 1.]), 0.);
-    }
-}
-
 /// Starts, renews or ends a soldier's smoke status.
 fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inventory: &mut super::super::inventory::Inventory,
     inside: Option<crate::content::Smoke>, status: &mut Option<(Id, Id, u64)>, now: u64) -> Vec<u8> {
@@ -537,5 +524,18 @@ fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inv
             events::talent_rule(build, LOCAL_PLAYER, instance, action, TalentRuleState::End, ids)
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_distance;
+
+    #[test]
+    fn a_bullet_path_passes_a_point_at_its_closest_approach() {
+        assert_eq!(segment_distance([5., 0.2, 0.], [0., 0., 0.], [10., 0., 0.]), 0.2);
+        // Beyond either end the nearest point is that end.
+        assert_eq!(segment_distance([12., 0., 0.], [0., 0., 0.], [10., 0., 0.]), 2.);
+        assert_eq!(segment_distance([1., 1., 1.], [1., 1., 1.], [1., 1., 1.]), 0.);
     }
 }

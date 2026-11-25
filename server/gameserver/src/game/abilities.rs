@@ -1948,10 +1948,10 @@ mod tests {
         inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
         let mut abilities = Abilities::new(None);
         let at = request.origin;
-        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1000, request.input_clock as u64, [0.; 3]).is_empty());
-        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1000, request.input_clock as u64, at).is_empty());
+        assert!(abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, [0.; 3]).is_empty());
+        assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1000, request.input_clock as u64, at).is_empty());
         assert_eq!(abilities.deployment_refill.unwrap().1, 41_000);
-        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1001, request.input_clock as u64, at).is_empty());
+        assert!(abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1001, request.input_clock as u64, at).is_empty());
         let mut stale = impact.clone();
         stale.started_at -= 1;
         abilities.on_impacts(&[stale]);
@@ -1978,7 +1978,7 @@ mod tests {
         ids.add(&[Id::NULL, LOCAL_PLAYER]);
         inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
         let mut abilities = Abilities::new(None);
-        let frames = abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin);
+        let frames = abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
         assert!(!frames.is_empty());
         assert!(abilities.deployment.is_some());
         abilities.tick(build, &mut inventory, &mut ids, 0, 0);
@@ -2017,7 +2017,7 @@ mod tests {
         let Some((_, Mechanic::ThrownScript(thrown))) = granted_item(build, &inventory) else { panic!("Cherry Bomb is a thrown script") };
         assert!(Grenade::matches_ability(&request, &thrown), "{:?}", request.end);
         let mut abilities = Abilities::new(None);
-        let frames = abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin);
+        let frames = abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
         assert!(!frames.is_empty());
         assert_eq!(abilities.grenades.len(), 1);
     }
@@ -2073,11 +2073,11 @@ mod tests {
         inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
         let mut abilities = Abilities::new(None);
         request.item.low += 1;
-        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, 0, request.origin).is_empty());
+        assert!(abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, 0, request.origin).is_empty());
         request.item.low -= 1;
-        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin).is_empty());
+        assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin).is_empty());
         let instance = abilities.deployment.unwrap().instance;
-        assert!(abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 1, request.input_clock as u64, request.origin).is_empty());
+        assert!(abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 1, request.input_clock as u64, request.origin).is_empty());
         abilities.tick(build, &mut inventory, &mut ids, 86_400_000, 0);
         abilities.tick(build, &mut inventory, &mut ids, 86_400_001, 0);
         assert_eq!(abilities.deployment.unwrap().instance, instance);
@@ -2090,7 +2090,7 @@ mod tests {
         assert!(abilities.deployment_refill.is_none());
         request.echo.sequence += 1;
         request.object_ids[0].low += 1; request.object_ids[1].low += 1;
-        assert!(!abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 86_440_003,
+        assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 86_440_003,
             request.input_clock as u64, request.origin).is_empty());
         assert!(!abilities.end_skill_uses(build, &ids).is_empty() || abilities.deployment.is_none());
         assert!(abilities.deployment.is_none());
@@ -2193,7 +2193,7 @@ mod tests {
                 LOCAL_PLAYER, None).unwrap().throws.remove(0);
             request.item = item;
             let mut abilities = Abilities::new(refill);
-            abilities.on_throws(build, &mut inventory, &[request.clone()], &mut ids, 0, request.input_clock as u64, request.origin);
+            abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
             assert!(abilities.deployment.is_some());
             abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
             abilities.tick(build, &mut inventory, &mut ids, 10_001, 10_001);
