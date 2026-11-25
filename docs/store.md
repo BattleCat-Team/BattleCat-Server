@@ -9,7 +9,7 @@ Cosmetics, characters, factions, weapons and boosters are UbiServices store item
 - The tool marks unreleased content `"unreleased": true` (S2: 145 items, S3: 189). Owned, it shows up as empty or unnamed tiles.
   - Placeholders without a store image have 0 at record +0xBC, where released items have a value (S2: 30 unnamed future emoji packs, their emojis, a few badges and weapon skins).
   - Items whose English name is still a placeholder ("TEMP - Liquid Amber - ACR - Name", "TEMPORARY: Badge 015 …") were not released in that build either; S3's TEMP emoji packs have images.
-- The data sits in the `hunter/*.sdfdata` archives, for which there is no unpacker yet. `tools/dump-store-items.py` reads it from a running client instead (read-only). It takes several minutes.
+- `tools/dump-store-items.py` reads them from a running client (read-only). It takes several minutes.
   - The client keeps a registry of 24-byte entries: store UID (high, low qword) and a record pointer.
   - A record holds its juice path at +0x00, the item UID at +0x80, the store UID at +0x90 and `myIsDefault` at +0xB8. The extractor records a true flag as `"default": true`.
   - A weapon skin object points at its record (+0x08) and starts its name at +0x10. Other item classes keep other data there; their names came from the localization table by hand.

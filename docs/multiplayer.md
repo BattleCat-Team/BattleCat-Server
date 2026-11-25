@@ -138,6 +138,6 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 ## Next steps
 
 1. Season 2 loading profiles for the remaining maps.
-2. TDM details: killer names and the death screen's respawn countdown.
+2. Season 2's death screen countdown and emoji reactions.
 3. Capture the Flag; Hot Shot's playlist variants; Zone Control's round summary; Escort score events and payload interaction; Domination's neutral state, mercy rule and objective XP; Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match.
 4. Scaling: game servers report their load to the proxy, which spreads matches over processes or machines.

@@ -38,7 +38,7 @@ Layers, from bytes to gameplay:
 
 **Players.** Every join needs a signed proxy ticket with the player's profile and name. The backend checks the login session at join and every 30 seconds; logout, bans and expiry end the connection. Inventory, cosmetics and loadouts come from the backend ([store.md](store.md)).
 
-**Limits.** Input and output queues hold at most 32 messages each; incoming frames are limited to 1 MiB. Malformed frames close the connection.
+**Limits.** A connection queues at most 32 incoming messages and 8192 outgoing frames; incoming frames are limited to 1 MiB. Malformed frames close the connection.
 
 **Consoles.** Each service has a loopback console with one command per line (`help` lists them; answers are `ok <json>` or `error <message>`). An HTTP request line closes the connection, so a web page cannot run commands through them. The panel and `tools/gs-admin.py` use them.
 
