@@ -637,6 +637,9 @@ pub struct Turret {
     pub max_rotation_degrees: f32,
     pub rotation_acceleration_degrees: f32,
     pub firing_angle_degrees: f32,
+    /// Optional NPC weapon item (`myPrimaryWeapons`) bound on link for firing visuals and tracers.
+    #[serde(default)]
+    pub weapon_item: Option<Id>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -1085,7 +1088,27 @@ pub struct Bots {
     pub profile_prefix: String,
     pub allies: BotAllies,
     pub heroes: Vec<BotHero>,
+    pub weapons: BotWeapons,
     pub difficulties: BotDifficulties,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWeapons {
+    pub primaries: Vec<BotWeapon>,
+    pub secondaries: Vec<BotWeapon>,
+    pub gadgets: Vec<Id>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWeapon {
+    #[allow(dead_code)]
+    pub name: String,
+    pub item: Id,
+    pub weak: Vec<Id>,
+    pub medium: Vec<Id>,
+    pub strong: Vec<Id>,
 }
 
 impl Bots {

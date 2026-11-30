@@ -37,9 +37,19 @@ impl Instance {
             });
             let member = &mut self.members[owner].member;
             let abilities = &mut member.gameplay.as_mut().expect("turret owner").player.abilities;
-            let entity = abilities.deployment.expect("standing turret").entity;
+            let deployment_copy = abilities.deployment.expect("standing turret");
+            let entity = deployment_copy.entity;
             let (aim, ray) = abilities.track_turret(turret, tracked, target_entity, now);
-            let frames = super::super::npc::turret_aim(member.build, &member.ids, entity, LOCAL_PLAYER, aim);
+            let mut frames = super::super::npc::turret_aim(member.build, &member.ids, entity, LOCAL_PLAYER, aim);
+            if turret.weapon_item.is_some() {
+                let firing = ray.is_some();
+                let deployment = abilities.deployment.as_mut().expect("standing turret");
+                if deployment.set_turret_firing(firing) {
+                    let snapshot = *deployment;
+                    frames.extend(super::super::npc::turret_firing(member.build, &member.ids, entity, firing));
+                    abilities.show_status(super::super::remote_player::Shown::DeploymentFiring(snapshot, firing));
+                }
+            }
             self.members[owner].send(("turret-aim", frames), &self.log);
             let Some(deployment) = self.members[owner].member.gameplay.as_mut().and_then(|g| g.player.abilities.deployment.as_mut()) else { continue; };
             let Some(end) = ray.filter(|_| deployment.take_turret_shot(now)) else { continue; };

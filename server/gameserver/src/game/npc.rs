@@ -95,6 +95,48 @@ pub struct WeaponAim {
     pub offset: [f32; 3],
 }
 
+/// The template's default Player faction (`6994C4B6534699A60000001372FEB686`), required on a firing
+/// turret NPC so the client's weapon HUD update does not dereference a missing player faction component.
+pub const PLAYER_FACTION: Id = Id { low: 0x6994_C4B6_5346_99A6, high: 0x0000_0013_72FE_B686 };
+
+/// Deterministic per-view weapon item instance for a deployed turret NPC.
+pub fn turret_weapon_id(instance: Id) -> Id {
+    super::skills::nth_child(instance, 50)
+}
+
+/// Binds the turret's weapon item after link: faction snapshot (`0x200`), inventory add/equip,
+/// and the agent-state draw impulse (`0x10000000`) so the AI weapon usage is ready to fire.
+/// The turret weapon definition has `myHasUnlimitedAmmo`, so no ammo snapshot is needed.
+pub fn turret_weapon_setup(build: &Build, ids: &IdTable, entity: Id, instance: Id, weapon_type: Id) -> Vec<u8> {
+    let mut frames = Vec::new();
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.byte(2);
+    w.u64(0x200);
+    w.id(PLAYER_FACTION);
+    frames.extend(w.into_message(build.events.health_snapshot));
+    frames.extend(super::inventory::grant_npc_weapon(build, entity, turret_weapon_id(instance), weapon_type, ids));
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.byte(2);
+    w.u64(1);
+    w.uint(0x1000_0000);
+    w.uint(0x1000_0000);
+    frames.extend(w.into_message(build.events.health_snapshot));
+    frames
+}
+
+/// Sets or clears the AI fire trigger (agent state bit 2) on a standing turret NPC.
+pub fn turret_firing(build: &Build, ids: &IdTable, entity: Id, firing: bool) -> Vec<u8> {
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.byte(2);
+    w.u64(1);
+    w.uint(2);
+    w.uint(if firing { 2 } else { 0 });
+    w.into_message(build.events.health_snapshot)
+}
+
 /// The graph reads the detection component's alert enum, independently of the weapon target.
 /// Event 49 also carries the controlling agent, which must remain the NPC's creation owner.
 pub fn turret_aim(build: &Build, ids: &IdTable, entity: Id, owner: Id, aim: Option<WeaponAim>) -> Vec<u8> {

@@ -450,7 +450,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 5.0,
+        "airMax": 9.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.3,
+          "secondaryMin": 0.55
+        }
       },
       "flinch": {
         "amplitude": [
@@ -496,7 +503,8 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 35.0
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
       "name": "player_weapon_bc_sniper_m44_02",
@@ -2241,7 +2249,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 150,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 6.675,
+        "airMax": 9.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.33,
+          "secondaryMin": 0.6
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2287,7 +2302,8 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0
     },
     "6ACD23B05EFA510C000EAE1925F6932D": {
       "name": "player_weapon_bc_pistol_sw586_item_02",
@@ -2419,7 +2435,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 250,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 6.0,
+        "airMax": 10.0,
+        "pie": {
+          "primaryBullets": 3,
+          "primaryMax": 0.3,
+          "secondaryMin": 0.55
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2465,7 +2488,8 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 35.0
     },
     "6ACD23B05EDFE6F40003319DA6FC7575": {
       "name": "player_weapon_bc_shotgun_aa12_02",
@@ -2508,7 +2532,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 8.0,
+        "airMax": 12.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.375,
+          "secondaryMin": 0.5
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2554,7 +2585,8 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0
     },
     "6ACD23B05FA87974000341C5CB55E892": {
       "name": "player_weapon_bc_shotgun_doublebarrel_item",
@@ -2597,7 +2629,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 7.0,
+        "airMax": 11.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.33,
+          "secondaryMin": 0.6
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2643,7 +2682,8 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0
     },
     "F0F399BA62C4884A0005804EBCC31E76": {
       "name": "player_weapon_bc_smg_05_item",

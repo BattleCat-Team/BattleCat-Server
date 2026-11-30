@@ -107,6 +107,14 @@ impl Domination {
         }).collect()
     }
 
+    /// Each capture point's world position and current owner, for weighted spawn scoring (`pvpspawnsettings.juice`).
+    pub fn capture_points(&self) -> Vec<([f32; 3], Option<Team>)> {
+        self.data.points.iter().zip(&self.points).map(|(point, state)| {
+            let spot = volume_anchor(&point.polygon, point.floor, point.height);
+            ([spot[0], point.floor, spot[1]], state.owner)
+        }).collect()
+    }
+
     /// The objective bonus of a kill by a soldier of `killer` standing at `killer_feet`, of an enemy at `victim_feet`:
     /// the first point either stands in decides it.
     pub fn kill_bonus(&self, killer: Team, killer_feet: [f32; 3], victim_feet: [f32; 3]) -> Option<ObjectiveBonus> {

@@ -753,6 +753,20 @@ impl Abilities {
                 return Some(frames);
             }
         }
+        if EquippedSkill::is_round_script(request, skills, build) {
+            if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
+                && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
+                && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
+                && skills::ballistic::distance(origin, position) <= 4.
+                && let Some(&(_, item_type)) = skills.iter().find(|&&(item, _)| item == skill.item)
+                && let Some(flight) = skills::ballistic::Flight::new(item_type, config, origin, std::array::from_fn(|i| origin[i] + direction[i]), now) {
+                self.projectiles.push(flight);
+                self.fired(skill.item, now);
+            }
+            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
+            frames.extend(request.message(ids, build));
+            return Some(frames);
+        }
         // An accepted device use gets no reply: announcing its trajectory instance would make the
         // throw, which names that instance as its first object, look like a reused ID.
         if let Some((_, Mechanic::DeployedNpc(npc))) = granted_item(build, inventory)
@@ -769,20 +783,6 @@ impl Abilities {
             && request.scripts[0] == thrown.equip_script {
             let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
-            return Some(frames);
-        }
-        if EquippedSkill::is_round_script(request, skills, build) {
-            if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
-                && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
-                && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
-                && skills::ballistic::distance(origin, position) <= 4.
-                && let Some(&(_, item_type)) = skills.iter().find(|&&(item, _)| item == skill.item)
-                && let Some(flight) = skills::ballistic::Flight::new(item_type, config, origin, std::array::from_fn(|i| origin[i] + direction[i]), now) {
-                self.projectiles.push(flight);
-                self.fired(skill.item, now);
-            }
-            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-            frames.extend(request.message(ids, build));
             return Some(frames);
         }
         let (item, timed) = EquippedSkill::matches(request, skills)?;

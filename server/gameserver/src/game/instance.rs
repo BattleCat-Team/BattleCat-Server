@@ -70,6 +70,13 @@ const SIGHT_POINTS: [f32; 3] = [1.55, 1.1, 0.6];
 const DEVICE_SIGHT_POINTS: [f32; 3] = [0.25, 0.6, 1.1];
 /// How far before a device its sight segment ends, as hits end before hitboxes that reach past a wall.
 const DEVICE_SIGHT_MARGIN: f32 = 0.5;
+/// `skill_player_rapidribbon_metadata_state` (`5C421F5C60F049CF00065F247566AF75`): sets `BattleCat/Is_Hacked_by_RapidRibbon`
+/// on the original owner so their HUD displays the equipment-hijacked alert.
+const HIJACK_ALERT_SCRIPT: Id = Id { low: 0x5C42_1F5C_60F0_49CF, high: 0x0006_5F24_7566_AF75 };
+/// How long the hijacked HUD warning stays visible before stopping `HIJACK_ALERT_SCRIPT`
+/// (the script's own `Script:ImpulseTimer` has duration 0 and otherwise stays active for the
+/// entire lifetime of the hijacked device).
+const HIJACK_ALERT_DURATION_MS: u64 = 4_000;
 const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
@@ -1004,12 +1011,21 @@ impl Instance {
                 HijackTarget::Deployment { kill: false } => {
                     sync_teams = true;
                     let member = &mut self.members[owner].member;
-                    let deployment = member.gameplay.as_mut().expect("device owner").player.abilities.take_over_deployment(conn, team);
-                    let mut frames = Vec::new();
                     let now = member.server_clock();
                     let owner_conn = member.conn();
+                    let gameplay = member.gameplay.as_mut().expect("device owner");
+                    let deployment = gameplay.player.abilities.take_over_deployment(conn, team);
+                    let mut frames = Vec::new();
+                    // Stop the original owner's deploy graph so their HUD immediately stops showing the hijacked
+                    // turret as their active friendly device, and start their ability cooldown if applicable.
+                    if let Some(script) = deployment.cooldown_script() {
+                        frames.extend(super::skills::stop(member.build, LOCAL_PLAYER, deployment.instance, &member.ids));
+                        let delay = deployment.refill_delay(gameplay.player.abilities.refill());
+                        let seq = gameplay.player.inventory.sequence();
+                        frames.extend(super::actions::SkillCooldownAction::start(member.build, LOCAL_PLAYER, seq, script, delay as f32 / 1000., &member.ids).unwrap_or_default());
+                    }
                     // The owner's client takes a device's side from its owner: it is created again under the controller.
-                    if member.gameplay.as_mut().expect("device owner").player.abilities.view_change(owner_conn, conn, now) {
+                    if gameplay.player.abilities.view_change(owner_conn, conn, now) {
                         frames.extend(super::events::remove_entity(member.build, deployment.entity, &member.ids));
                     }
                     frames.extend(team::message(member.build, deployment.entity, team, &member.ids));
@@ -1651,9 +1667,13 @@ impl Instance {
         member.stats.damage_received += health_lost;
         member.stats.deaths += i32::from(killed);
         let (incarnation, position) = (player.incarnation, player.position.position);
-        let mut frames = player.health_snapshot(member.build, &member.ids, now);
+        // On lethal damage `report_death` sends the victim `KillSync` (mask 0x14: death-info group + health 0)
+        // so the victim's client transitions to 0 health with the death-info group and fires `AgentKilledListener`
+        // (needed by client passives such as Highwaymen's Revved Reload to reset their HUD meter on death).
+        let mut frames = if killed { Vec::new() } else { player.health_snapshot(member.build, &member.ids, now) };
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
         if killed {
+            player.revved_kills = 0;
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
@@ -2721,18 +2741,24 @@ impl Instance {
             let entity = |conn| if conn == member.conn() { Some(LOCAL_PLAYER) } else {
                 member.remotes.get(&conn).and_then(Option::as_ref).map(|remote| remote.entity)
             };
-            let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else { continue; };
+            let (Some(attacker), Some(victim)) = (entity(attacker_conn), entity(victim_conn)) else {
+                if member.conn() == victim_conn {
+                    let clock = member.server_clock() as i64;
+                    let killed = super::damage_feedback::KillSync { victim: LOCAL_PLAYER, attacker: Id::NULL, weapon, clock, position }.message(member.build, &mut member.ids);
+                    seat.send(("player-killed", killed), log);
+                }
+                continue;
+            };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
                 victim_profile: &victim_profile, attacker_team, victim_team, skill, weapon: death_weapon, position,
                 combat_source, damage_type, melee: hit.melee, headshot: hit.part == TargetPart::Head,
                 was_killed_by_skill }.message(member.build, &mut member.ids);
-            // The victim's own client dies from its health snapshot.
-            let killed = (member.conn() != victim_conn).then(|| {
-                let clock = member.server_clock() as i64;
-                super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids)
-            });
+            // Send `KillSync` (mask 0x14: death-info group + health 0) to every playing member including
+            // the victim so the victim's own `AgentKilledListener` scripts (e.g. Revved Reload) fire on death.
+            let clock = member.server_clock() as i64;
+            let killed = super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids);
             seat.send(("player-death", frames), log);
-            if let Some(frames) = killed { seat.send(("player-killed", frames), log); }
+            seat.send(("player-killed", killed), log);
         }
     }
 
@@ -2957,17 +2983,38 @@ impl Instance {
         }
     }
 
-    /// A match player respawns at a random point of a random authored respawn sector that keeps
-    /// `SAFE_RESPAWN_DISTANCE` from every living enemy, or of the sector farthest from them. This is
-    /// the server's policy; the original scores its spawn sectors.
+    /// Scores every authored respawn candidate using the `pvpspawnsettings.juice` influencers:
+    /// enemy LOS (`-500`), enemy forward view cone (`-100..0`), enemy distance (`-150..-100..0`),
+    /// Domination flag ownership (`-80` enemy / `+80` ally / `+40` neutral), ally proximity (`+50..0`,
+    /// `-25` if `< 3 m`), and recent ally deaths (`-10` within `10 m` and `2.5 s`).
     fn choose_respawn(&mut self, index: usize) {
+        let opened = self.opened_checkpoints();
         let member = &self.members[index].member;
         let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
         // One-life rounds only have initial sectors. The admin spawn uses the current round's spawn.
         if plan.rules.elimination_draws.is_some() { return; }
-        let enemies: Vec<[f32; 3]> = self.members.iter().filter(|seat| seat.member.team.is_some_and(|other| other != team))
-            .filter_map(|seat| seat.member.gameplay.as_ref()).filter(|gameplay| gameplay.player.alive())
-            .map(|gameplay| gameplay.player.position.position).collect();
+        let conn = member.conn();
+        let now = member.server_clock();
+        let collision = collision::for_map(member.build, plan.map, opened);
+        let enemies: Vec<([f32; 3], f32)> = self.members.iter()
+            .filter(|seat| seat.member.team.is_some_and(|other| other != team))
+            .filter_map(|seat| seat.member.gameplay.as_ref())
+            .filter(|gameplay| gameplay.player.alive())
+            .map(|gameplay| (gameplay.player.position.position, gameplay.player.position.angle))
+            .collect();
+        let allies: Vec<[f32; 3]> = self.members.iter()
+            .filter(|seat| seat.member.conn() != conn && seat.member.team == Some(team))
+            .filter_map(|seat| seat.member.gameplay.as_ref())
+            .filter(|gameplay| gameplay.player.alive())
+            .map(|gameplay| gameplay.player.position.position)
+            .collect();
+        let ally_deaths: Vec<[f32; 3]> = self.members.iter()
+            .filter(|seat| seat.member.team == Some(team))
+            .filter_map(|seat| seat.member.gameplay.as_ref())
+            .filter(|gameplay| gameplay.died_at.is_some_and(|at| now.saturating_sub(at) <= 2_500))
+            .map(|gameplay| gameplay.player.position.position)
+            .collect();
+        let capture_points = self.domination.as_ref().map(|dom| dom.capture_points()).unwrap_or_default();
         // Zone Control and Escort respawn each team in its current phase's sector; Occupy restricts to the active hill's sectors.
         let sector = self.zone_control.as_ref().map(|zones| zones.respawn_sector(team))
             .or_else(|| self.escort.as_ref().map(|escort| escort.respawn_sector(team)));
@@ -2979,7 +3026,16 @@ impl Instance {
             None if !occupy_sectors.is_empty() => occupy_sectors.as_slice(),
             None => plan.respawns,
         };
-        let chosen = respawn_point(sectors, &enemies, random_index);
+        let chosen = scored_respawn_point(
+            sectors,
+            &enemies,
+            &allies,
+            &ally_deaths,
+            &capture_points,
+            team,
+            collision.as_deref(),
+            random_index,
+        );
         self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
     }
 
@@ -4099,6 +4155,20 @@ impl Instance {
     fn device_views(&mut self) {
         let mut changed = false;
         for index in 0..self.members.len() {
+            let expired_alert = {
+                let member = &mut self.members[index].member;
+                let now = member.server_clock();
+                member.gameplay.as_mut().and_then(|gameplay| {
+                    let (alert, until) = gameplay.player.hijack_alert?;
+                    (now >= until || !gameplay.player.alive()).then(|| {
+                        gameplay.player.hijack_alert = None;
+                        super::skills::stop(member.build, LOCAL_PLAYER, alert, &member.ids)
+                    })
+                })
+            };
+            if let Some(frames) = expired_alert {
+                self.members[index].send(("hijack-alert-stop", frames), &self.log);
+            }
             let member = &self.members[index].member;
             let Some(gameplay) = member.gameplay.as_ref() else { continue };
             let now = member.server_clock();
@@ -4121,6 +4191,24 @@ impl Instance {
                     frames.extend(super::skills::start(member.build, deployment.entity, script, instance, &member.ids));
                 }
                 frames.extend(team::message(member.build, deployment.entity, deployment.team(member.team), &member.ids));
+                // Start `skill_player_rapidribbon_metadata_state` now that the recreated entity is alive in the owner's world.
+                let player = &mut member.gameplay.as_mut().expect("device owner").player;
+                let alert_instance = player.inventory.instance();
+                if let Some((previous, _)) = player.hijack_alert.replace((alert_instance, now + HIJACK_ALERT_DURATION_MS)) {
+                    frames.extend(super::skills::stop(member.build, LOCAL_PLAYER, previous, &member.ids));
+                }
+                frames.extend(super::events::announce(member.build, &mut member.ids, &[HIJACK_ALERT_SCRIPT, alert_instance]));
+                frames.extend(super::skills::StartRequest {
+                    actor: LOCAL_PLAYER,
+                    scripts: [HIJACK_ALERT_SCRIPT, Id::NULL, Id::NULL],
+                    instance: alert_instance,
+                    arguments: vec![super::skills::Argument {
+                        type_name: "RShared:Entity".to_owned(),
+                        text: format!("#&{}", deployment.entity.to_guid()),
+                    }],
+                    flags: 0,
+                    reused_instance: false,
+                }.message(&member.ids, member.build));
                 self.log.event("hijacked-device-recreated", json!({"instance": self.id, "owner": member.conn(), "controller": controller}));
                 self.members[index].send(("hijacked-device-view", frames), &self.log);
                 changed = true;
@@ -4461,6 +4549,84 @@ fn respawn_point(sectors: &[Vec<crate::content::Spawn>], enemies: &[[f32; 3]], r
         safe[random(safe.len())]
     };
     sector[random(sector.len())]
+}
+
+/// Piecewise linear interpolation on sorted `(x, y)` knots, clamped outside the endpoints.
+fn eval_curve(x: f32, knots: &[(f32, f32)]) -> f32 {
+    if x <= knots[0].0 { return knots[0].1; }
+    for pair in knots.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        if x <= x1 {
+            let t = ((x - x0) / (x1 - x0).max(1e-4)).clamp(0., 1.);
+            return y0 + (y1 - y0) * t;
+        }
+    }
+    knots[knots.len() - 1].1
+}
+
+/// Weighted respawn point selection following `pvpspawnsettings.juice` (`Medium_DOM` profile).
+#[allow(clippy::too_many_arguments)]
+fn scored_respawn_point(
+    sectors: &[Vec<crate::content::Spawn>],
+    enemies: &[([f32; 3], f32)],
+    allies: &[[f32; 3]],
+    ally_deaths: &[[f32; 3]],
+    capture_points: &[([f32; 3], Option<team::Team>)],
+    team: team::Team,
+    collision: Option<&Collision>,
+    random: impl Fn(usize) -> usize,
+) -> crate::content::Spawn {
+    let mut best_score = f32::NEG_INFINITY;
+    let mut scored = Vec::new();
+    for sector in sectors {
+        for &spawn in sector {
+            let mut score = 0.0f32;
+            for &(enemy_pos, enemy_yaw) in enemies {
+                let d = distance(spawn.position, enemy_pos);
+                // `myDistanceToEnemy`: 0m -> -150, 28m -> -100, 70m -> 0
+                score += eval_curve(d, &[(0., -150.), (28., -100.), (70., 0.)]);
+                // `myEnemyHasLOS`: raycast up to 90 m -> -500; forward 90° cone up to 28 m -> -100..0
+                if d <= 90.0 && collision.is_some_and(|c| in_sight(c, enemy_pos, spawn.position)) {
+                    score -= 500.0;
+                }
+                if d <= 28.0 && d > 1e-3 {
+                    let dx = spawn.position[0] - enemy_pos[0];
+                    let dz = spawn.position[2] - enemy_pos[2];
+                    let to_spawn = dx.atan2(dz);
+                    let mut diff = (to_spawn - enemy_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                    if diff < -std::f32::consts::PI { diff += std::f32::consts::TAU; }
+                    if diff.abs() <= std::f32::consts::FRAC_PI_4 {
+                        score += eval_curve(d, &[(0., -100.), (14., -50.), (28., 0.)]);
+                    }
+                }
+            }
+            for &ally_pos in allies {
+                let d = distance(spawn.position, ally_pos);
+                // `myDistanceToAlly`: avoid stacking < 3m (-25), prefer 4..28m (+50), taper to 0 at 80m.
+                score += eval_curve(d, &[(0., -25.), (3., -25.), (4., 50.), (28., 50.), (80., 0.)]);
+            }
+            for &death_pos in ally_deaths {
+                if distance(spawn.position, death_pos) <= 10.0 {
+                    score -= 10.0;
+                }
+            }
+            for &(spot, owner) in capture_points {
+                let d = distance(spawn.position, spot);
+                score += match owner {
+                    Some(o) if o == team => eval_curve(d, &[(0., 80.), (37.5, 80.), (75., 0.)]),
+                    Some(_) => eval_curve(d, &[(0., -80.), (37.5, -80.), (75., 0.)]),
+                    None => eval_curve(d, &[(0., 40.), (75., 0.)]),
+                };
+            }
+            if score > best_score { best_score = score; }
+            scored.push((spawn, score));
+        }
+    }
+    let top: Vec<crate::content::Spawn> = scored.into_iter()
+        .filter(|&(_, s)| s >= best_score - 8.0)
+        .map(|(spawn, _)| spawn)
+        .collect();
+    top[random(top.len())]
 }
 
 /// The agent of connection `conn` in `member`'s ID table: its own player or a created remote.

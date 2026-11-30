@@ -3,7 +3,7 @@
 //! as a player's, so teams, scores, the kill feed and respawns treat it as a player.
 
 mod brain;
-mod record;
+pub(super) mod record;
 
 pub use brain::Objective;
 pub use brain::zone_holds;
@@ -85,11 +85,10 @@ pub struct Roster {
     weak: [usize; 2],
 }
 
-/// What a bot plays: its name index, look and loadout, and the ability it may not choose.
+/// What a bot plays: its name index and look, and the ability it may not choose.
 struct Pick {
     name: usize,
     look: &'static content::BotLook,
-    loadout: Id,
     blocked_ability: Option<Id>,
 }
 
@@ -140,8 +139,7 @@ impl Roster {
             self.heroes[team].push(index);
             self.names.push(name);
             let hero = &bots.heroes[index];
-            return Ok(Pick { name, look: &hero.look, loadout: hero.loadout,
-                blocked_ability: hero.blocked_ability });
+            return Ok(Pick { name, look: &hero.look, blocked_ability: hero.blocked_ability });
         }
         let looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
@@ -149,7 +147,7 @@ impl Roster {
         let look = looks[brain.pick(looks.len())];
         self.looks[team].push(look);
         self.names.push(name);
-        Ok(Pick { name, look: &allies.profiles[look], loadout: allies.loadouts[brain.pick(allies.loadouts.len())], blocked_ability: None })
+        Ok(Pick { name, look: &allies.profiles[look], blocked_ability: None })
     }
 }
 
@@ -184,11 +182,29 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
         .filter(|&ability| Some(ability) != pick.blocked_ability).collect();
     let ability = abilities[brain.pick(abilities.len())];
+    let loadout = bot_loadout(bots, difficulty, &mut brain);
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
     gameplay.player.choose_kit(look.faction, ability, look.character);
-    gameplay.on_loadout(build, LoadoutId::Preset(pick.loadout), &mut member.ids)?;
+    gameplay.player.set_bot_loadout(loadout);
+    gameplay.on_loadout(build, LoadoutId::Admin, &mut member.ids)?;
     member.brain = Some(Box::new(brain));
     Ok(member)
+}
+
+fn bot_loadout(bots: &content::Bots, difficulty: Difficulty, brain: &mut Brain) -> content::Loadout {
+    let pick_weapon = |pool: &[content::BotWeapon], brain: &mut Brain| -> content::LoadoutWeapon {
+        let weapon = &pool[brain.pick(pool.len())];
+        let modifiers = match difficulty {
+            Difficulty::Weak => weapon.weak.clone(),
+            Difficulty::Medium => weapon.medium.clone(),
+            Difficulty::Strong => weapon.strong.clone(),
+        };
+        content::LoadoutWeapon { item_type: weapon.item, modifiers }
+    };
+    let primary = pick_weapon(&bots.weapons.primaries, brain);
+    let secondary = pick_weapon(&bots.weapons.secondaries, brain);
+    let gadget = (!bots.weapons.gadgets.is_empty()).then(|| bots.weapons.gadgets[brain.pick(bots.weapons.gadgets.len())]);
+    content::Loadout { id: Id::NULL, primary, secondary, gadget }
 }
 
 /// The map's ledges and roam goals spread over the walkable area reachable from its respawn points.
@@ -324,28 +340,36 @@ impl Member {
         }).map(|(item, item_type, _)| (item, item_type));
         let fire_status = gameplay.combat_statuses.iter().any(|status| now < status.until && status.kind.blocks_fire)
             || player.abilities.status.is_some_and(|status| now < status.until && status.kind.blocks_fire);
+        let area_weapon = player.abilities.equipped.and_then(|skill| {
+            if fire_status || player.abilities.locked(now) || skill.expired(now) { return None; }
+            let (_, item_type) = player.inventory.skill_items()?.into_iter().find(|(item, _)| *item == skill.item)?;
+            let area = *build.area_weapons.get(&item_type)?;
+            Some((item_type, area))
+        });
         let skill_weapon = player.abilities.equipped.and_then(|skill| {
             if fire_status || player.abilities.locked(now) || !skill.can_fire(now, 0.) { return None; }
             let (item, item_type) = player.inventory.skill_items()?.into_iter().find(|(item, _)| *item == skill.item)?;
             let (ammo, _) = player.inventory.weapon(item)?;
             if ammo.clip <= 0 { return None; }
             let (projectile, flame) = (skill.projectile(), skill.flame());
+            let health_ammo = skill.health_ammo().is_some();
             let interval_ms = if let Some(projectile) = projectile {
                 projectile.interval_ms
             } else if let Some(flame) = flame {
                 flame.tick_ms
-            } else if skill.health_ammo().is_some() {
+            } else if health_ammo {
                 (60_000. / build.combat.weapons.get(&item_type)?.rpm).ceil() as u64
             } else {
                 return None;
             };
-            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, interval_ms })
+            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, health_ammo, interval_ms })
         });
         let kit = brain::BotKit {
             ability: player.abilities.ability_ready(build, &player.inventory, now),
             ultimate: player.abilities.ultimate_ready(build, &player.inventory, now),
             gadget,
             purifier: player.abilities.purifier_weapon(&player.inventory),
+            area_weapon,
             cloaked: player.abilities.is_cloaked(now),
             blocks_fire: player.abilities.blocks_gun_fire(now) || fire_status,
             speed_scale: player.abilities.bot_speed_scale(now),
@@ -376,7 +400,7 @@ impl Member {
             .collect();
         let me = brain::Me { conn: self.conn, team, now, alive: player.alive(),
             active: (gameplay.spawned() && gameplay.match_started) || (prep_move && gameplay.placed()),
-            incarnation: player.incarnation, spawn: correction.unwrap_or(player.position),
+            incarnation: player.incarnation, teleported: correction.is_some(), spawn: correction.unwrap_or(player.position),
             origin: correction.map_or(player.origin, |spawn| spawn.position), weapon,
             attackers: attackers.iter().map(|attacker| attacker.conn).collect(),
             health_ratio, kit, hurt_allies, hostile_devices };
@@ -404,8 +428,14 @@ impl Member {
         let commands = brain.take_commands();
         // The server reads the aiming flag when it applies a round, so the report precedes the input that fires it.
         for command in &commands {
-            if let brain::BotCommand::Aim(aiming) = command {
-                events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::aim_report(super::world::LOCAL_PLAYER, *aiming)));
+            match command {
+                brain::BotCommand::Aim(aiming) => {
+                    events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::aim_report(super::world::LOCAL_PLAYER, *aiming)));
+                }
+                brain::BotCommand::Firing(firing) => {
+                    events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::firing_report(super::world::LOCAL_PLAYER, *firing)));
+                }
+                _ => {}
             }
         }
         if !records.is_empty() {
@@ -418,7 +448,7 @@ impl Member {
         }
         for command in commands {
             match command {
-                brain::BotCommand::Aim(_) => {}
+                brain::BotCommand::Aim(_) | brain::BotCommand::Firing(_) => {}
                 brain::BotCommand::NodeFinished { instance, node } => {
                     if let Some(opcode) = build.events.skill_node_finished {
                         events.push(event(AGENT_STREAM, opcode, record::node_finished(instance, node)));
@@ -490,5 +520,61 @@ mod tests {
         }
         assert!(saw_weak && saw_medium && saw_strong && both_teams_got_strong,
             "expected all difficulties and independent per-team strong cap");
+    }
+
+    #[test]
+    fn every_bot_weapon_and_tier_attachment_set_is_valid_and_sensible() {
+        use crate::game::{inventory::Inventory, world::LOCAL_PLAYER};
+        let bots = &content::get().bots;
+        let build = crate::build::season3();
+        assert!(bots.weapons.primaries.len() >= 29, "expected all 29 released primary weapons");
+        assert!(bots.weapons.secondaries.len() >= 6, "expected all 6 released secondary weapons");
+        assert_eq!(bots.weapons.gadgets.len(), 6, "expected all 6 released gadgets");
+        let secondary_fallback = &bots.weapons.secondaries[0];
+        let primary_fallback = &bots.weapons.primaries[0];
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        for tier in [Difficulty::Weak, Difficulty::Medium, Difficulty::Strong] {
+            let mods_for = |w: &content::BotWeapon| match tier {
+                Difficulty::Weak => w.weak.clone(),
+                Difficulty::Medium => w.medium.clone(),
+                Difficulty::Strong => w.strong.clone(),
+            };
+            for primary in &bots.weapons.primaries {
+                let mods = mods_for(primary);
+                assert!(build.combat.weapons.contains_key(&primary.item), "missing combat stats for {}", primary.name);
+                let is_shotgun = build.combat.weapons[&primary.item].bullets_per_round > 1;
+                if is_shotgun {
+                    // Shotguns must never receive an optic attachment (socket 0 is Optic on all shotguns).
+                    for &m in &mods {
+                        let (socket, _) = content::get().socket(primary.item, m)
+                            .unwrap_or_else(|| panic!("shotgun {} ({tier:?}) invalid mod {}", primary.name, m.to_guid()));
+                        assert_ne!(socket, 0, "shotgun {} ({tier:?}) must not equip an optic ({})", primary.name, m.to_guid());
+                    }
+                }
+                let loadout = content::Loadout {
+                    id: Id::NULL,
+                    primary: content::LoadoutWeapon { item_type: primary.item, modifiers: mods },
+                    secondary: content::LoadoutWeapon { item_type: secondary_fallback.item, modifiers: mods_for(secondary_fallback) },
+                    gadget: Some(bots.weapons.gadgets[0]),
+                };
+                let mut inv = Inventory::default();
+                inv.grant(build, LOCAL_PLAYER, &loadout, &mut ids)
+                    .unwrap_or_else(|e| panic!("primary {} ({tier:?}) failed grant: {e:#}", primary.name));
+            }
+            for secondary in &bots.weapons.secondaries {
+                let mods = mods_for(secondary);
+                assert!(build.combat.weapons.contains_key(&secondary.item), "missing combat stats for {}", secondary.name);
+                let loadout = content::Loadout {
+                    id: Id::NULL,
+                    primary: content::LoadoutWeapon { item_type: primary_fallback.item, modifiers: mods_for(primary_fallback) },
+                    secondary: content::LoadoutWeapon { item_type: secondary.item, modifiers: mods },
+                    gadget: Some(bots.weapons.gadgets[0]),
+                };
+                let mut inv = Inventory::default();
+                inv.grant(build, LOCAL_PLAYER, &loadout, &mut ids)
+                    .unwrap_or_else(|e| panic!("secondary {} ({tier:?}) failed grant: {e:#}", secondary.name));
+            }
+        }
     }
 }

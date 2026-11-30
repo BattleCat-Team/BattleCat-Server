@@ -190,10 +190,11 @@
       "roundScripts": ["64F4C54964363074001BCE077E08DE33", "64F4C5496415281000049DCE460E376D"]
     },
     "D68B02A460181F030002CF215D01EDB2": {
-      "rounds": 9, "intervalMs": 400, "shotElapsedMs": 3334, "speed": 50, "acceleration": -100, "accelerationMs": 250,
+      "rounds": 9, "intervalMs": 400, "shotElapsedMs": 2223, "speed": 50, "acceleration": -100, "accelerationMs": 250,
       "mass": 0, "radius": 1.2, "lifetimeMs": 10000,
       "damage": 140, "minDamage": 50, "damagePerBounce": -15, "maxBounces": 25,
-      "armingDistance": 0
+      "armingDistance": 0,
+      "roundScripts": ["9C1F7B5F651348380004A78027C24F85", "00000000000000000000000000000000"]
     }
   },
   "abilityMechanics": [

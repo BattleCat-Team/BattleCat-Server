@@ -1037,6 +1037,20 @@ pub struct WeaponCombat {
     pub hip_fire: Option<HipFire>,
     /// Hit flinch; only builds with player bots need it.
     pub flinch: Option<HitFlinch>,
+    /// Native `myRangeMax` where projectiles disappear (shorter than `ranges[2]` on shotguns).
+    #[serde(default)]
+    pub max_range: Option<f32>,
+}
+
+/// Authored shotgun pie spread (`myUsePieSpreadDistribution TRUE`): primary pellets land in an inner
+/// disc up to `primary_max` of the spread cone, secondary pellets in an outer ring from `secondary_min`
+/// to `1.0`, each in its own angular pie slice.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieSpread {
+    pub primary_bullets: u32,
+    pub primary_max: f32,
+    pub secondary_min: f32,
 }
 
 /// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
@@ -1059,6 +1073,14 @@ pub struct HipFire {
     pub movement_threshold: f32,
     pub sprint_shoot_delay_ms: u64,
     pub shoot_sprint_delay_ms: u64,
+    /// Authored jump/slide spread (`myInAirSpreadMin`/`Max`, `myCrouchSlideSpreadMin`/`Max`).
+    #[serde(default)]
+    pub air_min: Option<f32>,
+    #[serde(default)]
+    pub air_max: Option<f32>,
+    /// Authored shotgun pie spread distribution.
+    #[serde(default)]
+    pub pie: Option<PieSpread>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
