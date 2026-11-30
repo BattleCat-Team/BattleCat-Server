@@ -1033,6 +1033,15 @@ pub struct WeaponCombat {
     /// Rounds per minute; `burst_rpm` inside a burst, 0 for weapons without bursts.
     pub rpm: f32,
     pub burst_rpm: f32,
+    /// Rounds fired per burst for burst weapons (e.g. 3 for M16A4, FAMAS, 93R); 0 for non-burst weapons.
+    #[serde(default)]
+    pub rounds_per_burst: u32,
+    /// Authored tactical reload duration in ms (`myReloadTime + myReloadEndTime` or `myReloadTimeMS`).
+    #[serde(default)]
+    pub reload_ms: Option<u64>,
+    /// Authored empty-clip reload duration in ms (`myReloadTimeEmptyClip + myReloadEndTimeEmptyClip` or `myEmptyClipFirstRoundReloadTimeMS`).
+    #[serde(default)]
+    pub empty_reload_ms: Option<u64>,
     /// Hip-fire spread and sprint delays; only builds with player bots need them.
     pub hip_fire: Option<HipFire>,
     /// Hit flinch; only builds with player bots need it.

@@ -74,7 +74,7 @@ pub fn supported(build: &Build) -> bool {
     build.matchmaking.player_bots
 }
 
-/// The looks, heroes, names and strong-bot counts a match's bots already use, for per-team limits.
+/// The looks, heroes, names, difficulty counts and sniper counts a match's bots already use, for per-team limits.
 #[derive(Default)]
 pub struct Roster {
     looks: [Vec<usize>; 2],
@@ -83,6 +83,7 @@ pub struct Roster {
     strong: [usize; 2],
     medium: [usize; 2],
     weak: [usize; 2],
+    snipers: [usize; 2],
 }
 
 /// What a bot plays: its name index and look, and the ability it may not choose.
@@ -182,7 +183,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
         .filter(|&ability| Some(ability) != pick.blocked_ability).collect();
     let ability = abilities[brain.pick(abilities.len())];
-    let loadout = bot_loadout(bots, difficulty, &mut brain);
+    let loadout = bot_loadout(build, bots, difficulty, &plan, team, roster, &mut brain);
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
     gameplay.player.choose_kit(look.faction, ability, look.character);
     gameplay.player.set_bot_loadout(loadout);
@@ -191,17 +192,81 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     Ok(member)
 }
 
-fn bot_loadout(bots: &content::Bots, difficulty: Difficulty, brain: &mut Brain) -> content::Loadout {
+fn is_sniper(build: &Build, item: Id) -> bool {
+    build.combat.weapons.get(&item).is_some_and(|w| w.bullets_per_round == 1 && w.rpm < 60.)
+}
+
+/// Horizontal diagonal span (metres) of a map's spawn points, used to scale sniper frequency by map size.
+fn map_span(plan: &Plan) -> f32 {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    let mut count = 0usize;
+    let spawns = plan.loading.spawns.values().flat_map(|teams| teams.iter().flatten())
+        .chain(plan.respawns.iter().flatten());
+    for sp in spawns {
+        min_x = min_x.min(sp.position[0]);
+        max_x = max_x.max(sp.position[0]);
+        min_z = min_z.min(sp.position[2]);
+        max_z = max_z.max(sp.position[2]);
+        count += 1;
+    }
+    if count < 2 { return 180.; }
+    (max_x - min_x).hypot(max_z - min_z)
+}
+
+fn bot_loadout(build: &Build, bots: &content::Bots, difficulty: Difficulty, plan: &Plan, team: usize,
+    roster: &mut Roster, brain: &mut Brain) -> content::Loadout {
+    let span = map_span(plan);
+    // Tiny CQB maps (e.g. Rockefeller Center ~104m): no snipers.
+    // Small/medium/large maps: progressively lower sniper weight and cap at 1 sniper per team.
+    let (sniper_weight, max_snipers) = if span < 115. {
+        (0usize, 0usize)
+    } else if span < 135. {
+        (15, 1)
+    } else if span < 250. {
+        (35, 1)
+    } else {
+        (60, 1)
+    };
+    let allow_sniper = roster.snipers[team] < max_snipers && sniper_weight > 0;
+    let mods_for = |weapon: &content::BotWeapon| match difficulty {
+        Difficulty::Weak => weapon.weak.clone(),
+        Difficulty::Medium => weapon.medium.clone(),
+        Difficulty::Strong => weapon.strong.clone(),
+    };
+    let pick_primary = |pool: &[content::BotWeapon], brain: &mut Brain| -> (content::LoadoutWeapon, bool) {
+        let weights: Vec<usize> = pool.iter().map(|w| {
+            if is_sniper(build, w.item) {
+                if allow_sniper { sniper_weight } else { 0 }
+            } else {
+                100
+            }
+        }).collect();
+        let total: usize = weights.iter().sum();
+        let weapon = if total > 0 {
+            let mut roll = brain.pick(total);
+            let mut chosen = &pool[0];
+            for (w, &weight) in pool.iter().zip(&weights) {
+                if roll < weight {
+                    chosen = w;
+                    break;
+                }
+                roll -= weight;
+            }
+            chosen
+        } else {
+            &pool[brain.pick(pool.len())]
+        };
+        (content::LoadoutWeapon { item_type: weapon.item, modifiers: mods_for(weapon) }, is_sniper(build, weapon.item))
+    };
     let pick_weapon = |pool: &[content::BotWeapon], brain: &mut Brain| -> content::LoadoutWeapon {
         let weapon = &pool[brain.pick(pool.len())];
-        let modifiers = match difficulty {
-            Difficulty::Weak => weapon.weak.clone(),
-            Difficulty::Medium => weapon.medium.clone(),
-            Difficulty::Strong => weapon.strong.clone(),
-        };
-        content::LoadoutWeapon { item_type: weapon.item, modifiers }
+        content::LoadoutWeapon { item_type: weapon.item, modifiers: mods_for(weapon) }
     };
-    let primary = pick_weapon(&bots.weapons.primaries, brain);
+    let (primary, picked_sniper) = pick_primary(&bots.weapons.primaries, brain);
+    if picked_sniper { roster.snipers[team] += 1; }
     let secondary = pick_weapon(&bots.weapons.secondaries, brain);
     let gadget = (!bots.weapons.gadgets.is_empty()).then(|| bots.weapons.gadgets[brain.pick(bots.weapons.gadgets.len())]);
     content::Loadout { id: Id::NULL, primary, secondary, gadget }
@@ -331,8 +396,12 @@ impl Member {
         // A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.
         let held = player.abilities.flash_shield_active(now).then(|| player.inventory.sidearm_weapon()).flatten()
             .or_else(|| player.inventory.held_weapon());
-        let weapon = held.and_then(|held| Some(brain::Held { item: held.item, item_type: held.item_type,
-            clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity, combat: build.combat.weapons.get(&held.item_type)? }));
+        let weapon = held.and_then(|held| {
+            let bonus = player.inventory.weapon(held.item).map_or_default(|(_, bonus)| bonus);
+            Some(brain::Held { item: held.item, item_type: held.item_type,
+                clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity,
+                combat: build.combat.weapons.get(&held.item_type)?, bonus })
+        });
         let max_hp = player.applied.and_then(|applied| build.faction_max_health.get(&applied.faction).copied()).unwrap_or(100) as f32;
         let health_ratio = (player.health / max_hp.max(1.)).clamp(0., 2.);
         let gadget = player.inventory.gadget_item().filter(|&(_, item_type, clip)| {
@@ -576,5 +645,44 @@ mod tests {
                     .unwrap_or_else(|e| panic!("secondary {} ({tier:?}) failed grant: {e:#}", secondary.name));
             }
         }
+    }
+
+    #[test]
+    fn bot_loadouts_ban_snipers_on_tiny_maps_and_cap_them_per_team_on_larger_maps() {
+        use super::super::match_world::Placement;
+        let build = crate::build::season3();
+        let bots = &content::get().bots;
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let signed = Id::from_guid(&match_id.replace('-', "")).unwrap();
+        let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement {
+            id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(),
+            capacity: 12, roster_size: 12, team: 0, slot: 0,
+        }).unwrap();
+        let rock_plan = admit("rockefeller-center", "tdm");
+        for seed in 0..40u64 {
+            let mut roster = Roster::default();
+            for slot in 0..12u64 {
+                let mut brain = Brain::new(Difficulty::Medium, seed * 100 + slot);
+                let loadout = bot_loadout(build, bots, Difficulty::Medium, &rock_plan, (slot % 2) as usize, &mut roster, &mut brain);
+                assert!(!is_sniper(build, loadout.primary.item_type), "Rockefeller Center should not assign sniper primaries");
+            }
+        }
+        let zoo_plan = admit("national-zoo", "escort");
+        let mut saw_sniper = false;
+        for seed in 0..40u64 {
+            let mut roster = Roster::default();
+            let mut counts = [0usize; 2];
+            for slot in 0..12u64 {
+                let team = (slot % 2) as usize;
+                let mut brain = Brain::new(Difficulty::Medium, seed * 100 + slot);
+                let loadout = bot_loadout(build, bots, Difficulty::Medium, &zoo_plan, team, &mut roster, &mut brain);
+                if is_sniper(build, loadout.primary.item_type) {
+                    counts[team] += 1;
+                    saw_sniper = true;
+                }
+            }
+            assert!(counts[0] <= 1 && counts[1] <= 1, "at most 1 sniper per team, got {counts:?}");
+        }
+        assert!(saw_sniper, "large maps should still occasionally assign snipers");
     }
 }

@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::build::{CameraShake, HipFire, MeleeCombat, WeaponCombat};
+use crate::build::{CameraShake, CombatBonus, HipFire, MeleeCombat, WeaponCombat};
 use crate::content::{self, BotDifficulty, Detonation, FieldEffect, GrenadeEffect, Mechanic, Spawn, TargetPart};
 use crate::wire::Id;
 
@@ -31,6 +31,9 @@ const SLIDE_END: i32 = 20;
 /// Live-measured speeds in metres per second (`pegasus/.../playermovement.juice`).
 const RUN_SPEED: f32 = 4.9;
 const STRAFE_SPEED: f32 = 3.9;
+/// Sniper ADS movement speed (`myAimingMoveSpeedModifier = 0.75`) and scope-in settle time before firing.
+const SNIPER_ADS_SPEED: f32 = 2.0;
+const SNIPER_ADS_MS: u64 = 350;
 const SPRINT_SPEED: f32 = 7.2;
 const SLIDE_SPEED: f32 = 8.2;
 const SLIDE_MIN_SPEED: f32 = 5.0; // `myCrouchSlideMinVelocity`
@@ -302,6 +305,7 @@ pub struct Held<'a> {
     pub reserve: i32,
     pub capacity: i32,
     pub combat: &'a WeaponCombat,
+    pub bonus: CombatBonus,
 }
 
 /// Another soldier as the bot perceives it.
@@ -524,6 +528,11 @@ pub struct Brain {
     /// Attackers who recently damaged this bot from outside awareness, for surprise turn delay.
     surprised: std::collections::HashMap<usize, u64>,
     next_round: u64,
+    /// Rounds remaining in the current burst (for burst-fire weapons like M16A4, FAMAS, 93R) and which weapon started it.
+    burst_remaining: u32,
+    burst_weapon: Option<Id>,
+    /// Clock when the bot slowed into ADS stance with a sniper rifle (cleared when moving fast, jumping, sliding or target lost).
+    sniper_aim_since: Option<u64>,
     /// How far firing has widened the weapon's spread from its least (0) to its most (1), and the last round's clock.
     spread_blend: f32,
     last_round: u64,
@@ -586,7 +595,8 @@ impl Brain {
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, jump_step: 0, jump_offset: 0., land_pending: false,
             next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
-            spotted: Default::default(), surprised: Default::default(), next_round: 0, spread_blend: 0., last_round: 0,
+            spotted: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
+            sniper_aim_since: None, spread_blend: 0., last_round: 0,
             sprinted_at: 0, reload_started: None, reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
@@ -670,6 +680,9 @@ impl Brain {
             self.surprised.clear();
             self.dying_sent = false;
             self.reload_until = None;
+            self.burst_remaining = 0;
+            self.burst_weapon = None;
+            self.sniper_aim_since = None;
             self.throw_state = None;
             self.skill_drawn_at = None;
             self.purifier_firing = false;
@@ -755,14 +768,35 @@ impl Brain {
             self.aim(dt, clock, watch);
             let before = self.position;
             let shoot_sprint_delay = weapon.as_ref().map_or(0, |weapon| hip_fire(weapon).shoot_sprint_delay_ms);
+            let holding_sniper = weapon.as_ref().is_some_and(|weapon| is_sniper(weapon.combat));
             let was_traversing = !self.traverse.is_empty();
             let (stick, state) = self.walk(dt, clock, shoot_sprint_delay, world, me.kit.speed_scale,
-                !throwing && !me.kit.blocks_fire && me.kit.speed_scale == 1.);
+                !throwing && !me.kit.blocks_fire && me.kit.speed_scale == 1., holding_sniper);
             if state == SPRINTING { self.sprinted_at = clock; }
             let speed = flat_length(sub(self.position, before)) / dt;
             // A soldier mantling or dropping holds its weapon down, as clients do.
             let traversing = was_traversing || !self.traverse.is_empty();
-            if !throwing && !traversing && !restoring_weapon && (!me.kit.blocks_fire || self.reload_until.is_some()) && let Some(weapon) = &mut weapon {
+            let can_use_weapon = !throwing && !traversing && !restoring_weapon && (!me.kit.blocks_fire || self.reload_until.is_some());
+            // Track sniper ADS stance (slowed, grounded, target visible) so snipers scope in before firing and show ADS to observers.
+            let sniper_ads_ready = holding_sniper && can_use_weapon && self.reload_until.is_none()
+                && self.target.is_some_and(|t| t.seen_at == self.decided_at)
+                && state != SPRINTING && self.jump_step == 0 && self.slide_left == 0
+                && speed <= SNIPER_ADS_SPEED + 0.4;
+            if sniper_ads_ready {
+                self.sniper_aim_since.get_or_insert(clock);
+            } else {
+                self.sniper_aim_since = None;
+            }
+            if me.kit.flash_shield.is_none() {
+                if sniper_ads_ready && !self.aiming {
+                    self.aiming = true;
+                    self.commands.push(BotCommand::Aim(true));
+                } else if !sniper_ads_ready && self.aiming {
+                    self.aiming = false;
+                    self.commands.push(BotCommand::Aim(false));
+                }
+            }
+            if can_use_weapon && let Some(weapon) = &mut weapon {
                 self.handle_weapon(weapon, clock, dt, speed, world);
             }
             records.push(self.record(clock, me.origin, stick, state));
@@ -924,8 +958,9 @@ impl Brain {
         if self.target.is_none() && !me.kit.blocks_fire && self.throw_state.is_none()
             && self.reload_until.is_none() && let Some(weapon) = &me.weapon
             && weapon.clip < weapon.capacity / 2 && weapon.reserve > 0 {
-            self.reload_until = Some(now + RELOAD_MS);
+            self.reload_until = Some(now + reload_duration_ms(weapon));
             self.reload_started = Some((weapon.clip, weapon.reserve));
+            self.burst_remaining = 0;
         }
         self.use_utility(me, world, roam);
         self.plan_route(me, world, roam);
@@ -1081,7 +1116,7 @@ impl Brain {
     /// Follows the planned path with smooth acceleration/deceleration, slide-cancelling and corner jumps on
     /// harder difficulties; returns the stick (strafe, forward) and the movement state.
     fn walk(&mut self, dt: f32, clock: u64, shoot_sprint_delay: u64, world: &World, speed_scale: f32,
-        can_sprint: bool) -> ([f32; 2], u8) {
+        can_sprint: bool, holding_sniper: bool) -> ([f32; 2], u8) {
         if self.land_pending {
             self.land_pending = false;
             self.push_locomotion(LAND_END);
@@ -1119,7 +1154,8 @@ impl Brain {
         let sprint = can_sprint && self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
 
         // Trigger slide-cancels and corner jumps on Medium (occasionally) and Strong (frequently, including in combat) when clear of ledges.
-        if can_sprint && self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0
+        // Snipers do not slide-cancel or jump-shot while engaging a visible target.
+        if can_sprint && !(holding_sniper && fighting) && self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0
             && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
             let corner_chance = if self.tier == super::Difficulty::Strong { 1.0 } else { 0.35 };
             let slide_chance = if self.tier == super::Difficulty::Strong { 0.09 } else { 0.025 };
@@ -1165,6 +1201,9 @@ impl Brain {
         } else {
             let target_speed = if self.path.is_empty() {
                 0.
+            } else if holding_sniper && fighting {
+                // Snipers slow down to ADS strafe speed while aiming at a visible target (cannot shoot accurately while running).
+                SNIPER_ADS_SPEED
             } else if self.target.is_some() && !self.chasing {
                 strafe_speed
             } else if sprint {
@@ -1221,7 +1260,7 @@ impl Brain {
                         }
                         self.path.remove(0);
                         if matches!(leg, Leg::Climb(_)) { self.mantle(ledge) } else { self.drop_down(ledge) }
-                        return self.walk(dt, clock, shoot_sprint_delay, world, speed_scale, can_sprint);
+                        return self.walk(dt, clock, shoot_sprint_delay, world, speed_scale, can_sprint, holding_sniper);
                     }
                 };
                 let to = sub(next, self.position);
@@ -1474,7 +1513,8 @@ impl Brain {
                         }
                     }
                     self.path = navigation.route(floor_pos, goal).into_iter().map(Leg::Walk).collect();
-                    if self.tier == super::Difficulty::Strong && !self.path.is_empty() && self.clear_of_ledges(floor_pos, 3.0) {
+                    let holding_sniper = me.weapon.as_ref().is_some_and(|w| is_sniper(w.combat));
+                    if !holding_sniper && self.tier == super::Difficulty::Strong && !self.path.is_empty() && self.clear_of_ledges(floor_pos, 3.0) {
                         let path_len: f32 = self.path.iter().scan(floor_pos, |at, leg| {
                             let end = leg.end();
                             let len = distance(*at, end);
@@ -1839,6 +1879,7 @@ impl Brain {
         if let Some(until) = self.reload_until {
             if clock < until { return; }
             self.reload_until = None;
+            self.burst_remaining = 0;
             let loaded = (weapon.capacity - weapon.clip).min(weapon.reserve);
             weapon.clip += loaded;
             weapon.reserve -= loaded;
@@ -1846,7 +1887,14 @@ impl Brain {
                 Ammo { kind: record::RELOAD, counter: 0, clip: weapon.clip, reserve: weapon.reserve }, Vec::new());
             return;
         }
-        let Some(mut target) = self.target else { return };
+        if self.burst_weapon != Some(weapon.item) {
+            self.burst_remaining = 0;
+            self.burst_weapon = Some(weapon.item);
+        }
+        let Some(mut target) = self.target else {
+            self.burst_remaining = 0;
+            return;
+        };
         let eye = above(self.position, EYE_HEIGHT);
         let aim_at = self.aim_point(&target);
         // Require live visibility from this tick and clear sight from the bot's current sub-step eye position.
@@ -1867,23 +1915,56 @@ impl Brain {
             target.shooting = true;
         }
         self.target = Some(target);
-        if !target.shooting || clock < self.next_round || clock < self.sprinted_at + spread.sprint_shoot_delay_ms { return; }
+        let mid_burst = self.burst_remaining > 0 && weapon.combat.burst_rpm > 0.;
+        if (!target.shooting && !mid_burst) || clock < self.next_round || clock < self.sprinted_at + spread.sprint_shoot_delay_ms {
+            if !target.shooting && !mid_burst { self.burst_remaining = 0; }
+            return;
+        }
         let shotgun = weapon.combat.bullets_per_round > 1;
+        let sniper = is_sniper(weapon.combat);
         // Shotguns are ineffective past their medium dropoff; close the gap instead of sniping.
         if shotgun && range > weapon.combat.ranges[1] + 5.0 { return; }
+        // Snipers cannot shoot accurately while running, sprinting, jumping or sliding; slow down and scope in first
+        // (only allowing desperate point-blank hip-fire within 5 m).
+        if sniper && range > 5.0 {
+            let ads_ready = self.sniper_aim_since.is_some_and(|since| clock >= since + SNIPER_ADS_MS);
+            if !ads_ready || speed > SNIPER_ADS_SPEED + 0.4 || self.jump_step > 0 || self.slide_left > 0 {
+                return;
+            }
+        }
         if weapon.clip <= 0 {
+            self.burst_remaining = 0;
             if weapon.reserve > 0 {
-                self.reload_until = Some(clock + RELOAD_MS);
+                self.reload_until = Some(clock + reload_duration_ms(weapon));
                 self.reload_started = Some((weapon.clip, weapon.reserve));
             }
             return;
         }
-        let rpm = weapon.combat.rpm.max(weapon.combat.burst_rpm).max(1.);
-        self.next_round = clock + (60_000. / rpm).ceil() as u64;
+        let rpm_scale = (1. + weapon.bonus.rpm).max(0.25);
+        if weapon.combat.burst_rpm > 0. {
+            if self.burst_remaining == 0 {
+                self.burst_remaining = if weapon.combat.rounds_per_burst > 0 { weapon.combat.rounds_per_burst } else { 3 };
+                self.burst_weapon = Some(weapon.item);
+            }
+            self.burst_remaining -= 1;
+            let cadence_rpm = if self.burst_remaining > 0 && weapon.clip > 1 {
+                weapon.combat.burst_rpm * rpm_scale
+            } else {
+                self.burst_remaining = 0;
+                weapon.combat.rpm * rpm_scale
+            };
+            self.next_round = clock + (60_000. / cadence_rpm.max(1.)).ceil() as u64;
+        } else {
+            self.burst_remaining = 0;
+            let rpm = (weapon.combat.rpm * rpm_scale).max(1.);
+            self.next_round = clock + (60_000. / rpm).ceil() as u64;
+        }
         self.last_round = clock;
-        // Bots ADS beyond point-blank (3.5m) so close-range fights stay lethal; add modest long-range spread.
-        let air_ads = self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
-        let ads = (self.jump_step == 0 || air_ads) && self.slide_left == 0 && !shotgun && range > 3.5;
+        // Bots ADS beyond point-blank (3.5m) when not running at full speed, jumping (except Strong), or sliding.
+        let air_ads = !sniper && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
+        let grounded_ads = self.jump_step == 0 && self.slide_left == 0
+            && if sniper { speed <= SNIPER_ADS_SPEED + 0.4 && range > 5.0 } else { speed <= STRAFE_SPEED + 0.5 };
+        let ads = (grounded_ads || air_ads) && !shotgun && range > 3.5;
         let range_penalty = ((range - 10.) / 20.).clamp(0., 1.0) * 0.9;
         let cone = if ads {
             let (base, grow) = match self.tier {
@@ -2901,6 +2982,20 @@ fn hip_fire(weapon: &Held) -> HipFire {
     weapon.combat.hip_fire.expect("player bot builds carry weapon hip fire")
 }
 
+/// Whether `weapon` is a bolt-action sniper rifle (single projectile, < 60 RPM).
+fn is_sniper(weapon: &WeaponCombat) -> bool {
+    weapon.bullets_per_round == 1 && weapon.rpm < 60.
+}
+
+/// Authored reload duration in milliseconds for `weapon` (empty-clip vs tactical), matching real clients.
+fn reload_duration_ms(weapon: &Held) -> u64 {
+    if weapon.clip <= 0 {
+        weapon.combat.empty_reload_ms.or(weapon.combat.reload_ms).unwrap_or(RELOAD_MS)
+    } else {
+        weapon.combat.reload_ms.unwrap_or(RELOAD_MS)
+    }
+}
+
 /// The range a bot keeps from its target with this weapon.
 fn preferred_range(weapon: Option<&WeaponCombat>) -> f32 {
     match weapon {
@@ -3049,7 +3144,7 @@ mod tests {
         Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3]], Vec::new()).unwrap()
     }
 
-    fn me(now: u64) -> Me<'static> {
+    pub(super) fn me(now: u64) -> Me<'static> {
         Me { conn: 1, team: None, now, alive: true, active: true, incarnation: 1, teleported: false, spawn: Spawn { position: [0.; 3], angle: 0. }, origin: [0.; 3],
             weapon: None, attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() }
     }
@@ -3274,7 +3369,7 @@ mod tests {
         let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 5);
         let armed = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.],
-            weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 300, reserve: 900, capacity: 300, combat }), ..me(now) };
+            weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 300, reserve: 900, capacity: 300, combat, bonus: CombatBonus::default() }), ..me(now) };
         let mantle = |record: &Record, started: bool| record.actions.iter().any(|action|
             matches!(action, Action::Navigation { mantle, .. } if mantle.is_some() == started));
         let fires = |record: &Record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE));
@@ -3305,7 +3400,7 @@ mod tests {
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
-        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }), ..me(now) };
+        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }), ..me(now) };
         let first = (0..60u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
             .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE))));
         // Perception delay (0.34 s) + shoot reaction (0.18 s) plus aim settle.
@@ -3316,12 +3411,12 @@ mod tests {
     fn a_bot_without_an_enemy_in_view_shoots_a_hostile_device_and_turns_to_a_soldier() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
-        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1).unwrap();
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1 && weapon.rpm >= 200.).unwrap();
         let aim = [0., 0.6, 15.];
         let turret = vec![HostileDevice { entity: None, position: [0., 0., 15.], aim: Some(aim) }];
         let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 9);
-        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }),
+        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
             hostile_devices: turret.clone(), ..me(now) };
         let mut rounds = Vec::new();
         for tick in 0..60u64 {
@@ -3362,7 +3457,7 @@ mod tests {
         let target_after = |tier| {
             let mut roam = Roam::new(vec![[0., 0., 40.]], Ledges::default());
             let mut brain = Brain::new(tier, 4);
-            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }),
+            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
                 hostile_devices: turret.clone(), ..me(now) };
             for tick in 0..45u64 { brain.think(&armed(1000 + tick * 33), &world, &mut roam); }
             brain.target.map(|target| target.device)
@@ -3380,7 +3475,7 @@ mod tests {
         let first_shot_ms = |tier| {
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
             let mut brain = Brain::new(tier, 42);
-            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat }), ..me(now) };
+            let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }), ..me(now) };
             (0..90u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
                 .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE))))
                 .map(|t| t * 33).expect("bot fires")
@@ -3410,7 +3505,7 @@ mod tests {
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
-        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 1000, reserve: 0, capacity: 1000, combat }), ..me(now) };
+        let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 1000, reserve: 0, capacity: 1000, combat, bonus: CombatBonus::default() }), ..me(now) };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let (mut hits, mut rounds) = (0, 0);
         for tick in 0..600u64 {
@@ -3571,7 +3666,7 @@ mod tests {
         let (mut slides, mut jumps, mut shots) = (0, 0, 0);
         for tick in 0..300u64 {
             let mut actor = me(1000 + tick * 33);
-            actor.weapon = Some(Held { item: Id { low: 1, high: 1 }, item_type, clip: 30, reserve: 120, capacity: 30, combat });
+            actor.weapon = Some(Held { item: Id { low: 1, high: 1 }, item_type, clip: 30, reserve: 120, capacity: 30, combat, bonus: CombatBonus::default() });
             for record in brain.think(&actor, &world, &mut roam) {
                 for action in &record.actions {
                     match action {
@@ -3678,7 +3773,7 @@ mod tests {
         brain.path = vec![Leg::Walk([15., 0., 0.])];
         let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: std::slice::from_ref(&zone), spawn_barriers: &[], collision: None, navigation: None };
         for tick in 0..40u64 {
-            brain.walk(0.05, tick * 50, 400, &world, 1.0, true);
+            brain.walk(0.05, tick * 50, 400, &world, 1.0, true, false);
         }
         assert!(!zone_contains(&zone, brain.position, 0.0), "bot entered enemy spawn zone: {:?}", brain.position);
     }
@@ -3875,7 +3970,7 @@ mod tests {
         let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
         let mut shots = 0;
         for tick in 0..80u64 {
-            let m = Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type: m870, clip: 50, reserve: 0, capacity: 50, combat }), ..me(1000 + tick * 33) };
+            let m = Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type: m870, clip: 50, reserve: 0, capacity: 50, combat, bonus: CombatBonus::default() }), ..me(1000 + tick * 33) };
             for r in brain.think(&m, &world, &mut roam) {
                 shots += r.actions.iter().filter(|a| matches!(a, Action::Weapon(w) if !w.pellets.is_empty())).count();
             }
@@ -4097,5 +4192,83 @@ mod arena_tests {
         let spawn = map.loading.as_ref().unwrap().respawns["tdm"][0][0].position;
         let legs = navigation.route_over(&ledges, spawn, [-1793.64, -1.08, 767.8]);
         assert!(distance(legs.last().unwrap().end(), [-1793.64, -1.08, 767.8]) < 0.1);
+    }
+
+    #[test]
+    fn burst_weapon_fires_three_round_bursts_with_authored_delay_not_full_auto() {
+        let m16 = Id::from_guid("6ACD23B05E44B0A5000813F7AE5F5875").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&m16];
+        assert_eq!(combat.rounds_per_burst, 3);
+        assert_eq!(combat.burst_rpm, 1000.);
+        assert_eq!(combat.rpm, 275.);
+
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+        let mut shot_times = Vec::new();
+        let mut clip = 30;
+        for tick in 0..80u64 {
+            let now = 1000 + tick * 33;
+            let m = Me {
+                weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type: m16, clip, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
+                ..tests::me(now)
+            };
+            for record in brain.think(&m, &world, &mut roam) {
+                for action in record.actions {
+                    if let Action::Weapon(w) = action && w.ammo.kind == record::FIRE {
+                        shot_times.push(record.clock);
+                        clip = w.ammo.clip;
+                    }
+                }
+            }
+            if shot_times.len() >= 6 { break; }
+        }
+        assert!(shot_times.len() >= 6, "expected at least two 3-round bursts, got {shot_times:?}");
+        let gap1 = shot_times[1] - shot_times[0];
+        let gap2 = shot_times[2] - shot_times[1];
+        let burst_pause = shot_times[3] - shot_times[2];
+        let gap4 = shot_times[4] - shot_times[3];
+        assert!(gap1 <= 96 && gap2 <= 96 && gap4 <= 96, "intra-burst gaps should match ~60ms (1000 RPM): {shot_times:?}");
+        assert!(burst_pause >= 200, "post-burst pause should match ~218ms (275 RPM), not full-auto: {shot_times:?}");
+    }
+
+    #[test]
+    fn sniper_bot_does_not_shoot_while_running_and_scopes_in_before_firing() {
+        let tac50 = Id::from_guid("6ACD23B05EE02ED30003EAB4FBB06551").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&tac50];
+        assert!(is_sniper(combat));
+
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 22.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+        // Start running at full speed before seeing the enemy.
+        brain.speed = RUN_SPEED;
+        let mut saw_aim = false;
+        let mut first_shot = None;
+        for tick in 0..80u64 {
+            let now = 1000 + tick * 33;
+            let m = Me {
+                weapon: Some(Held { item: Id { low: 4, high: 1 }, item_type: tac50, clip: 5, reserve: 20, capacity: 5, combat, bonus: CombatBonus::default() }),
+                ..tests::me(now)
+            };
+            let records = brain.think(&m, &world, &mut roam);
+            for cmd in brain.take_commands() {
+                if matches!(cmd, BotCommand::Aim(true)) { saw_aim = true; }
+            }
+            for record in records {
+                for action in record.actions {
+                    if let Action::Weapon(w) = action && w.ammo.kind == record::FIRE {
+                        assert!(brain.speed <= SNIPER_ADS_SPEED + 0.4, "sniper fired while moving at {} m/s", brain.speed);
+                        assert!(saw_aim, "sniper fired without ADS");
+                        first_shot.get_or_insert(record.clock);
+                    }
+                }
+            }
+            if first_shot.is_some() { break; }
+        }
+        assert!(first_shot.is_some(), "sniper should fire once slowed and scoped in");
+        assert!(first_shot.unwrap() >= 1000 + SNIPER_ADS_MS, "sniper fired before ADS settle time: {first_shot:?}");
     }
 }
