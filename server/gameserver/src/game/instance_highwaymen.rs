@@ -133,12 +133,24 @@ impl Instance {
     fn projectile_blast(&mut self, source: usize, flight: &super::super::skills::ballistic::Flight,
         direct: Option<usize>, collision: Option<&Collision>) {
         let blast = self.members[source].member.build.blasts[&flight.weapon];
+        let source_conn = self.members[source].member.conn();
         if flight.config.round_scripts[1] != Id::NULL {
             let member = &mut self.members[source].member;
             let player = &mut member.gameplay.as_mut().expect("flight owner").player;
             let instance = player.inventory.instance();
             let frames = flight.impact_start(member.build, &mut member.ids, LOCAL_PLAYER, instance);
             self.members[source].send(("projectile-impact", frames), &self.log);
+            // Observers need the impact graph too so they see and hear M79 explosions fired by bots or other players.
+            for index in 0..self.members.len() {
+                if index == source { continue; }
+                let observer = &mut self.members[index].member;
+                if !observer.ready { continue; }
+                let Some(entity) = observer.remotes.get(&source_conn).and_then(Option::as_ref).map(|remote| remote.entity) else { continue; };
+                let Some(gameplay) = observer.gameplay.as_mut() else { continue; };
+                let instance = gameplay.player.inventory.instance();
+                let frames = flight.impact_start(observer.build, &mut observer.ids, entity, instance);
+                self.members[index].send(("projectile-impact", frames), &self.log);
+            }
         }
         self.explode(source, flight.weapon, flight.position, blast, direct, None, collision);
     }

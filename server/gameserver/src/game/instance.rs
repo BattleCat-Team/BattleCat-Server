@@ -485,7 +485,7 @@ impl Instance {
             }
             return;
         };
-        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..) | admin::Command::BotAmmo(_) | admin::Command::Bots(_), .. }) {
+        if self.match_flow.is_some() && matches!(&input, Input::Admin { command: admin::Command::TimeLeft(_) | admin::Command::FastMatch | admin::Command::Score(..) | admin::Command::BotAmmo(_) | admin::Command::Bots(_) | admin::Command::BotControl { .. }, .. }) {
             let Input::Admin { command, answer, .. } = input else { unreachable!() };
             let _ = answer.send(self.match_command(command));
             return;
@@ -1815,6 +1815,76 @@ impl Instance {
                     bots.push(json!({"conn": seat.member.conn(), "answer": answer}));
                 }
                 Ok(json!({"instance": self.id, "bots": bots}))
+            }
+            admin::Command::BotControl { target, action } => {
+                let matches_target = |seat: &Seat| -> bool {
+                    if seat.member.brain.is_none() { return false; }
+                    match &target {
+                        admin::BotTarget::All => true,
+                        admin::BotTarget::Team(team) => seat.member.team == Some(*team),
+                        admin::BotTarget::Conn(conn) => seat.member.conn() == *conn,
+                        admin::BotTarget::Name(name) => {
+                            let lower = name.to_ascii_lowercase();
+                            let player_name = seat.member.admission.player.name.to_ascii_lowercase();
+                            player_name == lower || player_name.contains(&lower)
+                        }
+                    }
+                };
+                if matches!(action, admin::BotAction::List) {
+                    let mut bots = Vec::new();
+                    for seat in self.members.iter().filter(|seat| seat.member.brain.is_some()) {
+                        let brain = seat.member.brain.as_ref().expect("bot brain");
+                        let gameplay = seat.member.gameplay.as_ref();
+                        let player = gameplay.map(|g| &g.player);
+                        let weapon = player.and_then(|p| p.inventory.held_weapon());
+                        let (ability, ultimate) = player.and_then(|p| p.inventory.skill_items())
+                            .map_or((None, None), |[(_, u), (_, a)]| (Some(a.to_guid()), Some(u.to_guid())));
+                        let active_skill = player.and_then(|p| p.abilities.equipped)
+                            .and_then(|skill| player?.inventory.skill_items()?.into_iter().find(|(id, _)| *id == skill.item).map(|(_, t)| t.to_guid()));
+                        bots.push(json!({
+                            "conn": seat.member.conn(),
+                            "name": seat.member.admission.player.name,
+                            "team": seat.member.team,
+                            "alive": player.is_some_and(|p| p.alive()),
+                            "health": player.map(|p| p.health),
+                            "faction": player.and_then(|p| p.applied).map(|a| a.faction),
+                            "ability": ability,
+                            "ultimate": ultimate,
+                            "ultimateCharge": player.map(|p| p.abilities.charge()),
+                            "weapon": weapon.map(|w| json!({"itemType": w.item_type.to_guid(), "clip": w.ammo.clip, "reserve": w.ammo.reserve})),
+                            "activeSkill": active_skill,
+                            "brain": brain.debug_state(),
+                        }));
+                    }
+                    return Ok(json!({"instance": self.id, "bots": bots}));
+                }
+                let mut results = Vec::new();
+                for seat in self.members.iter_mut().filter(|seat| matches_target(seat)) {
+                    let conn = seat.member.conn();
+                    let name = seat.member.admission.player.name.clone();
+                    let answer = match &action {
+                        admin::BotAction::List => unreachable!(),
+                        admin::BotAction::Player(cmd) => {
+                            let clock = seat.member.server_clock();
+                            seat.member.admin(cmd, clock)?.0
+                        }
+                        admin::BotAction::Mode(mode) => {
+                            seat.member.brain.as_mut().expect("bot brain").set_control_mode(*mode);
+                            json!({"mode": format!("{mode:?}").to_lowercase()})
+                        }
+                        admin::BotAction::Move(goal) => {
+                            seat.member.brain.as_mut().expect("bot brain").set_move_goal(*goal);
+                            json!({"moveGoal": goal})
+                        }
+                        admin::BotAction::Use(kind) => {
+                            seat.member.brain.as_mut().expect("bot brain").force_use(*kind);
+                            json!({"forceUse": format!("{kind:?}").to_lowercase()})
+                        }
+                    };
+                    results.push(json!({"conn": conn, "name": name, "answer": answer}));
+                }
+                anyhow::ensure!(!results.is_empty(), "no matching bot found for {target:?}");
+                Ok(json!({"instance": self.id, "bots": results}))
             }
             _ => unreachable!("only match commands"),
         }

@@ -478,7 +478,7 @@ impl Member {
         let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
         if self.brain.is_some() {
             let player = &mut gameplay.player;
-            player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids);
+            player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids, server_clock);
         }
         // The client can receive the first selection state before its world UI is listening.
         if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {

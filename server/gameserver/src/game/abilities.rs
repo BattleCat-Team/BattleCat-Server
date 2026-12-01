@@ -357,6 +357,8 @@ impl Abilities {
     }
 
     /// The granted ultimate `(instance, item_type)` when fully charged, supported, and not active or locked.
+    pub fn charge(&self) -> i32 { self.ultimate_charge }
+
     pub fn ultimate_ready(&self, build: &Build, inventory: &Inventory, now: u64) -> Option<(Id, Id)> {
         if self.locked(now) || self.equipped.is_some() || self.field.is_some() || self.flash_shield.is_some()
             || self.ultra_refill.is_some_and(|refill| now < refill.at) {
@@ -1419,7 +1421,7 @@ impl Abilities {
     }
 
     /// Bots own no graph runtime to request their persistent objects or confirm a return to their weapon.
-    pub(super) fn sync_bot_objects(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable) {
+    pub(super) fn sync_bot_objects(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) {
         self.remove_object(build, ids);
         if let Some(skill) = self.equipped.as_mut().filter(|skill| skill.has_object() && skill.object().is_none()) {
             skill.attach(inventory.instance(), LOCAL_PLAYER, ids, build);
@@ -1439,6 +1441,8 @@ impl Abilities {
                 self.shown.push(Shown::GrenadeObject(object));
             }
         }
+        let wire_shown = self.shock_wire.spawn_bot_objects(build, ids, &mut || inventory.instance(), self.refill, now);
+        self.shown.extend(wire_shown);
     }
 
     pub fn admin_charge(&mut self, build: &Build, inventory: &Inventory, charge: i32, ids: &IdTable) -> anyhow::Result<Vec<u8>> {

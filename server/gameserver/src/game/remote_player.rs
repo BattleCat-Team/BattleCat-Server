@@ -1033,7 +1033,7 @@ mod tests {
         let mut owner = super::super::abilities::Abilities::new(None);
         owner.equipped = Some(skill);
         owner.show_status(Shown::SkillStarted { request: skill.start_request(LOCAL_PLAYER), skill });
-        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids);
+        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids, 0);
 
         let appearance = Appearance { faction: 8, ability: Id::NULL, character: None, outfit: None,
             loadout: content::get().loadouts[0].clone(), health: 100 };
@@ -1048,7 +1048,7 @@ mod tests {
 
         let expired = timed.duration_ms;
         owner.tick(build, &mut owner_inventory, &mut owner_ids, expired, expired);
-        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids);
+        owner.sync_bot_objects(build, &mut owner_inventory, &mut owner_ids, 0);
         let frames: Vec<_> = owner.take_shown().iter()
             .flat_map(|shown| remote.render(build, shown, &mut ids, &mut handles, expired as i64).unwrap())
             .collect();
