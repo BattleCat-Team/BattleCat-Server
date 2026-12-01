@@ -510,7 +510,7 @@ impl Abilities {
         let destroyed = deployment.damage(damage, now);
         let delay = deployment.refill_delay(self.refill);
         self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
-        self.shown.push(Shown::DeploymentHealth(*deployment));
+        if deployment.linked() { self.shown.push(Shown::DeploymentHealth(*deployment)); }
         destroyed
     }
 
@@ -997,6 +997,17 @@ impl Abilities {
         frames
     }
 
+    /// Disarms and removes one placed mine or C4 charge (e.g. from EMP or Lockout) without exploding it.
+    pub fn disarm_placed(&mut self, build: &Build, instance: Id, ids: &IdTable) -> Vec<u8> {
+        let Some(index) = self.grenades.iter().position(|active| active.impact == Some(instance)
+            && (active.grenade.waiting_mine() || active.grenade.waiting_c4())) else { return Vec::new() };
+        let mut frames = if self.grenades[index].grenade.waiting_mine() {
+            skills::stop(build, LOCAL_PLAYER, instance, ids)
+        } else { Vec::new() };
+        frames.extend(self.remove_grenade(build, index, ids));
+        frames
+    }
+
     fn remove_grenade(&mut self, build: &Build, index: usize, ids: &IdTable) -> Vec<u8> {
         let active = self.grenades.remove(index);
         let Some(instance) = active.impact else { return Vec::new() };
@@ -1285,11 +1296,13 @@ impl Abilities {
         if ends_ultimates {
             if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
             if self.flash_shield.is_some() { frames.extend(self.end_flash_shield(build, inventory, ids, Some(now))); }
-            if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence())); }
+        }
+        if self.equipped.is_some_and(|skill| ends_ultimates || skill.ability_cooldown().is_some()) {
+            frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence()));
         }
         if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
         frames.extend(self.end_status(build, ids, now));
-        for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
+        for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some() || active.grenade.area_heal.is_some()) {
             active.grenade.explode_at = active.grenade.explode_at.min(now);
         }
         frames

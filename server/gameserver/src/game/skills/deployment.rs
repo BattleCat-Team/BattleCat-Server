@@ -135,6 +135,9 @@ impl Deployment {
     /// The player the bot jumped at.
     pub fn prey(&self) -> Option<usize> { self.prey.map(|(victim, _)| victim) }
 
+    /// Clears a dead or missing target lock so Legion can acquire another enemy.
+    pub fn clear_prey(&mut self) { self.prey = None; }
+
     /// The jumped-at player once the jump has landed.
     pub fn shocking(&self, now: u64) -> Option<usize> {
         self.prey.filter(|&(_, lands_at)| now >= lands_at).map(|(victim, _)| victim)
@@ -342,6 +345,11 @@ impl Deployment {
 
     pub fn linked(&self) -> bool { self.phase == Phase::Linked }
 
+    /// Whether the device has hit the ground (including while unfolding during `spawn_delay_ms` or `Spawning`).
+    pub fn landed(&self, now: u64) -> bool {
+        self.phase != Phase::Flying || now >= self.deploy_at.saturating_sub(self.npc.spawn_delay_ms)
+    }
+
     /// Hijack: the device serves `team` and its player from now on.
     pub fn take_over(&mut self, by: usize, team: Option<crate::game::team::Team>) {
         self.taken_by = Some((by, team));
@@ -465,10 +473,28 @@ impl Deployment {
         let delta: [f32; 3] = std::array::from_fn(|i| goal[i] - from[i]);
         let distance = super::ballistic::distance(from, goal);
         if distance < 0.001 || budget < 0.001 { return None; }
-        let to = std::array::from_fn(|i| from[i] + delta[i] * (budget / distance).min(1.));
-        if collision.is_some_and(|map| map.obstacle(above(from, height), above(to, height)).is_some()) { return None; }
+        let step = (budget / distance).min(1.);
+        let direct = std::array::from_fn(|i| from[i] + delta[i] * step);
+        let clear = |to: [f32; 3]| collision.is_none_or(|map| map.obstacle(above(from, height), above(to, height)).is_none());
+        let to = if clear(direct) {
+            direct
+        } else {
+            // Steer around corners or over low cover instead of stalling in mid-air until chaseMs expires.
+            let len = budget.min(distance);
+            let yaw = delta[0].atan2(delta[2]);
+            let candidates = [
+                [from[0] + delta[0] * step, from[1] + len * 0.65, from[2] + delta[2] * step],
+                [from[0] + (yaw + 0.65).sin() * len, from[1] + delta[1] * step * 0.5, from[2] + (yaw + 0.65).cos() * len],
+                [from[0] + (yaw - 0.65).sin() * len, from[1] + delta[1] * step * 0.5, from[2] + (yaw - 0.65).cos() * len],
+                [from[0] + (yaw + 1.25).sin() * len, from[1], from[2] + (yaw + 1.25).cos() * len],
+                [from[0] + (yaw - 1.25).sin() * len, from[1], from[2] + (yaw - 1.25).cos() * len],
+            ];
+            let Some(chosen) = candidates.into_iter().find(|&c| clear(c)) else { return None; };
+            chosen
+        };
+        let moved: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
         // A straight climb keeps the heading.
-        if delta[0].hypot(delta[2]) > 0.001 { self.yaw = delta[0].atan2(delta[2]); }
+        if moved[0].hypot(moved[2]) > 0.001 { self.yaw = moved[0].atan2(moved[2]); }
         self.pos = to;
         Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to, speed, self.yaw))
     }

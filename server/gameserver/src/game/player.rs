@@ -247,6 +247,7 @@ impl Player {
         let applied = amount.min((self.health - minimum).max(0.));
         self.health -= applied;
         if self.health == 0. {
+            self.streak = 0;
             self.revved_kills = 0;
             self.inventory.clear_sidearm();
         }

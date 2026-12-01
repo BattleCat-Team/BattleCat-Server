@@ -139,6 +139,13 @@ pub struct ThrownImpact {
     pub impact_script: Id,
     pub variant: u8,
     pub max_fuse_ms: i64,
+    /// Authored `myWeaponDrawTime` in milliseconds from `player_weapon_gadget_*.mweapon`.
+    pub draw_ms: u64,
+    /// Authored `myWeaponDeployTime` in milliseconds from `player_weapon_gadget_*.mweapon`.
+    pub deploy_ms: u64,
+    /// Authored `myCanBeCooked` from `player_weapon_gadget_*.mweapon` (true only for Frag).
+    #[serde(default)]
+    pub can_be_cooked: bool,
     #[serde(default)]
     pub detonation: Detonation,
     #[serde(default)]

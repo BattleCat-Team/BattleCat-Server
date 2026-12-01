@@ -6,6 +6,8 @@
     "impactScript": "5C421F5C5FCF78F3000E5F6368473BA7",
     "variant": 0,
     "maxFuseMs": 2000,
+    "drawMs": 600,
+    "deployMs": 600,
     "detonation": "fuse-after-impact",
     "groundObject": {
       "spawnNode": 8881,

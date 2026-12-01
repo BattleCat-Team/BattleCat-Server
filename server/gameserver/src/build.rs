@@ -936,6 +936,9 @@ pub struct EventSources {
     pub headshot_kill: i32,
     /// `MeleeAttack`, the melee kill icon.
     pub melee_attack: i32,
+    /// Per-item `BCShared_EventSourceType` values for ability, ultimate, and gadget kill feedback icons.
+    #[serde(default)]
+    pub weapons: HashMap<Id, i32>,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]

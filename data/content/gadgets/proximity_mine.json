@@ -6,6 +6,8 @@
     "impactScript": "5C421F5C5FD7870F00219FE359494DCC",
     "variant": 0,
     "maxFuseMs": 0,
+    "drawMs": 850,
+    "deployMs": 970,
     "detonation": "triggered",
     "effect": {
       "kind": "mine",

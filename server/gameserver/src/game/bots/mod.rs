@@ -329,11 +329,14 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceSnapshot {
     pub owner_conn: usize,
+    pub controller_conn: usize,
     pub team: Option<super::team::Team>,
     pub instance: Id,
     pub position: [f32; 3],
     /// Where rounds hit it, while it can be shot.
     pub aim: Option<[f32; 3]>,
+    /// The soldier this device is actively pursuing (Legion drone, hunting Spiderbot).
+    pub pursuing: Option<usize>,
 }
 
 impl Member {
@@ -468,6 +471,8 @@ impl Member {
                 entity: self.remotes.get(&device.owner_conn).and_then(Option::as_ref).and_then(|remote| remote.deployment_entity(device.instance)),
                 position: device.position,
                 aim: device.aim,
+                threatening: device.pursuing == Some(self.conn)
+                    || attackers.iter().any(|attacker| attacker.conn == device.controller_conn),
             })
             .collect();
         let me = brain::Me { conn: self.conn, team, now, alive: player.alive(),

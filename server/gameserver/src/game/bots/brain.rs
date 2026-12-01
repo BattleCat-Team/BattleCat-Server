@@ -206,7 +206,7 @@ impl Default for BotKit {
 
 #[derive(Debug)]
 enum ThrowState {
-    Windup { throw: BotThrow, release_at: u64, position: [f32; 3] },
+    Windup { throw: BotThrow, release_at: u64, position: [f32; 3], cook_ms: u64, recovery_ms: u64 },
     /// `put_away` is a thrown ability, which the player's client puts away (idle) once its throw animation ends.
     Recovery { until: u64, impact: Option<(u64, record::BotImpact)>, put_away: Option<Id> },
 }
@@ -219,6 +219,8 @@ pub struct HostileDevice {
     pub position: [f32; 3],
     /// Where rounds hit it, while it can be shot (not a barrier, deployed and alive).
     pub aim: Option<[f32; 3]>,
+    /// True when this device is actively pursuing or its controller recently hurt this bot.
+    pub threatening: bool,
 }
 
 /// Out-of-band skill/fire events a bot sends on `AGENT_STREAM` alongside its input batch.
@@ -1005,7 +1007,11 @@ impl Brain {
             // A device target holds while it can still be shot and seen; any noticed soldier takes over below.
             let device = me.hostile_devices.iter().filter_map(|device| device.aim)
                 .find(|&aim| distance(aim, target.position) < 1.5 && self.device_in_sight(eye, aim, world));
-            self.target = device.map(|aim| Target { position: aim, seen_at: now, ..target });
+            self.target = device.map(|aim| {
+                let elapsed = now.saturating_sub(target.seen_at).max(1) as f32 / 1000.;
+                let velocity = std::array::from_fn(|axis| (aim[axis] - target.position[axis]) / elapsed);
+                Target { position: aim, velocity, seen_at: now, ..target }
+            });
         } else if let Some(target) = &mut self.target {
             match world.enemies.iter().find(|soldier| soldier.conn == target.conn) {
                 Some(soldier) if soldier.alive && soldier.in_sight && soldier.entity.is_some() => {
@@ -1022,22 +1028,29 @@ impl Brain {
         }
         let current_visible = self.target.is_some_and(|target| target.seen_at == now && !target.device);
         if current_visible { self.sprinting = false; }
-        // The nearest hostile device the bot can shoot: in view, or close, or while something hurts the bot.
-        let device = me.hostile_devices.iter().filter_map(|device| device.aim)
-            .filter(|&aim| {
-                let to = sub(aim, position);
-                let dist = distance(eye, aim);
-                dist <= DEVICE_SIGHT_RANGE
-                    && (dist <= DEVICE_NOTICE_RANGE || !me.attackers.is_empty()
-                        || angle_between(heading, to[0].atan2(to[2])).abs() <= HALF_VISION_CONE)
-                    && self.device_in_sight(eye, aim, world)
-            })
-            .min_by(|a, b| distance(eye, *a).total_cmp(&distance(eye, *b)));
-        // Medium/Strong bots shoot a device that is clearly the nearer threat than the soldier they would fight
-        // (a turret guarding its owner); everyone shoots one when no soldier is around.
-        let device_first = |soldier: &Soldier| device.is_some_and(|aim| {
+        // Bots shoot hostile equipment primarily when it is actively hurting or pursuing them;
+        // Weak bots only react to close threats, Medium bots ignore passive equipment, and Strong bots
+        // only shoot unthreatening equipment when it is close and directly in front of them.
+        let device = me.hostile_devices.iter().filter_map(|device| {
+            let aim = device.aim?;
+            let to = sub(aim, position);
             let dist = distance(eye, aim);
-            self.tier != super::Difficulty::Weak && dist < distance(eye, soldier.position) * DEVICE_PREFERENCE
+            let angle = angle_between(heading, to[0].atan2(to[2])).abs();
+            let eligible = if device.threatening {
+                match self.tier {
+                    super::Difficulty::Weak => dist <= 10. && (dist <= 5. || angle <= HALF_VISION_CONE),
+                    super::Difficulty::Medium | super::Difficulty::Strong =>
+                        dist <= DEVICE_SIGHT_RANGE && (dist <= DEVICE_NOTICE_RANGE || angle <= HALF_VISION_CONE),
+                }
+            } else {
+                self.tier == super::Difficulty::Strong && dist <= 8. && angle <= 35_f32.to_radians()
+            };
+            (eligible && self.device_in_sight(eye, aim, world)).then_some((aim, device.threatening))
+        }).min_by(|a, b| distance(eye, a.0).total_cmp(&distance(eye, b.0)));
+        // Medium/Strong bots shoot a threatening device that is clearly the nearer threat than the soldier they would fight.
+        let device_first = |soldier: &Soldier| device.is_some_and(|(aim, threatening)| {
+            let dist = distance(eye, aim);
+            threatening && self.tier != super::Difficulty::Weak && dist < distance(eye, soldier.position) * DEVICE_PREFERENCE
                 && (dist <= DEVICE_CLOSE_THREAT || !me.attackers.is_empty())
         });
         if !current_visible {
@@ -1045,7 +1058,7 @@ impl Brain {
                 .min_by(|a, b| distance(eye, a.position).total_cmp(&distance(eye, b.position)));
             match (attacker.copied().or(nearest), device) {
                 (Some(soldier), _) if !device_first(&soldier) => self.engage(soldier, now),
-                (_, Some(aim)) if self.target.is_none() => self.engage_device(aim, now),
+                (_, Some((aim, _))) if self.target.is_none() => self.engage_device(aim, now),
                 _ => {}
             }
         } else if self.tier != super::Difficulty::Weak && let Some(current) = self.target {
@@ -1061,7 +1074,7 @@ impl Brain {
             let fought = world.enemies.iter().find(|soldier| soldier.conn == current.conn).copied();
             if let Some(soldier) = urgent_attacker.or(close_threat) {
                 self.engage(soldier, now);
-            } else if let Some(aim) = device.filter(|_| fought.is_some_and(|soldier| device_first(&soldier))) {
+            } else if let Some((aim, _)) = device.filter(|_| fought.is_some_and(|soldier| device_first(&soldier))) {
                 self.engage_device(aim, now);
             }
         }
@@ -1133,8 +1146,16 @@ impl Brain {
             Some(mut target) if !self.sprinting => {
                 if now >= target.error_until {
                     let progress = (now.saturating_sub(target.since) as f32 / 1000. / difficulty.max_aim_time.max(0.01)).min(1.);
+                    let moving_device = target.device && dot(target.velocity, target.velocity) > 1.0;
+                    let extra_deg = if moving_device {
+                        match self.tier {
+                            super::Difficulty::Weak => 4.5,
+                            super::Difficulty::Medium => 3.0,
+                            super::Difficulty::Strong => 1.8,
+                        }
+                    } else { 0. };
                     for axis in 0..2 {
-                        let bound = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress).to_radians();
+                        let bound = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress + extra_deg).to_radians();
                         target.error[axis] = (self.random.unit() * 2. - 1.) * bound;
                     }
                     target.error_until = now + (difficulty.imperfect_target_duration * 1000.) as u64;
@@ -2286,11 +2307,16 @@ impl Brain {
         let Some((weapon, area)) = me.kit.area_weapon else { return; };
         if me.now < self.next_round { return; }
         let origin = above(self.position, CHEST_HEIGHT);
-        let victim = world.enemies.iter().filter(|e| e.alive).filter_map(|enemy| {
+        let victim = world.enemies.iter().filter(|e| e.alive && e.in_sight).filter_map(|enemy| {
             let impact = above(enemy.position, CHEST_HEIGHT);
             let dist = distance(origin, impact);
-            (dist <= area.radius && world.collision.is_none_or(|c| !c.blocked(origin, impact, Query::Shot)))
-                .then_some((dist, impact))
+            if dist > area.radius { return None; }
+            let to = sub(enemy.position, self.position);
+            let flat = to[0].hypot(to[2]);
+            if flat > 0.25 && angle_between(self.heading, to[0].atan2(to[2])).abs() > 45_f32.to_radians() {
+                return None;
+            }
+            world.collision.is_none_or(|c| !c.blocked(origin, impact, Query::Shot)).then_some((dist, impact))
         }).min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, impact)) = victim else { return; };
         let delta = sub(impact, origin);
@@ -2750,7 +2776,8 @@ impl Brain {
                 let landing = self.clamp_placement(floor_pos, forward, 1.5, world);
                 let obj0 = self.fresh_client_id(me.conn);
                 let obj1 = self.fresh_client_id(me.conn);
-                self.emit_throw(me, item, [obj0, obj1], above(floor_pos, 1.1), forward, landing, [0., 1., 0.], -1, 180, grenade.variant);
+                self.emit_throw_with_timing(me, item, [obj0, obj1], above(floor_pos, 1.1), forward, landing, [0., 1., 0.], -1, 180, grenade.variant,
+                    100 + grenade.draw_ms, 0, grenade.deploy_ms);
                 true
             }
             GrenadeEffect::Smoke(_) => {
@@ -2844,9 +2871,12 @@ impl Brain {
         let dest = [dest[0] + angle.sin() * offset, dest[1], dest[2] + angle.cos() * offset];
         let Some((landing, direction, flight_ms)) = gadget_trajectory(eye, dest, world) else { return false; };
         let fuse_ms = self.gadget_fuse(grenade, flight_ms);
+        let cook_ms = if grenade.can_be_cooked && fuse_ms >= 0 { (grenade.max_fuse_ms - fuse_ms).max(0) as u64 } else { 0 };
         let obj0 = self.fresh_client_id(me.conn);
         let obj1 = self.fresh_client_id(me.conn);
-        self.emit_throw(me, item, [obj0, obj1], eye, direction, landing, [0., 1., 0.], fuse_ms, flight_ms, grenade.variant);
+        // Gadgets holster the current weapon (100 ms), play their authored draw time, and hold any cook time before release.
+        self.emit_throw_with_timing(me, item, [obj0, obj1], eye, direction, landing, [0., 1., 0.], fuse_ms, flight_ms, grenade.variant,
+            100 + grenade.draw_ms + cook_ms, cook_ms, grenade.deploy_ms);
         true
     }
 
@@ -2854,6 +2884,7 @@ impl Brain {
         match grenade.detonation {
             Detonation::Impact | Detonation::Triggered => -1,
             Detonation::FuseAfterImpact => grenade.max_fuse_ms,
+            Detonation::Fuse if !grenade.can_be_cooked => grenade.max_fuse_ms,
             Detonation::Fuse => match self.tier {
                 super::Difficulty::Strong => (flight_ms + 1350).max(1600).min(grenade.max_fuse_ms),
                 super::Difficulty::Medium => (flight_ms + 1900).max(2100).min(grenade.max_fuse_ms),
@@ -2875,6 +2906,13 @@ impl Brain {
     #[allow(clippy::too_many_arguments)]
     fn emit_throw(&mut self, me: &Me, item: Id, object_ids: [Id; 2], origin: [f32; 3], direction: [f32; 3],
         landing: [f32; 3], normal: [f32; 3], fuse_ms: i64, flight_ms: i64, variant: u8) {
+        self.emit_throw_with_timing(me, item, object_ids, origin, direction, landing, normal, fuse_ms, flight_ms, variant, 400, 0, 350);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_throw_with_timing(&mut self, me: &Me, item: Id, object_ids: [Id; 2], origin: [f32; 3], direction: [f32; 3],
+        landing: [f32; 3], normal: [f32; 3], fuse_ms: i64, flight_ms: i64, variant: u8,
+        windup_ms: u64, cook_ms: u64, recovery_ms: u64) {
         self.throw_sequence += 1;
         self.throw_counter = self.throw_counter.wrapping_add(1).max(1);
         let throw = BotThrow {
@@ -2893,7 +2931,7 @@ impl Brain {
             counter: self.throw_counter,
         };
         self.equip(item);
-        self.throw_state = Some(ThrowState::Windup { throw, release_at: me.now + 400, position: self.position });
+        self.throw_state = Some(ThrowState::Windup { throw, release_at: me.now + windup_ms, position: self.position, cook_ms, recovery_ms });
     }
 
     /// A dying client drops its held weapon from its hands: its per-weapon `WeaponDrop` fire-event
@@ -2916,7 +2954,7 @@ impl Brain {
 
     fn advance_throw(&mut self, me: &Me, world: &World) {
         match self.throw_state.take() {
-            Some(ThrowState::Windup { mut throw, release_at, position }) if me.now >= release_at => {
+            Some(ThrowState::Windup { mut throw, release_at, position, cook_ms, recovery_ms }) if me.now >= release_at => {
                 let ready = [me.kit.ability, me.kit.gadget].into_iter().flatten().find(|(item, _)| *item == throw.item);
                 let mut impact = None;
                 let mut put_away = None;
@@ -2946,7 +2984,11 @@ impl Brain {
                             throw.landing = landing;
                             throw.direction = direction;
                             throw.flight_ms = flight_ms;
-                            throw.fuse_ms = self.gadget_fuse(grenade, flight_ms);
+                            throw.fuse_ms = if grenade.can_be_cooked {
+                                (grenade.max_fuse_ms - cook_ms as i64).max(200)
+                            } else {
+                                self.gadget_fuse(grenade, flight_ms)
+                            };
                             self.actions.push(Action::Throw(throw));
                         }
                     } else {
@@ -2961,7 +3003,7 @@ impl Brain {
                         put_away = Some(thrown);
                     }
                 }
-                self.throw_state = Some(ThrowState::Recovery { until: me.now + 350, impact, put_away });
+                self.throw_state = Some(ThrowState::Recovery { until: me.now + recovery_ms, impact, put_away });
             }
             Some(ThrowState::Recovery { until, mut impact, put_away }) => {
                 if impact.as_ref().is_some_and(|(at, _)| me.now >= *at) {
@@ -3461,14 +3503,54 @@ mod tests {
         assert!(brain.throw_projectile_gadget(&player, item, grenade, [0., 1.5, 0.], [0., 0., 12.], 0., &world));
         assert!(matches!(brain.actions.as_slice(), [Action::Equip { item: drawn, .. }] if *drawn == item));
         brain.actions.clear();
-        player.now += 399;
+        player.now += 599;
         brain.advance_throw(&player, &world);
         assert!(brain.actions.is_empty());
         player.now += 1;
         brain.advance_throw(&player, &world);
         assert!(matches!(brain.actions.as_slice(), [Action::Throw(throw)]
-            if throw.fuse_ms == 1500 && throw.started_at == 2800));
-        assert!(matches!(brain.throw_state, Some(ThrowState::Recovery { until: 1750, impact: None, put_away: None })));
+            if throw.fuse_ms == 1500 && throw.started_at == 3200));
+        assert!(matches!(brain.throw_state, Some(ThrowState::Recovery { until: 2100, impact: None, put_away: None })));
+    }
+
+    #[test]
+    fn bots_respect_authored_gadget_draw_cook_and_deploy_timings() {
+        let smoke = Id::from_guid("5C421F5C5FCDF94F0002D8AE59999EB6").unwrap();
+        let Some(Mechanic::ThrownImpact(smoke_cfg)) = content::get().ability(smoke).unwrap().mechanic else { panic!("smoke"); };
+        let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+        let Some(Mechanic::ThrownImpact(frag_cfg)) = content::get().ability(frag).unwrap().mechanic else { panic!("frag"); };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+
+        // Smoke grenade: 100 ms holster + 600 ms draw = 700 ms windup, 500 ms deploy recovery.
+        let item = Id { low: 1, high: 2 };
+        let mut player = me(1000);
+        player.kit.gadget = Some((item, smoke));
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
+        assert!(brain.throw_projectile_gadget(&player, item, smoke_cfg, [0., 1.5, 0.], [0., 0., 12.], 0., &world));
+        brain.actions.clear();
+        player.now = 1699;
+        brain.advance_throw(&player, &world);
+        assert!(brain.actions.is_empty(), "smoke must not release before holster + draw time");
+        player.now = 1700;
+        brain.advance_throw(&player, &world);
+        assert!(matches!(brain.actions.as_slice(), [Action::Throw(throw)] if throw.fuse_ms == -1));
+        assert!(matches!(brain.throw_state, Some(ThrowState::Recovery { until: 2200, .. })));
+
+        // Strong bot cooking a Frag grenade holds it for holster + draw + cook duration before releasing.
+        let mut player = me(1000);
+        player.kit.gadget = Some((item, frag));
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
+        assert!(brain.throw_projectile_gadget(&player, item, frag_cfg, [0., 1.5, 0.], [0., 0., 12.], 0., &world));
+        let Some(ThrowState::Windup { release_at, cook_ms, .. }) = brain.throw_state else { panic!("windup"); };
+        assert!(cook_ms > 0, "strong bot cooks frag");
+        assert_eq!(release_at, 1000 + 100 + frag_cfg.draw_ms + cook_ms);
+        brain.actions.clear();
+        player.now = release_at - 1;
+        brain.advance_throw(&player, &world);
+        assert!(brain.actions.is_empty(), "cooked frag must wait through its cook time");
+        player.now = release_at;
+        brain.advance_throw(&player, &world);
+        assert!(matches!(brain.actions.as_slice(), [Action::Throw(throw)] if throw.fuse_ms == (frag_cfg.max_fuse_ms - cook_ms as i64).max(200)));
     }
 
     #[test]
@@ -3618,7 +3700,7 @@ mod tests {
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
         let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1 && weapon.rpm >= 200.).unwrap();
         let aim = [0., 0.6, 15.];
-        let turret = vec![HostileDevice { entity: None, position: [0., 0., 15.], aim: Some(aim) }];
+        let turret = vec![HostileDevice { entity: None, position: [0., 0., 15.], aim: Some(aim), threatening: true }];
         let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
@@ -3656,7 +3738,7 @@ mod tests {
     fn a_strong_bot_shoots_a_much_nearer_turret_before_its_owner_but_a_weak_one_does_not() {
         let navigation = floor();
         let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1 && weapon.rpm >= 200.).unwrap();
-        let turret = vec![HostileDevice { entity: None, position: [0., 0., 8.], aim: Some([0., 0.4, 8.]) }];
+        let turret = vec![HostileDevice { entity: None, position: [0., 0., 8.], aim: Some([0., 0.4, 8.]), threatening: true }];
         let owner = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [1., 0., 30.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
         let world = World { enemies: &owner, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
         let target_after = |tier| {
@@ -4116,6 +4198,50 @@ mod tests {
         let _ = brain.think(&m, &world, &mut roam);
         let fired = brain.take_commands().iter().any(|c| matches!(c, BotCommand::ContinuousFire { weapon, firing: true, .. } if *weapon == aegis));
         assert!(fired, "Phantom bot with active Aegis should fire its blaster when an enemy is within 4 m");
+    }
+
+    #[test]
+    fn aegis_bot_does_not_fire_at_enemy_behind_it() {
+        let aegis = Id::from_guid("D68B02A45F6B22DD0002F702AE7FDD86").unwrap();
+        let area = crate::build::season3().area_weapons[&aegis];
+        // Bot faces +Z (heading 0); enemy is behind it at -Z.
+        let behind = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., -2.5],
+            heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &behind, allies: &[], barriers: &[], forbidden_zones: &[],
+            spawn_barriers: &[], collision: None, navigation: None };
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 11);
+        let m = Me { team: Some(Team::Alpha), kit: BotKit { area_weapon: Some((aegis, area)), ..BotKit::default() }, ..me(1000) };
+        let _ = brain.think(&m, &world, &mut roam);
+        let fired = brain.take_commands().iter().any(|c| matches!(c, BotCommand::ContinuousFire { weapon, firing: true, .. } if *weapon == aegis));
+        assert!(!fired, "Aegis bot must not fire at an enemy behind it");
+    }
+
+    #[test]
+    fn bots_ignore_unthreatening_equipment_and_only_shoot_when_threatened() {
+        let navigation = floor();
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1 && weapon.rpm >= 200.).unwrap();
+        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
+
+        let targets_device = |tier, device: HostileDevice| {
+            let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
+            let mut brain = Brain::new(tier, 9);
+            let armed = |now| Me {
+                weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
+                hostile_devices: vec![device], ..me(now)
+            };
+            for tick in 0..30u64 { brain.think(&armed(1000 + tick * 33), &empty, &mut roam); }
+            brain.target.is_some_and(|t| t.device)
+        };
+
+        let passive_legion = HostileDevice { entity: None, position: [0., 0., 22.], aim: Some([0., 0.5, 22.]), threatening: false };
+        assert!(!targets_device(super::super::Difficulty::Weak, passive_legion), "Weak bot ignores passive Legion drone");
+        assert!(!targets_device(super::super::Difficulty::Medium, passive_legion), "Medium bot ignores passive Legion drone");
+        assert!(!targets_device(super::super::Difficulty::Strong, passive_legion), "Strong bot ignores distant passive Legion drone");
+
+        let pursuing_legion = HostileDevice { entity: None, position: [0., 0., 8.], aim: Some([0., 0.5, 8.]), threatening: true };
+        assert!(targets_device(super::super::Difficulty::Weak, pursuing_legion), "Weak bot shoots close pursuing Legion drone");
+        assert!(targets_device(super::super::Difficulty::Medium, pursuing_legion), "Medium bot shoots pursuing Legion drone");
     }
 
     #[test]
