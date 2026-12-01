@@ -25,7 +25,7 @@ use super::match_world::Plan;
 use super::world::{World, WorldKind};
 use super::{ClientEvent, Member, practice};
 
-pub use brain::{Brain, CROUCHED_SCALE, Roam, Soldier};
+pub use brain::{Brain, CROUCHED_SCALE, ControlMode, ForceUse, Roam, Soldier};
 
 /// Bot connection numbers stay clear of QUIC's connection IDs.
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1 << 62);
@@ -366,13 +366,14 @@ impl Member {
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
         let heading = brain.heading();
         let target_conn = brain.target_conn();
+        let sonar_active = player.abilities.equipped.is_some_and(|skill| skill.detection().is_some());
         let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| {
             let dx = other.position[0] - position[0];
             let dy = other.position[1] - position[1];
             let dz = other.position[2] - position[2];
             let d2 = dx * dx + dy * dy + dz * dz;
             let flat_d2 = dx * dx + dz * dz;
-            let tracked = target_conn == Some(other.conn) || attackers.iter().any(|a| a.conn == other.conn);
+            let tracked = sonar_active || target_conn == Some(other.conn) || attackers.iter().any(|a| a.conn == other.conn);
             let in_cone = if flat_d2 <= 6.5 * 6.5 {
                 true
             } else {
@@ -422,16 +423,17 @@ impl Member {
             if ammo.clip <= 0 { return None; }
             let (projectile, flame) = (skill.projectile(), skill.flame());
             let health_ammo = skill.health_ammo().is_some();
+            let hitscan = projectile.is_none() && flame.is_none() && !health_ammo && build.combat.weapons.contains_key(&item_type);
             let interval_ms = if let Some(projectile) = projectile {
                 projectile.interval_ms
             } else if let Some(flame) = flame {
                 flame.tick_ms
-            } else if health_ammo {
+            } else if health_ammo || hitscan {
                 (60_000. / build.combat.weapons.get(&item_type)?.rpm).ceil() as u64
             } else {
                 return None;
             };
-            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, health_ammo, interval_ms })
+            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, health_ammo, hitscan, interval_ms })
         });
         let kit = brain::BotKit {
             ability: player.abilities.ability_ready(build, &player.inventory, now),
@@ -440,6 +442,7 @@ impl Member {
             purifier: player.abilities.purifier_weapon(&player.inventory),
             area_weapon,
             cloaked: player.abilities.is_cloaked(now),
+            sonar_active,
             blocks_fire: player.abilities.blocks_gun_fire(now) || fire_status,
             speed_scale: player.abilities.bot_speed_scale(now),
             holsters_primary: player.abilities.holsters_primary(now),
@@ -525,6 +528,21 @@ impl Member {
                 }
                 brain::BotCommand::SkillStart { scripts, instance, flags } => {
                     events.push(event(AGENT_STREAM, build.events.skill_start, record::skill_start(scripts, instance, flags)));
+                }
+                brain::BotCommand::SkillStartPlaced { scripts, instance, flags, weapon, position, facing } => {
+                    let [x, y, z] = position;
+                    let [fx, _, fz] = facing;
+                    let text = format!(
+                        "{{ BodyPartUID = #00000000000000000000000000000000, HitEntity = #00000000000000000000000000000000, \
+                        HitEntityTransform = {{ 1 0 0 0, 0 1 0 0, 0 0 1 0, 0 0 0 1, }}, HitSurfaceNormal = 0 1 0, ThrowId = 0, \
+                        TimeLeftMS = 0, TrajectoryDirectionOnEnd = {fx} 0 {fz}, \
+                        Transform = {{ {fz} 0 {fx} {x}, 0 1 0 {y}, {nfx} 0 {fz} {z}, 0 0 0 1, }}, Type = \"Quick\", \
+                        WeaponItemTypeUID = #{}, myDeploymentTimestamp = l0, myFireEventIndex = 0, \
+                        myInitialOrientation = 0 0 0, myOvercooked = false, myTimedOut = false, }}",
+                        weapon.to_guid(), nfx = -fx);
+                    let arg = super::skills::Argument { type_name: "SkillScriptDeployInfoDataType".to_owned(), text };
+                    events.push(event(AGENT_STREAM, build.events.skill_start,
+                        record::skill_start_with_args(scripts, instance, flags, vec![arg])));
                 }
                 brain::BotCommand::SkillRound { script, instance, weapon, origin, direction } => {
                     let argument = super::skills::ballistic::deploy_info(weapon, origin, direction);
