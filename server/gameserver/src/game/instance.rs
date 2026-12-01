@@ -7975,4 +7975,57 @@ mod tests {
         let mut turret_req = input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
         turret_req.end.position = [4., 0., 0.];
         turret_req.end.elapsed_ms = 0;
-... [truncated for diff preview]
+        let t1 = instance.members[1].member.server_clock();
+        {
+            let m1 = &mut instance.members[1].member;
+            let device = super::super::skills::Deployment::accepted(&turret_req, npc, turret, turret_req.input_clock, t1,
+                Id { low: 0x410, ..LOCAL_PLAYER }, Id { low: 0x411, ..LOCAL_PLAYER });
+            assert!(!device.linked() && device.landed(t1), "turret has landed and is unfolding");
+            m1.ids.add(&device.npc_resources());
+            m1.ids.add(&device.graph_ids());
+            m1.gameplay.as_mut().unwrap().player.abilities.deployment = Some(device);
+        }
+
+        // Also place a Proximity Mine for player 1 at [4., 0., 1.].
+        let mine_item = Id::from_guid("5C421F5C5FCDF9AD0002D8B470659181").unwrap();
+        let base_throw = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-frag-throw-input")).unwrap().body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let mut mine_req = base_throw.clone();
+        mine_req.object_ids = [Id { low: 0x710, ..LOCAL_PLAYER }, Id { low: 0x711, ..LOCAL_PLAYER }];
+        mine_req.origin = [4., 1., 1.];
+        mine_req.end.position = [4., 0., 1.];
+        mine_req.end.elapsed_ms = 0;
+        mine_req.fuse_ms = -1;
+        {
+            let m1 = &mut instance.members[1].member;
+            mine_req.item = equip_test_gadget(m1, mine_item, &mine_req);
+            let g1 = m1.gameplay.as_mut().unwrap();
+            g1.player.abilities.on_throws(build, &mut g1.player.inventory, &[mine_req], &mut m1.ids, t1, 0, [4., 1., 1.]);
+            g1.player.abilities.tick(build, &mut g1.player.inventory, &mut m1.ids, t1 + 100, t1 + 100);
+            assert_eq!(g1.player.abilities.placed_mines().len(), 1);
+        }
+
+        // Player 0 (Alpha) throws an EMP grenade at [4., 0., 0.5].
+        let emp_item = Id::from_guid("5C421F5C5FCDF5060002D8869C565466").unwrap();
+        let mut emp_req = base_throw;
+        emp_req.object_ids = [Id { low: 0x720, ..LOCAL_PLAYER }, Id { low: 0x721, ..LOCAL_PLAYER }];
+        emp_req.origin = [0., 1., 0.];
+        emp_req.end.position = [4., 0., 0.5];
+        emp_req.end.elapsed_ms = 0;
+        emp_req.fuse_ms = -1;
+        let t0 = instance.members[0].member.server_clock();
+        let score_before = instance.members[0].member.stats.score;
+        {
+            let m0 = &mut instance.members[0].member;
+            emp_req.item = equip_test_gadget(m0, emp_item, &emp_req);
+            let g0 = m0.gameplay.as_mut().unwrap();
+            g0.player.abilities.on_throws(build, &mut g0.player.inventory, &[emp_req], &mut m0.ids, t0, 0, [0., 1., 0.]);
+            g0.player.abilities.tick(build, &mut g0.player.inventory, &mut m0.ids, t0 + 100, t0 + 100);
+        }
+
+        instance.lockout();
+        let g1 = instance.members[1].member.gameplay.as_ref().unwrap();
+        assert!(!g1.player.abilities.deployment.unwrap().alive(), "EMP destroys unfolding Highwaymen turret");
+        assert!(g1.player.abilities.placed_mines().is_empty(), "EMP disarms hostile Proximity Mine");
+        assert!(instance.members[0].member.stats.score >= score_before + 100, "EMP credits both destroyed devices");
+    }
+}

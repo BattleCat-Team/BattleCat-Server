@@ -532,6 +532,10 @@ pub struct Brain {
     slide_distance: f32,
     slide_limit: f32,
     slide_cancel: bool,
+    /// Set when a slide ended without a jump-cancel (e.g. under a low ceiling or into a ledge/teleport)
+    /// so the bot emits `JUMP_START` as soon as it is clear and grounded, preventing remote clients from
+    /// staying stuck in the sliding animation.
+    slide_exit_pending: bool,
     /// Active jump (`1..=JUMP_RECORDS` while airborne) and vertical height currently added above the floor.
     jump_step: u8,
     jump_offset: f32,
@@ -624,7 +628,7 @@ impl Brain {
         };
         Self { tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
-            turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, jump_step: 0, jump_offset: 0., land_pending: false,
+            turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             spotted: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
@@ -753,6 +757,7 @@ impl Brain {
             self.slide_distance = 0.;
             self.slide_limit = 0.;
             self.slide_cancel = false;
+            self.slide_exit_pending = false;
             self.jump_step = 0;
             self.jump_offset = 0.;
             self.land_pending = false;
@@ -795,6 +800,7 @@ impl Brain {
             // Sync brain position immediately when an ability (such as Ultra008) teleports the bot mid-life.
             if self.slide_left > 0 {
                 self.push_locomotion(SLIDE_END);
+                self.slide_exit_pending = true;
             }
             self.position = me.spawn.position;
             self.heading = me.spawn.angle;
@@ -1195,10 +1201,12 @@ impl Brain {
             self.slide_distance = 0.;
             self.slide_limit = 0.;
             self.slide_cancel = false;
+            self.slide_exit_pending = false;
             self.push_locomotion(SLIDE_END);
         }
         self.jump_step = 1;
         self.land_pending = false;
+        self.slide_exit_pending = false;
         self.next_jump_at = clock + 1200 + self.random.below(1000) as u64;
         self.push_locomotion(JUMP_START);
     }
@@ -1265,6 +1273,7 @@ impl Brain {
                 self.slide_distance = 0.;
                 self.slide_limit = 0.;
                 self.slide_cancel = false;
+                self.slide_exit_pending = true;
                 self.push_locomotion(SLIDE_END);
             }
             self.speed = RUN_SPEED;
@@ -1302,13 +1311,15 @@ impl Brain {
         let fighting = self.target.is_some_and(|target| target.seen_at + 100 >= clock) || clock < self.last_round + shoot_sprint_delay;
         let sprint = can_sprint && !under_low_ceiling && self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
 
-        // Always slide into low passages where players must slide or crouch to pass under overhead geometry.
-        if approaching_low_ceiling && self.slide_left == 0 && self.jump_step == 0 && self.speed >= RUN_SPEED * 0.65 {
-            self.start_slide(clock, false);
+        // If a previous slide ended without a jump-cancel (e.g. under a low ceiling or into a traversal),
+        // jump-cancel as soon as the bot is clear and grounded so remote observers cannot stay stuck sliding.
+        if self.slide_exit_pending && !under_low_ceiling && self.slide_left == 0 && self.jump_step == 0 && self.traverse.is_empty() {
+            self.start_jump(clock);
         }
 
         // Trigger slide-cancels and corner jumps on Medium (occasionally) and Strong (frequently, including in combat) when clear of ledges.
         // Snipers do not slide-cancel or jump-shot while engaging a visible target.
+        // Under or approaching a low ceiling, bots crouch rather than sliding so they never get stuck in a slide without a jump-cancel.
         if can_sprint && !under_low_ceiling && !approaching_low_ceiling && !(holding_sniper && fighting)
             && self.tier != super::Difficulty::Weak && self.slide_left == 0 && self.jump_step == 0
             && !self.path.is_empty() && self.clear_of_ledges(floor_start, 4.5) {
@@ -1321,7 +1332,7 @@ impl Brain {
                     self.start_jump(clock);
                 }
             } else if (sprint && self.speed >= 6.0 && ahead >= 5.5 && clock >= self.next_slide_at && self.random.chance(slide_chance))
-                || (self.tier == super::Difficulty::Strong && fighting && ahead >= 2.2 && self.speed >= STRAFE_SPEED * 0.8
+                || (self.tier == super::Difficulty::Strong && fighting && ahead >= 3.5 && self.speed >= STRAFE_SPEED * 0.8
                     && clock >= self.next_slide_at && self.random.chance(0.05)) {
                 self.start_slide(clock, true);
             }
@@ -1329,7 +1340,7 @@ impl Brain {
 
         // Advance active slide timer and clamp to `playermovement.juice` max slide distance and min velocity.
         // Exit open-space slides via slide-cancel jump (`SLIDE_END` + `JUMP_START`) so remote observers never stay stuck sliding;
-        // under a low ceiling, end the slide into a crouch without jumping into overhead geometry.
+        // under a low ceiling, defer the jump-cancel until clear of overhead geometry.
         let sliding = if self.slide_left > 0 {
             self.slide_left -= 1;
             let done = (!can_sprint && !under_low_ceiling && !approaching_low_ceiling) || self.slide_left == 0
@@ -1338,7 +1349,11 @@ impl Brain {
                 self.slide_left = 0;
                 self.slide_cancel = false;
                 self.push_locomotion(SLIDE_END);
-                if !under_low_ceiling { self.start_jump(clock); }
+                if !under_low_ceiling && self.jump_step == 0 && self.traverse.is_empty() {
+                    self.start_jump(clock);
+                } else {
+                    self.slide_exit_pending = true;
+                }
                 false
             } else {
                 true
@@ -1412,6 +1427,7 @@ impl Brain {
                         if self.slide_left > 0 {
                             self.slide_left = 0;
                             self.slide_cancel = false;
+                            self.slide_exit_pending = true;
                             self.push_locomotion(SLIDE_END);
                         }
                         if self.jump_step > 0 {
