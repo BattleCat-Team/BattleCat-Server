@@ -541,6 +541,8 @@ pub struct Brain {
     jump_offset: f32,
     land_pending: bool,
     blitz_shield: bool,
+    /// Server clock before which the bot cannot ADS or fire (e.g. while stowing Blitz Shield and drawing primary).
+    weapon_ready_at: u64,
     next_slide_at: u64,
     next_jump_at: u64,
     path: Vec<Leg>,
@@ -630,7 +632,7 @@ impl Brain {
         Self { tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
-            blitz_shield: false, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
+            blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             spotted: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
             sniper_aim_since: None, shotgun_aim_since: None, spread_blend: 0., last_round: 0,
@@ -778,6 +780,8 @@ impl Brain {
             self.shotgun_aim_since = None;
             self.throw_state = None;
             self.skill_drawn_at = None;
+            self.blitz_shield = false;
+            self.weapon_ready_at = 0;
             self.purifier_firing = false;
             self.purifier_sent_at = 0;
             self.killstar_windup_ms = 0;
@@ -852,6 +856,12 @@ impl Brain {
         }
         let was_throwing = self.throw_state.is_some();
         if self.blitz_shield != me.kit.blitz_shield {
+            if self.blitz_shield {
+                // Blitz Shield's authored holster time is 600 ms (`player_weapon_skill008_weapon.mweapon`),
+                // plus the primary weapon's draw time (~500 ms): wait before aiming or firing.
+                const BLITZ_SHIELD_STOW_MS: u64 = 1_100;
+                self.weapon_ready_at = self.weapon_ready_at.max(me.now + BLITZ_SHIELD_STOW_MS);
+            }
             self.blitz_shield = me.kit.blitz_shield;
             self.path.clear();
         }
@@ -880,7 +890,8 @@ impl Brain {
             let speed = flat_length(sub(self.position, before)) / dt;
             // A soldier mantling or dropping holds its weapon down, as clients do.
             let traversing = was_traversing || !self.traverse.is_empty();
-            let can_use_weapon = !throwing && !traversing && !restoring_weapon && (!me.kit.blocks_fire || self.reload_until.is_some());
+            let can_use_weapon = !throwing && !traversing && !restoring_weapon && clock >= self.weapon_ready_at
+                && (!me.kit.blocks_fire || self.reload_until.is_some());
             let target_visible = self.target.is_some_and(|t| t.seen_at == self.decided_at);
             let target_range = self.target.map_or(0., |t| distance(above(self.position, EYE_HEIGHT), t.position));
             // Track sniper & shotgun ADS stance so they slow down, scope/ADS in before firing, and show ADS to observers.
@@ -4443,6 +4454,43 @@ mod tests {
         assert!(brain.slide_left > 0);
         brain.start_jump(2200);
         assert!(brain.jump_step > 0);
+    }
+
+    #[test]
+    fn blitz_shield_stow_delays_firing_until_draw_completes() {
+        let build = crate::build::season3();
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let combat = &build.combat.weapons[&m4a1];
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.],
+            heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+        let mut roam = Roam::new(vec![[0., 0., 0.]], Default::default());
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 13);
+        let mut now = 1_000;
+        let mut step_brain = |brain: &mut Brain, now: u64, shield: bool| {
+            let kit = BotKit { blitz_shield: shield, held_shield: shield, blocks_fire: shield, holsters_primary: shield, ..BotKit::default() };
+            let weapon = Some(Held { item: Id { low: 3, high: 1 }, item_type: m4a1, clip: 30, reserve: 120, capacity: 30, combat, bonus: CombatBonus::default() });
+            brain.think(&Me { team: Some(Team::Alpha), weapon, kit, ..me(now) }, &world, &mut roam)
+        };
+        // Raise Blitz Shield and spot the enemy.
+        for _ in 0..20 {
+            now += 33;
+            step_brain(&mut brain, now, true);
+        }
+        assert!(brain.blitz_shield);
+        // Switch away from Blitz Shield at `stowed_at`.
+        let stowed_at = now + 33;
+        let mut first_shot = None;
+        for _ in 0..60 {
+            now += 33;
+            let records = step_brain(&mut brain, now, false);
+            if records.iter().any(|r| r.actions.iter().any(|a| matches!(a, Action::Weapon(w) if !w.pellets.is_empty()))) {
+                first_shot = Some(now);
+                break;
+            }
+        }
+        let first_shot = first_shot.expect("bot fires once the weapon draw completes");
+        assert!(first_shot >= stowed_at + 1_100, "bot fired too early after stowing Blitz Shield: {} ms", first_shot - stowed_at);
     }
 
     #[test]

@@ -414,9 +414,15 @@ impl Escort {
         self.reached - usize::from(opening)
     }
 
-    /// The doorways of the checkpoints not yet opened, as thin zones no bot route crosses.
+    /// The doorways of the checkpoints not yet opened, plus unopened future spawn rooms whose doors stay shut
+    /// until their checkpoint is reached, as zones no bot route crosses.
     pub fn closed_door_zones(&self, now: Instant) -> Vec<crate::build::SpawnZone> {
-        self.data.checkpoints[self.opened(now)..].iter().flat_map(|checkpoint| &checkpoint.doors).map(door_zone).collect()
+        let gates = self.data.checkpoints[self.opened(now)..].iter()
+            .flat_map(|checkpoint| &checkpoint.doors).map(door_zone);
+        let future_spawns = self.data.checkpoints[self.reached..].iter()
+            .flat_map(|checkpoint| checkpoint.attacker_spawn_zones.iter().chain(&checkpoint.defender_spawn_zones))
+            .cloned();
+        gates.chain(future_spawns).collect()
     }
 
     /// Publishes the current door and checkpoint-prop interaction states:
@@ -590,7 +596,7 @@ fn door_zone(door: &crate::build::CheckpointDoor) -> crate::build::SpawnZone {
     let (ux, uz) = (dx / length * DOOR_DEPTH, dz / length * DOOR_DEPTH);
     let (nx, nz) = (-uz, ux);
     let (a, b) = ([door.a[0] - ux, door.a[1] - uz], [door.b[0] + ux, door.b[1] + uz]);
-    crate::build::SpawnZone { floor: door.floor, height: door.height, polygon: vec![
+    crate::build::SpawnZone { floor: door.floor - 0.7, height: door.height + 1.2, polygon: vec![
         [a[0] + nx, a[1] + nz], [b[0] + nx, b[1] + nz], [b[0] - nx, b[1] - nz], [a[0] - nx, a[1] - nz]] }
 }
 
@@ -617,9 +623,11 @@ mod tests {
         let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
         let mut escort = Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap());
         let doors: Vec<usize> = escort.data.checkpoints.iter().map(|checkpoint| checkpoint.doors.len()).collect();
+        let spawns: Vec<usize> = escort.data.checkpoints.iter()
+            .map(|checkpoint| checkpoint.attacker_spawn_zones.len() + checkpoint.defender_spawn_zones.len()).collect();
         assert!(doors.iter().all(|&count| count > 0), "every Zoo checkpoint has a measured door: {doors:?}");
         let mut now = crate::game::time::now();
-        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>());
+        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>() + spawns.iter().sum::<usize>());
         // Zoo's first gate stands across the path at x = -1340.66: a bot walking along the path is stopped there.
         let zones = escort.closed_door_zones(now);
         let door = &escort.data.checkpoints[0].doors[0];
@@ -627,10 +635,12 @@ mod tests {
         assert!(zones.iter().any(|zone| crate::game::bots::zone_holds(zone, middle)));
         escort.open_attackers(now);
         while escort.reached == 0 { run(&mut escort, &mut now, 0.1, &[(1, Team::Alpha, [0.; 3])]); }
-        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>(), "the gate stays shut while it opens");
+        assert_eq!(escort.closed_door_zones(now).len(), doors.iter().sum::<usize>() + spawns[1..].iter().sum::<usize>(),
+            "the gate stays shut while it opens, while checkpoint 0's spawn doors open");
         let waiting = escort.data.checkpoints[0].waiting_ms as f32 / 1000.;
         run(&mut escort, &mut now, waiting, &[]);
-        assert_eq!(escort.closed_door_zones(now).len(), doors[1..].iter().sum::<usize>(), "the opened gate no longer blocks");
+        assert_eq!(escort.closed_door_zones(now).len(), doors[1..].iter().sum::<usize>() + spawns[1..].iter().sum::<usize>(),
+            "the opened gate no longer blocks");
     }
 
     fn run(escort: &mut Escort, now: &mut Instant, seconds: f32, soldiers: &[(usize, Team, [f32; 3])]) -> Vec<Update> {

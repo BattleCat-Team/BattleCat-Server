@@ -387,6 +387,21 @@ impl Abilities {
         skills.into_iter().find(|&(item, _)| item == skill.item).map(|(_, item_type)| item_type)
     }
 
+    /// Active ultimate item type that dies with this player (equipped ultimates, Flash Shield,
+    /// or a deployed-field ultimate still in its pre-deployment activation).
+    pub fn active_ultimate(&self, inventory: &Inventory, now: u64) -> Option<Id> {
+        if let Some(skill) = self.equipped.filter(|skill| skill.ability_cooldown().is_none() && !skill.expired(now)) {
+            return inventory.skill_items()?.into_iter().find(|&(item, _)| item == skill.item).map(|(_, item_type)| item_type);
+        }
+        if let Some(shield) = self.flash_shield.filter(|shield| !shield.expired(now)) {
+            return Some(shield.item);
+        }
+        if let Some(field) = self.field.filter(|field| !field.deployed() && !field.expired(now)) {
+            return Some(field.item_type());
+        }
+        None
+    }
+
     /// Whether a cloak status (Digital Ghillie Suit) is currently active.
     pub fn is_cloaked(&self, now: u64) -> bool {
         self.status.is_some_and(|status| now < status.until)

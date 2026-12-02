@@ -1680,6 +1680,9 @@ impl Instance {
         // (needed by client passives such as Highwaymen's Revved Reload to reset their HUD meter on death).
         let mut frames = if killed { Vec::new() } else { player.health_snapshot(member.build, &member.ids, now) };
         frames.extend(player.abilities.end_status(member.build, &member.ids, now));
+        let cancelled_ultra = (killed && !own)
+            .then(|| player.abilities.active_ultimate(&player.inventory, now))
+            .flatten();
         if killed {
             player.revved_kills = 0;
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
@@ -1774,6 +1777,9 @@ impl Instance {
             "rtt": self.members[shooter].member.latency.rtt(),
             "jitter": self.members[shooter].member.gameplay.as_ref().expect("a shooter plays").player.arrivals.jitter()}));
         if killed {
+            if cancelled_ultra.is_some() {
+                self.credit_score_event(shooter, score_feedback::Kind::UltimateCancelled, None, Some(target), "ultimate-cancelled");
+            }
             for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
             self.sync_match_roster(true);
@@ -2809,17 +2815,16 @@ impl Instance {
         let (death_weapon, skill, combat_source, damage_type) = if hit.melee {
             (weapon, Id::NULL, COMBAT_SOURCE_MELEE, DAMAGE_TYPE_INVALID)
         } else if let DamageKind::Burn { death_weapon } = kind {
-            if let Some(crate::content::Mechanic::DeployedNpc(npc)) =
-                crate::content::get().ability(weapon).and_then(|ability| ability.mechanic)
-                && let Some(drone) = npc.incinerator {
-                // The native kill feed uses the patch skill icon before the generic burn icon.
-                (death_weapon, drone.patch_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN)
-            } else {
-                // `bc_deathscreen` N317565 shows `Loc_Incendiary` ("Incendiary Rounds") when `skill` is null and
-                // `damage_type == BURN`, and `bc_kill_screen` N317068 explicitly keeps firearm-ignited burns on
-                // the 3D weapon preview (Incendiary Rounds has no 2D killcam texture in the client assets).
-                (death_weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN)
-            }
+            let skill = match crate::content::get().ability(weapon).and_then(|ability| ability.mechanic) {
+                Some(crate::content::Mechanic::DeployedNpc(npc)) => npc.incinerator.map_or(Id::NULL, |drone| drone.patch_script),
+                Some(crate::content::Mechanic::ThrownScript(thrown)) if thrown.firebomb.is_some() => thrown.equip_script,
+                Some(crate::content::Mechanic::EquippedTimed(timed)) if timed.flame.is_some() => timed.equip_script,
+                _ => Id::NULL,
+            };
+            // The native kill feed uses the skill's icon before the generic burn icon; when `skill` is null
+            // (Incendiary Rounds), `bc_deathscreen` N317565 shows `Loc_Incendiary` ("Incendiary Rounds") and
+            // `bc_kill_screen` N317068 keeps firearm-ignited burns on the 3D weapon preview.
+            (death_weapon, skill, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN)
         } else if weapon == Id::NULL && attacker_conn == victim_conn {
             (Id::NULL, Id::NULL, COMBAT_SOURCE_ENVIRONMENT, DAMAGE_TYPE_FALL)
         } else if firearm || weapon == Id::NULL {
@@ -2828,6 +2833,9 @@ impl Instance {
             // Grenades carry their native impact SkillScript UID so `bc_deathscreen` N317565 resolves their
             // localized name and N303474 skips `bc_weapon_group_name(Grenade)` ("Empty") in favor of `DEVICE`.
             (weapon, grenade.impact_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID)
+        } else if let Some(crate::content::Mechanic::EquippedTimed(timed)) = crate::content::get().ability(weapon).and_then(|a| a.mechanic)
+            && timed.flame.is_some() {
+            (weapon, timed.equip_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID)
         } else {
             (weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID)
         };
@@ -8073,5 +8081,121 @@ mod tests {
         assert!(!g1.player.abilities.deployment.unwrap().alive(), "EMP destroys unfolding Highwaymen turret");
         assert!(g1.player.abilities.placed_mines().is_empty(), "EMP disarms hostile Proximity Mine");
         assert!(instance.members[0].member.stats.score >= score_before + 100, "EMP credits both destroyed devices");
+    }
+
+    #[tokio::test]
+    async fn purifier_and_firebomb_kills_carry_their_skill_icon_while_incendiary_rounds_stay_null() {
+        use super::super::{damage_feedback::DAMAGE_TYPE_BURN, team::Team::{Alpha, Bravo}};
+        use crate::wire::{Message, Reader};
+        let build = crate::build::season3();
+        let purifier = Id::from_guid("EBE060C25ED6282300033CB8C360A908").unwrap();
+        let purifier_equip = Id::from_guid("EBE060C25ED60D1500032D9E79FEBBE2").unwrap();
+        let firebomb = Id::from_guid("2736EF8C61FC79A20002BA8DDD6A19EA").unwrap();
+        let firebomb_equip = Id::from_guid("2736EF8C61FC6BC8000303437ABA0941").unwrap();
+        let incendiary = Id::from_guid("271647AA61FB81410009788458411A87").unwrap();
+        let firearm = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+
+        let extract_death = |queue: &mut Receiver<Outgoing>| -> (u32, u32, i32) {
+            let mut reader = crate::wire::FrameReader::default();
+            while let Ok((_, bytes)) = queue.try_recv() { reader.push(&bytes); }
+            let mut found = None;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                let msg = Message::parse(&frame).unwrap();
+                if msg.opcode != build.events.death_info { continue; }
+                let mut r = Reader::new(&msg.body);
+                let _record = r.uint().unwrap();
+                for _ in 0..2 { let _ = r.byte().unwrap(); let _ = r.string(256).unwrap(); }
+                for _ in 0..3 { let _ = r.f32().unwrap(); }
+                let _ = (r.int().unwrap(), r.int().unwrap());
+                let _ = (r.uint().unwrap(), r.uint().unwrap());
+                let skill = r.uint().unwrap();
+                let weapon = r.uint().unwrap();
+                let _source_obj = r.uint().unwrap();
+                let _attachments = r.uint().unwrap();
+                let _combat_source = r.int().unwrap();
+                let damage_type = r.int().unwrap();
+                found = Some((skill, weapon, damage_type));
+            }
+            found.expect("death_info message")
+        };
+
+        for (label, weapon, kind, expected_skill, expected_weapon, expected_damage_type) in [
+            ("purifier-direct", purifier, DamageKind::Standard, purifier_equip, purifier, super::super::damage_feedback::DAMAGE_TYPE_INVALID),
+            ("purifier-burn", purifier, DamageKind::Burn { death_weapon: purifier }, purifier_equip, purifier, DAMAGE_TYPE_BURN),
+            ("firebomb-burn", firebomb, DamageKind::Burn { death_weapon: firebomb }, firebomb_equip, firebomb, DAMAGE_TYPE_BURN),
+            ("incendiary-burn", incendiary, DamageKind::Burn { death_weapon: firearm }, Id::NULL, firearm, DAMAGE_TYPE_BURN),
+        ] {
+            let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+            instance.share();
+            for q in &mut queues { opcodes(q); }
+            instance.damage_player_kind(0, 1, weapon, PlayerHit {
+                origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+            }, kind);
+            let (skill_idx, weapon_idx, damage_type) = extract_death(&mut queues[0]);
+            let ids = &instance.members[0].member.ids;
+            assert_eq!(skill_idx, ids.index(expected_skill).unwrap(), "{label} skill");
+            assert_eq!(weapon_idx, ids.index(expected_weapon).unwrap(), "{label} weapon");
+            assert_eq!(damage_type, expected_damage_type, "{label} damage_type");
+        }
+    }
+
+    #[tokio::test]
+    async fn killing_a_player_with_an_active_ultimate_credits_ultimate_cancelled() {
+        use super::super::{skills::{EquippedSkill, FlashShield}, team::Team::{Alpha, Bravo}};
+        let build = crate::build::season3();
+        let firearm = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+
+        // 1. Equipped ultimate (Purifier) active on victim -> credits UltimateCancelled (+100).
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+        {
+            let m1 = &mut instance.members[1].member;
+            let now = m1.server_clock();
+            let g1 = m1.gameplay.as_mut().unwrap();
+            let faction = crate::content::get().faction(0).unwrap();
+            g1.player.inventory.grant_skills(m1.build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut m1.ids);
+            let (ult_item, ult_type) = g1.player.inventory.skill_items().unwrap()[0];
+            let Some(crate::content::Mechanic::EquippedTimed(timed)) = crate::content::get().ability(ult_type).unwrap().mechanic else { panic!("Purifier"); };
+            g1.player.abilities.equipped = Some(EquippedSkill::accepted(ult_item, Id { low: 0x351, ..LOCAL_PLAYER }, timed, now, Id::NULL));
+        }
+        let score_before = instance.members[0].member.stats.score;
+        instance.damage_player(0, 1, firearm, PlayerHit {
+            origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+        });
+        assert_eq!(instance.members[0].member.stats.score - score_before,
+            score_feedback::Kind::Kill.score(build) + score_feedback::Kind::UltimateCancelled.score(build));
+        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup.kind(), score_feedback::Kind::UltimateCancelled);
+
+        // 2. Flash Shield active on victim -> credits UltimateCancelled (+100).
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+        {
+            let m1 = &mut instance.members[1].member;
+            let now = m1.server_clock();
+            let ult_type = Id::from_guid("93D30865621F8C6A0002FA3C7E0033A4").unwrap();
+            let inst = Id { low: 0x352, ..LOCAL_PLAYER };
+            m1.ids.add(&[inst]);
+            let Some(crate::content::Mechanic::FlashShield(cfg)) = crate::content::get().ability(ult_type).unwrap().mechanic else { panic!("FlashShield"); };
+            m1.gameplay.as_mut().unwrap().player.abilities.flash_shield = Some(FlashShield::start(cfg, ult_type, inst, now));
+        }
+        let score_before = instance.members[0].member.stats.score;
+        instance.damage_player(0, 1, firearm, PlayerHit {
+            origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+        });
+        assert_eq!(instance.members[0].member.stats.score - score_before,
+            score_feedback::Kind::Kill.score(build) + score_feedback::Kind::UltimateCancelled.score(build));
+        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup.kind(), score_feedback::Kind::UltimateCancelled);
+
+        // 3. No active ultimate -> only Kill (+100).
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+        let score_before = instance.members[0].member.stats.score;
+        instance.damage_player(0, 1, firearm, PlayerHit {
+            origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+        });
+        assert_eq!(instance.members[0].member.stats.score - score_before, score_feedback::Kind::Kill.score(build));
     }
 }
