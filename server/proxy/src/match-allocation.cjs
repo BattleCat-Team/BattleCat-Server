@@ -85,12 +85,15 @@ class MatchAllocations {
     const player = record?.players.find(p => p.gameSession === gameSession);
     if (!player || player.state === "left" || player.state === "failed") throw Error("Unknown active match member");
     const current = this.matches.get(gameSession);
-    if (current?.match?.id !== id) throw Error("The match assignment is no longer current");
+    // A leaving player's group assignment may already be cleared by return-to-menu; that absence is
+    // itself the exit, so still record "left". Any other phase (or a different match) stays an error.
+    if (current ? current.match?.id !== id : phase !== "left")
+      throw Error("The match assignment is no longer current");
     if (phases.indexOf(phase) < phases.indexOf(player.state)) throw Error("A match member cannot return to an earlier phase");
     if (player.state === "loading" && player.deadline <= this.clock()) throw Error("The match load timed out");
     player.state = phase;
     player.expires = phase === "loading" ? Math.min(player.deadline, this.clock() + LEASE_TIMEOUT) : this.clock() + LEASE_TIMEOUT;
-    current.expires = player.expires;
+    if (current) current.expires = player.expires;
     if (phase === "ready" || phase === "playing") {
       current.loaded = true;
       const channel = [...this.groupChannels].findLast(c => c.pendingMatch === current && c.groupSession.expires > this.clock());
@@ -108,7 +111,7 @@ class MatchAllocations {
     const record = this.running.get(id);
     if (!record) throw Error("Unknown active match");
     const handoffs = record.players.filter(p => this.matches.get(p.gameSession)?.match?.id === id)
-      .map(p => prepareMenuReturn(p.profile, { matches: new Map([[p.gameSession, this.matches.get(p.gameSession)]]), groupChannels: this.groupChannels, gameServer: this.gameServer }));
+      .map(p => prepareMenuReturn(p.profile, { matchKey: this.key, matches: new Map([[p.gameSession, this.matches.get(p.gameSession)]]), groupChannels: this.groupChannels, gameServer: this.gameServer }));
     for (const { games, channel, response } of handoffs) {
       for (const game of games) this.matches.delete(game);
       channel.push(response);

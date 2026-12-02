@@ -2,6 +2,7 @@
 // Group play tokens assign the menu or a match instance.
 const { Reader, varint, zigzag, string, lease, packet } = require("../wire.cjs");
 const { BUILDS } = require("../../../backend/src/build-policy.cjs");
+const { issueTicket, ticketPlayer } = require("../tickets.cjs");
 
 const ZERO_GUID = Buffer.alloc(16);
 
@@ -110,14 +111,16 @@ function matchAssignment(ticket, gameInfo) {
 }
 
 /// Opcode 44: party GUID, two grants and GameInfo. The party ID must match the request.
-function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DEFAULT_GAME_SERVER, match = undefined) {
+function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DEFAULT_GAME_SERVER, match = undefined, menuTicket = undefined) {
   if (!Buffer.isBuffer(request) || request.length !== 32) throw Error("Invalid server-token request");
   if (!Buffer.isBuffer(partyGuid) || partyGuid.length !== 16) throw Error("Invalid local party GUID");
   const profileGuid = request.subarray(16, 32);
+  // The default (menu) instance has no match, but the game server still verifies a real ticket;
+  // only tests and legacy callers fall back to the placeholder strings.
   return packet(44, Buffer.concat([
     partyGuid,
-    localGrant(match?.ticket ?? "revival-local-server-ticket"),
-    localGrant(match?.ticket ?? "revival-local-match-ticket"),
+    localGrant(match?.ticket ?? menuTicket ?? "revival-local-server-ticket"),
+    localGrant(match?.ticket ?? menuTicket ?? "revival-local-match-ticket"),
     match?.gameInfo ?? localGameInfo(profileGuid, gameServer),
   ]));
 }
@@ -135,6 +138,7 @@ function loadedMatchResponse(channel, match) {
 /// server play token. Matchmaking assignments (`matches`, keyed by the game session) take
 /// precedence over the default instance.
 function handleGroup(opcode, body, channel, issuedTokens, {
+  matchKey,
   gameServer = DEFAULT_GAME_SERVER,
   assignments = new Map(),
   matches = new Map(),
@@ -177,7 +181,11 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     return { event: "group-server-play-token-already-assigned", fields: { ...fields, assignedThroughChannel: Math.max(...assignment.delivered) } };
   }
   assignment.delivered.add(channel.channel);
-  const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match);
+  // Without a match, the client still joins the menu world, which needs a real "menu" ticket bound
+  // to this login (the game server rejects the placeholder). The key is absent only in unit tests.
+  const menuTicket = match?.ticket || !matchKey ? undefined
+    : issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims));
+  const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match, menuTicket);
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
 }
 
@@ -197,7 +205,7 @@ function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
 }
 
 /// Clears the Practice assignment and sends a menu token through the newest group channel.
-function prepareMenuReturn(profile, { matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
+function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
   const games = [...matches].filter(([, match]) => match.profile === profile).map(([game]) => game);
   if (!games.length) throw Error("No Practice assignment for this player");
   const channel = [...groupChannels]
@@ -205,7 +213,12 @@ function prepareMenuReturn(profile, { matches, groupChannels, gameServer = DEFAU
       games.includes(opened.groupSession.claims.gameSessionId)).at(-1);
   if (!channel) throw Error("The player has no group channel to receive the menu");
   const request = channel.playTokenRequest;
-  const response = serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession));
+  // The menu world verifies a real "menu" ticket; without one the client keeps its match grant and
+  // rejoins the released match world, which never finishes loading. (matchKey is absent only in tests.)
+  const menuTicket = matchKey
+    ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
+    : undefined;
+  const response = serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
   return { games, channel, response };
 }
 

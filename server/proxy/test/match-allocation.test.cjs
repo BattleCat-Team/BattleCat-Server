@@ -157,6 +157,21 @@ test("match leases track gameplay, reject foreign reports and release empty or a
   assert.equal(f.matches.size, 0);
 });
 
+test("a left report lands even after return-to-menu already cleared the assignment", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+  // Return-to-menu clears the group assignment before the game server reports the exit on session end.
+  f.matches.delete(a.claims.gameSessionId);
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "playing"), /no longer current/,
+    "a non-left report still requires a current assignment");
+  f.allocator.report(a.claims.gameSessionId, match.id, "left");  // succeeds despite the cleared entry
+  assert.throws(() => f.allocator.report(a.claims.gameSessionId, match.id, "left"), /Unknown active match member/,
+    "the roster recorded the exit, so a repeat is rejected");
+  assert.ok(b);
+});
+
 test("loaded players keep their lease during selection and while waiting for another client", () => {
   const f = setup(), a = f.join(), b = f.join();
   f.maker.finishVoting(f.lobby.id);
@@ -227,6 +242,7 @@ test("a host stop prepares every menu handoff before changing assignments", () =
   const match = f.allocator.start(f.lobby.id);
   const addGroup = p => {
     p.channel.groupSession = p.session;
+    p.channel.groupToken = p.token;
     p.channel.playTokenRequest = Buffer.concat([Buffer.alloc(16), require("../src/wire.cjs").nativeUuid(p.claims.profileId)]);
     f.groupChannels.add(p.channel);
   };
@@ -240,5 +256,7 @@ test("a host stop prepares every menu handoff before changing assignments", () =
   for (const p of [a, b]) {
     const frame = new Reader(p.channel.responses.at(-1));
     frame.number(); assert.equal(frame.number(), 44);
+    frame.bytes(16);
+    assert(verifyTicket(key, frame.string(32768), "menu", "main_1963", p.token), "the menu handoff carries a real menu ticket");
   }
 });

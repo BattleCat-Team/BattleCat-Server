@@ -84,8 +84,8 @@ function createConsole({ address, state, settings, log }) {
         match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
     }
     if (verb === "menu" && args.length === 1) {
-      const result = returnToMenu(args[0], { matches: state.matches, groupChannels: state.groupChannels,
-        gameServer: settings.gameServer });
+      const result = returnToMenu(args[0], { matchKey: settings.matchKey, matches: state.matches,
+        groupChannels: state.groupChannels, gameServer: settings.gameServer });
       log("console-menu", { profile: args[0], ...result });
       return result;
     }

@@ -77,9 +77,15 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
     return { event: "match-request-rejected", fields: { reason: "invalid-matchmaking-token" }, response: packet(1, Buffer.from([1])) };
   const practice = request.playlists.length === 1 && request.playlists[0].id.equals(PRACTICE_PLAYLIST);
   if (!practice) {
-    if (request.custom || request.playlists.some(playlist => playlist.variant || playlist.flag) ||
-        [request.map, request.mode].some(id => id && !id.equals(Buffer.alloc(16))))
-      return { event: "match-request-rejected", fields: { reason: "unsupported-custom-match" }, response: packet(1, Buffer.from([5])) };
+    // The native map/mode fields are per-request values the client always sends (the mode slot
+    // carries the requester's profile GUID, not a chosen game mode), so matchmaking is driven by
+    // the playlist. Only an explicit custom flag or a playlist variant marks an unsupported match.
+    if (request.custom || request.playlists.some(playlist => playlist.variant || playlist.flag))
+      return { event: "match-request-rejected", fields: {
+        reason: "unsupported-custom-match",
+        custom: request.custom,
+        playlists: request.playlists.map(p => ({ name: p.name, variant: p.variant, flag: p.flag })),
+      }, response: packet(1, Buffer.from([5])) };
     // The typed participant ID repeats the platform identity advertised by auth;
     // the signed matchmaking grant binds the actual player to this login.
     if (!matchmaking || participant.identityType !== 2 ||

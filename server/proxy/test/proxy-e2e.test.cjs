@@ -317,7 +317,11 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
   const party = Buffer.from("11111111111111111111111111111111", "hex");
   const profileGuid = Buffer.from("00112233445566778899aabbccddeeff", "hex");
   data(group.channel, 42, Buffer.concat([party, profileGuid]));
-  golden.groupPlayToken = (await reply()).hex;
+  // The play token carries a freshly signed "menu" ticket (random nonce + expiry), so it is not a
+  // stable golden; validate its structure instead: the xdr.menu. ticket prefix and the pvp_zone instance.
+  const playToken = (await reply()).hex;
+  assert.match(playToken, /7864722e6d656e752e/, "group play token carries a menu ticket (xdr.menu.)");
+  assert.match(playToken, /7076705f7a6f6e65/, "group play token targets the pvp_zone menu instance");
 
   const serverList = await open("server_list", "revival-local-server_list");
   data(serverList.channel, 0, lease);
