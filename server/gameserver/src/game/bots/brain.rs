@@ -181,6 +181,7 @@ pub struct BotKit {
     pub skill_weapon: Option<SkillWeapon>,
     pub stow_idle_skill: bool,
     pub held_shield: bool,
+    pub blitz_shield: bool,
     pub melee: Option<(MeleeCombat, bool)>,
     /// The raised Flash Shield, while it lasts.
     pub flash_shield: Option<FlashKit>,
@@ -200,7 +201,7 @@ impl Default for BotKit {
     fn default() -> Self {
         Self { ability: None, ultimate: None, gadget: None, purifier: None, area_weapon: None, cloaked: false, sonar_active: false,
             blocks_fire: false, speed_scale: 1., holsters_primary: false, skill_weapon: None,
-            stow_idle_skill: false, held_shield: false, melee: None, flash_shield: None, teleport: None }
+            stow_idle_skill: false, held_shield: false, blitz_shield: false, melee: None, flash_shield: None, teleport: None }
     }
 }
 
@@ -410,13 +411,12 @@ impl Roam {
     }
 
     /// `Navigation::route_over` around the closed doors.
-    fn route(&self, navigation: &Navigation, from: [f32; 3], to: [f32; 3]) -> Vec<Leg> {
-        self.route_weighted(navigation, from, to, &|_| 0.)
+    fn route(&self, can_mantle: bool, navigation: &Navigation, from: [f32; 3], to: [f32; 3]) -> Vec<Leg> {
+        self.route_weighted(can_mantle, navigation, from, to, &|_| 0.)
     }
 
-    fn route_weighted(&self, navigation: &Navigation, from: [f32; 3], to: [f32; 3], extra: &dyn Fn([f32; 3]) -> f32) -> Vec<Leg> {
-        if self.doors.is_empty() { return navigation.route_over_weighted(&self.ledges, from, to, extra); }
-        navigation.route_over_avoiding(&self.ledges, from, to, extra, &|a, b| segment_enters_forbidden(&self.doors, a, b))
+    fn route_weighted(&self, can_mantle: bool, navigation: &Navigation, from: [f32; 3], to: [f32; 3], extra: &dyn Fn([f32; 3]) -> f32) -> Vec<Leg> {
+        navigation.route_over_avoiding(&self.ledges, can_mantle, from, to, extra, &|a, b| segment_enters_forbidden(&self.doors, a, b))
     }
 
     /// Sets the areas that bots contest or defend; none sends them roaming.
@@ -540,6 +540,7 @@ pub struct Brain {
     jump_step: u8,
     jump_offset: f32,
     land_pending: bool,
+    blitz_shield: bool,
     next_slide_at: u64,
     next_jump_at: u64,
     path: Vec<Leg>,
@@ -629,7 +630,7 @@ impl Brain {
         Self { tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
-            next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
+            blitz_shield: false, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             spotted: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
             sniper_aim_since: None, shotgun_aim_since: None, spread_blend: 0., last_round: 0,
@@ -850,6 +851,10 @@ impl Brain {
             self.equip(weapon.item);
         }
         let was_throwing = self.throw_state.is_some();
+        if self.blitz_shield != me.kit.blitz_shield {
+            self.blitz_shield = me.kit.blitz_shield;
+            self.path.clear();
+        }
         self.advance_throw(me, world);
         self.decide(me, world, roam);
         let throwing = was_throwing || self.throw_state.is_some();
@@ -1195,7 +1200,7 @@ impl Brain {
 
     /// Starts a jump if grounded and not mid-traversal.
     fn start_jump(&mut self, clock: u64) {
-        if self.jump_step != 0 || !self.traverse.is_empty() { return; }
+        if self.blitz_shield || self.jump_step != 0 || !self.traverse.is_empty() { return; }
         if self.slide_left > 0 {
             self.slide_left = 0;
             self.slide_distance = 0.;
@@ -1213,7 +1218,7 @@ impl Brain {
 
     /// Starts a slide (with optional jump-cancel at its end) if grounded and not mid-traversal.
     fn start_slide(&mut self, clock: u64, cancel: bool) {
-        if self.slide_left > 0 || self.jump_step != 0 || !self.traverse.is_empty() { return; }
+        if self.blitz_shield || self.slide_left > 0 || self.jump_step != 0 || !self.traverse.is_empty() { return; }
         self.slide_left = SLIDE_RECORDS;
         self.slide_distance = 0.;
         self.slide_limit = if cancel { SLIDE_CANCEL_DISTANCE } else { MAX_SLIDE_DISTANCE };
@@ -1422,6 +1427,10 @@ impl Brain {
                 let next = match leg {
                     Leg::Walk(next) => next,
                     // A ledge reached during this record starts its mantle or drop with the next.
+                    Leg::Climb(_) if self.blitz_shield => {
+                        self.path.clear();
+                        break;
+                    }
                     Leg::Climb(_) | Leg::Drop(_) if self.position != floor_start => break,
                     Leg::Climb(ledge) | Leg::Drop(ledge) => {
                         if self.slide_left > 0 {
@@ -1576,7 +1585,7 @@ impl Brain {
                 self.sprinting = false;
             } else if self.path.is_empty() || now >= self.routed_at + ROUTE_REFRESH_MS {
                 let snapped = navigation.snap(goal).unwrap_or(goal);
-                self.path = roam.route(navigation, floor_pos, snapped);
+                self.path = roam.route(!self.blitz_shield, navigation, floor_pos, snapped);
                 self.sprinting = true;
                 self.routed_at = now;
             }
@@ -1603,7 +1612,7 @@ impl Brain {
             if let Some(objective) = objective.filter(|_| !immediate_threat) {
                 if self.path.is_empty() {
                     let goal = navigation.snap(objective.spot).unwrap_or(objective.spot);
-                    self.path = roam.route(navigation, floor_pos, goal);
+                    self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
                     roam.approaches.insert(me.conn, Approach { objective: objective.spot, staging: None, ..approach });
                     roam.claims.insert(me.conn, goal);
                     self.routed_at = now;
@@ -1619,7 +1628,7 @@ impl Brain {
         if let Some(target) = self.target && self.role == Role::Anchor && target.seen_at != now
             && let Some((spot, _)) = self.hold.filter(|&(spot, _)| distance(spot, target.position) > ANCHOR_CHASE) {
             self.target = None;
-            self.path = roam.route(navigation, floor_pos, spot);
+            self.path = roam.route(!self.blitz_shield, navigation, floor_pos, spot);
             self.routed_at = now;
             return;
         }
@@ -1659,7 +1668,7 @@ impl Brain {
                     } else {
                         roam.claim_near(me.conn, target.position, world.forbidden_zones)
                     };
-                    self.path = roam.route(navigation, floor_pos, goal);
+                    self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
                 } else if now >= self.strafe_until {
                     let difficulty = self.difficulty;
                     let low_hp = me.health_ratio < 0.45;
@@ -1831,7 +1840,7 @@ impl Brain {
                     roam.approaches.remove(&me.conn);
                     let chase = if roam.objectives.is_empty() { INVESTIGATE_CHANCE } else { KILL_CHASE_CHANCE };
                     let goal = self.choose_waypoint(me.conn, world, roam, chase);
-                    self.path = roam.route(navigation, floor_pos, goal);
+                    self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
                 }
                 self.sprinting = true;
                 self.routed_at = now;
@@ -1870,12 +1879,12 @@ impl Brain {
             Role::Hunt => {
                 roam.approaches.remove(&me.conn);
                 let goal = self.choose_waypoint(me.conn, world, roam, HUNT_CHANCE);
-                self.path = roam.route(navigation, floor_pos, goal);
+                self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
                 true
             }
             Role::Anchor => {
                 let Some(spot) = self.anchor_spot(me.conn, objective, world, roam) else { return false };
-                let path = roam.route(navigation, floor_pos, spot);
+                let path = roam.route(!self.blitz_shield, navigation, floor_pos, spot);
                 if !reaches(&path, spot) { return false; }
                 let travel = (route_length(floor_pos, &path) / RUN_SPEED * 1000.) as u64;
                 self.hold = Some((spot, me.now + travel + ANCHOR_HOLD_MS + self.random.below(ANCHOR_HOLD_SPAN_MS) as u64));
@@ -1887,7 +1896,7 @@ impl Brain {
             Role::Flank => {
                 let Some(team) = me.team else { return false };
                 let Some(staging) = self.flank_spot(me.conn, objective, floor_pos, world, roam) else { return false };
-                let path = roam.route(navigation, floor_pos, staging);
+                let path = roam.route(!self.blitz_shield, navigation, floor_pos, staging);
                 if !reaches(&path, staging) { return false; }
                 roam.lanes.insert(me.conn, lane_cells(floor_pos, &path));
                 roam.approaches.insert(me.conn, Approach { team, objective, staging: Some(staging) });
@@ -1979,7 +1988,7 @@ impl Brain {
         objective: [f32; 3], goal: [f32; 3]) {
         let goal = navigation.snap(goal).unwrap_or(goal);
         let Some(team) = me.team else {
-            self.path = roam.route(navigation, from, goal);
+            self.path = roam.route(!self.blitz_shield, navigation, from, goal);
             roam.claims.insert(me.conn, goal);
             return;
         };
@@ -1990,9 +1999,9 @@ impl Brain {
         let used: std::collections::HashSet<(i32, i32)> = teammates.iter()
             .filter_map(|(conn, _)| roam.lanes.get(conn)).flatten().copied().collect();
         let direct = if used.is_empty() {
-            roam.route(navigation, from, goal)
+            roam.route(!self.blitz_shield, navigation, from, goal)
         } else {
-            roam.route_weighted(navigation, from, goal, &|p| {
+            roam.route_weighted(!self.blitz_shield, navigation, from, goal, &|p| {
                 let free = flat_length(sub(p, from)) < LANE_FREE_NEAR_BOT || flat_length(sub(p, objective)) < LANE_FREE_NEAR_OBJECTIVE;
                 if !free && used.contains(&lane_cell(p)) { LANE_PENALTY } else { 0. }
             })
@@ -2016,8 +2025,8 @@ impl Brain {
                 + roam.crowd(point, me.conn), point)).collect();
             candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
             candidates.into_iter().take(6).find_map(|(_, point)| {
-                let path = roam.route(navigation, from, point);
-                let entry = roam.route(navigation, point, goal);
+                let path = roam.route(!self.blitz_shield, navigation, from, point);
+                let entry = roam.route(!self.blitz_shield, navigation, point, goal);
                 let reaches = |legs: &[Leg], end| legs.last().is_some_and(|leg| distance(leg.end(), end) <= 2.);
                 (reaches(&path, point) && reaches(&entry, goal)
                     && route_clearance(objective, from, &path) > 4.
@@ -2712,12 +2721,22 @@ impl Brain {
                 true
             }
             Mechanic::DeployedField(field) => {
+                let raises_blitz_shield = matches!(field.effect, FieldEffect::Shield { .. });
+                if raises_blitz_shield && (self.jump_step > 0 || self.slide_left > 0
+                    || self.slide_exit_pending || !self.traverse.is_empty()) {
+                    if forced { self.force_use = Some(ForceUse::Ability); }
+                    return false;
+                }
                 let should_use = match field.effect {
                     FieldEffect::ShockPunch { .. } => visible_enemy.is_some_and(|enemy| distance(floor_pos, enemy.position) <= 6.),
                     _ => visible_enemy.is_some_and(|e| distance(floor_pos, e.position) <= 16.)
                         || (on_objective && enemies_within(18.) >= 1),
                 };
                 if (!forced && !should_use) || (!forced && !self.random.chance(chance)) { return false; }
+                if raises_blitz_shield {
+                    self.blitz_shield = true;
+                    self.path.clear();
+                }
                 let instance = self.fresh_client_id(me.conn);
                 self.commands.push(BotCommand::SkillStart {
                     scripts: [field.deploy_script, field.equip_script, field.equip_script],
@@ -4408,6 +4427,22 @@ mod tests {
         }
         assert!(saw_slide || saw_crouch, "bot must slide or crouch under a low ceiling");
         assert!(!jumped_under, "bot must not jump-cancel into a low ceiling");
+    }
+
+    #[test]
+    fn blitz_shield_blocks_jump_and_slide_until_lowered() {
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 13);
+        brain.blitz_shield = true;
+        brain.start_jump(1000);
+        brain.start_slide(1000, true);
+        assert!(brain.actions.is_empty());
+        assert_eq!((brain.jump_step, brain.slide_left), (0, 0));
+
+        brain.blitz_shield = false;
+        brain.start_slide(2000, true);
+        assert!(brain.slide_left > 0);
+        brain.start_jump(2200);
+        assert!(brain.jump_step > 0);
     }
 
     #[test]

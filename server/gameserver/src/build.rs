@@ -112,6 +112,8 @@ pub struct Events {
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
     pub kill_reaction: Option<u16>,
+    pub mvp_emoji_vote: u16,
+    pub mvp_emoji_update: u16,
     /// The client's game clock in whole seconds (S3 334); the respawn timer is stamped with it.
     pub game_clock: Option<u16>,
     /// A dead agent's respawn and forced-respawn countdowns for the death screen (S3 480).

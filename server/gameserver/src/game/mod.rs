@@ -177,6 +177,7 @@ pub struct Member {
     stats: match_roster::Stats,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
+    mvp_emoji: Option<(usize, Id)>,
     /// What this player's visibility sensor holds.
     sensor: Sensor,
     /// One pool for all other players' deployed NPCs in this client's world.
@@ -237,7 +238,7 @@ impl Member {
             latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
 

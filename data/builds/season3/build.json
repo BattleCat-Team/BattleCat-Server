@@ -49,6 +49,8 @@
     "gameplayStatisticsUpdate": 24,
     "deathInfo": 34,
     "killReaction": 476,
+    "mvpEmojiVote": 492,
+    "mvpEmojiUpdate": 491,
     "gameClock": 334,
     "respawnTimer": 480,
     "scoreFeedback": 6,

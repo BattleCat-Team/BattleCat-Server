@@ -117,6 +117,7 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Bots cl
 - Bots sprint along their routes (state 3, about 7.5 m/s, as logged clients do) and run for moves under 4 m, until they face their way, while they see their target and within the weapon's `myShootSprintDelayMS` after a round.
 - They climb only over the navigation mesh's mantle links (up to 2.15 m) and drop off any ledge. A route ends where its walk falls short of a ledge, so the traversal starts at the ledge itself; a mantle rises along the wall before stepping on top, a drop runs past the lip before falling.
 - A mantling bot faces the wall until it stands on top and, like a client, does not fire or plan a route while it mantles or drops.
+- Bots wait for jumps, slides and ledge traversal to finish before raising Blitz Shield. While it is raised, they route around mantles and cannot jump or slide.
 - Records keep exact 16 ms spacing whatever the server tick's timing, so observers do not extrapolate and correct.
 - Escort's unreached checkpoint doors are walls: no route crosses them.
 

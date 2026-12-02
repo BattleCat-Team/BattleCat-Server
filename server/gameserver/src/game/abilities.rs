@@ -318,8 +318,12 @@ impl Abilities {
         self.holsters_primary(now) || self.status.is_some_and(|status| now < status.until && status.kind.blocks_fire)
     }
 
-    pub(super) fn holsters_primary(&self, now: u64) -> bool {
+    pub(super) fn blitz_shield_active(&self) -> bool {
         self.ability_field.is_some_and(|field| field.shield_part().is_some())
+    }
+
+    pub(super) fn holsters_primary(&self, now: u64) -> bool {
+        self.blitz_shield_active()
             || self.flash_shield_active(now)
             || self.equipped.is_some()
     }
@@ -327,7 +331,7 @@ impl Abilities {
     /// Bot movement uses metres per second. These scales apply to running and strafing.
     pub(super) fn bot_speed_scale(&self, now: u64) -> f32 {
         let mut scale: f32 = 1.;
-        if self.ability_field.is_some_and(|field| field.shield_part().is_some()) {
+        if self.blitz_shield_active() {
             scale = scale.min(0.78);
         }
         if self.flash_shield_active(now) || self.equipped.is_some_and(EquippedSkill::has_object) {

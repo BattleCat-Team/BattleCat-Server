@@ -104,7 +104,8 @@
       "spreadDegrees": 0,
       "maxRotationDegrees": 1440,
       "rotationAccelerationDegrees": 1080,
-      "firingAngleDegrees": 22.5
+      "firingAngleDegrees": 22.5,
+      "weaponItem": "3AB3094D62A00C860002BF485410CAFE"
     }
   }
 }

@@ -510,6 +510,10 @@ impl Instance {
             self.share_reaction(index, &event.message.body);
             return;
         }
+        if let Input::Client { event, .. } = &input && event.message.opcode == self.members[index].member.build.events.mvp_emoji_vote {
+            self.share_mvp_emoji(index, &event.message.body);
+            return;
+        }
         if let Input::Client { event, .. } = &input && Some(event.message.opcode) == self.members[index].member.build.events.weapon_pickup {
             self.swap_weapon(index, &event.message.body);
             return;
@@ -2802,24 +2806,30 @@ impl Instance {
         let (attacker_profile, victim_profile) = (attacker.admission.player.profile.clone(), victim.admission.player.profile.clone());
         let firearm = matches!(crate::content::get().weapon_group(weapon),
             Some(Pistol | AssaultRifle | SubMachinegun | LightMachinegun | Shotgun | SniperRifle | Rifle));
-        let (death_weapon, skill, combat_source, damage_type, was_killed_by_skill) = if hit.melee {
-            (weapon, Id::NULL, COMBAT_SOURCE_MELEE, DAMAGE_TYPE_INVALID, false)
+        let (death_weapon, skill, combat_source, damage_type) = if hit.melee {
+            (weapon, Id::NULL, COMBAT_SOURCE_MELEE, DAMAGE_TYPE_INVALID)
         } else if let DamageKind::Burn { death_weapon } = kind {
-            // `bc_deathscreen` N317565 shows `Loc_Incendiary` ("Incendiary Rounds") when `skill` is null and
-            // `damage_type == BURN`, and `bc_kill_screen` N317068 explicitly keeps firearm-ignited burns on
-            // the 3D weapon preview (Incendiary Rounds has no 2D killcam texture in the client assets).
-            // Keep `was_killed_by_skill = false` so the killfeed shows only the single burn icon.
-            (death_weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN, false)
+            if let Some(crate::content::Mechanic::DeployedNpc(npc)) =
+                crate::content::get().ability(weapon).and_then(|ability| ability.mechanic)
+                && let Some(drone) = npc.incinerator {
+                // The native kill feed uses the patch skill icon before the generic burn icon.
+                (death_weapon, drone.patch_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN)
+            } else {
+                // `bc_deathscreen` N317565 shows `Loc_Incendiary` ("Incendiary Rounds") when `skill` is null and
+                // `damage_type == BURN`, and `bc_kill_screen` N317068 explicitly keeps firearm-ignited burns on
+                // the 3D weapon preview (Incendiary Rounds has no 2D killcam texture in the client assets).
+                (death_weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_BURN)
+            }
         } else if weapon == Id::NULL && attacker_conn == victim_conn {
-            (Id::NULL, Id::NULL, COMBAT_SOURCE_ENVIRONMENT, DAMAGE_TYPE_FALL, false)
+            (Id::NULL, Id::NULL, COMBAT_SOURCE_ENVIRONMENT, DAMAGE_TYPE_FALL)
         } else if firearm || weapon == Id::NULL {
-            (weapon, Id::NULL, COMBAT_SOURCE_INVALID, DAMAGE_TYPE_INVALID, false)
+            (weapon, Id::NULL, COMBAT_SOURCE_INVALID, DAMAGE_TYPE_INVALID)
         } else if let Some(crate::content::Mechanic::ThrownImpact(grenade)) = crate::content::get().ability(weapon).and_then(|a| a.mechanic) {
             // Grenades carry their native impact SkillScript UID so `bc_deathscreen` N317565 resolves their
             // localized name and N303474 skips `bc_weapon_group_name(Grenade)` ("Empty") in favor of `DEVICE`.
-            (weapon, grenade.impact_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID, false)
+            (weapon, grenade.impact_script, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID)
         } else {
-            (weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID, false)
+            (weapon, Id::NULL, COMBAT_SOURCE_SKILLSCRIPT, DAMAGE_TYPE_INVALID)
         };
         let log = &self.log;
         for seat in &mut self.members {
@@ -2838,14 +2848,50 @@ impl Instance {
             };
             let frames = super::damage_feedback::Death { record, attacker, victim, attacker_profile: &attacker_profile,
                 victim_profile: &victim_profile, attacker_team, victim_team, skill, weapon: death_weapon, position,
-                combat_source, damage_type, melee: hit.melee, headshot: hit.part == TargetPart::Head,
-                was_killed_by_skill }.message(member.build, &mut member.ids);
+                combat_source, damage_type, melee: hit.melee, headshot: hit.part == TargetPart::Head }.message(member.build, &mut member.ids);
             // Send `KillSync` (mask 0x14: death-info group + health 0) to every playing member including
             // the victim so the victim's own `AgentKilledListener` scripts (e.g. Revved Reload) fire on death.
             let clock = member.server_clock() as i64;
             let killed = super::damage_feedback::KillSync { victim, attacker, weapon, clock, position }.message(member.build, &mut member.ids);
             seat.send(("player-death", frames), log);
             seat.send(("player-killed", killed), log);
+        }
+    }
+
+    fn share_mvp_emoji(&mut self, index: usize, body: &[u8]) {
+        use super::match_info::GameModeState::{PostGamePlayerPresentation, PostGameResults};
+        let Some(flow) = &self.match_flow else { return; };
+        if !matches!(flow.current(crate::game::time::now()).state, PostGamePlayerPresentation | PostGameResults) { return; }
+        let sender = &self.members[index].member;
+        let Some(team) = sender.team else { return; };
+        if !sender.ready || sender.mvp_emoji.is_some() { return; }
+        let Ok(emoji) = super::mvp::Emoji::read(body) else { return; };
+        if emoji.sender != LOCAL_PLAYER || emoji.item == Id::NULL || emoji.item.high == LOCAL_PLAYER.high { return; }
+        let Some(target_conn) = sender.remotes.iter().find_map(|(&conn, remote)| {
+            remote.as_ref().filter(|remote| remote.entity == emoji.target).map(|_| conn)
+        }) else { return; };
+        if !self.members.iter().any(|seat| seat.member.conn() == target_conn
+            && seat.member.ready && seat.member.team == Some(team)) { return; }
+        self.members[index].member.mvp_emoji = Some((target_conn, emoji.item));
+
+        let mut votes = std::collections::BTreeMap::<usize, Vec<Id>>::new();
+        for seat in &self.members {
+            if seat.member.team == Some(team) && let Some((target, item)) = seat.member.mvp_emoji {
+                votes.entry(target).or_default().push(item);
+            }
+        }
+        let log = &self.log;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if !member.ready || member.team != Some(team) || member.brain.is_some() { continue; }
+            let tally: Vec<_> = votes.iter().filter_map(|(&target, emojis)| {
+                let entity = if target == member.conn() { LOCAL_PLAYER } else {
+                    member.remotes.get(&target)?.as_ref()?.entity
+                };
+                Some((entity, emojis.clone()))
+            }).collect();
+            let frames = super::mvp::emoji_update(member.build, &tally, &mut member.ids);
+            seat.send(("mvp-emoji", frames), log);
         }
     }
 
@@ -3623,7 +3669,7 @@ impl Instance {
                 if !player.alive() || distance(patch.position, player.position.position) > patch.radius { continue; }
                 let next_tick = gameplay.burning.filter(|burn| burn.incarnation == player.incarnation)
                     .map_or(now + patch.tick_ms, |burn| burn.next_tick);
-                gameplay.burning = Some(Burning { incendiary: gameplay.burning.is_some_and(|burn| burn.incendiary), source: patch.source, weapon: patch.weapon, death_weapon: patch.weapon, incarnation: player.incarnation,
+                gameplay.burning = Some(Burning { incendiary: false, source: patch.source, weapon: patch.weapon, death_weapon: patch.weapon, incarnation: player.incarnation,
                     origin: patch.position, until: now + patch.burn_ms, next_tick, damage: patch.damage, tick_ms: patch.tick_ms,
                     status: gameplay.burning.and_then(|burn| burn.status) });
             }
@@ -6113,7 +6159,7 @@ mod tests {
                 let now = member.server_clock();
                 let mut device = super::super::skills::Deployment::accepted(&request, npc, ability.item, request.input_clock, now - 2000 - npc.spawn_delay_ms,
                     Id { low: 0x401, ..LOCAL_PLAYER }, Id { low: 0x402, ..LOCAL_PLAYER });
-                member.ids.add(&device.npc_resources()); member.ids.add(&[device.instance, device.entity]);
+                member.ids.add(&device.npc_resources()); member.ids.add(&device.graph_ids());
                 device.update(LOCAL_PLAYER, now - 2000, 0, build, &member.ids);
                 device.update(LOCAL_PLAYER, now - 1999, 0, build, &member.ids);
                 member.gameplay.as_mut().unwrap().player.abilities.deployment = Some(device);
@@ -7679,7 +7725,7 @@ mod tests {
                 spawn.end.position = [hit[0] + if case == 8 { 3. } else { 0. }, hit[1] - 2.05, hit[2]];
                 let mut deployment = super::super::skills::Deployment::accepted(&spawn, npc, ability.item,
                     spawn.input_clock, now - 1000, Id { low: 0x501 + case, ..LOCAL_PLAYER }, Id { low: 0x601 + case, ..LOCAL_PLAYER });
-                owner.ids.add(&[deployment.instance, deployment.entity]);
+                owner.ids.add(&deployment.graph_ids());
                 owner.ids.add(&deployment.npc_resources());
                 deployment.update(LOCAL_PLAYER, now, 0, build, &owner.ids);
                 deployment.update(LOCAL_PLAYER, now + 1, 0, build, &owner.ids);

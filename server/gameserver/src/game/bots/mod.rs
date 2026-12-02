@@ -452,6 +452,7 @@ impl Member {
             skill_weapon,
             stow_idle_skill: player.abilities.equipped.is_some_and(|skill| skill.waiting_for_first_shot() || skill.ability_cooldown().is_some()),
             held_shield: player.abilities.shield_part().is_some(),
+            blitz_shield: player.abilities.blitz_shield_active(),
             melee: build.combat.melee.and_then(|melee| {
                 let shield = player.abilities.shield_part().is_some();
                 let special = !player.abilities.holsters_primary(now) && player.melee_special_damage().is_some();

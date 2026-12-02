@@ -104,7 +104,6 @@ pub struct Death<'a> {
     pub damage_type: i32,
     pub melee: bool,
     pub headshot: bool,
-    pub was_killed_by_skill: bool,
 }
 
 /// A victim's emoji reaction to their death. The S3 handler (17fc530 → 1b70df0) sets the emoji on
@@ -168,10 +167,10 @@ impl Death<'_> {
         w.int(self.damage_type);
         w.int(0);
         // S3 +312 marks the kill feed entry (`1804070`, flag bit 0) and the death screen's IsHeadshot (DeathInfo
-        // +640); +313 and +314 follow, the latter WasKilledBySkill.
+        // +640). The two extra kill feed flags are clear.
         w.boolean(self.headshot);
         w.boolean(false);
-        w.boolean(self.was_killed_by_skill);
+        w.boolean(false);
         if codec == Codec::Season3 { w.uint(0); } // Assists.
     }
 }
@@ -361,7 +360,7 @@ mod tests {
             attacker_team: Some(Team::Bravo), victim_team: Some(Team::Alpha),
             skill: Id::NULL, weapon, position: [-779.84, 26.55, 278.03],
             combat_source: COMBAT_SOURCE_INVALID, damage_type: DAMAGE_TYPE_INVALID,
-            melee: false, headshot: false, was_killed_by_skill: false };
+            melee: false, headshot: false };
         for (codec, original, alpha_kill) in [
             (Codec::Season2, fixture!("season2-player-death-raw"), fixture!("season2-player-death-alpha-raw")),
             (Codec::Season3, fixture!("season3-player-death-raw"), fixture!("season3-player-death-alpha-raw")),
