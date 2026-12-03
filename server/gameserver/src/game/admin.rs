@@ -33,6 +33,25 @@ pub enum Field {
     Hex(Vec<u8>),
 }
 
+/// Which bot(s) in a match a `botctl` command targets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotTarget {
+    All,
+    Team(Team),
+    Conn(usize),
+    Name(String),
+}
+
+/// An action run by `botctl` on one or more bots in a match.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BotAction {
+    List,
+    Player(Box<Command>),
+    Mode(super::bots::ControlMode),
+    Move([f32; 3]),
+    Use(super::bots::ForceUse),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     State,
@@ -49,6 +68,8 @@ pub enum Command {
     BotAmmo(bool),
     /// A player command (kit, unlimited, charge, refill, heal, health, spawn) run on every bot of the session's match.
     Bots(Box<Command>),
+    /// Inspect or control one or more bots in the session's match.
+    BotControl { target: BotTarget, action: BotAction },
     /// Faction, ability and optionally weapons or gadget (`none` removes it); respawns the player.
     Kit { faction: i32, ability: Option<Id>, primary: Option<Id>, secondary: Option<Id>, gadget: Option<Option<Id>> },
     FastMatch,
@@ -91,6 +112,38 @@ impl Command {
                 ensure!(matches!(command, Self::Kit { .. } | Self::Unlimited(_) | Self::Charge(_) | Self::Refill | Self::Heal | Self::Health(_) | Self::Spawn(_)),
                     "bots runs kit, unlimited, charge, refill, heal, health or spawn");
                 Self::Bots(Box::new(command))
+            }
+            ("botctl", ["list"]) => Self::BotControl { target: BotTarget::All, action: BotAction::List },
+            ("botctl", [target, action, rest @ ..]) => {
+                let target = if target.eq_ignore_ascii_case("all") {
+                    BotTarget::All
+                } else if target.eq_ignore_ascii_case("alpha") {
+                    BotTarget::Team(Team::Alpha)
+                } else if target.eq_ignore_ascii_case("bravo") {
+                    BotTarget::Team(Team::Bravo)
+                } else if let Ok(conn) = target.parse::<usize>() {
+                    BotTarget::Conn(conn)
+                } else {
+                    BotTarget::Name((*target).to_owned())
+                };
+                let action = match (*action, rest) {
+                    ("mode", ["auto"]) => BotAction::Mode(super::bots::ControlMode::Auto),
+                    ("mode", ["hold"]) => BotAction::Mode(super::bots::ControlMode::Hold),
+                    ("mode", ["passive"]) => BotAction::Mode(super::bots::ControlMode::Passive),
+                    ("mode", ["combat"]) => BotAction::Mode(super::bots::ControlMode::Combat),
+                    ("move", [x, y, z]) => BotAction::Move([finite(x)?, finite(y)?, finite(z)?]),
+                    ("use", ["ability"]) => BotAction::Use(super::bots::ForceUse::Ability),
+                    ("use", ["ultimate"]) => BotAction::Use(super::bots::ForceUse::Ultimate),
+                    ("use", ["gadget"]) => BotAction::Use(super::bots::ForceUse::Gadget),
+                    (verb, args) => {
+                        let command = Self::parse(verb, args)?.with_context(|| format!("unknown botctl action {verb:?}"))?;
+                        ensure!(matches!(command, Self::Kit { .. } | Self::Unlimited(_) | Self::Charge(_) | Self::Refill
+                            | Self::Heal | Self::Health(_) | Self::Spawn(_) | Self::Godmode(_) | Self::Kill),
+                            "botctl runs list, mode, move, use, kit, unlimited, charge, refill, heal, health, spawn, godmode or kill");
+                        BotAction::Player(Box::new(command))
+                    }
+                };
+                Self::BotControl { target, action }
             }
             ("fastmatch", []) => Self::FastMatch,
             ("kit", [faction, options @ ..]) => {
@@ -152,7 +205,7 @@ impl Command {
                     .context("timeleft takes whole seconds from 1 to 86400")?;
                 Self::TimeLeft(Duration::from_secs(seconds))
             }
-            ("godmode" | "ammo" | "botammo" | "bots" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
+            ("godmode" | "ammo" | "botammo" | "bots" | "botctl" | "fastmatch" | "kit" | "state" | "team" | "teamsync" | "ev" | "health" | "kill" | "heal" | "charge" | "refill" | "unlimited" | "spawn" | "timeleft" | "score" | "bot" | "mirror" | "redress", _) => bail!("wrong arguments for {verb}; see help"),
             _ => return Ok(None),
         }))
     }
@@ -259,7 +312,7 @@ impl Member {
         }
         let practice = practice.as_mut().context("only a gameplay world has a player to change")?;
         let frames = match command {
-            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) => unreachable!("the instance handles world commands"),
+            Command::Team(_) | Command::TeamSync | Command::Score(..) | Command::BotAmmo(_) | Command::Bots(_) | Command::BotControl { .. } => unreachable!("the instance handles world commands"),
             Command::FastMatch => bail!("fastmatch requires a match world"),
             Command::Godmode(enabled) => { practice.player.godmode = *enabled; Vec::new() }
             Command::InfiniteAmmo(enabled) => practice.player.set_infinite_ammo(build, *enabled, ids),

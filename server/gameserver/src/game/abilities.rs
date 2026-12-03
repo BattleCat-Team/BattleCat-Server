@@ -318,8 +318,12 @@ impl Abilities {
         self.holsters_primary(now) || self.status.is_some_and(|status| now < status.until && status.kind.blocks_fire)
     }
 
-    pub(super) fn holsters_primary(&self, now: u64) -> bool {
+    pub(super) fn blitz_shield_active(&self) -> bool {
         self.ability_field.is_some_and(|field| field.shield_part().is_some())
+    }
+
+    pub(super) fn holsters_primary(&self, now: u64) -> bool {
+        self.blitz_shield_active()
             || self.flash_shield_active(now)
             || self.equipped.is_some()
     }
@@ -327,7 +331,7 @@ impl Abilities {
     /// Bot movement uses metres per second. These scales apply to running and strafing.
     pub(super) fn bot_speed_scale(&self, now: u64) -> f32 {
         let mut scale: f32 = 1.;
-        if self.ability_field.is_some_and(|field| field.shield_part().is_some()) {
+        if self.blitz_shield_active() {
             scale = scale.min(0.78);
         }
         if self.flash_shield_active(now) || self.equipped.is_some_and(EquippedSkill::has_object) {
@@ -357,6 +361,8 @@ impl Abilities {
     }
 
     /// The granted ultimate `(instance, item_type)` when fully charged, supported, and not active or locked.
+    pub fn charge(&self) -> i32 { self.ultimate_charge }
+
     pub fn ultimate_ready(&self, build: &Build, inventory: &Inventory, now: u64) -> Option<(Id, Id)> {
         if self.locked(now) || self.equipped.is_some() || self.field.is_some() || self.flash_shield.is_some()
             || self.ultra_refill.is_some_and(|refill| now < refill.at) {
@@ -379,6 +385,21 @@ impl Abilities {
         skill.flame()?;
         let skills = inventory.skill_items()?;
         skills.into_iter().find(|&(item, _)| item == skill.item).map(|(_, item_type)| item_type)
+    }
+
+    /// Active ultimate item type that dies with this player (equipped ultimates, Flash Shield,
+    /// or a deployed-field ultimate still in its pre-deployment activation).
+    pub fn active_ultimate(&self, inventory: &Inventory, now: u64) -> Option<Id> {
+        if let Some(skill) = self.equipped.filter(|skill| skill.ability_cooldown().is_none() && !skill.expired(now)) {
+            return inventory.skill_items()?.into_iter().find(|&(item, _)| item == skill.item).map(|(_, item_type)| item_type);
+        }
+        if let Some(shield) = self.flash_shield.filter(|shield| !shield.expired(now)) {
+            return Some(shield.item);
+        }
+        if let Some(field) = self.field.filter(|field| !field.deployed() && !field.expired(now)) {
+            return Some(field.item_type());
+        }
+        None
     }
 
     /// Whether a cloak status (Digital Ghillie Suit) is currently active.
@@ -508,7 +529,7 @@ impl Abilities {
         let destroyed = deployment.damage(damage, now);
         let delay = deployment.refill_delay(self.refill);
         self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
-        self.shown.push(Shown::DeploymentHealth(*deployment));
+        if deployment.linked() { self.shown.push(Shown::DeploymentHealth(*deployment)); }
         destroyed
     }
 
@@ -753,6 +774,20 @@ impl Abilities {
                 return Some(frames);
             }
         }
+        if EquippedSkill::is_round_script(request, skills, build) {
+            if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
+                && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
+                && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
+                && skills::ballistic::distance(origin, position) <= 4.
+                && let Some(&(_, item_type)) = skills.iter().find(|&&(item, _)| item == skill.item)
+                && let Some(flight) = skills::ballistic::Flight::new(item_type, config, origin, std::array::from_fn(|i| origin[i] + direction[i]), now) {
+                self.projectiles.push(flight);
+                self.fired(skill.item, now);
+            }
+            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
+            frames.extend(request.message(ids, build));
+            return Some(frames);
+        }
         // An accepted device use gets no reply: announcing its trajectory instance would make the
         // throw, which names that instance as its first object, look like a reused ID.
         if let Some((_, Mechanic::DeployedNpc(npc))) = granted_item(build, inventory)
@@ -769,20 +804,6 @@ impl Abilities {
             && request.scripts[0] == thrown.equip_script {
             let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
             frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
-            return Some(frames);
-        }
-        if EquippedSkill::is_round_script(request, skills, build) {
-            if let Some(skill) = self.equipped.filter(|skill| skill.can_fire(now, self.rev_rpm) && self.projectiles.len() < 16)
-                && let Some(config) = skill.projectile().filter(|config| config.round_scripts[0] == request.scripts[0])
-                && let Some((origin, direction)) = request.arguments.first().and_then(|argument| skills::ballistic::launch(&argument.text))
-                && skills::ballistic::distance(origin, position) <= 4.
-                && let Some(&(_, item_type)) = skills.iter().find(|&&(item, _)| item == skill.item)
-                && let Some(flight) = skills::ballistic::Flight::new(item_type, config, origin, std::array::from_fn(|i| origin[i] + direction[i]), now) {
-                self.projectiles.push(flight);
-                self.fired(skill.item, now);
-            }
-            let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-            frames.extend(request.message(ids, build));
             return Some(frames);
         }
         let (item, timed) = EquippedSkill::matches(request, skills)?;
@@ -992,6 +1013,17 @@ impl Abilities {
             }
             frames.extend(self.remove_grenade(build, index, ids));
         }
+        frames
+    }
+
+    /// Disarms and removes one placed mine or C4 charge (e.g. from EMP or Lockout) without exploding it.
+    pub fn disarm_placed(&mut self, build: &Build, instance: Id, ids: &IdTable) -> Vec<u8> {
+        let Some(index) = self.grenades.iter().position(|active| active.impact == Some(instance)
+            && (active.grenade.waiting_mine() || active.grenade.waiting_c4())) else { return Vec::new() };
+        let mut frames = if self.grenades[index].grenade.waiting_mine() {
+            skills::stop(build, LOCAL_PLAYER, instance, ids)
+        } else { Vec::new() };
+        frames.extend(self.remove_grenade(build, index, ids));
         frames
     }
 
@@ -1283,11 +1315,13 @@ impl Abilities {
         if ends_ultimates {
             if let Some(field) = self.field { frames.extend(self.end_field(field, build, inventory, ids, now)); }
             if self.flash_shield.is_some() { frames.extend(self.end_flash_shield(build, inventory, ids, Some(now))); }
-            if self.equipped.is_some() { frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence())); }
+        }
+        if self.equipped.is_some_and(|skill| ends_ultimates || skill.ability_cooldown().is_some()) {
+            frames.extend(self.finish_ultimate(build, ids, now, true, inventory.sequence()));
         }
         if self.ability_field.is_some() { frames.extend(self.end_ability_field(build, inventory, ids, now)); }
         frames.extend(self.end_status(build, ids, now));
-        for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some()) {
+        for active in self.grenades.iter_mut().filter(|active| active.grenade.pulse.is_some() || active.grenade.area_heal.is_some()) {
             active.grenade.explode_at = active.grenade.explode_at.min(now);
         }
         frames
@@ -1419,7 +1453,7 @@ impl Abilities {
     }
 
     /// Bots own no graph runtime to request their persistent objects or confirm a return to their weapon.
-    pub(super) fn sync_bot_objects(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable) {
+    pub(super) fn sync_bot_objects(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable, now: u64) {
         self.remove_object(build, ids);
         if let Some(skill) = self.equipped.as_mut().filter(|skill| skill.has_object() && skill.object().is_none()) {
             skill.attach(inventory.instance(), LOCAL_PLAYER, ids, build);
@@ -1439,6 +1473,8 @@ impl Abilities {
                 self.shown.push(Shown::GrenadeObject(object));
             }
         }
+        let wire_shown = self.shock_wire.spawn_bot_objects(build, ids, &mut || inventory.instance(), self.refill, now);
+        self.shown.extend(wire_shown);
     }
 
     pub fn admin_charge(&mut self, build: &Build, inventory: &Inventory, charge: i32, ids: &IdTable) -> anyhow::Result<Vec<u8>> {

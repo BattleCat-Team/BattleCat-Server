@@ -6,6 +6,8 @@
     "impactScript": "5C421F5C5FCA0923000314C6F85D27D3",
     "variant": 0,
     "maxFuseMs": 1500,
+    "drawMs": 500,
+    "deployMs": 500,
     "effect": {
       "kind": "flash",
       "radius": 20,

@@ -79,6 +79,7 @@ pub struct Deployment {
     yaw: f32,
     drone: Option<DroneFlight>,
     next_shot: u64,
+    turret_firing: bool,
     tracking: super::turret::Tracking,
     hunter: Option<crate::build::SpiderbotHunter>,
     /// The v1 Spiderbot jumped at this player (connection): its shock starts at this server clock, and
@@ -121,7 +122,7 @@ impl Deployment {
             launch_yaw, landing_rotation, counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(if npc.flying_turret.is_some() { above(request.end.position, npc.spawn_height) } else { request.end.position },
                 |drone| drone.origin), stepped_at: deploy_at, linked_at: 0, animated: false, yaw, drone,
-            next_shot: 0, tracking: super::turret::Tracking::new(yaw), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
+            next_shot: 0, turret_firing: false, tracking: super::turret::Tracking::new(yaw), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -133,6 +134,9 @@ impl Deployment {
 
     /// The player the bot jumped at.
     pub fn prey(&self) -> Option<usize> { self.prey.map(|(victim, _)| victim) }
+
+    /// Clears a dead or missing target lock so Legion can acquire another enemy.
+    pub fn clear_prey(&mut self) { self.prey = None; }
 
     /// The jumped-at player once the jump has landed.
     pub fn shocking(&self, now: u64) -> Option<usize> {
@@ -195,6 +199,9 @@ impl Deployment {
     pub fn resources(npc: &DeployedNpc) -> Vec<Id> {
         let mut resources = vec![npc.deploy_script, npc.equip_script, npc.npc_template, npc.health_attribute];
         if let Some(drone) = npc.incinerator { resources.extend([drone.proxy_template, drone.proxy_script]); }
+        if let Some(weapon_type) = npc.turret.and_then(|turret| turret.weapon_item) {
+            resources.extend([crate::game::npc::PLAYER_FACTION, weapon_type]);
+        }
         resources
     }
 
@@ -221,6 +228,9 @@ impl Deployment {
         let mut ids = vec![instance, entity];
         if npc.spawn_in_child { ids.push(super::first_child(instance)); }
         if npc.incinerator.is_some() { ids.extend([Id { low: entity.low + 1, ..entity }, super::first_child(instance)]); }
+        if npc.turret.and_then(|turret| turret.weapon_item).is_some() {
+            ids.push(crate::game::npc::turret_weapon_id(instance));
+        }
         ids
     }
 
@@ -278,6 +288,9 @@ impl Deployment {
                     for node in nodes { frames.extend(events::wait_for_source(build, actor, self.spawn_instance(), node, ids)); }
                 }
                 frames.extend(self.turret_metadata(build, ids));
+                if let Some(weapon_type) = self.npc.turret.and_then(|turret| turret.weapon_item) {
+                    frames.extend(crate::game::npc::turret_weapon_setup(build, ids, self.entity, self.instance, weapon_type));
+                }
                 if let Some(drone) = self.npc.incinerator {
                     let proxy = self.proxy().expect("drone proxy");
                     let mut w = Writer::with_ids(ids);
@@ -331,6 +344,11 @@ impl Deployment {
     }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Linked }
+
+    /// Whether the device has hit the ground (including while unfolding during `spawn_delay_ms` or `Spawning`).
+    pub fn landed(&self, now: u64) -> bool {
+        self.phase != Phase::Flying || now >= self.deploy_at.saturating_sub(self.npc.spawn_delay_ms)
+    }
 
     /// Hijack: the device serves `team` and its player from now on.
     pub fn take_over(&mut self, by: usize, team: Option<crate::game::team::Team>) {
@@ -455,10 +473,28 @@ impl Deployment {
         let delta: [f32; 3] = std::array::from_fn(|i| goal[i] - from[i]);
         let distance = super::ballistic::distance(from, goal);
         if distance < 0.001 || budget < 0.001 { return None; }
-        let to = std::array::from_fn(|i| from[i] + delta[i] * (budget / distance).min(1.));
-        if collision.is_some_and(|map| map.obstacle(above(from, height), above(to, height)).is_some()) { return None; }
+        let step = (budget / distance).min(1.);
+        let direct = std::array::from_fn(|i| from[i] + delta[i] * step);
+        let clear = |to: [f32; 3]| collision.is_none_or(|map| map.obstacle(above(from, height), above(to, height)).is_none());
+        let to = if clear(direct) {
+            direct
+        } else {
+            // Steer around corners or over low cover instead of stalling in mid-air until chaseMs expires.
+            let len = budget.min(distance);
+            let yaw = delta[0].atan2(delta[2]);
+            let candidates = [
+                [from[0] + delta[0] * step, from[1] + len * 0.65, from[2] + delta[2] * step],
+                [from[0] + (yaw + 0.65).sin() * len, from[1] + delta[1] * step * 0.5, from[2] + (yaw + 0.65).cos() * len],
+                [from[0] + (yaw - 0.65).sin() * len, from[1] + delta[1] * step * 0.5, from[2] + (yaw - 0.65).cos() * len],
+                [from[0] + (yaw + 1.25).sin() * len, from[1], from[2] + (yaw + 1.25).cos() * len],
+                [from[0] + (yaw - 1.25).sin() * len, from[1], from[2] + (yaw - 1.25).cos() * len],
+            ];
+            let Some(chosen) = candidates.into_iter().find(|&c| clear(c)) else { return None; };
+            chosen
+        };
+        let moved: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
         // A straight climb keeps the heading.
-        if delta[0].hypot(delta[2]) > 0.001 { self.yaw = delta[0].atan2(delta[2]); }
+        if moved[0].hypot(moved[2]) > 0.001 { self.yaw = moved[0].atan2(moved[2]); }
         self.pos = to;
         Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to, speed, self.yaw))
     }
@@ -504,6 +540,12 @@ impl Deployment {
         // After a pause the cadence restarts from now, so missed rounds never come out as a burst.
         let base = if now < self.next_shot + turret.tick_ms { self.next_shot } else { now };
         self.next_shot = base + turret.tick_ms;
+        true
+    }
+
+    pub fn set_turret_firing(&mut self, firing: bool) -> bool {
+        if self.turret_firing == firing { return false; }
+        self.turret_firing = firing;
         true
     }
 
@@ -742,12 +784,20 @@ impl Deployment {
     }
 
     /// The device as its former owner's client must see it after a Hijack: the same entity, created
-    /// again under another owner, because that client derives a device's side from its owner.
+    /// again under another owner with no link to the former owner's deploy graph, so the HUD treats it as hostile.
     pub fn recreated(&self, owner: Id, clock: i64, build: &Build, ids: &IdTable) -> Vec<u8> {
-        let mut frames = self.spawn(build, owner, ids);
+        let [x, y, z] = self.pos;
+        let mut frames = crate::game::npc::Npc {
+            entity: self.entity, template: self.npc.npc_template,
+            spawn: crate::content::Spawn { position: [x, y + if self.drone.is_some() || self.npc.flying_turret.is_some() { 0. } else { self.npc.spawn_height }, z], angle: self.yaw },
+            owner, instance: Id::NULL,
+        }.create(build, ids);
         frames.extend(events::npc_health_snapshot(build, self.entity, clock, self.health.ceil() as i32, &self.npc, ids));
         frames.extend(self.replicated(build, ids));
         frames.extend(self.turret_metadata(build, ids));
+        if let Some(weapon_type) = self.npc.turret.and_then(|turret| turret.weapon_item) {
+            frames.extend(crate::game::npc::turret_weapon_setup(build, ids, self.entity, self.instance, weapon_type));
+        }
         frames
     }
 
@@ -969,7 +1019,7 @@ mod tests {
             phase: Phase::Spawning, launch_yaw: 0.25, landing_rotation: [0.25, 0., 0.], counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };
+            next_shot: 0, turret_firing: false, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
@@ -1287,7 +1337,8 @@ mod tests {
         let mut device = Deployment::accepted(&request, npc, turret, request.input_clock, 0,
             Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x8000_0001, ..LOCAL_PLAYER });
         let mut ids = IdTable::default();
-        ids.add(&[Id::NULL, LOCAL_PLAYER, device.entity, device.instance]);
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&device.graph_ids());
         ids.add(&device.npc_resources());
         let landed = device.deploy_at;
         assert!(device.standing_turret(landed.saturating_sub(1)).is_none(), "a flying turret cannot aim or fire");

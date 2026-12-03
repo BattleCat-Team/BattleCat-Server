@@ -112,6 +112,8 @@ pub struct Events {
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
     pub kill_reaction: Option<u16>,
+    pub mvp_emoji_vote: u16,
+    pub mvp_emoji_update: u16,
     /// The client's game clock in whole seconds (S3 334); the respawn timer is stamped with it.
     pub game_clock: Option<u16>,
     /// A dead agent's respawn and forced-respawn countdowns for the death screen (S3 480).
@@ -936,6 +938,9 @@ pub struct EventSources {
     pub headshot_kill: i32,
     /// `MeleeAttack`, the melee kill icon.
     pub melee_attack: i32,
+    /// Per-item `BCShared_EventSourceType` values for ability, ultimate, and gadget kill feedback icons.
+    #[serde(default)]
+    pub weapons: HashMap<Id, i32>,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -1033,10 +1038,33 @@ pub struct WeaponCombat {
     /// Rounds per minute; `burst_rpm` inside a burst, 0 for weapons without bursts.
     pub rpm: f32,
     pub burst_rpm: f32,
+    /// Rounds fired per burst for burst weapons (e.g. 3 for M16A4, FAMAS, 93R); 0 for non-burst weapons.
+    #[serde(default)]
+    pub rounds_per_burst: u32,
+    /// Authored tactical reload duration in ms (`myReloadTime + myReloadEndTime` or `myReloadTimeMS`).
+    #[serde(default)]
+    pub reload_ms: Option<u64>,
+    /// Authored empty-clip reload duration in ms (`myReloadTimeEmptyClip + myReloadEndTimeEmptyClip` or `myEmptyClipFirstRoundReloadTimeMS`).
+    #[serde(default)]
+    pub empty_reload_ms: Option<u64>,
     /// Hip-fire spread and sprint delays; only builds with player bots need them.
     pub hip_fire: Option<HipFire>,
     /// Hit flinch; only builds with player bots need it.
     pub flinch: Option<HitFlinch>,
+    /// Native `myRangeMax` where projectiles disappear (shorter than `ranges[2]` on shotguns).
+    #[serde(default)]
+    pub max_range: Option<f32>,
+}
+
+/// Authored shotgun pie spread (`myUsePieSpreadDistribution TRUE`): primary pellets land in an inner
+/// disc up to `primary_max` of the spread cone, secondary pellets in an outer ring from `secondary_min`
+/// to `1.0`, each in its own angular pie slice.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieSpread {
+    pub primary_bullets: u32,
+    pub primary_max: f32,
+    pub secondary_min: f32,
 }
 
 /// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
@@ -1059,6 +1087,14 @@ pub struct HipFire {
     pub movement_threshold: f32,
     pub sprint_shoot_delay_ms: u64,
     pub shoot_sprint_delay_ms: u64,
+    /// Authored jump/slide spread (`myInAirSpreadMin`/`Max`, `myCrouchSlideSpreadMin`/`Max`).
+    #[serde(default)]
+    pub air_min: Option<f32>,
+    #[serde(default)]
+    pub air_max: Option<f32>,
+    /// Authored shotgun pie spread distribution.
+    #[serde(default)]
+    pub pie: Option<PieSpread>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]

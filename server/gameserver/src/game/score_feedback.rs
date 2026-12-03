@@ -45,6 +45,7 @@ pub enum Kind {
     Blocking,
     GrenadeDefuse,
     Destroyed(crate::content::DestroyedScore),
+    UltimateCancelled,
     /// Domination's capture events (`myMergeType` Capture), and Contesting.
     Capturing,
     Captured,
@@ -82,6 +83,7 @@ impl Kind {
             Kind::Destroyed(DestroyedScore::ShieldDestroyed) => 19,
             Kind::Destroyed(DestroyedScore::DroneDestroyed) => 20,
             Kind::Destroyed(DestroyedScore::SkillDestroyed) => 21,
+            Kind::UltimateCancelled => 23,
             Kind::Capturing => 29,
             Kind::Captured => 30,
             Kind::CaptureAssist => 31,
@@ -112,6 +114,7 @@ impl Kind {
             Kind::Blocking => 10,
             Kind::GrenadeDefuse => 50,
             Kind::Destroyed(_) => 50,
+            Kind::UltimateCancelled => 100,
             Kind::Capturing | Kind::Clearing | Kind::ReCapturing => 25,
             Kind::Captured | Kind::Cleared => 100,
             Kind::CaptureAssist | Kind::ClearAssist | Kind::Contesting => 50,
@@ -128,7 +131,7 @@ impl Kind {
     /// `ScoreData.myInterval`: the health healed or damage blocked that one event takes.
     fn interval(self) -> f32 {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::UltimateCancelled | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
                 | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
@@ -141,7 +144,7 @@ impl Kind {
     /// This type's Savior bonus and its score.
     pub fn savior(self) -> (i32, i32) {
         match self {
-            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::Capturing | Kind::Captured
+            Kind::Kill | Kind::DamageAssist | Kind::GrenadeDefuse | Kind::Destroyed(_) | Kind::UltimateCancelled | Kind::Capturing | Kind::Captured
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
                 | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist

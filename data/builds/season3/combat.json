@@ -140,7 +140,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2233,
+      "emptyReloadMs": 2400
     },
     "694566366196C7620002DF68CCF14EE3": {
       "name": "player_weapon_bc_pistol_06_bc_item",
@@ -229,7 +231,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 1700,
+      "emptyReloadMs": 1810
     },
     "6ACD23B05EDFD209000331287BAEF969": {
       "name": "player_weapon_bc_smg_mp5_02",
@@ -318,7 +322,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2790,
+      "emptyReloadMs": 2790
     },
     "6ACD23B05F5FB90F0003BA1A95C668C2": {
       "name": "player_weapon_bc_lmg_m249_item",
@@ -407,7 +413,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 8110,
+      "emptyReloadMs": 9100
     },
     "6ACD23B05EDFE3910003318967A52504": {
       "name": "player_weapon_bc_shotgun_870_02",
@@ -450,7 +458,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 5.0,
+        "airMax": 9.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.3,
+          "secondaryMin": 0.55
+        }
       },
       "flinch": {
         "amplitude": [
@@ -496,7 +511,10 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 35.0,
+      "reloadMs": 2200,
+      "emptyReloadMs": 2800
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
       "name": "player_weapon_bc_sniper_m44_02",
@@ -585,7 +603,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2400,
+      "emptyReloadMs": 3200
     },
     "6ACD23B05EDFEACD000331C139446B47": {
       "name": "player_weapon_bc_dmr_mk20_ssr_02",
@@ -674,7 +694,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2000,
+      "emptyReloadMs": 2667
     },
     "F0F399BA62BCC8700002BDDE3A3F63E5": {
       "name": "player_weapon_bc_assaultrifle_06_item",
@@ -763,7 +785,10 @@
             ]
           ]
         }
-      }
+      },
+      "roundsPerBurst": 3,
+      "reloadMs": 2430,
+      "emptyReloadMs": 2760
     },
     "6945663662559D1C0002BC94AE29C372": {
       "name": "player_weapon_bc_assaultrifle_ar007_item",
@@ -852,7 +877,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2190,
+      "emptyReloadMs": 2600
     },
     "6ACD23B05EDFC45A000330FD32B42D10": {
       "name": "player_weapon_bc_assaultrifle_acr_02",
@@ -941,7 +968,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2300,
+      "emptyReloadMs": 2600
     },
     "DD5C99645E55979300030891AEDA3051": {
       "name": "player_weapon_bc_assaultrifle_ak47_item",
@@ -1030,7 +1059,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2130,
+      "emptyReloadMs": 2600
     },
     "DD5C99645E55AD1200030893AD955D49": {
       "name": "player_weapon_bc_assaultrifle_lvoa_item",
@@ -1119,7 +1150,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2370,
+      "emptyReloadMs": 2640
     },
     "6ACD23B05E44B0A5000813F7AE5F5875": {
       "name": "player_weapon_bc_assaultrifle_m16_v1",
@@ -1208,7 +1241,10 @@
             ]
           ]
         }
-      }
+      },
+      "roundsPerBurst": 3,
+      "reloadMs": 2130,
+      "emptyReloadMs": 2500
     },
     "DD5C99645E556D540003088E999C6E08": {
       "name": "player_weapon_bc_assaultrifle_mdr_item",
@@ -1297,7 +1333,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2090,
+      "emptyReloadMs": 2590
     },
     "DD5C99645E5575690003088F6EB37A6F": {
       "name": "player_weapon_bc_dmr_m1a_item",
@@ -1386,7 +1424,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2600,
+      "emptyReloadMs": 3300
     },
     "6ACD23B05EDFFA50000331D5DBB8EE54": {
       "name": "player_weapon_bc_dmr_svd_02",
@@ -1475,7 +1515,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2970,
+      "emptyReloadMs": 3900
     },
     "F0F399BA62C488100005804A4CA832E3": {
       "name": "player_weapon_bc_lmg_05_item",
@@ -1525,7 +1567,9 @@
           0.15,
           0.25
         ]
-      }
+      },
+      "reloadMs": 7900,
+      "emptyReloadMs": 9130
     },
     "6ACD23B05EDFD86B000331580175F6A9": {
       "name": "player_weapon_bc_lmg_m60_02",
@@ -1614,7 +1658,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 8530,
+      "emptyReloadMs": 9670
     },
     "6ACD23B05EDFDA000003316A5C075936": {
       "name": "player_weapon_bc_lmg_rpk_02",
@@ -1703,7 +1749,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2500,
+      "emptyReloadMs": 2833
     },
     "6ACD23B05F5FBB1F0003BA28698632CD": {
       "name": "player_weapon_bc_lmg_s86_item",
@@ -1792,7 +1840,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 3300,
+      "emptyReloadMs": 3700
     },
     "1D0A189864A6F5170008BFA9F472FFC8": {
       "name": "player_weapon_bc_mrk_003_item",
@@ -1881,7 +1931,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 1870,
+      "emptyReloadMs": 2670
     },
     "DD5C99645E544383000309C60895D950": {
       "name": "player_weapon_bc_pistol_93r_item",
@@ -1970,7 +2022,10 @@
             ]
           ]
         }
-      }
+      },
+      "roundsPerBurst": 3,
+      "reloadMs": 1670,
+      "emptyReloadMs": 1830
     },
     "5C421F5C6229DCDF0002D1944C456948": {
       "name": "player_weapon_ultra005_sidearm_item",
@@ -2059,7 +2114,10 @@
             ]
           ]
         }
-      }
+      },
+      "roundsPerBurst": 3,
+      "reloadMs": 1570,
+      "emptyReloadMs": 1570
     },
     "DD5C99645E55AAE500030890C04AA62F": {
       "name": "player_weapon_bc_pistol_d50_item",
@@ -2148,7 +2206,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 1640,
+      "emptyReloadMs": 1760
     },
     "6ACD23B05EFA354E00088D259DFE13B9": {
       "name": "player_weapon_bc_pistol_m1911_02_item",
@@ -2198,7 +2258,9 @@
           0.1,
           0.25
         ]
-      }
+      },
+      "reloadMs": 1700,
+      "emptyReloadMs": 1790
     },
     "6ACD23B05FA87675000341B9412ECB82": {
       "name": "player_weapon_bc_pistol_sawedoff_item",
@@ -2241,7 +2303,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 150,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 6.675,
+        "airMax": 9.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.33,
+          "secondaryMin": 0.6
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2287,7 +2356,10 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0,
+      "reloadMs": 2200,
+      "emptyReloadMs": 2800
     },
     "6ACD23B05EFA510C000EAE1925F6932D": {
       "name": "player_weapon_bc_pistol_sw586_item_02",
@@ -2376,7 +2448,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2740,
+      "emptyReloadMs": 3040
     },
     "69456636644C4637000FCDFED5554D86": {
       "name": "player_weapon_bc_shotgun_04_item",
@@ -2419,7 +2493,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 250,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 6.0,
+        "airMax": 10.0,
+        "pie": {
+          "primaryBullets": 3,
+          "primaryMax": 0.3,
+          "secondaryMin": 0.55
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2465,7 +2546,10 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 35.0,
+      "reloadMs": 2200,
+      "emptyReloadMs": 2800
     },
     "6ACD23B05EDFE6F40003319DA6FC7575": {
       "name": "player_weapon_bc_shotgun_aa12_02",
@@ -2508,7 +2592,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 8.0,
+        "airMax": 12.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.375,
+          "secondaryMin": 0.5
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2554,7 +2645,10 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0,
+      "reloadMs": 2467,
+      "emptyReloadMs": 3100
     },
     "6ACD23B05FA87974000341C5CB55E892": {
       "name": "player_weapon_bc_shotgun_doublebarrel_item",
@@ -2597,7 +2691,14 @@
         "movementSpeedCap": 3.0,
         "movementThreshold": 0.0,
         "sprintShootDelayMs": 200,
-        "shootSprintDelayMs": 150
+        "shootSprintDelayMs": 150,
+        "airMin": 7.0,
+        "airMax": 11.0,
+        "pie": {
+          "primaryBullets": 5,
+          "primaryMax": 0.33,
+          "secondaryMin": 0.6
+        }
       },
       "flinch": {
         "amplitude": [
@@ -2643,7 +2744,10 @@
             ]
           ]
         }
-      }
+      },
+      "maxRange": 30.0,
+      "reloadMs": 2200,
+      "emptyReloadMs": 2800
     },
     "F0F399BA62C4884A0005804EBCC31E76": {
       "name": "player_weapon_bc_smg_05_item",
@@ -2732,7 +2836,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2032,
+      "emptyReloadMs": 2603
     },
     "6945663662BF2FD10002E378F644CE65": {
       "name": "player_weapon_bc_smg_06_item",
@@ -2821,7 +2927,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 3000,
+      "emptyReloadMs": 3170
     },
     "6ACD23B05EDFD4340003313AA01992C1": {
       "name": "player_weapon_bc_smg_mp7_02",
@@ -2910,7 +3018,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 1933,
+      "emptyReloadMs": 2033
     },
     "6ACD23B05F5FDB5700042E7EA68EBA32": {
       "name": "player_weapon_bc_smg_p90_item",
@@ -2999,7 +3109,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2830,
+      "emptyReloadMs": 3000
     },
     "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
       "name": "player_weapon_bc_smg_vector_item",
@@ -3088,7 +3200,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2130,
+      "emptyReloadMs": 2400
     },
     "6ACD23B05F5FE4ED00042EC058AB59C4": {
       "name": "player_weapon_bc_sniper_l115_item",
@@ -3177,7 +3291,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 2770,
+      "emptyReloadMs": 3570
     },
     "6ACD23B05EE02ED30003EAB4FBB06551": {
       "name": "player_weapon_bc_sniper_tac50_02",
@@ -3266,7 +3382,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 3060,
+      "emptyReloadMs": 4170
     },
     "F0F399BA62BCA1B20002BD8E3AFC5D1C": {
       "name": "player_weapon_bc_pistol_05_item",
@@ -3355,7 +3473,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 3050,
+      "emptyReloadMs": 3050
     },
     "694566366467DE6E0002BFA90B1954CB": {
       "name": "player_weapon_bc_sniper_004_item",
@@ -3444,7 +3564,9 @@
             ]
           ]
         }
-      }
+      },
+      "reloadMs": 3170,
+      "emptyReloadMs": 3330
     },
     "5C421F5C6009992D0002D57F52953835": {
       "name": "player_weapon_ultimate_globalpulse",
@@ -3494,7 +3616,9 @@
           0.1,
           0.25
         ]
-      }
+      },
+      "reloadMs": 1630,
+      "emptyReloadMs": 1630
     },
     "E514ACF964F68BC10005E3CDB7AB8853": {
       "name": "player_weapon_Ultimate_Ultra009",

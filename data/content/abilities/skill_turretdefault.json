@@ -15,7 +15,7 @@
     "lifetimeMs": null,
     "cooldownMs": 40000,
     "maxFlightMs": 10000,
-    "spawnHeight": 0,
+    "spawnHeight": -0.18,
     "maxHealth": 250,
     "baseHealth": 250,
     "healthAttribute": "BAE5695B514B73410000001317336172",
@@ -28,7 +28,8 @@
     "turret": {
       "range": 30, "damage": { "falloff": { "max": 9, "min": 7, "optimalRange": 25, "longRange": 50 } },
       "tickMs": 200, "acquireMs": 250, "spreadDegrees": 2,
-      "maxRotationDegrees": 720, "rotationAccelerationDegrees": 360, "firingAngleDegrees": 8
+      "maxRotationDegrees": 720, "rotationAccelerationDegrees": 360, "firingAngleDegrees": 8,
+      "weaponItem": "966F394F60DA0F940004E814EAED1724"
     }
   }
 }
