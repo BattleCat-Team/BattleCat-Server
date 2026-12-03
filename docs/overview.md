@@ -4,8 +4,9 @@
 
 | Folder | What it is |
 | --- | --- |
-| `client/launcher` | BattleCatLauncher (Rust, Tauri): server list, sign-in, starts `XDefiant.exe` and injects BattleCatCore |
-| `client/core` | BattleCatCore (`BattleCat.dll`): routes the game's connections to the chosen server and recovers stuck world loads |
+| `client/launcher` | BattleCatLauncher (Rust, Tauri): server list, sign-in, starts `XDefiant.exe` and injects the client core (`BattleCat.dll`) |
+| `client/battlecatv2` | BattleCatV2, the client core shipped as `BattleCat.dll`: routes the game's connections to the chosen server, handles TLS/cert and the native server environment, and re-applies its patches past the integrity checks. MinHook inline hooks over a CRC/VMProtect-aware framework |
+| `client/core` | **Deprecated**: the original hardware-breakpoint client core, superseded by `client/battlecatv2`. Kept for reference and A/B comparison; no longer packaged |
 | `client/upc` | Replacement for Ubisoft Connect's R2 interface: profile, game tickets, callbacks and local saves |
 | `client/debug` | Optional network logging (`BattleCatDebug.dll`) |
 | `server/backend` | HTTPS UbiServices endpoints (login, profile, news, store, menu data) and the launcher's sign-in API |
@@ -18,7 +19,7 @@
 
 ## What happens when you play
 
-1. The launcher signs in to the selected server and starts the game suspended. BattleCatCore loads first and redirects the game's Ubisoft hostnames and proxy list to that server ([protocol](protocol.md#basics)).
+1. The launcher signs in to the selected server and starts the game suspended. The injected client core (`BattleCat.dll`, built from `client/battlecatv2`) loads first and redirects the game's Ubisoft hostnames and proxy list to that server ([protocol](protocol.md#basics)).
 2. The game logs in to the backend over HTTPS and loads its profile, news and playlists.
 3. The game connects to the proxy, which hands it a signed ticket for the game server of its build.
 4. The game joins the **menu world** on the game server; in XDefiant even the main menu is a game-server world. Practice and matches are new joins into other worlds.
@@ -54,7 +55,7 @@ The client numbers its events by registration order and obfuscates their names p
 
 | File | Contents |
 | --- | --- |
-| `build.json` | The build profile: app build ID, codec family, port, event and action numbers, layouts, WorldInfo, loadout slots, client addresses for BattleCatCore, and the reconstructed per-build values (health, ultimate charge, announcers) |
+| `build.json` | The build profile: app build ID, codec family, port, event and action numbers, layouts, WorldInfo, loadout slots, client addresses for the client core, and the reconstructed per-build values (health, ultimate charge, announcers) |
 | `events.tsv`, `event-schemas.txt` | The client's event registry and each event's fields |
 | `feature-switches.txt` | Switch names the client knows |
 | `combat.json` | Weapon damage, ranges, multipliers and attachments |
