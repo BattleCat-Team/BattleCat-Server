@@ -6,6 +6,8 @@
     "impactScript": "5C421F5C5FCA02FC00030FD06B3F3F69",
     "variant": 0,
     "maxFuseMs": 0,
+    "drawMs": 600,
+    "deployMs": 550,
     "detonation": "impact",
     "effect": {
       "kind": "emp",

@@ -1541,13 +1541,8 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
         });
         egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
             for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
-                let mut checked = *unlocked;
-                if ui.checkbox(&mut checked, format!("{} ({})", words(category), store[category])).changed() {
-                    if checked {
-                        *confirm = vec![category.clone()];
-                    } else {
-                        *unlocked = false;
-                    }
+                if ui.checkbox(unlocked, format!("{} ({})", words(category), store[category])).changed() {
+                    confirm.retain(|pending| pending != category);
                 }
                 if index % 3 == 2 {
                     ui.end_row();

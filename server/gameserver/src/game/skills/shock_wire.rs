@@ -97,7 +97,7 @@ pub struct ShockWireState {
     next_order: u64,
     pending_deploy: Option<(Id, [f32; 3], u64)>,
     pending_raycast: Vec<(Id, ShockWire, Id, [f32; 3])>,
-    pending_objects: Vec<(Id, ShockWire, Id)>,
+    pending_objects: Vec<(Id, ShockWire, Id, [f32; 3])>,
     wires: Vec<WireObject>,
 }
 
@@ -248,7 +248,7 @@ impl ShockWireState {
             let to = [pos[0], pos[1] - 100., pos[2]];
             // Some floors block sight but let shots through; the wire still lands on them.
             let ground = collision.and_then(|map| map.contact(from, to, crate::game::collision::Query::Sight)).map_or(pos, |(hit, _)| hit);
-            self.pending_objects.push((instance, config, weapon));
+            self.pending_objects.push((instance, config, weapon, ground));
             frames.extend(events::wait_for_source_vec3(build, LOCAL_PLAYER, instance, config.wait_node, ground, ids));
         }
         frames
@@ -258,14 +258,14 @@ impl ShockWireState {
     pub fn on_object(&mut self, build: &Build, request: &ObjectRequest, ids: &mut IdTable, refill: Option<Refill>, now: u64)
         -> anyhow::Result<Option<(Vec<u8>, Vec<Shown>)>>
     {
-        let Some(index) = self.pending_objects.iter().position(|&(inst, cfg, _)|
+        let Some(index) = self.pending_objects.iter().position(|&(inst, cfg, _, _)|
             inst == request.source && cfg.object.spawn_node == request.node && cfg.object.type_id == request.type_id)
         else {
             return Ok(None);
         };
         anyhow::ensure!(!request.bound, "Shock Wire object must be unbound");
         anyhow::ensure!(ids.index(request.object).is_none(), "Shock Wire object ID already exists");
-        let (source, config, weapon) = self.pending_objects.remove(index);
+        let (source, config, weapon, _) = self.pending_objects.remove(index);
         self.next_order += 1;
         let wire = WireObject {
             object: request.object,
@@ -289,6 +289,36 @@ impl ShockWireState {
             self.schedule_regen(now, config.max_spools, cooldown);
         }
         Ok(Some((frames, shown)))
+    }
+
+    /// Bots have no client graph runtime to send `ObjectRequest` after a ground raycast; spawn pending wires directly.
+    pub fn spawn_bot_objects(&mut self, build: &Build, ids: &mut IdTable, alloc: &mut impl FnMut() -> Id,
+        refill: Option<Refill>, now: u64) -> Vec<Shown>
+    {
+        let mut shown = Vec::new();
+        for (source, config, weapon, position) in std::mem::take(&mut self.pending_objects) {
+            self.next_order += 1;
+            let wire = WireObject {
+                object: alloc(),
+                source,
+                position,
+                rotation: [0., 0., 1.],
+                health: f32::from(config.object.health),
+                order: self.next_order,
+                config,
+                weapon,
+            };
+            events::announce(build, ids, &[wire.object, wire.source]);
+            shown.push(Shown::ShockWire { wire, owner: LOCAL_PLAYER });
+            self.wires.push(wire);
+            let cooldown = refill.map_or(config.cooldown_ms, |r| r.ability_ms);
+            while self.wires.len() > config.max_active {
+                let evicted = self.wires.remove(0);
+                shown.push(Shown::ShockWireRemoved { object: evicted.object });
+                self.schedule_regen(now, config.max_spools, cooldown);
+            }
+        }
+        shown
     }
 
     /// Advances spool regeneration; returns `true` when a spool regenerated.

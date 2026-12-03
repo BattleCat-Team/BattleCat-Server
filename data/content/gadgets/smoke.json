@@ -6,6 +6,8 @@
     "impactScript": "BCDE37F15FCA456C0003148BEF8260BC",
     "variant": 0,
     "maxFuseMs": 0,
+    "drawMs": 600,
+    "deployMs": 500,
     "detonation": "impact",
     "effect": {
       "kind": "smoke",

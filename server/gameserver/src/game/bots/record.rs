@@ -98,7 +98,7 @@ const NO_LINK: u32 = u32::MAX;
 /// The client's distance from a mantle's foot edge to its grip on the top, the grip inset, and the hand offset it sends.
 const GRIP_DISTANCE: f32 = 0.8;
 const GRIP_INSET: f32 = 0.42;
-const HAND_OFFSET: [f32; 3] = [0., 0., 0.];
+const HAND_OFFSET: [f32; 3] = [0., -0.41, 0.];
 /// The value after the facing in every logged navigation action.
 const NAVIGATION_TAIL: i32 = 3;
 

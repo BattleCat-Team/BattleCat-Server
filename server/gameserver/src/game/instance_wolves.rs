@@ -11,6 +11,21 @@ impl Instance {
             let (controller, side) = device.taken_by().unwrap_or((member.conn(), member.team));
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == controller) else { continue; };
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let navigation = member.match_plan().and_then(|plan| super::super::navigation::for_map(member.build, plan.map));
+            // If the locked-on prey died or left, drop the lock so Legion can pursue another living enemy.
+            if let Some(prey_conn) = device.prey() {
+                let prey_alive = self.members.iter().any(|seat| {
+                    seat.member.conn() == prey_conn
+                        && seat.member.gameplay.as_ref().is_some_and(|g| g.player.alive())
+                });
+                if !prey_alive {
+                    if let Some(d) = self.members[owner].member.gameplay.as_mut().and_then(|g| g.player.abilities.deployment.as_mut()) {
+                        d.clear_prey();
+                    }
+                }
+            }
+            let member = &self.members[owner].member;
+            let Some(device) = member.gameplay.as_ref().and_then(|g| g.player.abilities.deployment) else { continue; };
             let target = self.members.iter().filter_map(|seat| {
                 if side.is_none() || seat.member.team.is_none() || seat.member.team == side { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -41,7 +56,18 @@ impl Instance {
                     self.damage_player(source, victim, device.weapon(), PlayerHit { origin, impact, part: TargetPart::Body,
                         amount, rewind: 0, melee: false, hard_headed: false });
                 }
-            } else if let Some((target, goal, _)) = target {
+            } else if let Some((target, mut goal, _)) = target {
+                // When the locked target ducks around a wall, route via the map's navmesh instead of flying into the wall.
+                if collision.is_some_and(|map| !in_sight(map, device.position(), goal))
+                    && let Some(nav) = navigation
+                {
+                    let floor_from = [device.position()[0], device.position()[1] - config.flight_height, device.position()[2]];
+                    let floor_to = [goal[0], goal[1] - config.flight_height, goal[2]];
+                    let path = nav.route(floor_from, floor_to);
+                    if let Some(&waypoint) = path.first() {
+                        goal = above(waypoint, config.flight_height);
+                    }
+                }
                 let member = &mut self.members[owner].member;
                 let frames = member.gameplay.as_mut().expect("Legion owner").player.abilities
                     .fly_legion(member.build, target, goal, now, collision, &member.ids);

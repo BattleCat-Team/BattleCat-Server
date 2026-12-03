@@ -2,7 +2,7 @@
 //! cutscene component (event 115). The original `scr_bc_lt_mvp` binds an NPC, but a client NPC cannot wear an outfit;
 //! a soldier builds its character from the equipped outfit.
 
-use crate::{build::Build, content::Spawn, wire::{Id, IdTable, Writer}};
+use crate::{build::Build, content::Spawn, wire::{Id, IdTable, Reader, Writer}};
 use super::{events, npc::PLAYER_ROLE, player::Appearance, remote_player::{self, RemotePlayer}};
 
 /// Cutscene commands (Xbox `142148ed0`, S3 `142e2c0`); other values set the cutscene's state. The component starts
@@ -64,6 +64,39 @@ fn change(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option
     w.into_message(build.events.cutscene_change.expect("a build with an MVP scene"))
 }
 
+/// The target and sender are match agents, followed by the chosen emoji resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Emoji {
+    pub target: Id,
+    pub sender: Id,
+    pub item: Id,
+}
+
+impl Emoji {
+    pub fn read(body: &[u8]) -> anyhow::Result<Self> {
+        let mut r = Reader::new(body);
+        let emoji = Self { target: r.raw_id()?, sender: r.raw_id()?, item: r.raw_id()? };
+        r.finish()?;
+        Ok(emoji)
+    }
+
+}
+
+/// HighFiveUpdate replaces the client map from player agents to received emoji lists.
+pub fn emoji_update(build: &Build, votes: &[(Id, Vec<Id>)], ids: &mut IdTable) -> Vec<u8> {
+    let fields: Vec<_> = votes.iter().flat_map(|(target, emojis)| std::iter::once(*target).chain(emojis.iter().copied())).collect();
+    let mut frames = events::announce(build, ids, &fields);
+    let mut w = Writer::with_ids(ids);
+    w.uint(votes.len() as u32);
+    for (target, emojis) in votes {
+        w.id(*target);
+        w.uint(emojis.len() as u32);
+        for &emoji in emojis { w.id(emoji); }
+    }
+    frames.extend(w.into_message(build.events.mvp_emoji_update));
+    frames
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +108,33 @@ mod tests {
         let mut messages = Vec::new();
         while let Some(frame) = reader.next_frame().unwrap() { messages.push(Message::parse(&frame).unwrap()); }
         messages
+    }
+
+    #[test]
+    fn captured_vote_becomes_a_tally_for_the_receiving_view() {
+        let vote = Message::parse(&fixture!("season3-mvp-emoji-vote")).unwrap();
+        assert_eq!(vote.opcode, season3().events.mvp_emoji_vote);
+        let vote = Emoji::read(&vote.body).unwrap();
+        assert_eq!(vote.sender, LOCAL_PLAYER);
+        assert_eq!(vote.target, Id { low: 0x30001, ..LOCAL_PLAYER });
+        assert_eq!(vote.item, Id::from_guid("77CAF215622AA1200002FACC4954B1CE").unwrap());
+
+        for build in [season2(), season3()] {
+            let mut ids = IdTable::default();
+            ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            let tally = [(LOCAL_PLAYER, vec![vote.item, vote.item])];
+            let updates = messages(&emoji_update(build, &tally, &mut ids));
+            let update = updates.last().unwrap();
+            assert_eq!(update.opcode, build.events.mvp_emoji_update);
+            let mut reader = Reader::new(&update.body);
+            assert_eq!(reader.uint().unwrap(), 1);
+            assert_eq!(reader.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
+            assert_eq!(reader.uint().unwrap(), 2);
+            for _ in 0..2 {
+                assert_eq!(reader.uint().unwrap(), ids.index(vote.item).unwrap());
+            }
+            reader.finish().unwrap();
+        }
     }
 
     #[test]

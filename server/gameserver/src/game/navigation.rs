@@ -59,8 +59,8 @@ const MIN_CELL_AREA: f32 = 6.;
 /// across; players mantle 1.26 to 2.12 m and drop from higher.
 const LEDGE_GAP: std::ops::RangeInclusive<f32> = 0.25..=0.55;
 const MIN_RISE: f32 = 1.;
-/// Links also cover low walls below `MIN_RISE`.
-const MIN_LINK_RISE: f32 = 0.5;
+/// Only climb genuine elevation changes (>= 1 m) rather than low waist-high cover/railings.
+const MIN_LINK_RISE: f32 = 1.0;
 pub const MAX_CLIMB: f32 = 2.15;
 /// How far a link's edge centre may lie from the floor it starts or ends on.
 const LINK_SNAP: f32 = 0.3;
@@ -568,26 +568,27 @@ impl Navigation {
     }
 
     /// `route` that also mantles up and drops down `ledges`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn route_over(&self, ledges: &Ledges, from: Point, to: Point) -> Vec<Leg> {
         self.route_over_weighted(ledges, from, to, &|_| 0.)
     }
 
     /// `route_over` where crossing near a point `p` costs `1 + extra(p)` times its length, `extra(p) >= 0`: a route
     /// that avoids areas without forbidding them.
+    #[cfg(test)]
     pub fn route_over_weighted(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32) -> Vec<Leg> {
-        self.route_over_avoiding(ledges, from, to, extra, &|_, _| false)
+        self.route_over_avoiding(ledges, true, from, to, extra, &|_, _| false)
     }
 
     /// `route_over_weighted` that never steps from one triangle (or ledge end) to the next across a segment for
     /// which `blocked(from, to)` holds, such as a closed door: without another way, the route ends at the reached
     /// triangle nearest the goal.
-    pub fn route_over_avoiding(&self, ledges: &Ledges, from: Point, to: Point, extra: &dyn Fn(Point) -> f32,
+    pub fn route_over_avoiding(&self, ledges: &Ledges, can_mantle: bool, from: Point, to: Point, extra: &dyn Fn(Point) -> f32,
         blocked: &dyn Fn(Point, Point) -> bool) -> Vec<Leg> {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, Some(ledges), extra, blocked);
+        let (corridor, destination) = self.search(start, goal, destination, Some((ledges, can_mantle)), extra, blocked);
         let mut legs = Vec::new();
         let (mut at, mut stand) = (origin, from);
         let mut piece = vec![corridor[0].0];
@@ -628,7 +629,7 @@ impl Navigation {
     /// A* over triangle centres, and over `ledges` when given; a step towards a triangle costs `1 + extra` of its
     /// centre times its length. Returns the corridor with how it enters each triangle, ending at the goal or the
     /// reached triangle nearest to it, and the point to walk to there.
-    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<&Ledges>, extra: &dyn Fn(Point) -> f32,
+    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<(&Ledges, bool)>, extra: &dyn Fn(Point) -> f32,
         blocked: &dyn Fn(Point, Point) -> bool) -> (Vec<(usize, Step)>, Point) {
         let heuristic = |i: usize| distance(self.triangles[i].centre, destination);
         SEARCH_SCRATCH.with(|cell| {
@@ -658,10 +659,13 @@ impl Navigation {
                 let base_cost = s.costs[current];
                 let edges = self.triangles[current].neighbors.into_iter().flatten()
                     .map(|next| (next, Step::Edge, distance(centre, self.triangles[next].centre)));
-                let crossings = ledges.into_iter().flat_map(|ledges| {
+                let crossings = ledges.into_iter().flat_map(|(ledges, can_mantle)| {
                     ledges.exits.get(&current).into_iter().flatten().filter_map(move |&index| {
                         let ledge = ledges.list[index];
-                        if ledge.lower == current && ledge.climbable() {
+                        if can_mantle && ledge.lower == current && ledge.climbable()
+                            && destination[1] > ledge.foot_centre()[1] + 0.5
+                            && ledge.top_centre()[1] <= destination[1] + 0.5
+                        {
                             Some((ledge.upper, Step::Ledge(index, true), distance(centre, ledge.foot_centre()) + ledge.rise() * CLIMB_RISE_WEIGHT + CLIMB_COST))
                         } else if ledge.upper == current {
                             Some((ledge.lower, Step::Ledge(index, false), distance(centre, ledge.top_centre()) + ledge.rise() + DROP_COST))
@@ -836,12 +840,12 @@ mod tests {
         let lane = |legs: &[Leg]| legs[1..legs.len() - 1].first().map(|leg| leg.end()[0] > 2.5);
         // A closed door across the left lane: the route takes the right one.
         let left_door = |a: Point, b: Point| a[0] < 2.5 && b[0] < 2.5 && (a[2] - 5.) * (b[2] - 5.) < 0.;
-        let around = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &left_door);
+        let around = mesh.route_over_avoiding(&ledges, true, from, to, &|_| 0., &left_door);
         assert_eq!(lane(&around), Some(true), "{around:?}");
         assert!(distance(around.last().unwrap().end(), to) < 0.001);
         // Doors across both lanes: the route ends short of the goal instead of passing through.
         let both = |a: Point, b: Point| (a[2] - 5.) * (b[2] - 5.) < 0.;
-        let stopped = mesh.route_over_avoiding(&ledges, from, to, &|_| 0., &both);
+        let stopped = mesh.route_over_avoiding(&ledges, true, from, to, &|_| 0., &both);
         assert!(stopped.iter().all(|leg| leg.end()[2] < 5.), "{stopped:?}");
     }
 
@@ -901,6 +905,45 @@ mod tests {
         assert_eq!(mesh.links, [Link { foot: [[0., 0., 0.], [0., 0., 1.]], top: [[1., 1.5, 0.], [1., 1.5, 1.]] }]);
         assert!(Navigation::read(&bytes[..bytes.len() - 1]).is_err());
         assert!(Navigation::read(&outside).is_err(), "an index past the vertices");
+    }
+
+    #[test]
+    fn route_climbs_only_when_destination_is_higher_never_vaulting_over_same_level_obstacles() {
+        // Two ground platforms (y = 0) at x=0..2 and x=4..6 connected around via z=2..4,
+        // plus a raised box (y = 1.5) in the middle (x=2..4, z=0..2) with a climbable link up to it
+        // and a drop off the other side.
+        let vertices = vec![
+            // Left ground (0..3)
+            [0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.],
+            // Raised box at y=1.5 (4..7)
+            [2.1, 1.5, 0.], [3.9, 1.5, 0.], [3.9, 1.5, 2.], [2.1, 1.5, 2.],
+            // Right ground (8..11)
+            [4., 0., 0.], [6., 0., 0.], [6., 0., 2.], [4., 0., 2.],
+            // Back hallway connecting left and right ground around the box (12..15)
+            [0., 0., 4.], [2., 0., 4.], [4., 0., 4.], [6., 0., 4.],
+        ];
+        let triangles = vec![
+            [0, 1, 2], [0, 2, 3],
+            [4, 5, 6], [4, 6, 7],
+            [8, 9, 10], [8, 10, 11],
+            [3, 2, 13], [3, 13, 12],
+            [2, 11, 14], [2, 14, 13],
+            [11, 10, 15], [11, 15, 14],
+        ];
+        let links = vec![
+            Link { foot: [[1.9, 0., 0.5], [1.9, 0., 1.5]], top: [[2.2, 1.5, 0.5], [2.2, 1.5, 1.5]] },
+            Link { foot: [[4.1, 0., 0.5], [4.1, 0., 1.5]], top: [[3.8, 1.5, 0.5], [3.8, 1.5, 1.5]] },
+        ];
+        let mesh = Navigation::new(vertices, triangles, links).unwrap();
+        let ledges = mesh.ledges(|_, _| true);
+        // Same-level goal on the right ground: must NOT climb/vault onto the raised box.
+        let flat = mesh.route_over(&ledges, [1., 0., 1.], [5., 0., 1.]);
+        assert!(flat.iter().all(|leg| !matches!(leg, Leg::Climb(_))), "must not vault over box for same-level goal: {flat:?}");
+        // Goal actually on top of the raised box (y=1.5): MUST climb up to it.
+        let high = mesh.route_over(&ledges, [1., 0., 1.], [3., 1.5, 1.]);
+        assert!(high.iter().any(|leg| matches!(leg, Leg::Climb(_))), "must climb up to higher destination: {high:?}");
+        let shield = mesh.route_over_avoiding(&ledges, false, [1., 0., 1.], [3., 1.5, 1.], &|_| 0., &|_, _| false);
+        assert!(shield.iter().all(|leg| !matches!(leg, Leg::Climb(_))), "{shield:?}");
     }
 
     #[test]

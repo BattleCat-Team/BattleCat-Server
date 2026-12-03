@@ -715,6 +715,17 @@ impl Weapon {
     }
 }
 
+/// Grants and equips an NPC's primary weapon item (e.g. Scrap Turret's `npc_weapon_player_turret_ballistic`)
+/// so the client binds the AI weapon usage and renders firing visuals/tracers.
+pub(super) fn grant_npc_weapon(build: &Build, agent: Id, instance: Id, item_type: Id, ids: &IdTable) -> Vec<u8> {
+    let add = Route { codec: build.codec, delimiter: build.events.inventory_add, agent };
+    let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+    let item = Item { instance, item_type, slot: PRIMARY_SLOT };
+    let mut frames = add_item(add, 1, &item, &[], 0, ids);
+    frames.extend(equip_item(equip, 2, &item, &[], EQUIP_WEAPON, ids));
+    frames
+}
+
 /// Agent snapshot (flag 2) with mask 0x400000: maps of clip and reserve rounds per
 /// weapon instance (16af440 at +1912 and +1928, applied through the ammo component's virtual
 /// +104 and +112), then the per-item list at +1944, left empty.

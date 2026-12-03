@@ -103,6 +103,20 @@ pub fn aim_report(player: Id, aiming: bool) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// The report a client sends as it holds or releases the fire trigger (agent state bit 2, `sub_7FF72D890880`),
+/// along with the draw impulse (`0x10000000`) when starting so observers' weapon usage has a nonzero draw timer
+/// and drives `IsFiring` / `IsTriggerDown` visuals (such as Killstar's continuous laser beam).
+pub fn firing_report(player: Id, firing: bool) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.raw_id(player);
+    w.byte(2);
+    w.u64(1);
+    let mask = if firing { 2 | 0x1000_0000 } else { 2 };
+    w.uint(mask);
+    w.uint(if firing { mask } else { 0 });
+    w.into_bytes()
+}
+
 pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
     let mut r = Reader::new(body);
     ensure!(r.raw_id()? == player, "agent report for another agent");
