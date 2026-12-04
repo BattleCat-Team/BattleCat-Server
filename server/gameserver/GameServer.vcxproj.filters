@@ -1136,6 +1136,9 @@
     <None Include="test\fixtures\season3-mutex-layer-format.hex">
       <Filter>test\fixtures</Filter>
     </None>
+    <None Include="test\fixtures\season3-mvp-emoji-vote.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
     <None Include="test\fixtures\season3-npc-motion-signed.hex">
       <Filter>test\fixtures</Filter>
     </None>
