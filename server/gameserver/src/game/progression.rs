@@ -1,7 +1,7 @@
 //! Player progression, weapon progression, career statistics, badges/challenges and last match results.
 //! Values are loaded from `data/content/progression.json` (extracted from game assets).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -80,6 +80,89 @@ pub struct ProgressionConfig {
     pub player_xp: PlayerXpConfig,
     pub weapon_xp: WeaponXpConfig,
     pub career_stats: CareerStatsConfig,
+    pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
+    pub character_mastery: HashMap<Id, CharacterMastery>,
+    badges: Vec<Badge>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MedalCondition {
+    Hipfire,
+    Pointblank,
+    Longshot,
+    Headshot,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponMedal {
+    challenge_uid: Id,
+    pub stat_uid: Id,
+    pub threshold: u32,
+    pub xp_reward: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterMastery {
+    pub level_stat: Id,
+    rewards: Vec<MasteryReward>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MasteryReward {
+    challenge_uid: Id,
+    group_uid: Id,
+    level: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Badge {
+    challenge_uid: Id,
+    group_uid: Id,
+    stat_uid: Id,
+    threshold: u32,
+    reward_store_uid: Id,
+}
+
+pub const CHARACTER_XP_PER_LEVEL: u32 = 1500;
+
+/// Authored badge GameplayStatisticInstance UIDs from `bc_badge_statistics.juice`
+/// mapped to authoritative match counters in the gameserver.
+pub const BADGE_STAT_BIG_HEAD: &str = "7CDDB1A866FEF0560002C4CB44242739"; // Headshot kills (10/100/500)
+pub const BADGE_STAT_LONG_FLIGHT: &str = "7CDDB1A867002DE00002C4CD4971D672"; // Longshot kills (10/100/500)
+pub const BADGE_STAT_ON_THE_GO: &str = "7CDDB1A8670038EF0002C505970CAB8A"; // Hipfire kills (10/100/500)
+pub const BADGE_STAT_POST_MORTAL: &str = "61060A696705A9FE0002C52B4AB33357"; // Afterlife kills (1/5/10)
+pub const BADGE_STAT_YOURE_WELCOME: &str = "61060A696705AE100002C53544FF2FCA"; // Savior kills (10/50/100)
+pub const BADGE_STAT_BFFS: &str = "61060A6966FF33810002C4F1D58D5F97"; // Healing done (500/750/1000)
+pub const BADGE_STAT_CAKE_WALK: &str = "61060A696705AFD60002C54AB60C6ADC"; // Objective time seconds (300/1500/2700)
+
+/// Collects per-match badge GameplayStatistic deltas from authoritative match stats and
+/// event-driven counters (longshot, hipfire, afterlife kills) for backend persistence.
+pub fn match_badge_deltas(stats: &Stats, event_counts: &HashMap<&'static str, u32>) -> HashMap<String, u32> {
+    let mut deltas = HashMap::new();
+    let mut add = |uid: &str, amount: i32| {
+        if amount > 0 {
+            *deltas.entry(uid.to_owned()).or_insert(0) += amount as u32;
+        }
+    };
+    add(BADGE_STAT_BIG_HEAD, stats.headshot_kills);
+    add(BADGE_STAT_YOURE_WELCOME, stats.savior_kills);
+    add(BADGE_STAT_BFFS, stats.healing_done);
+    let objective_seconds = stats.escorting
+        .saturating_add(stats.capturing_time)
+        .saturating_add(stats.linear_capturing_time)
+        .saturating_add(stats.contesting_time);
+    add(BADGE_STAT_CAKE_WALK, objective_seconds);
+    for (&uid, &count) in event_counts {
+        if count > 0 {
+            *deltas.entry(uid.to_owned()).or_insert(0) += count;
+        }
+    }
+    deltas
 }
 
 static CONFIG: OnceLock<ProgressionConfig> = OnceLock::new();
@@ -216,6 +299,13 @@ pub fn gameplay_statistics_initial(build: &Build, ids: &mut IdTable, progression
     for (&stat, &value) in &progression.stats {
         entries.push(StatEntry { stat, value, history: Vec::new() });
     }
+    if build.events.weapon_level_up.is_some() {
+        for (&character, &xp) in &progression.character_xp {
+            if let Some(mastery) = config().character_mastery.get(&character) {
+                entries.push(StatEntry { stat: mastery.level_stat, value: character_level(xp), history: Vec::new() });
+            }
+        }
+    }
 
     encode_stats(build, ids, opcode, &entries)
 }
@@ -270,6 +360,58 @@ pub fn weapon_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression:
     frames
 }
 
+/// Top `myMasteryLevel` (gold) in `faction_character_mastery_levels.juice`; Get Character Max Level maps it
+/// through `22ea210` to `CHARACTER_MAX_LEVEL`.
+pub const CHARACTER_MASTERY_TIER: i32 = 3;
+/// Highest level of the top mastery tier in `faction_character_mastery_levels.juice` (bronze 1 → level 100,
+/// silver 2 → 200, gold 3 → 300).
+pub const CHARACTER_MAX_LEVEL: u32 = 300;
+
+/// Faction mastery level shown for a character's saved XP (`myXPToCharacterLevel` 1500 in `xpsystem.rejuice`).
+/// The client's `Get Character Starting XP For Level` (`2300050`) is `1500 * L`, so level `L` starts at `1500 * L`.
+pub fn character_level(xp: u32) -> u32 {
+    (xp / CHARACTER_XP_PER_LEVEL).min(CHARACTER_MAX_LEVEL)
+}
+
+/// Encodes S3 event 572 — the local agent's character XP map (handler `17f8ee0`, store `12012a0`,
+/// codec `2246b00`). The component at agent +3112 holds 40-byte entries keyed by character UID; its
+/// value (`2245290`) is XP, level and a third counter, each an unsigned varint. Faction mastery
+/// reads XP through `1086060` and level through `1085d10`. A trailing list removes characters.
+pub fn character_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression: &ProgressionData) -> Vec<u8> {
+    let Some(opcode) = build.events.character_xp_sync else { return Vec::new(); };
+    if progression.character_xp.is_empty() { return Vec::new(); }
+    let mut characters: Vec<(Id, u32)> = progression.character_xp.iter().map(|(&id, &xp)| (id, xp)).collect();
+    characters.sort_by_key(|(id, _)| id.to_guid());
+
+    let mut needed = vec![entity];
+    needed.extend(characters.iter().map(|(id, _)| *id));
+    let mut frames = events::announce(build, ids, &needed);
+
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.uint(characters.len() as u32);
+    for (character, xp) in characters {
+        w.id(character);
+        w.uint(xp);
+        w.uint(character_level(xp));
+        w.uint(0);
+    }
+    w.uint(0); // removed characters
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 505 — Character Level Up HUD achievement popup (`sub_7FF72D295AC0` -> `sub_7FF72C8430D0` -> `sub_7FF72CBBCED0`).
+pub fn character_level_up(build: &Build, ids: &mut IdTable, character_uid: Id, new_level: i32) -> Vec<u8> {
+    let Some(opcode) = build.events.character_level_up else { return Vec::new(); };
+    let mut frames = events::announce(build, ids, &[character_uid]);
+    let mut w = Writer::with_ids(ids);
+    w.id(character_uid);
+    w.int(new_level);
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
 /// Encodes S3 event 506 — Weapon Level Up HUD achievement popup (`sub_7FF72D37A9A0` -> `sub_7FF72CBC4A20`).
 pub fn weapon_level_up(build: &Build, ids: &mut IdTable, weapon_uid: Id, new_level: i32) -> Vec<u8> {
     let Some(opcode) = build.events.weapon_level_up else { return Vec::new(); };
@@ -282,14 +424,14 @@ pub fn weapon_level_up(build: &Build, ids: &mut IdTable, weapon_uid: Id, new_lev
 }
 
 /// Encodes S3 event 440 (S2 439) — Player XP and level update (`sub_7FF72D1CD9B0`).
-pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, total_xp: i32, level: i32, xp_type: i32) -> Vec<u8> {
+pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, character_xp: i32, total_xp: i32, level: i32, xp_type: i32) -> Vec<u8> {
     let Some(opcode) = build.events.xp_update else { return Vec::new(); };
     let mut frames = events::announce(build, ids, &[entity, Id::NULL]);
     let mut w = Writer::with_ids(ids);
     w.id(entity);
     w.id(Id::NULL);
     w.int(xp_gained);
-    w.int(0);
+    w.int(character_xp);
     w.int(total_xp);
     w.int(level);
     w.int(xp_type);
@@ -298,6 +440,107 @@ pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, t
     w.uint(0);
     frames.extend(w.into_message(opcode));
     frames
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum ChallengeCategory {
+    Badge = 4,
+    WeaponMedal = 8,
+    FactionMastery = 9,
+}
+
+struct ChallengeStatus {
+    uid: Id,
+    group: Id,
+    category: ChallengeCategory,
+    progress: u32,
+    threshold: u32,
+    completed: bool,
+}
+
+/// Native challenge catalog and completion update (S3 event 19, S2 event 16).
+fn challenge_status(build: &Build, ids: &mut IdTable, statuses: &[ChallengeStatus], silent: bool) -> Vec<u8> {
+    let Some(opcode) = build.events.challenge_status else { return Vec::new(); };
+    if statuses.is_empty() { return Vec::new(); }
+    let mut announced = vec![Id::NULL];
+    announced.extend(statuses.iter().flat_map(|status| [status.uid, status.group]));
+    let mut frames = events::announce(build, ids, &announced);
+    let mut w = Writer::with_ids(ids);
+    w.uint(statuses.len() as u32);
+    for status in statuses {
+        let is_group = status.group == Id::NULL && silent;
+        w.id(status.uid); // Runtime ID
+        w.id(status.group);
+        w.id(status.uid); // Authored asset ID
+        w.byte(1 | if status.completed { 4 } else { 0 });
+        w.int(status.progress.min(i32::MAX as u32) as i32);
+        w.int(status.threshold as i32);
+        w.int(status.threshold as i32); // Runtime threshold (+32): the challenge widget shows it as the goal (`13677e0`).
+        w.int(status.category as i32);
+        w.int(i32::from(status.completed));
+        w.boolean(false);
+        w.boolean(silent);
+        w.boolean(is_group);
+        w.boolean(false);
+        if is_group {
+            w.uint(0); // Nested records are sent individually.
+            w.uint(0); // Start time
+            w.uint(0); // End time
+        } else {
+            w.boolean(false);
+        }
+    }
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &ProgressionData, owned: &[Id]) -> Vec<u8> {
+    let mut groups = HashSet::new();
+    let mut statuses = Vec::new();
+    for badge in &config().badges {
+        let category = ChallengeCategory::Badge;
+        let mut progress = progression.stats.get(&badge.stat_uid).copied().unwrap_or(0);
+        if owned.contains(&badge.reward_store_uid) {
+            progress = progress.max(badge.threshold);
+        }
+        if groups.insert(badge.group_uid) {
+            statuses.push(ChallengeStatus {
+                uid: badge.group_uid, group: Id::NULL, category, progress: 0, threshold: 0, completed: false,
+            });
+        }
+        statuses.push(ChallengeStatus {
+            uid: badge.challenge_uid, group: badge.group_uid, category,
+            progress, threshold: badge.threshold, completed: progress >= badge.threshold,
+        });
+    }
+    if build.codec == crate::build::Codec::Season3 {
+        let mut characters: Vec<_> = config().character_mastery.iter().collect();
+        characters.sort_by_key(|(character, _)| character.to_guid());
+        for (character, mastery) in characters {
+            let level = character_level(progression.character_xp.get(character).copied().unwrap_or(0));
+            let category = ChallengeCategory::FactionMastery;
+            for reward in &mastery.rewards {
+                let completed = level >= reward.level;
+                statuses.push(ChallengeStatus {
+                    uid: reward.group_uid, group: Id::NULL, category, progress: level, threshold: reward.level, completed,
+                });
+                statuses.push(ChallengeStatus {
+                    uid: reward.challenge_uid, group: reward.group_uid, category,
+                    progress: level, threshold: reward.level, completed,
+                });
+            }
+        }
+    }
+    challenge_status(build, ids, &statuses, true)
+}
+
+pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&WeaponMedal]) -> Vec<u8> {
+    let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus {
+        uid: medal.challenge_uid, group: Id::NULL, category: ChallengeCategory::WeaponMedal,
+        progress: medal.threshold, threshold: medal.threshold, completed: true,
+    }).collect();
+    challenge_status(build, ids, &statuses, false)
 }
 
 /// Replays the player's persisted last match result on menu join (S3 event 285 / S2 281),
@@ -438,6 +681,39 @@ mod tests {
     }
 
     #[test]
+    fn character_xp_sync_encodes_native_fields() {
+        let build = season3();
+        let mut ids = IdTable::default();
+        let mut prog = ProgressionData::default();
+        let cleaner = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        prog.character_xp.insert(cleaner, 4600);
+        let frames = character_xp_sync(build, &mut ids, LOCAL_PLAYER, &prog);
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let mut last = None;
+        while let Some(frame) = reader.next_frame().unwrap() {
+            last = Some(Message::parse(&frame).unwrap());
+        }
+        let msg = last.unwrap();
+        assert_eq!(msg.opcode, 572);
+        let mut r = Reader::new(&msg.body);
+        let _entity_idx = r.uint().unwrap();
+        assert_eq!(r.uint().unwrap(), 1);
+        assert_eq!(r.uint().unwrap(), ids.index(cleaner).unwrap());
+        assert_eq!(r.uint().unwrap(), 4600);
+        assert_eq!(r.uint().unwrap(), 3);
+        assert_eq!(r.uint().unwrap(), 0);
+        assert_eq!(r.uint().unwrap(), 0);
+        assert!(r.uint().is_err());
+        assert!(character_xp_sync(season2(), &mut IdTable::default(), LOCAL_PLAYER, &prog).is_empty());
+        assert_eq!(character_level(0), 0);
+        assert_eq!(character_level(1499), 0);
+        assert_eq!(character_level(1500), 1);
+        assert_eq!(character_level(1500 * 100), 100);
+        assert_eq!(character_level(1500 * 400), 300);
+    }
+
+    #[test]
     fn saved_match_results_announces_all_ids_and_encodes_cleanly() {
         use crate::backend::{SavedMatchResult, SavedResultRow};
         for build in [season2(), season3()] {
@@ -492,5 +768,158 @@ mod tests {
         let mut r = Reader::new(&msg.body);
         let _weapon_idx = r.uint().unwrap();
         assert_eq!(r.int().unwrap(), 2);
+
+        let cleaner = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        let mut char_ids = IdTable::default();
+        let char_frames = character_level_up(build, &mut char_ids, cleaner, 5);
+        let mut cr = crate::wire::FrameReader::default();
+        cr.push(&char_frames);
+        let mut clast = None;
+        while let Some(frame) = cr.next_frame().unwrap() {
+            clast = Some(Message::parse(&frame).unwrap());
+        }
+        let cmsg = clast.unwrap();
+        assert_eq!(cmsg.opcode, 505);
+        let mut cbr = Reader::new(&cmsg.body);
+        assert_eq!(cbr.uint().unwrap(), char_ids.index(cleaner).unwrap());
+        assert_eq!(cbr.int().unwrap(), 5);
+        assert!(cbr.finish().is_ok());
+        assert!(character_level_up(season2(), &mut IdTable::default(), cleaner, 5).is_empty());
+    }
+
+    #[test]
+    fn challenge_status_encodes_s2_and_s3_wire_format() {
+        let cleaner = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
+        let big_head_stat = Id::from_guid(BADGE_STAT_BIG_HEAD).unwrap();
+        let mut prog = ProgressionData::default();
+        prog.stats.insert(big_head_stat, 12);
+        prog.character_xp.insert(cleaner, 1500 * 100); // level 100 -> Bronze mastery complete
+
+        for (build, expected_opcode, expect_mastery) in [(season2(), 16u16, false), (season3(), 19u16, true)] {
+            let mut ids = IdTable::default();
+            let frames = challenge_catalog(build, &mut ids, &prog, &[]);
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let mut last = None;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                last = Some(Message::parse(&frame).unwrap());
+            }
+            let msg = last.unwrap();
+            assert_eq!(msg.opcode, expected_opcode);
+
+            let mut r = Reader::new(&msg.body);
+            let count = r.uint().unwrap();
+            assert!(count > 0);
+            let mut badge_leaves = 0u32;
+            let mut mastery_leaves = 0u32;
+            let mut saw_big_head_t1 = false;
+            let mut saw_cleaner_bronze = false;
+            for _ in 0..count {
+                let runtime_idx = r.uint().unwrap();
+                let group_idx = r.uint().unwrap();
+                let asset_idx = r.uint().unwrap();
+                assert_eq!(runtime_idx, asset_idx);
+                let flags = r.byte().unwrap();
+                let progress = r.int().unwrap();
+                let threshold = r.int().unwrap();
+                let runtime_threshold = r.int().unwrap();
+                assert_eq!(runtime_threshold, threshold);
+                let category = r.int().unwrap();
+                let completed_count = r.int().unwrap();
+                assert_eq!(r.boolean().unwrap(), false);
+                assert_eq!(r.boolean().unwrap(), true); // silent catalog
+                let is_group = r.boolean().unwrap();
+                assert_eq!(r.boolean().unwrap(), false);
+                if is_group {
+                    assert_eq!(r.uint().unwrap(), 0);
+                    assert_eq!(r.uint().unwrap(), 0);
+                    assert_eq!(r.uint().unwrap(), 0);
+                } else {
+                    assert_eq!(r.boolean().unwrap(), false);
+                    assert_ne!(group_idx, ids.index(Id::NULL).unwrap());
+                    if category == ChallengeCategory::Badge as i32 {
+                        badge_leaves += 1;
+                        if progress == 12 && threshold == 10 {
+                            saw_big_head_t1 = true;
+                            assert_eq!(flags, 5);
+                            assert_eq!(completed_count, 1);
+                        }
+                    } else if category == ChallengeCategory::FactionMastery as i32 {
+                        mastery_leaves += 1;
+                        if progress == 100 && threshold == 100 {
+                            saw_cleaner_bronze = true;
+                            assert_eq!(flags, 5);
+                            assert_eq!(completed_count, 1);
+                        }
+                    }
+                }
+            }
+            assert!(r.finish().is_ok());
+            assert_eq!(badge_leaves as usize, config().badges.len());
+            assert!(saw_big_head_t1);
+            if expect_mastery {
+                assert!(mastery_leaves > 0);
+                assert!(saw_cleaner_bronze);
+            } else {
+                assert_eq!(mastery_leaves, 0);
+            }
+
+            // Live weapon medal completion (non-silent, non-group, category 8).
+            let medal = config().weapon_medals.values().next().unwrap().values().next().unwrap();
+            let mut medal_ids = IdTable::default();
+            let medal_frames = weapon_medal_completions(build, &mut medal_ids, &[medal]);
+            let mut mr = crate::wire::FrameReader::default();
+            mr.push(&medal_frames);
+            let mut mlast = None;
+            while let Some(frame) = mr.next_frame().unwrap() {
+                mlast = Some(Message::parse(&frame).unwrap());
+            }
+            let mmsg = mlast.unwrap();
+            assert_eq!(mmsg.opcode, expected_opcode);
+            let mut br = Reader::new(&mmsg.body);
+            assert_eq!(br.uint().unwrap(), 1);
+            assert_eq!(br.uint().unwrap(), medal_ids.index(medal.challenge_uid).unwrap());
+            assert_eq!(br.uint().unwrap(), medal_ids.index(Id::NULL).unwrap());
+            assert_eq!(br.uint().unwrap(), medal_ids.index(medal.challenge_uid).unwrap());
+            assert_eq!(br.byte().unwrap(), 5);
+            assert_eq!(br.int().unwrap(), medal.threshold as i32);
+            assert_eq!(br.int().unwrap(), medal.threshold as i32);
+            assert_eq!(br.int().unwrap(), medal.threshold as i32);
+            assert_eq!(br.int().unwrap(), ChallengeCategory::WeaponMedal as i32);
+            assert_eq!(br.int().unwrap(), 1);
+            assert_eq!(br.boolean().unwrap(), false);
+            assert_eq!(br.boolean().unwrap(), false); // not silent
+            assert_eq!(br.boolean().unwrap(), false); // not group
+            assert_eq!(br.boolean().unwrap(), false);
+            assert_eq!(br.boolean().unwrap(), false);
+            assert!(br.finish().is_ok());
+        }
+    }
+
+    #[test]
+    fn match_badge_deltas_maps_authoritative_counters() {
+        let stats = Stats {
+            headshot_kills: 4,
+            savior_kills: 2,
+            healing_done: 350,
+            escorting: 45,
+            capturing_time: 15,
+            contesting_time: 10,
+            ..Stats::default()
+        };
+        let events = HashMap::from([
+            (BADGE_STAT_LONG_FLIGHT, 3),
+            (BADGE_STAT_ON_THE_GO, 5),
+            (BADGE_STAT_POST_MORTAL, 1),
+        ]);
+        let deltas = match_badge_deltas(&stats, &events);
+        assert_eq!(deltas.get(BADGE_STAT_BIG_HEAD), Some(&4));
+        assert_eq!(deltas.get(BADGE_STAT_YOURE_WELCOME), Some(&2));
+        assert_eq!(deltas.get(BADGE_STAT_BFFS), Some(&350));
+        assert_eq!(deltas.get(BADGE_STAT_CAKE_WALK), Some(&70));
+        assert_eq!(deltas.get(BADGE_STAT_LONG_FLIGHT), Some(&3));
+        assert_eq!(deltas.get(BADGE_STAT_ON_THE_GO), Some(&5));
+        assert_eq!(deltas.get(BADGE_STAT_POST_MORTAL), Some(&1));
+        assert!(match_badge_deltas(&Stats::default(), &HashMap::new()).is_empty());
     }
 }

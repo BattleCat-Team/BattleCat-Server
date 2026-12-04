@@ -8,7 +8,10 @@ const attachments = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECT
 
 /// Cosmetic slots the client equips through the game server, and the store category an item
 /// of the slot belongs to.
-export const SLOTS = Object.freeze({ pose: "Poses", playerCard: "PlayerCards", emojiPack: "EmojiPacks" });
+export const SLOTS = Object.freeze({
+  pose: "Poses", playerCard: "PlayerCards", emojiPack: "EmojiPacks",
+  "badge.0": "Badges", "badge.1": "Badges", "badge.2": "Badges",
+});
 /// A character's preferred outfit is kept under this prefix and the character's GUID.
 const OUTFIT = "outfit.";
 
@@ -181,6 +184,8 @@ export function createInventory(auth, config) {
       const category = slotCategory(slot);
       if (!/^[0-9A-F]{32}$/u.test(itemUid)) throw new Error("an item UID is 32 hex digits");
       const item = build(appBuildId).byItem.get(itemUid);
+      if (category === "Badges" && !item && itemUid !== "0".repeat(32))
+        throw new Error(`${itemUid} is no Badges item`);
       if (item) {
         if (item.category !== category) throw new Error(`${itemUid} is no ${category} item`);
         if (!canUse(item, owned(profileId, appBuildId))) throw new Error(`${itemUid} is not owned`);

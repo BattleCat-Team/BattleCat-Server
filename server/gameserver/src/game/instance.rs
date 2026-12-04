@@ -922,7 +922,8 @@ impl Instance {
                         mvp: mvp_conn == Some(member.conn()),
                         faction_playtime,
                         weapon_xp: weapon_xp_delta,
-                        stat_deltas: HashMap::new(),
+                        stat_deltas: super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats),
+                        character_xp: member.match_character_xp.iter().map(|(id, &xp)| (id.to_guid(), xp)).collect(),
                         last_match_result,
                     };
                     let profile = member.admission.player.profile.clone();
@@ -1846,7 +1847,10 @@ impl Instance {
                 }
                 member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
                 player.streak
-            } else { 0 };
+            } else {
+                *member.match_badge_stats.entry(super::progression::BADGE_STAT_POST_MORTAL).or_default() += 1;
+                0
+            };
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
             match objective_bonus {
                 Some(score_feedback::ObjectiveBonus::Offensive) => member.stats.offensive_kills += 1,
@@ -1890,6 +1894,7 @@ impl Instance {
                 0
             };
             let clock = gameplay.player.snapshot_clock(member.build, now);
+            let aiming = gameplay.player.aiming;
             let record = score_feedback::Record { target, source, clock, streak, kill_assist: false, savior, objective: objective_bonus };
             frames.extend(gameplay.popup.add(member.build, record, now, &member.ids));
             frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory,
@@ -1898,7 +1903,22 @@ impl Instance {
                 frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
             }
             frames.extend(member.award_player_xp(kill_score));
-            frames.extend(member.award_weapon_xp(weapon, wxp_gained));
+            let (medal_xp, medals) = if !hit.melee && !burn {
+                use super::progression::MedalCondition::*;
+                let range = distance(hit.origin, hit.impact);
+                if range >= 30. {
+                    *member.match_badge_stats.entry(super::progression::BADGE_STAT_LONG_FLIGHT).or_default() += 1;
+                }
+                if !aiming {
+                    *member.match_badge_stats.entry(super::progression::BADGE_STAT_ON_THE_GO).or_default() += 1;
+                }
+                member.award_weapon_medals(weapon, [
+                    (Hipfire, !aiming), (Pointblank, range <= 5.), (Longshot, range >= 30.),
+                    (Headshot, hit.part == TargetPart::Head && !hit.hard_headed),
+                ])
+            } else { (0, Vec::new()) };
+            frames.extend(medals);
+            frames.extend(member.award_weapon_xp(weapon, wxp_gained + medal_xp));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -4798,11 +4818,15 @@ impl Instance {
                         .filter(|&(_, &v)| v > 0)
                         .map(|(&id, &v)| (id, v))
                         .collect();
-                    if xp_delta > 0 || !weapon_deltas.is_empty() {
+                    let character_deltas = std::mem::take(&mut seat.member.match_character_xp);
+                    if xp_delta > 0 || !weapon_deltas.is_empty() || !character_deltas.is_empty() {
                         tokio::spawn(async move {
                             let _ = backend.grant_xp(&profile, xp_delta).await;
                             for (weapon_uid, amount) in weapon_deltas {
                                 let _ = backend.grant_weapon_xp(&profile, weapon_uid, amount).await;
+                            }
+                            for (character, amount) in character_deltas {
+                                let _ = backend.grant_character_xp(&profile, character, amount).await;
                             }
                         });
                     }

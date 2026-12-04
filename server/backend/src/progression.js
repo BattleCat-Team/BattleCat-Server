@@ -6,6 +6,11 @@ import buildPolicy from "./build-policy.cjs";
 
 const DATA = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/progression.json"), "utf8"));
 const UID = /^[0-9A-F]{32}$/u;
+const CHARACTER_XP_PER_LEVEL = 1500;
+const MATCH_BADGE_STATS = {
+  "61060A696705AEBF0002C53F1EE91C13": "won", // Player Won
+  "61060A696705A6490002C505DA55E23B": "mvp", // Best in Show
+};
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -98,6 +103,13 @@ export function createProgression(auth) {
     const stats = Object.fromEntries(
       auth.playerStats(profileId).map(({ stat_uid, value }) => [stat_uid, value])
     );
+    const characterXp = {};
+    for (const id of Object.keys(DATA.characterMastery)) {
+      if (Object.hasOwn(stats, id)) {
+        characterXp[id] = stats[id];
+        delete stats[id];
+      }
+    }
     const lastMatch = auth.lastMatchResult(profileId);
     const minutes = Math.max(row.playtime_seconds / 60, 1 / 60);
     const spm = row.matches_played > 0 ? row.score / minutes : 0;
@@ -131,6 +143,7 @@ export function createProgression(auth) {
       statHistory,
       weapons,
       stats,
+      characterXp,
       lastMatchResult: lastMatch ? JSON.parse(lastMatch.result_json) : null,
     };
   }
@@ -143,9 +156,16 @@ export function createProgression(auth) {
     return unlocked;
   }
 
+  function characterMasteryRewards(character, beforeXp, afterXp) {
+    const before = Math.floor(beforeXp / CHARACTER_XP_PER_LEVEL);
+    const after = Math.floor(afterXp / CHARACTER_XP_PER_LEVEL);
+    return DATA.characterMastery[character].rewards
+      .filter(({ level }) => before < level && level <= after)
+      .map(({ storeUid }) => storeUid);
+  }
+
   function evaluateBadges(profileId, statsMap, match) {
-    // Award progress toward badge stats that correspond to match/career milestones.
-    const newlyUnlocked = [];
+    const before = new Map(statsMap);
     const changedStats = new Map();
     const bump = (statUid, amount) => {
       if (amount <= 0) return;
@@ -153,36 +173,16 @@ export function createProgression(auth) {
       statsMap.set(statUid, next);
       changedStats.set(statUid, next);
     };
-    const setMax = (statUid, value) => {
-      if (value <= (statsMap.get(statUid) ?? 0)) return;
-      statsMap.set(statUid, value);
-      changedStats.set(statUid, value);
-    };
-
-    // Match-level badge triggers (kills, assists, wins, damage, healing, captures, mvp, streak).
-    for (const badge of DATA.badges) {
-      const name = badge.name.toLowerCase();
-      if (match.won && (name.includes("win") || name.includes("victory"))) bump(badge.statUid, 1);
-      else if (match.mvp && name.includes("mvp")) bump(badge.statUid, 1);
-      else if (match.kills >= 10 && name.includes("kill")) setMax(badge.statUid, match.kills);
-      else if (match.headshots >= 3 && name.includes("headshot")) bump(badge.statUid, match.headshots);
-      else if (match.assists >= 5 && name.includes("assist")) bump(badge.statUid, match.assists);
-      else if (match.captures >= 1 && (name.includes("capture") || name.includes("objective"))) bump(badge.statUid, match.captures);
-      else if (match.healing >= 100 && name.includes("heal")) bump(badge.statUid, match.healing);
-      else if (match.bestStreak >= 5 && name.includes("streak")) setMax(badge.statUid, match.bestStreak);
-
-      if ((statsMap.get(badge.statUid) ?? 0) >= badge.threshold) {
-        newlyUnlocked.push(badge.rewardStoreUid);
-      }
+    for (const [stat, metric] of Object.entries(MATCH_BADGE_STATS)) {
+      if (match[metric]) bump(stat, 1);
     }
-
-    // Apply any explicit stat deltas supplied by the game server (e.g. medals, challenges).
-    if (match.statDeltas && typeof match.statDeltas === "object") {
-      for (const [uid, delta] of Object.entries(match.statDeltas)) {
-        if (!UID.test(uid)) continue;
-        const amount = safeInt(delta, 0, 1_000_000);
-        if (amount > 0) bump(uid, amount);
-      }
+    for (const [uid, delta] of match.statDeltas) bump(uid, delta);
+    const newlyUnlocked = DATA.badges.filter(({ statUid, threshold }) =>
+      (before.get(statUid) ?? 0) < threshold && (statsMap.get(statUid) ?? 0) >= threshold)
+      .map(({ rewardStoreUid }) => rewardStoreUid);
+    for (const [character, amount] of match.characterXp) {
+      bump(character, amount);
+      newlyUnlocked.push(...characterMasteryRewards(character, before.get(character) ?? 0, statsMap.get(character) ?? 0));
     }
 
     if (changedStats.size) auth.savePlayerStats(profileId, [...changedStats.entries()]);
@@ -222,6 +222,18 @@ export function createProgression(auth) {
       return { weaponUid, xpBefore, levelBefore, xpAfter, levelAfter, unlocked };
     },
 
+    grantCharacterXp(profileId, character, amountText) {
+      const id = account(profileId).id;
+      if (!Object.hasOwn(DATA.characterMastery, character)) throw new Error("unknown mastery character");
+      const amount = safeInt(Number(amountText), 1, 1_000_000);
+      const before = auth.playerStats(id).find(({ stat_uid }) => stat_uid === character)?.value ?? 0;
+      const after = before + amount;
+      auth.savePlayerStats(id, [[character, after]]);
+      const unlocked = characterMasteryRewards(character, before, after);
+      if (unlocked.length) auth.grantItems(id, unlocked);
+      return { character, xpBefore: before, xpAfter: after, unlocked };
+    },
+
     recordMatch(profileId, json) {
       const id = account(profileId).id;
       let input;
@@ -232,16 +244,18 @@ export function createProgression(auth) {
       const kills = safeInt(input.kills ?? 0, 0, 10_000);
       const deaths = safeInt(input.deaths ?? 0, 0, 10_000);
       const assists = safeInt(input.assists ?? 0, 0, 10_000);
-      const headshots = safeInt(input.headshots ?? 0, 0, 10_000);
       const score = safeInt(input.score ?? 0, 0, 10_000_000);
       const damage = safeInt(input.damage ?? 0, 0, 100_000_000);
-      const healing = safeInt(input.healing ?? 0, 0, 100_000_000);
-      const captures = safeInt(input.captures ?? 0, 0, 10_000);
-      const bestStreak = safeInt(input.bestStreak ?? 0, 0, 10_000);
       const playtimeSeconds = safeInt(input.playtimeSeconds ?? 0, 0, 86_400);
       const won = Boolean(input.won);
       const lost = Boolean(input.lost);
       const mvp = Boolean(input.mvp);
+      const statDeltas = Object.entries(input.statDeltas ?? {})
+        .filter(([uid]) => UID.test(uid) && !Object.hasOwn(DATA.characterMastery, uid))
+        .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
+      const characterXp = Object.entries(input.characterXp ?? {})
+        .filter(([uid]) => Object.hasOwn(DATA.characterMastery, uid))
+        .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
 
       const row = loadRow(id);
       const xpBefore = row.xp;
@@ -327,8 +341,7 @@ export function createProgression(auth) {
       // Evaluate badges & custom stat deltas
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
       const unlockedBadges = evaluateBadges(id, statsMap, {
-        won, mvp, kills, headshots, assists, captures, healing, bestStreak,
-        statDeltas: input.statDeltas,
+        won, mvp, statDeltas, characterXp,
       });
       newlyUnlocked.push(...unlockedBadges);
 
@@ -375,9 +388,12 @@ export function createProgression(auth) {
           }
           break;
         }
-        case "badges":
+        case "badges": {
+          const mastery = auth.playerStats(id).filter(({ stat_uid }) => Object.hasOwn(DATA.characterMastery, stat_uid));
           auth.deletePlayerStats(id);
+          auth.savePlayerStats(id, mastery.map(({ stat_uid, value }) => [stat_uid, value]));
           break;
+        }
         case "stats": {
           const row = loadRow(id);
           Object.assign(row, {

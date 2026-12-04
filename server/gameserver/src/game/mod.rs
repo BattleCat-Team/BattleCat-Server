@@ -178,6 +178,9 @@ pub struct Member {
     stats: match_roster::Stats,
     /// Weapon XP accumulated per weapon item UID during the current match.
     match_weapon_xp: HashMap<Id, u32>,
+    match_character_xp: HashMap<Id, u32>,
+    match_medal_kills: HashMap<Id, u32>,
+    match_badge_stats: HashMap<&'static str, u32>,
     /// Player XP and level at the moment this member joined the match (for post-match delta and early-leave persistence).
     match_start_xp: i32,
     match_start_level: i32,
@@ -251,6 +254,7 @@ impl Member {
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            match_character_xp: HashMap::new(), match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
             shown: Vec::new(), player, brain: None, log, conn }
     }
 
@@ -266,10 +270,52 @@ impl Member {
         let level_after = progression::player_level_from_xp(xp_after);
         self.player.progression.xp = xp_after;
         self.player.progression.level = level_after;
-        progression::xp_update(
-            self.build, &mut self.ids, world::LOCAL_PLAYER, amount, xp_after, level_after,
+        let character = self.gameplay.as_ref().and_then(|g| g.player.applied?.character);
+        let mut character_xp = 0;
+        let mut leveled_character = None;
+        if self.build.codec == crate::build::Codec::Season3 && self.world.kind == WorldKind::Match
+            && let Some(character) = character.filter(|id| progression::config().character_mastery.contains_key(id))
+        {
+            *self.match_character_xp.entry(character).or_default() += amount as u32;
+            let entry = self.player.progression.character_xp.entry(character).or_insert(0);
+            let old_level = progression::character_level(*entry);
+            *entry = entry.saturating_add(amount as u32);
+            let new_level = progression::character_level(*entry);
+            character_xp = amount;
+            leveled_character = Some((character, (new_level > old_level).then_some(new_level)));
+        }
+        let mut frames = progression::xp_update(
+            self.build, &mut self.ids, world::LOCAL_PLAYER, amount, character_xp, xp_after, level_after,
             progression::config().player_xp.xp_type_index as i32,
-        )
+        );
+        if let Some((character, new_level)) = leveled_character {
+            frames.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+            if let Some(level) = new_level {
+                frames.extend(progression::character_level_up(self.build, &mut self.ids, character, level as i32));
+            }
+        }
+        frames
+    }
+
+    fn award_weapon_medals(&mut self, weapon: Id, conditions: [(progression::MedalCondition, bool); 4]) -> (u32, Vec<u8>) {
+        if self.brain.is_some() || self.world.kind != WorldKind::Match { return (0, Vec::new()); }
+        let Some(medals) = progression::config().weapon_medals.get(&weapon) else { return (0, Vec::new()); };
+        let mut frames = Vec::new();
+        let mut xp = 0;
+        let mut completions = Vec::new();
+        for (condition, met) in conditions {
+            let Some(medal) = medals.get(&condition).filter(|_| met) else { continue; };
+            let count = self.match_medal_kills.entry(medal.stat_uid).or_default();
+            *count += 1;
+            let completed = *count % medal.threshold == 0;
+            frames.extend(score_feedback::pvp_stat_update(self.build, &mut self.ids, medal.stat_uid, *count));
+            if completed {
+                xp += medal.xp_reward;
+                completions.push(medal);
+            }
+        }
+        frames.extend(progression::weapon_medal_completions(self.build, &mut self.ids, &completions));
+        (xp, frames)
     }
 
     /// Awards weapon XP live during a match, updating the client's weapon XP map & fractional level ring
@@ -545,6 +591,8 @@ impl Member {
         match choice {
             Choice::Cosmetic(slot, item) => {
                 self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": slot.name(), "item": item.to_guid()}));
+                self.player.cosmetics.retain(|(saved, _)| *saved != slot);
+                self.player.cosmetics.push((slot, item));
                 ("cosmetic-equipped", events::equipped(self.build, slot, item, &mut self.ids))
             }
             Choice::Outfit { character, outfit, faction, sequence } => {
@@ -794,7 +842,10 @@ impl Member {
         }
         // Sync career statistics, skill rating, badges, weapon XP and (in menu) last match results.
         reply.extend(progression::gameplay_statistics_initial(self.build, &mut self.ids, &self.player.progression));
+        reply.extend(progression::challenge_catalog(self.build, &mut self.ids, &self.player.progression, &self.player.owned));
         reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+        reply.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu));
         if self.world.kind == WorldKind::Menu
             && let Some(saved) = &self.player.progression.last_match_result
         {
@@ -889,7 +940,7 @@ fn equipped_cosmetic(build: &Build, saved: &[(Slot, Id)], slot: Slot) -> Id {
 }
 
 fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
-    Slot::ALL.into_iter().filter_map(|slot| {
+    Slot::ALL.into_iter().chain(Slot::BADGES).filter_map(|slot| {
         let item = saved.iter().find(|(saved, _)| *saved == slot).map(|&(_, item)| item);
         item.or_else(|| build.default_cosmetics.get(&slot).copied()).map(|item| (slot, item))
     }).collect()

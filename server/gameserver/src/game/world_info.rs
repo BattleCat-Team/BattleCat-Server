@@ -197,8 +197,28 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
+/// S3 index, among the +4008 collections, of the (int value, int type) list whose type-1 entry is the
+/// character mastery tier (record +392, read by `221bc90` for Get Character Max Level `1085ed0`).
+const MASTERY_TIER_COLLECTION: usize = 16;
+
+/// The local player's record update (S3 event 477, handler `17fc560` -> `2263a40`). It replaces the
+/// whole record the client first copies from WorldInfo's feature rollout, so it repeats those switches
+/// and adds the character mastery tier; the codec (`2177e00`) ends with two packed bools.
+pub fn player_record(build: &Build, menu: bool) -> Vec<u8> {
+    let Some(opcode) = build.events.player_record else { return Vec::new(); };
+    let mut w = Writer::default();
+    rollout_record(&mut w, &build.world_info, menu, Some(crate::game::progression::CHARACTER_MASTERY_TIER));
+    w.boolean(false);
+    w.boolean(false);
+    w.into_message(opcode)
+}
+
 // Current world switches override the UbiServices base values.
 fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
+    rollout_record(w, layout, menu, None);
+}
+
+fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, mastery_tier: Option<i32>) {
     // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
     let switches: Vec<(&String, i32)> = if menu {
         layout.menu_switches.iter().chain(&layout.enabled_switches).map(|switch| (switch, 1))
@@ -213,7 +233,16 @@ fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
         w.string(switch);
         w.int(state);
     }
-    w.empties(layout.collections_4008 - 1);
+    for collection in 1..layout.collections_4008 {
+        match mastery_tier {
+            Some(tier) if collection == MASTERY_TIER_COLLECTION => {
+                w.uint(1);
+                w.int(tier);
+                w.int(1); // Type 1: character mastery tier.
+            }
+            _ => w.uint(0),
+        }
+    }
 }
 
 fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
@@ -415,6 +444,24 @@ mod tests {
             feature_rollout(&mut w, &build.world_info, true);
             assert_eq!(w.into_bytes(), expected);
         }
+    }
+
+    #[test]
+    fn player_record_repeats_the_menu_switches_and_adds_the_mastery_tier() {
+        let build = crate::build::season3();
+        let mut frames = crate::wire::FrameReader::default();
+        frames.push(&player_record(&build, true));
+        let message = crate::wire::Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!(message.opcode, 477);
+        let native = fixture!("season3-menu-feature-rollout");
+        // Native rollout bytes, with collection 16 holding (tier 3, type 1), then two packed bools.
+        let mut expected = Writer::default();
+        rollout_record(&mut expected, &build.world_info, true, Some(3));
+        let expected = expected.into_bytes();
+        assert_eq!(expected.len(), native.len() + 2);
+        assert_eq!(&message.body[..expected.len()], &expected[..]);
+        assert_eq!(message.body.len(), expected.len() + 1);
+        assert!(player_record(&crate::build::season2(), true).is_empty());
     }
 
     #[test]

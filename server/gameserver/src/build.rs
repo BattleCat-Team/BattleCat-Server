@@ -96,6 +96,7 @@ pub struct Events {
     pub equip_pose: u16,
     pub equip_player_card: u16,
     pub equip_emoji_pack: u16,
+    pub equip_badge: u16,
     pub generic_command: u16,
     pub playlists: u16,
     pub input_batch: u16,
@@ -114,12 +115,24 @@ pub struct Events {
     /// Weapon XP and weapon level map sync (S3 47, S2 44).
     #[serde(default)]
     pub weapon_xp_sync: Option<u16>,
+    /// Character level-up HUD achievement notification popup (S3 505).
+    #[serde(default)]
+    pub character_level_up: Option<u16>,
     /// Weapon level-up HUD achievement notification popup (S3 506).
     #[serde(default)]
     pub weapon_level_up: Option<u16>,
+    /// The local player's record update carrying the character mastery tier (S3 477).
+    #[serde(default)]
+    pub player_record: Option<u16>,
+    /// The local agent's character XP and level map, read by faction mastery (S3 572).
+    #[serde(default)]
+    pub character_xp_sync: Option<u16>,
     /// Player XP and level update (S3 440, S2 439).
     #[serde(default)]
     pub xp_update: Option<u16>,
+    /// Challenge catalog and achievement completion (S3 19, S2 16).
+    #[serde(default)]
+    pub challenge_status: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
@@ -204,6 +217,7 @@ impl Events {
             Slot::Pose => self.equip_pose,
             Slot::PlayerCard => self.equip_player_card,
             Slot::EmojiPack => self.equip_emoji_pack,
+            Slot::Badge(_) => self.equip_badge,
         }
     }
 

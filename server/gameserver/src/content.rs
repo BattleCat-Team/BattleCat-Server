@@ -660,6 +660,7 @@ pub struct Incinerator {
     /// The graph's `DoMultiRayCast` result: hit, entity, position, sent by the owner's client every 100 ms.
     pub impact_node: i32,
     pub proxy_script: Id,
+    pub flame_script: Id,
     /// Replicated `BattleCat/DroneStrike_IsMoving`: the flame graph spawns fire patches only while it is true.
     pub moving_metadata: i32,
     /// Replicated `BattleCat/ProxyEntity_BoundSkill` on the proxy: its graph starts the flame graph once

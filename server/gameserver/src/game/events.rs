@@ -59,9 +59,14 @@ pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<
 
 /// A cosmetic request: the local agent and the item UID, both raw. None for other events.
 pub fn equip_request(build: &Build, message: &crate::wire::Message) -> Option<anyhow::Result<(Slot, Id)>> {
-    let slot = Slot::ALL.into_iter().find(|&slot| build.events.equip(slot) == message.opcode)?;
+    let badge = message.opcode == build.events.equip_badge;
     let mut r = Reader::new(&message.body);
+    let slot = if badge { Slot::BADGES[0] } else { Slot::ALL.into_iter().find(|&slot| build.events.equip(slot) == message.opcode)? };
     Some((|| {
+        let slot = if badge {
+            let index = usize::try_from(r.int()?)?;
+            *Slot::BADGES.get(index).ok_or_else(|| anyhow::anyhow!("invalid badge slot"))?
+        } else { slot };
         let agent = r.raw_id()?;
         let item = r.raw_id()?;
         r.finish()?;
@@ -75,6 +80,7 @@ pub fn equip_request(build: &Build, message: &crate::wire::Message) -> Option<an
 pub fn equipped(build: &Build, slot: Slot, item: Id, ids: &mut IdTable) -> Vec<u8> {
     let mut frames = announce(build, ids, &[LOCAL_PLAYER, item]);
     let mut w = Writer::with_ids(ids);
+    if let Slot::Badge(index) = slot { w.int(i32::from(index)); }
     w.id(LOCAL_PLAYER);
     w.id(item);
     frames.extend(w.into_message(build.events.equip(slot)));

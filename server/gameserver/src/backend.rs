@@ -17,10 +17,12 @@ pub enum Slot {
     Pose,
     PlayerCard,
     EmojiPack,
+    Badge(u8),
 }
 
 impl Slot {
     pub const ALL: [Slot; 3] = [Slot::Pose, Slot::PlayerCard, Slot::EmojiPack];
+    pub const BADGES: [Slot; 3] = [Slot::Badge(0), Slot::Badge(1), Slot::Badge(2)];
 
     /// The backend's name of the slot.
     pub fn name(self) -> &'static str {
@@ -28,6 +30,7 @@ impl Slot {
             Slot::Pose => "pose",
             Slot::PlayerCard => "playerCard",
             Slot::EmojiPack => "emojiPack",
+            Slot::Badge(index) => ["badge.0", "badge.1", "badge.2"][usize::from(index)],
         }
     }
 }
@@ -123,6 +126,8 @@ pub struct ProgressionData {
     pub stat_history: Vec<StatHistoryEntry>,
     pub weapons: HashMap<Id, WeaponProgress>,
     pub stats: HashMap<Id, u32>,
+    #[serde(default)]
+    pub character_xp: HashMap<Id, u32>,
     pub last_match_result: Option<SavedMatchResult>,
 }
 
@@ -152,6 +157,7 @@ impl Default for ProgressionData {
             stat_history: Vec::new(),
             weapons: HashMap::new(),
             stats: HashMap::new(),
+            character_xp: HashMap::new(),
             last_match_result: None,
         }
     }
@@ -177,6 +183,7 @@ pub struct MatchCompleteRequest {
     pub faction_playtime: HashMap<String, u32>,
     pub weapon_xp: HashMap<String, u32>,
     pub stat_deltas: HashMap<String, u32>,
+    pub character_xp: HashMap<String, u32>,
     pub last_match_result: SavedMatchResult,
 }
 
@@ -238,13 +245,13 @@ impl Backend {
                     player.outfits.insert(Id::from_guid(character).context("invalid outfit key from the backend")?, item);
                 }
                 None => {
-                    let slot = Slot::ALL.into_iter().find(|slot| slot.name() == key)
+                    let slot = Slot::ALL.into_iter().chain(Slot::BADGES).find(|slot| slot.name() == key)
                         .with_context(|| format!("unknown cosmetic slot {key} from the backend"))?;
                     player.cosmetics.push((slot, item));
                 }
             }
         }
-        player.cosmetics.sort_by_key(|(slot, _)| Slot::ALL.iter().position(|known| known == slot));
+        player.cosmetics.sort_by_key(|(slot, _)| Slot::ALL.into_iter().chain(Slot::BADGES).position(|known| known == *slot));
         Ok(player)
     }
 
@@ -280,6 +287,10 @@ impl Backend {
     pub async fn grant_weapon_xp(&self, profile: &str, weapon_uid: Id, amount: u32) -> anyhow::Result<()> {
         if amount == 0 || weapon_uid == Id::NULL { return Ok(()); }
         self.ask(&format!("grant-weapon-xp {profile} {} {amount}", weapon_uid.to_guid())).await.map(drop)
+    }
+
+    pub async fn grant_character_xp(&self, profile: &str, character: Id, amount: u32) -> anyhow::Result<()> {
+        self.ask(&format!("grant-character-xp {profile} {} {amount}", character.to_guid())).await.map(drop)
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {

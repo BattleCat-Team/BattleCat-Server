@@ -88,6 +88,27 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.equal(loaded.lastMatchResult.mapKey, "arena");
     assert.ok(store.inventory(user.id).length >= 1);
 
+    // Character mastery XP unlocks Bronze outfit at level 100 (150,000 XP, 1500 * L)
+    const cleaner = "75CD3A246160DE670002FE2E1349B63B";
+    const beforeBronze = prog.grantCharacterXp(user.id, cleaner, 1500 * 100 - 1);
+    assert.deepEqual(beforeBronze.unlocked, []);
+    const atBronze = prog.grantCharacterXp(user.id, cleaner, 1);
+    assert.equal(atBronze.unlocked.length, 1);
+    assert.ok(store.inventory(user.id).some((entry) => entry.store_uid === atBronze.unlocked[0]));
+
+    // Badge statDeltas unlock tier 1 badge when crossing threshold (Big Head: 10 headshots)
+    const bigHeadStat = "7CDDB1A866FEF0560002C4CB44242739";
+    const badgeResult = prog.recordMatch(user.id, JSON.stringify({
+      xpGained: 500,
+      kills: 10,
+      deaths: 2,
+      headshots: 10,
+      playtimeSeconds: 120,
+      statDeltas: { [bigHeadStat]: 10 },
+    }));
+    assert.ok(badgeResult.newlyUnlocked.includes("072799216712B2CB0002C40F4192CB75"));
+    assert.equal(badgeResult.progression.stats[bigHeadStat], 10);
+
     // Individual & full resets
     const m4a1 = "6ACD23B05EDFC6A500033109DC46488C";
     prog.grantWeaponXp(user.id, m4a1, 3000);
@@ -104,7 +125,7 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.equal(after.level, 1);
     assert.equal(after.xp, 0);
     assert.equal(after.weapons[m4a1].level, 3);
-    assert.equal(after.statHistory.length, 1);
+    assert.equal(after.statHistory.length, 2);
 
     // Reset badges only
     after = prog.reset(user.id, "badges");

@@ -1184,6 +1184,8 @@
   "badges": [
     {
       "id": "badge_001_001",
+      "challengeUid": "7CDDB1A8671952A90002C52912486716",
+      "groupUid": "7CDDB1A8671952A90002C52A6CB43E10",
       "name": "Match Burn",
       "statUid": "61060A69671815940002B20D78E579EA",
       "threshold": 1,
@@ -1191,6 +1193,8 @@
     },
     {
       "id": "Badge_002_001",
+      "challengeUid": "7CDDB1A86712E5090002C53ABCCB10E2",
+      "groupUid": "7CDDB1A86712E5090002C53D153B2C62",
       "name": "Final Destination",
       "statUid": "61060A6966FF28100002C4D1D1EC39EF",
       "threshold": 1,
@@ -1198,6 +1202,8 @@
     },
     {
       "id": "badge_004_001",
+      "challengeUid": "7CDDB1A86717FAF10002C5694B529CD9",
+      "groupUid": "7CDDB1A86717FAF10002C5728015C3E5",
       "name": "Cleaning House",
       "statUid": "61060A6966FF2AF50002C4DE6490E2EC",
       "threshold": 5000,
@@ -1205,6 +1211,8 @@
     },
     {
       "id": "badge_004_002",
+      "challengeUid": "7CDDB1A86717FAF10002C56C8175D9F2",
+      "groupUid": "7CDDB1A86717FAF10002C5728015C3E5",
       "name": "Cleaning House",
       "statUid": "61060A6966FF2AF50002C4DE6490E2EC",
       "threshold": 7500,
@@ -1212,6 +1220,8 @@
     },
     {
       "id": "badge_004_003",
+      "challengeUid": "7CDDB1A86717FAF10002C56FC107A5B2",
+      "groupUid": "7CDDB1A86717FAF10002C5728015C3E5",
       "name": "Cleaning House",
       "statUid": "61060A6966FF2AF50002C4DE6490E2EC",
       "threshold": 10000,
@@ -1219,6 +1229,8 @@
     },
     {
       "id": "badge_005_001",
+      "challengeUid": "7CDDB1A86717FD150002C58E8A9979D4",
+      "groupUid": "7CDDB1A86717FD150002C591E6266CF6",
       "name": "Healthy Snack",
       "statUid": "61060A6966FF2D1F0002C4E778268FB2",
       "threshold": 3,
@@ -1226,6 +1238,8 @@
     },
     {
       "id": "badge_006_001",
+      "challengeUid": "7CDDB1A867180BF20002C5C2DEC7E743",
+      "groupUid": "7CDDB1A867180BF20002C5CB9CCC92FD",
       "name": "BFFs",
       "statUid": "61060A6966FF33810002C4F1D58D5F97",
       "threshold": 500,
@@ -1233,6 +1247,8 @@
     },
     {
       "id": "badge_006_002",
+      "challengeUid": "7CDDB1A867180BF20002C5C5E3CD2B6B",
+      "groupUid": "7CDDB1A867180BF20002C5CB9CCC92FD",
       "name": "BFFs",
       "statUid": "61060A6966FF33810002C4F1D58D5F97",
       "threshold": 750,
@@ -1240,6 +1256,8 @@
     },
     {
       "id": "badge_006_003",
+      "challengeUid": "7CDDB1A867180BF20002C5C8EDEB4F67",
+      "groupUid": "7CDDB1A867180BF20002C5CB9CCC92FD",
       "name": "BFFs",
       "statUid": "61060A6966FF33810002C4F1D58D5F97",
       "threshold": 1000,
@@ -1247,6 +1265,8 @@
     },
     {
       "id": "badge_007_001",
+      "challengeUid": "7CDDB1A867180FE30002C5FD9CECA78B",
+      "groupUid": "7CDDB1A867180FE30002C606660C7FF5",
       "name": "Vital Signs",
       "statUid": "61060A6966FF35010002C4F7AAD8C7C4",
       "threshold": 10,
@@ -1254,6 +1274,8 @@
     },
     {
       "id": "badge_007_002",
+      "challengeUid": "7CDDB1A867180FE30002C600854BAE6E",
+      "groupUid": "7CDDB1A867180FE30002C606660C7FF5",
       "name": "Vital Signs",
       "statUid": "61060A6966FF35010002C4F7AAD8C7C4",
       "threshold": 15,
@@ -1261,6 +1283,8 @@
     },
     {
       "id": "badge_007_003",
+      "challengeUid": "7CDDB1A867180FE30002C6033141C74F",
+      "groupUid": "7CDDB1A867180FE30002C606660C7FF5",
       "name": "Vital Signs",
       "statUid": "61060A6966FF35010002C4F7AAD8C7C4",
       "threshold": 20,
@@ -1268,6 +1292,8 @@
     },
     {
       "id": "badge_008_001",
+      "challengeUid": "7CDDB1A8671912340002C56E112C80BA",
+      "groupUid": "7CDDB1A8671914760002C58B3A54C38E",
       "name": "Housecall",
       "statUid": "61060A6966FF37F00002C501E28D14FD",
       "threshold": 1000,
@@ -1275,6 +1301,8 @@
     },
     {
       "id": "badge_008_002",
+      "challengeUid": "7CDDB1A8671914760002C58546B7AD62",
+      "groupUid": "7CDDB1A8671914760002C58B3A54C38E",
       "name": "Housecall",
       "statUid": "61060A6966FF37F00002C501E28D14FD",
       "threshold": 1500,
@@ -1282,6 +1310,8 @@
     },
     {
       "id": "Badge_008_003",
+      "challengeUid": "7CDDB1A8671914760002C5887A91494D",
+      "groupUid": "7CDDB1A8671914760002C58B3A54C38E",
       "name": "Housecall",
       "statUid": "61060A6966FF37F00002C501E28D14FD",
       "threshold": 2000,
@@ -1289,6 +1319,8 @@
     },
     {
       "id": "badge_009_001",
+      "challengeUid": "7CDDB1A8671954330002C53FDFC2DC18",
+      "groupUid": "7CDDB1A8671954330002C540C667098D",
       "name": "All-Seeing Eye",
       "statUid": "61060A6967046FC20002C4D05D5ACCA4",
       "threshold": 1,
@@ -1296,6 +1328,8 @@
     },
     {
       "id": "badge_010_001",
+      "challengeUid": "7CDDB1A8671957EA0002C56745B07195",
+      "groupUid": "7CDDB1A8671957EA0002C5702BA0F872",
       "name": "Fine Attire",
       "statUid": "61060A69670472540002C4D551E5D9ED",
       "threshold": 2,
@@ -1303,6 +1337,8 @@
     },
     {
       "id": "badge_010_002",
+      "challengeUid": "7CDDB1A8671957EA0002C56A2AD1E903",
+      "groupUid": "7CDDB1A8671957EA0002C5702BA0F872",
       "name": "Fine Attire",
       "statUid": "61060A69670472540002C4D551E5D9ED",
       "threshold": 4,
@@ -1310,6 +1346,8 @@
     },
     {
       "id": "badge_010_003",
+      "challengeUid": "7CDDB1A8671957EA0002C56D36E961F0",
+      "groupUid": "7CDDB1A8671957EA0002C5702BA0F872",
       "name": "Fine Attire",
       "statUid": "61060A69670472540002C4D551E5D9ED",
       "threshold": 6,
@@ -1317,6 +1355,8 @@
     },
     {
       "id": "badge_011_001",
+      "challengeUid": "7CDDB1A867195B590002C583A2E24B45",
+      "groupUid": "7CDDB1A867195B590002C5866F84F359",
       "name": "Surprise!",
       "statUid": "61060A69670474110002C4DC2F75AFD1",
       "threshold": 1,
@@ -1324,6 +1364,8 @@
     },
     {
       "id": "badge_012_001",
+      "challengeUid": "7CDDB1A867195EF00002C5AA2C0BBC1F",
+      "groupUid": "7CDDB1A867195EF00002C5B3018D8314",
       "name": "Silent & Deadly",
       "statUid": "61060A696704759A0002C4E5CB447133",
       "threshold": 5,
@@ -1331,6 +1373,8 @@
     },
     {
       "id": "badge_012_002",
+      "challengeUid": "7CDDB1A867195EF00002C5ADEAA437CF",
+      "groupUid": "7CDDB1A867195EF00002C5B3018D8314",
       "name": "Silent & Deadly",
       "statUid": "61060A696704759A0002C4E5CB447133",
       "threshold": 7,
@@ -1338,6 +1382,8 @@
     },
     {
       "id": "badge_012_003",
+      "challengeUid": "7CDDB1A867195EF00002C5B0685897D0",
+      "groupUid": "7CDDB1A867195EF00002C5B3018D8314",
       "name": "Silent & Deadly",
       "statUid": "61060A696704759A0002C4E5CB447133",
       "threshold": 10,
@@ -1345,6 +1391,8 @@
     },
     {
       "id": "badge_013_001",
+      "challengeUid": "7CDDB1A8671A5B0D0002C553CFC6C7BF",
+      "groupUid": "7CDDB1A8671A5B0D0002C55C503E210E",
       "name": "Brick Wall",
       "statUid": "61060A69670477A00002C4EC4D91724C",
       "threshold": 500,
@@ -1352,6 +1400,8 @@
     },
     {
       "id": "badge_013_002",
+      "challengeUid": "7CDDB1A8671A5B0D0002C55661E3F3F5",
+      "groupUid": "7CDDB1A8671A5B0D0002C55C503E210E",
       "name": "Brick Wall",
       "statUid": "61060A69670477A00002C4EC4D91724C",
       "threshold": 1000,
@@ -1359,6 +1409,8 @@
     },
     {
       "id": "badge_013_003",
+      "challengeUid": "7CDDB1A8671A5B0D0002C559A6418721",
+      "groupUid": "7CDDB1A8671A5B0D0002C55C503E210E",
       "name": "Brick Wall",
       "statUid": "61060A69670477A00002C4EC4D91724C",
       "threshold": 1500,
@@ -1366,6 +1418,8 @@
     },
     {
       "id": "badge_014_001",
+      "challengeUid": "7CDDB1A8671A63BF0002C589F4770C35",
+      "groupUid": "7CDDB1A8671A63BF0002C592389FC746",
       "name": "No Shade",
       "statUid": "61060A69670479670002C4F51AE8BE43",
       "threshold": 2,
@@ -1373,6 +1427,8 @@
     },
     {
       "id": "badge_014_002",
+      "challengeUid": "7CDDB1A8671A63BF0002C58C69777670",
+      "groupUid": "7CDDB1A8671A63BF0002C592389FC746",
       "name": "No Shade",
       "statUid": "61060A69670479670002C4F51AE8BE43",
       "threshold": 3,
@@ -1380,6 +1436,8 @@
     },
     {
       "id": "badge_014_003",
+      "challengeUid": "7CDDB1A8671A63BF0002C58F494B316A",
+      "groupUid": "7CDDB1A8671A63BF0002C592389FC746",
       "name": "No Shade",
       "statUid": "61060A69670479670002C4F51AE8BE43",
       "threshold": 4,
@@ -1387,6 +1445,8 @@
     },
     {
       "id": "badge_015_001",
+      "challengeUid": "7CDDB1A8671A66870002C5C27F3D1491",
+      "groupUid": "7CDDB1A8671A66870002C5CB4230CA22",
       "name": "Not Today",
       "statUid": "61060A6967047B1C0002C4FCA8569604",
       "threshold": 500,
@@ -1394,6 +1454,8 @@
     },
     {
       "id": "badge_015_002",
+      "challengeUid": "7CDDB1A8671A66870002C5C5933E7D01",
+      "groupUid": "7CDDB1A8671A66870002C5CB4230CA22",
       "name": "Not Today",
       "statUid": "61060A6967047B1C0002C4FCA8569604",
       "threshold": 650,
@@ -1401,6 +1463,8 @@
     },
     {
       "id": "badge_015_003",
+      "challengeUid": "7CDDB1A8671A66870002C5C8D7764B3C",
+      "groupUid": "7CDDB1A8671A66870002C5CB4230CA22",
       "name": "Not Today",
       "statUid": "61060A6967047B1C0002C4FCA8569604",
       "threshold": 800,
@@ -1408,6 +1472,8 @@
     },
     {
       "id": "badge_016_001",
+      "challengeUid": "7CDDB1A8671A69330002C60065CBFE9B",
+      "groupUid": "7CDDB1A8671A69330002C609ECC9C25C",
       "name": "Home Defender",
       "statUid": "61060A6967047BE40002C5045B08A8D3",
       "threshold": 1000,
@@ -1415,6 +1481,8 @@
     },
     {
       "id": "badge_016_002",
+      "challengeUid": "7CDDB1A8671A69330002C603CB7F5C26",
+      "groupUid": "7CDDB1A8671A69330002C609ECC9C25C",
       "name": "Home Defender",
       "statUid": "61060A6967047BE40002C5045B08A8D3",
       "threshold": 2500,
@@ -1422,6 +1490,8 @@
     },
     {
       "id": "badge_016_003",
+      "challengeUid": "7CDDB1A8671A69330002C6066B37846C",
+      "groupUid": "7CDDB1A8671A69330002C609ECC9C25C",
       "name": "Home Defender",
       "statUid": "61060A6967047BE40002C5045B08A8D3",
       "threshold": 5000,
@@ -1429,6 +1499,8 @@
     },
     {
       "id": "badge_017_001",
+      "challengeUid": "7CDDB1A8671A6A6D0002C6237A737E38",
+      "groupUid": "7CDDB1A8671A6A6D0002C6269F9EBDAE",
       "name": "Blackout",
       "statUid": "61060A6967047EF70002C50BD85763EB",
       "threshold": 1,
@@ -1436,6 +1508,8 @@
     },
     {
       "id": "badge_018_001",
+      "challengeUid": "7CDDB1A86723F9140002C54F94B3B99C",
+      "groupUid": "7CDDB1A86723F9140002C5526D8C39B6",
       "name": "Back at Ya",
       "statUid": "61060A6967047FD40002C5101349A76D",
       "threshold": 1,
@@ -1443,6 +1517,8 @@
     },
     {
       "id": "badge_019_001",
+      "challengeUid": "7CDDB1A8671A6E030002C54A2A2BBCF5",
+      "groupUid": "7CDDB1A8671A6E030002C553695A43C9",
       "name": "EMP Phone Home",
       "statUid": "61060A6967057F6F0002C4D8059E7923",
       "threshold": 5,
@@ -1450,6 +1526,8 @@
     },
     {
       "id": "badge_019_002",
+      "challengeUid": "7CDDB1A8671A6E030002C54DA33FFA60",
+      "groupUid": "7CDDB1A8671A6E030002C553695A43C9",
       "name": "EMP Phone Home",
       "statUid": "61060A6967057F6F0002C4D8059E7923",
       "threshold": 10,
@@ -1457,6 +1535,8 @@
     },
     {
       "id": "badge_019_003",
+      "challengeUid": "7CDDB1A8671A6E030002C550ABF8A6DE",
+      "groupUid": "7CDDB1A8671A6E030002C553695A43C9",
       "name": "EMP Phone Home",
       "statUid": "61060A6967057F6F0002C4D8059E7923",
       "threshold": 15,
@@ -1464,6 +1544,8 @@
     },
     {
       "id": "badge_020_001",
+      "challengeUid": "7CDDB1A8671A72820002C583E7F2A2ED",
+      "groupUid": "7CDDB1A8671A72820002C58C66B4A8A5",
       "name": "Shiny",
       "statUid": "61060A69670581F40002C4E09AE5C595",
       "threshold": 5,
@@ -1471,6 +1553,8 @@
     },
     {
       "id": "badge_020_002",
+      "challengeUid": "7CDDB1A8671A72820002C58654E3D7DA",
+      "groupUid": "7CDDB1A8671A72820002C58C66B4A8A5",
       "name": "Shiny",
       "statUid": "61060A69670581F40002C4E09AE5C595",
       "threshold": 25,
@@ -1478,6 +1562,8 @@
     },
     {
       "id": "badge_020_003",
+      "challengeUid": "7CDDB1A8671A72820002C589601D9598",
+      "groupUid": "7CDDB1A8671A72820002C58C66B4A8A5",
       "name": "Shiny",
       "statUid": "61060A69670581F40002C4E09AE5C595",
       "threshold": 50,
@@ -1485,6 +1571,8 @@
     },
     {
       "id": "badge_021_001",
+      "challengeUid": "7CDDB1A8671A73A20002C5A681816CC2",
+      "groupUid": "7CDDB1A8671A73A20002C5A979CAB3F3",
       "name": "Ace in the Hole",
       "statUid": "61060A69671816EF0002C5317086C7F5",
       "threshold": 1,
@@ -1492,6 +1580,8 @@
     },
     {
       "id": "badge_023_001",
+      "challengeUid": "7CDDB1A8671A75420002C5CFA13B1A92",
+      "groupUid": "7CDDB1A8671A75420002C5D25C165019",
       "name": "Wild Card",
       "statUid": "61060A696705832B0002C4E9A866A189",
       "threshold": 5,
@@ -1499,6 +1589,8 @@
     },
     {
       "id": "badge_023_002",
+      "challengeUid": "7CDDB1A8671A75420002C5D05E10011F",
+      "groupUid": "7CDDB1A8671A75420002C5D25C165019",
       "name": "Wild Card",
       "statUid": "61060A696705832B0002C4E9A866A189",
       "threshold": 7,
@@ -1506,6 +1598,8 @@
     },
     {
       "id": "badge_023_003",
+      "challengeUid": "7CDDB1A8671A75420002C5D1A1AAF52C",
+      "groupUid": "7CDDB1A8671A75420002C5D25C165019",
       "name": "Wild Card",
       "statUid": "61060A696705832B0002C4E9A866A189",
       "threshold": 10,
@@ -1513,6 +1607,8 @@
     },
     {
       "id": "badge_024_001",
+      "challengeUid": "7CDDB1A8671A7A750002C523385BAE92",
+      "groupUid": "7CDDB1A8671A7A750002C5262F3BD001",
       "name": "Deadly Toy",
       "statUid": "61060A6967096C4A0002C5148A89F856",
       "threshold": 2,
@@ -1520,6 +1616,8 @@
     },
     {
       "id": "badge_024_002",
+      "challengeUid": "7CDDB1A8671A7A750002C524B2FE81F6",
+      "groupUid": "7CDDB1A8671A7A750002C5262F3BD001",
       "name": "Deadly Toy",
       "statUid": "61060A6967096C4A0002C5148A89F856",
       "threshold": 3,
@@ -1527,6 +1625,8 @@
     },
     {
       "id": "badge_024_003",
+      "challengeUid": "7CDDB1A8671A7A750002C525B9AE42CD",
+      "groupUid": "7CDDB1A8671A7A750002C5262F3BD001",
       "name": "Deadly Toy",
       "statUid": "61060A6967096C4A0002C5148A89F856",
       "threshold": 4,
@@ -1534,6 +1634,8 @@
     },
     {
       "id": "badge_025_001",
+      "challengeUid": "7CDDB1A8671A87A80002C5A8BBC3295E",
+      "groupUid": "7CDDB1A8671A87A80002C5B1D633AAF4",
       "name": "Big Buddy",
       "statUid": "61060A696705880F0002C4D3757B5F32",
       "threshold": 2,
@@ -1541,6 +1643,8 @@
     },
     {
       "id": "badge_025_002",
+      "challengeUid": "7CDDB1A8671A87A80002C5AB7B6EC7D0",
+      "groupUid": "7CDDB1A8671A87A80002C5B1D633AAF4",
       "name": "Big Buddy",
       "statUid": "61060A696705880F0002C4D3757B5F32",
       "threshold": 4,
@@ -1548,6 +1652,8 @@
     },
     {
       "id": "badge_025_003",
+      "challengeUid": "7CDDB1A8671A87A80002C5AE2A1A2782",
+      "groupUid": "7CDDB1A8671A87A80002C5B1D633AAF4",
       "name": "Big Buddy",
       "statUid": "61060A696705880F0002C4D3757B5F32",
       "threshold": 6,
@@ -1555,6 +1661,8 @@
     },
     {
       "id": "badge_026_001",
+      "challengeUid": "7CDDB1A8671A8E080002C5E2B6C38348",
+      "groupUid": "7CDDB1A8671A8E080002C5EB2EBD453F",
       "name": "Party Popper",
       "statUid": "61060A6967058FEB0002C4DB98D2EE3E",
       "threshold": 2,
@@ -1562,6 +1670,8 @@
     },
     {
       "id": "badge_026_002",
+      "challengeUid": "7CDDB1A8671A8E080002C5E5820021FA",
+      "groupUid": "7CDDB1A8671A8E080002C5EB2EBD453F",
       "name": "Party Popper",
       "statUid": "61060A6967058FEB0002C4DB98D2EE3E",
       "threshold": 3,
@@ -1569,6 +1679,8 @@
     },
     {
       "id": "badge_026_003",
+      "challengeUid": "7CDDB1A8671A8E080002C5E8EF107F39",
+      "groupUid": "7CDDB1A8671A8E080002C5EB2EBD453F",
       "name": "Party Popper",
       "statUid": "61060A6967058FEB0002C4DB98D2EE3E",
       "threshold": 4,
@@ -1576,6 +1688,8 @@
     },
     {
       "id": "badge_027_001",
+      "challengeUid": "7CDDB1A8671A91580002C61C4503C8D8",
+      "groupUid": "7CDDB1A8671A91580002C6257EF1ADA9",
       "name": "Road Work",
       "statUid": "61060A69670591BF0002C4E4913037A3",
       "threshold": 5000,
@@ -1583,6 +1697,8 @@
     },
     {
       "id": "badge_027_002",
+      "challengeUid": "7CDDB1A8671A91580002C61FE09ED425",
+      "groupUid": "7CDDB1A8671A91580002C6257EF1ADA9",
       "name": "Road Work",
       "statUid": "61060A69670591BF0002C4E4913037A3",
       "threshold": 7500,
@@ -1590,6 +1706,8 @@
     },
     {
       "id": "badge_027_003",
+      "challengeUid": "7CDDB1A8671A91580002C6224E0D294D",
+      "groupUid": "7CDDB1A8671A91580002C6257EF1ADA9",
       "name": "Road Work",
       "statUid": "61060A69670591BF0002C4E4913037A3",
       "threshold": 10000,
@@ -1597,6 +1715,8 @@
     },
     {
       "id": "badge_029_001",
+      "challengeUid": "7CDDB1A8671AAC6E0002C67DF23331D3",
+      "groupUid": "7CDDB1A8671AAC6E0002C686F7CB309F",
       "name": "Murder Bird",
       "statUid": "61060A69670594980002C4F31E6329D8",
       "threshold": 2,
@@ -1604,6 +1724,8 @@
     },
     {
       "id": "badge_029_002",
+      "challengeUid": "7CDDB1A8671AAC6E0002C6800BFEEB92",
+      "groupUid": "7CDDB1A8671AAC6E0002C686F7CB309F",
       "name": "Murder Bird",
       "statUid": "61060A69670594980002C4F31E6329D8",
       "threshold": 3,
@@ -1611,6 +1733,8 @@
     },
     {
       "id": "badge_029_003",
+      "challengeUid": "7CDDB1A8671AAC6E0002C6838599BB61",
+      "groupUid": "7CDDB1A8671AAC6E0002C686F7CB309F",
       "name": "Murder Bird",
       "statUid": "61060A69670594980002C4F31E6329D8",
       "threshold": 4,
@@ -1618,6 +1742,8 @@
     },
     {
       "id": "badge_030_001",
+      "challengeUid": "7CDDB1A8671AB2B50002C6BAED9C61F5",
+      "groupUid": "7CDDB1A8671AB2B50002C6C38F963502",
       "name": "Deep Cut",
       "statUid": "61060A69670595520002C4F95A449FA1",
       "threshold": 5,
@@ -1625,6 +1751,8 @@
     },
     {
       "id": "badge_030_002",
+      "challengeUid": "7CDDB1A8671AB2B50002C6BDDAA47A84",
+      "groupUid": "7CDDB1A8671AB2B50002C6C38F963502",
       "name": "Deep Cut",
       "statUid": "61060A69670595520002C4F95A449FA1",
       "threshold": 25,
@@ -1632,6 +1760,8 @@
     },
     {
       "id": "badge_030_003",
+      "challengeUid": "7CDDB1A8671AB2B50002C6C024263B75",
+      "groupUid": "7CDDB1A8671AB2B50002C6C38F963502",
       "name": "Deep Cut",
       "statUid": "61060A69670595520002C4F95A449FA1",
       "threshold": 50,
@@ -1639,6 +1769,8 @@
     },
     {
       "id": "badge_031_001",
+      "challengeUid": "7CDDB1A8671AB65B0002C6F32F5E0016",
+      "groupUid": "7CDDB1A8671AB65B0002C6FCEBE66980",
       "name": "No Mercy",
       "statUid": "61060A69670596420002C502796A0DEB",
       "threshold": 5,
@@ -1646,6 +1778,8 @@
     },
     {
       "id": "badge_031_002",
+      "challengeUid": "7CDDB1A8671AB65B0002C6F60B37B1E7",
+      "groupUid": "7CDDB1A8671AB65B0002C6FCEBE66980",
       "name": "No Mercy",
       "statUid": "61060A69670596420002C502796A0DEB",
       "threshold": 7,
@@ -1653,6 +1787,8 @@
     },
     {
       "id": "badge_031_003",
+      "challengeUid": "7CDDB1A8671AB65B0002C6F9343460A9",
+      "groupUid": "7CDDB1A8671AB65B0002C6FCEBE66980",
       "name": "No Mercy",
       "statUid": "61060A69670596420002C502796A0DEB",
       "threshold": 10,
@@ -1660,6 +1796,8 @@
     },
     {
       "id": "badge_032_001",
+      "challengeUid": "7CDDB1A8671ABA760002C73179031677",
+      "groupUid": "7CDDB1A8671ABA760002C73A7AF4FE38",
       "name": "Blow Out",
       "statUid": "61060A696705983A0002C508CAC97603",
       "threshold": 2,
@@ -1667,6 +1805,8 @@
     },
     {
       "id": "badge_032_002",
+      "challengeUid": "7CDDB1A8671ABA760002C734BED2B228",
+      "groupUid": "7CDDB1A8671ABA760002C73A7AF4FE38",
       "name": "Blow Out",
       "statUid": "61060A696705983A0002C508CAC97603",
       "threshold": 3,
@@ -1674,6 +1814,8 @@
     },
     {
       "id": "badge_032_003",
+      "challengeUid": "7CDDB1A8671ABA760002C737C50EEB09",
+      "groupUid": "7CDDB1A8671ABA760002C73A7AF4FE38",
       "name": "Blow Out",
       "statUid": "61060A696705983A0002C508CAC97603",
       "threshold": 4,
@@ -1681,6 +1823,8 @@
     },
     {
       "id": "bc_Badge_033_001",
+      "challengeUid": "61060A69672E74E00002C5A033479751",
+      "groupUid": "61060A69672E74800002C59788B65667",
       "name": "High Beam",
       "statUid": "61060A69672E5B1F0002C56ADBE97DCE",
       "threshold": 1,
@@ -1688,6 +1832,8 @@
     },
     {
       "id": "badge_034_001",
+      "challengeUid": "7CDDB1A8671AC0820002C5380866354F",
+      "groupUid": "7CDDB1A8671AC0820002C53B46E7C936",
       "name": "Ammo Saver",
       "statUid": "61060A69671819B00002C536A2A63A35",
       "threshold": 1,
@@ -1695,6 +1841,8 @@
     },
     {
       "id": "badge_035_001",
+      "challengeUid": "7CDDB1A8671AC2160002C5562AB2DB77",
+      "groupUid": "7CDDB1A8671AC2160002C559E0E0D2DD",
       "name": "Leap Frog",
       "statUid": "61060A6967059A960002C50FCDF7CD35",
       "threshold": 1,
@@ -1702,6 +1850,8 @@
     },
     {
       "id": "badge_036_001",
+      "challengeUid": "7CDDB1A8671BA7910002C559550F0C17",
+      "groupUid": "7CDDB1A8671BA7910002C562FB0576B3",
       "name": "404 Error",
       "statUid": "61060A696712DFE70002C524EF5FE182",
       "threshold": 2,
@@ -1709,6 +1859,8 @@
     },
     {
       "id": "badge_036_002",
+      "challengeUid": "7CDDB1A8671BA7910002C55C62796792",
+      "groupUid": "7CDDB1A8671BA7910002C562FB0576B3",
       "name": "404 Error",
       "statUid": "61060A696712DFE70002C524EF5FE182",
       "threshold": 3,
@@ -1716,6 +1868,8 @@
     },
     {
       "id": "badge_036_003",
+      "challengeUid": "7CDDB1A8671BA7910002C55FB467ED3C",
+      "groupUid": "7CDDB1A8671BA7910002C562FB0576B3",
       "name": "404 Error",
       "statUid": "61060A696712DFE70002C524EF5FE182",
       "threshold": 4,
@@ -1723,6 +1877,8 @@
     },
     {
       "id": "badge_037_001",
+      "challengeUid": "7CDDB1A8671BAB5F0002C593BB3C9FB8",
+      "groupUid": "7CDDB1A8671BAB5F0002C59C8A78A5B2",
       "name": "Smoke Alarmist",
       "statUid": "61060A6967059FD60002C4D5BCED2EEA",
       "threshold": 2,
@@ -1730,6 +1886,8 @@
     },
     {
       "id": "badge_037_002",
+      "challengeUid": "7CDDB1A8671BAB5F0002C5968BF14835",
+      "groupUid": "7CDDB1A8671BAB5F0002C59C8A78A5B2",
       "name": "Smoke Alarmist",
       "statUid": "61060A6967059FD60002C4D5BCED2EEA",
       "threshold": 5,
@@ -1737,6 +1895,8 @@
     },
     {
       "id": "badge_037_003",
+      "challengeUid": "7CDDB1A8671BAB5F0002C599F65664C5",
+      "groupUid": "7CDDB1A8671BAB5F0002C59C8A78A5B2",
       "name": "Smoke Alarmist",
       "statUid": "61060A6967059FD60002C4D5BCED2EEA",
       "threshold": 10,
@@ -1744,6 +1904,8 @@
     },
     {
       "id": "badge_038_001",
+      "challengeUid": "7CDDB1A8671BAD980002C5B7A82BAFE1",
+      "groupUid": "7CDDB1A8671BAD980002C5BA58030BB2",
       "name": "Vibing",
       "statUid": "61060A696705A0A90002C4DB1F7FE9C7",
       "threshold": 1,
@@ -1751,6 +1913,8 @@
     },
     {
       "id": "bc_Badge_039_001",
+      "challengeUid": "61060A69673BF2400002C56A40C94B79",
+      "groupUid": "61060A69673BF1D70002C55E8A814A0A",
       "name": "No Traffic",
       "statUid": "61060A69673BF1110002C560EC4B2D4D",
       "threshold": 1,
@@ -1758,6 +1922,8 @@
     },
     {
       "id": "badge_040_001",
+      "challengeUid": "7CDDB1A8671BAF700002C5D5864282D2",
+      "groupUid": "7CDDB1A8671BAF700002C5D856A3F4F1",
       "name": "Landlord",
       "statUid": "61060A6967096D7B0002C51A2995A119",
       "threshold": 1,
@@ -1765,6 +1931,8 @@
     },
     {
       "id": "badge_041_001",
+      "challengeUid": "7CDDB1A8671BB12C0002C5F10954F336",
+      "groupUid": "7CDDB1A8671BB12C0002C5F493246C5E",
       "name": "Space Commander",
       "statUid": "61060A696705A1E00002C4E16B781248",
       "threshold": 1,
@@ -1772,6 +1940,8 @@
     },
     {
       "id": "badge_042_001",
+      "challengeUid": "7CDDB1A8671BC3980002C530920F7529",
+      "groupUid": "7CDDB1A8671BC3980002C5335F7AABB9",
       "name": "Camping Spot",
       "statUid": "61060A69671ADD020002C529A4D12B04",
       "threshold": 1,
@@ -1779,6 +1949,8 @@
     },
     {
       "id": "bc_Badge_043_001",
+      "challengeUid": "61060A69673D23AE0002C5678A07A172",
+      "groupUid": "61060A69673D23220002C55EFF3E8307",
       "name": "Infestation",
       "statUid": "61060A69673D15C70002C55DA5E6A693",
       "threshold": 1,
@@ -1786,6 +1958,8 @@
     },
     {
       "id": "bc_Badge_044_001",
+      "challengeUid": "61060A696712EDEC0002C52AE4AA3DEF",
+      "groupUid": "61060A696712ED460002C521DF323F07",
       "name": "Graveyard",
       "statUid": "61060A696705A2D50002C4E79D079A5E",
       "threshold": 10,
@@ -1793,6 +1967,8 @@
     },
     {
       "id": "bc_Badge_044_002",
+      "challengeUid": "61060A696712EE150002C52D4BD9036C",
+      "groupUid": "61060A696712ED460002C521DF323F07",
       "name": "Graveyard",
       "statUid": "61060A696705A2D50002C4E79D079A5E",
       "threshold": 50,
@@ -1800,6 +1976,8 @@
     },
     {
       "id": "bc_Badge_044_003",
+      "challengeUid": "61060A696712EE2A0002C52F3681C2A2",
+      "groupUid": "61060A696712ED460002C521DF323F07",
       "name": "Graveyard",
       "statUid": "61060A696705A2D50002C4E79D079A5E",
       "threshold": 100,
@@ -1807,6 +1985,8 @@
     },
     {
       "id": "bc_Badge_045_001",
+      "challengeUid": "61060A696712F9070002C529AC48413E",
+      "groupUid": "61060A696712F8940002C5211AA7DBCE",
       "name": "Instrumental",
       "statUid": "61060A696705A3970002C4ED61F60929",
       "threshold": 3,
@@ -1814,6 +1994,8 @@
     },
     {
       "id": "bc_Badge_045_002",
+      "challengeUid": "61060A696712F9070002C52B4CA93E2B",
+      "groupUid": "61060A696712F8940002C5211AA7DBCE",
       "name": "Instrumental",
       "statUid": "61060A696705A3970002C4ED61F60929",
       "threshold": 5,
@@ -1821,6 +2003,8 @@
     },
     {
       "id": "bc_Badge_045_003",
+      "challengeUid": "61060A696712F9070002C52D17836C5E",
+      "groupUid": "61060A696712F8940002C5211AA7DBCE",
       "name": "Instrumental",
       "statUid": "61060A696705A3970002C4ED61F60929",
       "threshold": 7,
@@ -1828,6 +2012,8 @@
     },
     {
       "id": "bc_Badge_046_001",
+      "challengeUid": "61060A696716DA3A0002C5301EE46B33",
+      "groupUid": "61060A696716D9760002C52331113EA5",
       "name": "Showboater",
       "statUid": "61060A6967096EA20002C520A407F0CE",
       "threshold": 1,
@@ -1835,6 +2021,8 @@
     },
     {
       "id": "bc_Badge_047_001",
+      "challengeUid": "61060A696716E6E60002C53033AD1657",
+      "groupUid": "61060A696716E6830002C52AF24F3201",
       "name": "Steep Challenge",
       "statUid": "61060A696705A4200002C4F35ECCBE65",
       "threshold": 1,
@@ -1842,6 +2030,8 @@
     },
     {
       "id": "bc_Badge_048_001",
+      "challengeUid": "61060A696716E7FA0002C5449ADAECB3",
+      "groupUid": "61060A696716E7970002C53E0EAB26F3",
       "name": "High Roller",
       "statUid": "61060A696705A4C90002C4F993B9BE54",
       "threshold": 1,
@@ -1849,6 +2039,8 @@
     },
     {
       "id": "bc_Badge_050_001",
+      "challengeUid": "61060A696716E9340002C55ACFEDF3AF",
+      "groupUid": "61060A696716E8D60002C554425C475B",
       "name": "Dirty Job",
       "statUid": "61060A696705A5AF0002C5004A787CBF",
       "threshold": 1,
@@ -1856,6 +2048,8 @@
     },
     {
       "id": "bc_Badge_053_001",
+      "challengeUid": "61060A69673D24CC0002C586C3D0704F",
+      "groupUid": "61060A69673D24490002C57685C98B97",
       "name": "On the Ball",
       "statUid": "61060A69673D15E40002C55ED5308C1D",
       "threshold": 1,
@@ -1863,6 +2057,8 @@
     },
     {
       "id": "bc_Badge_055_001",
+      "challengeUid": "61060A69671829F10002C5384302B60E",
+      "groupUid": "61060A69671829260002C52FFD8058DF",
       "name": "Best in Show",
       "statUid": "61060A696705A6490002C505DA55E23B",
       "threshold": 5,
@@ -1870,6 +2066,8 @@
     },
     {
       "id": "bc_Badge_055_002",
+      "challengeUid": "61060A69671829F10002C53A1051A3AA",
+      "groupUid": "61060A69671829260002C52FFD8058DF",
       "name": "Best in Show",
       "statUid": "61060A696705A6490002C505DA55E23B",
       "threshold": 25,
@@ -1877,6 +2075,8 @@
     },
     {
       "id": "bc_Badge_055_003",
+      "challengeUid": "61060A69671829F10002C53CDE2ECF97",
+      "groupUid": "61060A69671829260002C52FFD8058DF",
       "name": "Best in Show",
       "statUid": "61060A696705A6490002C505DA55E23B",
       "threshold": 50,
@@ -1884,6 +2084,8 @@
     },
     {
       "id": "Badge_058_001",
+      "challengeUid": "7CDDB1A86707E1850002C4DA61A6FCAB",
+      "groupUid": "7CDDB1A86707E1850002C4E3BBAA02AD",
       "name": "Big Head",
       "statUid": "7CDDB1A866FEF0560002C4CB44242739",
       "threshold": 10,
@@ -1891,6 +2093,8 @@
     },
     {
       "id": "Badge_058_002",
+      "challengeUid": "7CDDB1A86707E1850002C4DDEC040BF8",
+      "groupUid": "7CDDB1A86707E1850002C4E3BBAA02AD",
       "name": "Big Head",
       "statUid": "7CDDB1A866FEF0560002C4CB44242739",
       "threshold": 100,
@@ -1898,6 +2102,8 @@
     },
     {
       "id": "Badge_058_003",
+      "challengeUid": "7CDDB1A86707E1850002C4E05361F03E",
+      "groupUid": "7CDDB1A86707E1850002C4E3BBAA02AD",
       "name": "Big Head",
       "statUid": "7CDDB1A866FEF0560002C4CB44242739",
       "threshold": 500,
@@ -1905,6 +2111,8 @@
     },
     {
       "id": "Badge_059_001",
+      "challengeUid": "7CDDB1A86707EA710002C51066707621",
+      "groupUid": "7CDDB1A86707EA710002C519CD9FEDBC",
       "name": "Leg Up",
       "statUid": "7CDDB1A867000FD40002C4ECC2C64B8C",
       "threshold": 10,
@@ -1912,6 +2120,8 @@
     },
     {
       "id": "Badge_059_002",
+      "challengeUid": "7CDDB1A86707EA710002C513BDFFF545",
+      "groupUid": "7CDDB1A86707EA710002C519CD9FEDBC",
       "name": "Leg Up",
       "statUid": "7CDDB1A867000FD40002C4ECC2C64B8C",
       "threshold": 100,
@@ -1919,6 +2129,8 @@
     },
     {
       "id": "Badge_059_003",
+      "challengeUid": "7CDDB1A86707EA710002C5168EDEB912",
+      "groupUid": "7CDDB1A86707EA710002C519CD9FEDBC",
       "name": "Leg Up",
       "statUid": "7CDDB1A867000FD40002C4ECC2C64B8C",
       "threshold": 500,
@@ -1926,6 +2138,8 @@
     },
     {
       "id": "badge_060_001",
+      "challengeUid": "7CDDB1A86707EFC30002C552EF6A88FD",
+      "groupUid": "7CDDB1A86707EFC30002C55B6AE49660",
       "name": "Long Flight",
       "statUid": "7CDDB1A867002DE00002C4CD4971D672",
       "threshold": 10,
@@ -1933,6 +2147,8 @@
     },
     {
       "id": "badge_060_002",
+      "challengeUid": "7CDDB1A86707EFC30002C55536932CBA",
+      "groupUid": "7CDDB1A86707EFC30002C55B6AE49660",
       "name": "Long Flight",
       "statUid": "7CDDB1A867002DE00002C4CD4971D672",
       "threshold": 100,
@@ -1940,6 +2156,8 @@
     },
     {
       "id": "badge_060_003",
+      "challengeUid": "7CDDB1A86707EFC30002C55822FBA044",
+      "groupUid": "7CDDB1A86707EFC30002C55B6AE49660",
       "name": "Long Flight",
       "statUid": "7CDDB1A867002DE00002C4CD4971D672",
       "threshold": 500,
@@ -1947,6 +2165,8 @@
     },
     {
       "id": "Badge_061_001",
+      "challengeUid": "7CDDB1A86707F3FC0002C5944B57E5AB",
+      "groupUid": "7CDDB1A86707F3FC0002C59DAA8B3BCA",
       "name": "Salty",
       "statUid": "7CDDB1A86700306E0002C4E930A90108",
       "threshold": 10,
@@ -1954,6 +2174,8 @@
     },
     {
       "id": "Badge_061_002",
+      "challengeUid": "7CDDB1A86707F3FC0002C597D973B0EC",
+      "groupUid": "7CDDB1A86707F3FC0002C59DAA8B3BCA",
       "name": "Salty",
       "statUid": "7CDDB1A86700306E0002C4E930A90108",
       "threshold": 100,
@@ -1961,6 +2183,8 @@
     },
     {
       "id": "Badge_061_003",
+      "challengeUid": "7CDDB1A86707F3FC0002C59A94ABDD7D",
+      "groupUid": "7CDDB1A86707F3FC0002C59DAA8B3BCA",
       "name": "Salty",
       "statUid": "7CDDB1A86700306E0002C4E930A90108",
       "threshold": 500,
@@ -1968,6 +2192,8 @@
     },
     {
       "id": "badge_062_001",
+      "challengeUid": "7CDDB1A86707F7030002C5D18C5B1345",
+      "groupUid": "7CDDB1A86707F7030002C5DA30132F16",
       "name": "On the Go",
       "statUid": "7CDDB1A8670038EF0002C505970CAB8A",
       "threshold": 10,
@@ -1975,6 +2201,8 @@
     },
     {
       "id": "badge_062_002",
+      "challengeUid": "7CDDB1A86707F7030002C5D4DC5C10D5",
+      "groupUid": "7CDDB1A86707F7030002C5DA30132F16",
       "name": "On the Go",
       "statUid": "7CDDB1A8670038EF0002C505970CAB8A",
       "threshold": 100,
@@ -1982,6 +2210,8 @@
     },
     {
       "id": "badge_062_003",
+      "challengeUid": "7CDDB1A86707F7030002C5D713BFA242",
+      "groupUid": "7CDDB1A86707F7030002C5DA30132F16",
       "name": "On the Go",
       "statUid": "7CDDB1A8670038EF0002C505970CAB8A",
       "threshold": 500,
@@ -1989,6 +2219,8 @@
     },
     {
       "id": "badge_063_001",
+      "challengeUid": "7CDDB1A86707F9870002C60E3CC48211",
+      "groupUid": "7CDDB1A86707F9870002C6173C6A03D2",
       "name": "Owie",
       "statUid": "7CDDB1A867003BF40002C521E3165519",
       "threshold": 10,
@@ -1996,6 +2228,8 @@
     },
     {
       "id": "badge_063_002",
+      "challengeUid": "7CDDB1A86707F9870002C61100A002BB",
+      "groupUid": "7CDDB1A86707F9870002C6173C6A03D2",
       "name": "Owie",
       "statUid": "7CDDB1A867003BF40002C521E3165519",
       "threshold": 100,
@@ -2003,6 +2237,8 @@
     },
     {
       "id": "badge_063_003",
+      "challengeUid": "7CDDB1A86707F9870002C614FE950029",
+      "groupUid": "7CDDB1A86707F9870002C6173C6A03D2",
       "name": "Owie",
       "statUid": "7CDDB1A867003BF40002C521E3165519",
       "threshold": 500,
@@ -2010,6 +2246,8 @@
     },
     {
       "id": "badge_064_001",
+      "challengeUid": "7CDDB1A86708100A0002C51B5F500CD2",
+      "groupUid": "7CDDB1A86708100A0002C5247C0A6AF5",
       "name": "Quick Flip",
       "statUid": "7CDDB1A867003E6F0002C53D8E111225",
       "threshold": 10,
@@ -2017,6 +2255,8 @@
     },
     {
       "id": "badge_064_002",
+      "challengeUid": "7CDDB1A86708100A0002C51ED20AED3E",
+      "groupUid": "7CDDB1A86708100A0002C5247C0A6AF5",
       "name": "Quick Flip",
       "statUid": "7CDDB1A867003E6F0002C53D8E111225",
       "threshold": 100,
@@ -2024,6 +2264,8 @@
     },
     {
       "id": "badge_064_003",
+      "challengeUid": "7CDDB1A86708100A0002C5210710438D",
+      "groupUid": "7CDDB1A86708100A0002C5247C0A6AF5",
       "name": "Quick Flip",
       "statUid": "7CDDB1A867003E6F0002C53D8E111225",
       "threshold": 500,
@@ -2031,6 +2273,8 @@
     },
     {
       "id": "bc_Badge_065_001",
+      "challengeUid": "61060A69671832420002C5D2D059F99E",
+      "groupUid": "61060A69671831B30002C5C7551DBB12",
       "name": "On the Rocks",
       "statUid": "61060A696705A7AA0002C50F7BC011B5",
       "threshold": 10,
@@ -2038,6 +2282,8 @@
     },
     {
       "id": "bc_Badge_065_002",
+      "challengeUid": "61060A69671832420002C5D44C940535",
+      "groupUid": "61060A69671831B30002C5C7551DBB12",
       "name": "On the Rocks",
       "statUid": "61060A696705A7AA0002C50F7BC011B5",
       "threshold": 50,
@@ -2045,6 +2291,8 @@
     },
     {
       "id": "bc_Badge_065_003",
+      "challengeUid": "61060A69671832420002C5D55104EE2C",
+      "groupUid": "61060A69671831B30002C5C7551DBB12",
       "name": "On the Rocks",
       "statUid": "61060A696705A7AA0002C50F7BC011B5",
       "threshold": 100,
@@ -2052,6 +2300,8 @@
     },
     {
       "id": "bc_Badge_066_001",
+      "challengeUid": "61060A696718358E0002C60EBBCE9251",
+      "groupUid": "61060A69671834E60002C6040C66145E",
       "name": "High Ground",
       "statUid": "61060A696705A7FE0002C514092F507D",
       "threshold": 10,
@@ -2059,6 +2309,8 @@
     },
     {
       "id": "bc_Badge_066_002",
+      "challengeUid": "61060A696718358E0002C610BFE98505",
+      "groupUid": "61060A69671834E60002C6040C66145E",
       "name": "High Ground",
       "statUid": "61060A696705A7FE0002C514092F507D",
       "threshold": 50,
@@ -2066,6 +2318,8 @@
     },
     {
       "id": "bc_Badge_066_003",
+      "challengeUid": "61060A696718358E0002C6121E302505",
+      "groupUid": "61060A69671834E60002C6040C66145E",
       "name": "High Ground",
       "statUid": "61060A696705A7FE0002C514092F507D",
       "threshold": 100,
@@ -2073,6 +2327,8 @@
     },
     {
       "id": "bc_Badge_070_001",
+      "challengeUid": "61060A69671837EA0002C64A6B24A5D9",
+      "groupUid": "61060A69671837790002C641070261B0",
       "name": "Monkey See",
       "statUid": "61060A69670EA49F0002C51924902815",
       "threshold": 1,
@@ -2080,6 +2336,8 @@
     },
     {
       "id": "bc_Badge_071_001",
+      "challengeUid": "61060A6967192E490002C53E7F826745",
+      "groupUid": "61060A6967192D190002C5359CF3D21B",
       "name": "Loaded Out",
       "statUid": "61060A696705A8930002C5198A184900",
       "threshold": 10,
@@ -2087,6 +2345,8 @@
     },
     {
       "id": "bc_Badge_071_002",
+      "challengeUid": "61060A6967192E490002C540BA6775AD",
+      "groupUid": "61060A6967192D190002C5359CF3D21B",
       "name": "Loaded Out",
       "statUid": "61060A696705A8930002C5198A184900",
       "threshold": 100,
@@ -2094,6 +2354,8 @@
     },
     {
       "id": "bc_Badge_071_003",
+      "challengeUid": "61060A6967192E490002C5415112E69F",
+      "groupUid": "61060A6967192D190002C5359CF3D21B",
       "name": "Loaded Out",
       "statUid": "61060A696705A8930002C5198A184900",
       "threshold": 1000,
@@ -2101,6 +2363,8 @@
     },
     {
       "id": "bc_Badge_072_001",
+      "challengeUid": "61060A69671930210002C5791937125E",
+      "groupUid": "61060A6967192FB00002C5707DBE602C",
       "name": "Thin Skin",
       "statUid": "61060A696705A8DC0002C51E0EC125EF",
       "threshold": 10,
@@ -2108,6 +2372,8 @@
     },
     {
       "id": "bc_Badge_072_002",
+      "challengeUid": "61060A69671930210002C57B0AED4838",
+      "groupUid": "61060A6967192FB00002C5707DBE602C",
       "name": "Thin Skin",
       "statUid": "61060A696705A8DC0002C51E0EC125EF",
       "threshold": 50,
@@ -2115,6 +2381,8 @@
     },
     {
       "id": "bc_Badge_072_003",
+      "challengeUid": "61060A69671930210002C57DB2565778",
+      "groupUid": "61060A6967192FB00002C5707DBE602C",
       "name": "Thin Skin",
       "statUid": "61060A696705A8DC0002C51E0EC125EF",
       "threshold": 100,
@@ -2122,6 +2390,8 @@
     },
     {
       "id": "bc_Badge_073_001",
+      "challengeUid": "61060A69671932DE0002C5B683511445",
+      "groupUid": "61060A69671932450002C5AB8F28EB19",
       "name": "Sixth Sense",
       "statUid": "61060A696705A9900002C5260CDA4E26",
       "threshold": 1,
@@ -2129,6 +2399,8 @@
     },
     {
       "id": "bc_Badge_073_002",
+      "challengeUid": "61060A69671932DE0002C5B89EC2E49E",
+      "groupUid": "61060A69671932450002C5AB8F28EB19",
       "name": "Sixth Sense",
       "statUid": "61060A696705A9900002C5260CDA4E26",
       "threshold": 5,
@@ -2136,6 +2408,8 @@
     },
     {
       "id": "bc_Badge_073_003",
+      "challengeUid": "61060A69671932DE0002C5BACE2750EF",
+      "groupUid": "61060A69671932450002C5AB8F28EB19",
       "name": "Sixth Sense",
       "statUid": "61060A696705A9900002C5260CDA4E26",
       "threshold": 10,
@@ -2143,6 +2417,8 @@
     },
     {
       "id": "bc_Badge_074_001",
+      "challengeUid": "61060A69671934D30002C5F168158059",
+      "groupUid": "61060A69671934750002C5E8BB9F598E",
       "name": "Post Mortal",
       "statUid": "61060A696705A9FE0002C52B4AB33357",
       "threshold": 1,
@@ -2150,6 +2426,8 @@
     },
     {
       "id": "bc_Badge_074_002",
+      "challengeUid": "61060A69671934D30002C5F3D729724B",
+      "groupUid": "61060A69671934750002C5E8BB9F598E",
       "name": "Post Mortal",
       "statUid": "61060A696705A9FE0002C52B4AB33357",
       "threshold": 5,
@@ -2157,6 +2435,8 @@
     },
     {
       "id": "bc_Badge_074_003",
+      "challengeUid": "61060A69671934D30002C5F588715A1E",
+      "groupUid": "61060A69671934750002C5E8BB9F598E",
       "name": "Post Mortal",
       "statUid": "61060A696705A9FE0002C52B4AB33357",
       "threshold": 10,
@@ -2164,6 +2444,8 @@
     },
     {
       "id": "bc_Badge_075_001",
+      "challengeUid": "61060A69671936E20002C62C752C046E",
+      "groupUid": "61060A696719369C0002C6233A2DA434",
       "name": "What You Crave",
       "statUid": "61060A696705AD8E0002C530E2768E50",
       "threshold": 1,
@@ -2171,6 +2453,8 @@
     },
     {
       "id": "bc_Badge_076_001",
+      "challengeUid": "61060A69671937DB0002C649EDF3B9F2",
+      "groupUid": "61060A696719377A0002C640EBC2BD40",
       "name": "You're Welcome",
       "statUid": "61060A696705AE100002C53544FF2FCA",
       "threshold": 10,
@@ -2178,6 +2462,8 @@
     },
     {
       "id": "bc_Badge_076_002",
+      "challengeUid": "61060A69671937DB0002C64B6D423662",
+      "groupUid": "61060A696719377A0002C640EBC2BD40",
       "name": "You're Welcome",
       "statUid": "61060A696705AE100002C53544FF2FCA",
       "threshold": 50,
@@ -2185,6 +2471,8 @@
     },
     {
       "id": "bc_Badge_076_003",
+      "challengeUid": "61060A69671937DB0002C64C3852C0B4",
+      "groupUid": "61060A696719377A0002C640EBC2BD40",
       "name": "You're Welcome",
       "statUid": "61060A696705AE100002C53544FF2FCA",
       "threshold": 100,
@@ -2192,6 +2480,8 @@
     },
     {
       "id": "bc_Badge_078_001",
+      "challengeUid": "61060A6967193C1D0002C5327C5E3836",
+      "groupUid": "61060A6967193BC9000268F56215A505",
       "name": "Just Passing Through",
       "statUid": "61060A696705AE690002C53A5E8A6859",
       "threshold": 1,
@@ -2199,6 +2489,8 @@
     },
     {
       "id": "bc_Badge_079_001",
+      "challengeUid": "61060A6967193D1D0002C54FD0FE63BF",
+      "groupUid": "61060A6967193CBC0002C546527F907A",
       "name": "Player Won",
       "statUid": "61060A696705AEBF0002C53F1EE91C13",
       "threshold": 5,
@@ -2206,6 +2498,8 @@
     },
     {
       "id": "bc_Badge_079_002",
+      "challengeUid": "61060A6967193D1D0002C551DE60C336",
+      "groupUid": "61060A6967193CBC0002C546527F907A",
       "name": "Player Won",
       "statUid": "61060A696705AEBF0002C53F1EE91C13",
       "threshold": 25,
@@ -2213,6 +2507,8 @@
     },
     {
       "id": "bc_Badge_079_003",
+      "challengeUid": "61060A6967193D1D0002C5532380D4D1",
+      "groupUid": "61060A6967193CBC0002C546527F907A",
       "name": "Player Won",
       "statUid": "61060A696705AEBF0002C53F1EE91C13",
       "threshold": 50,
@@ -2220,6 +2516,8 @@
     },
     {
       "id": "bc_Badge_081_001",
+      "challengeUid": "61060A6967193FB20002C5A9E68643DD",
+      "groupUid": "61060A6967193F710002C5A06906CAC9",
       "name": "All Natural",
       "statUid": "61060A696705AF1A0002C544085D749C",
       "threshold": 5,
@@ -2227,6 +2525,8 @@
     },
     {
       "id": "bc_Badge_081_002",
+      "challengeUid": "61060A6967193FB20002C5AAA026055A",
+      "groupUid": "61060A6967193F710002C5A06906CAC9",
       "name": "All Natural",
       "statUid": "61060A696705AF1A0002C544085D749C",
       "threshold": 25,
@@ -2234,6 +2534,8 @@
     },
     {
       "id": "bc_Badge_081_003",
+      "challengeUid": "61060A6967193FB20002C5ABFEDB1184",
+      "groupUid": "61060A6967193F710002C5A06906CAC9",
       "name": "All Natural",
       "statUid": "61060A696705AF1A0002C544085D749C",
       "threshold": 50,
@@ -2241,6 +2543,8 @@
     },
     {
       "id": "bc_Badge_082_001",
+      "challengeUid": "61060A696719462C0002C5E504B8B0A2",
+      "groupUid": "61060A69671945E40002C5DC83A5DFA9",
       "name": "Concentrator",
       "statUid": "61060A696712E0880002C52A02DB197C",
       "threshold": 1,
@@ -2248,6 +2552,8 @@
     },
     {
       "id": "bc_Badge_083_001",
+      "challengeUid": "61060A69672E782F0002C5BD04B0D20D",
+      "groupUid": "61060A69672E77AA0002C5B1B7F85CCA",
       "name": "Dead Set",
       "statUid": "61060A69672C05450002C55ECCC241B0",
       "threshold": 1,
@@ -2255,6 +2561,8 @@
     },
     {
       "id": "bc_Badge_084_001",
+      "challengeUid": "61060A696719471E0002C602BE3FD907",
+      "groupUid": "61060A69671946C80002C5F936893AED",
       "name": "Cake Walk",
       "statUid": "61060A696705AFD60002C54AB60C6ADC",
       "threshold": 300,
@@ -2262,6 +2570,8 @@
     },
     {
       "id": "bc_Badge_084_002",
+      "challengeUid": "61060A696719471E0002C60441C6DE85",
+      "groupUid": "61060A69671946C80002C5F936893AED",
       "name": "Cake Walk",
       "statUid": "61060A696705AFD60002C54AB60C6ADC",
       "threshold": 1500,
@@ -2269,6 +2579,8 @@
     },
     {
       "id": "bc_Badge_084_003",
+      "challengeUid": "61060A696719471E0002C6051159A07D",
+      "groupUid": "61060A69671946C80002C5F936893AED",
       "name": "Cake Walk",
       "statUid": "61060A696705AFD60002C54AB60C6ADC",
       "threshold": 2700,
@@ -2294,5 +2606,1419 @@
       "threshold": 600,
       "xpReward": 500
     }
-  ]
+  ],
+  "weaponMedals": {
+    "6ACD23B05EDFC45A000330FD32B42D10": {
+      "headshot": {
+        "challengeUid": "90769BC16329FAA30003232A2EC89DC0",
+        "statUid": "90769BC16324977E0003230BB82D08B6",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654959160002DC8540F35D03",
+        "statUid": "02F480B964CD1D560002C0E6E850EC29",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FA010003226C999E5E68",
+        "statUid": "90769BC16324977E00032305AD38C059",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FA4D000322CB08544DBF",
+        "statUid": "90769BC16324977E0003230803F28F4D",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFC6A500033109DC46488C": {
+      "headshot": {
+        "challengeUid": "90769BC16329FB68000324A60ACCA3D0",
+        "statUid": "90769BC16324977E0003231733CE86BF",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654959110002DC81427E6A07",
+        "statUid": "02F480B964CD1D560002C0E9D89B9D24",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FAFF000323E8E1322174",
+        "statUid": "90769BC16324977E000323112451C0E8",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FB5000032447A91F5356",
+        "statUid": "90769BC16324977E00032314FAD49CAC",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05E44B0A5000813F7AE5F5875": {
+      "headshot": {
+        "challengeUid": "90769BC16329FBF6000326228A428A59",
+        "statUid": "90769BC163249EE200032373B99D0B00",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC5536549590C0002DC7D0F10E8CB",
+        "statUid": "02F480B964CD1D560002C0EC163FC65F",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FBC3000325641733C2F8",
+        "statUid": "90769BC163249EE20003236DAA598B48",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FBD4000325C3C5854BB8",
+        "statUid": "90769BC163249EE200032370B5E50364",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E55979300030891AEDA3051": {
+      "headshot": {
+        "challengeUid": "90769BC16329FC720003279EC68E3E80",
+        "statUid": "90769BC163249EE20003237F7D20E5A3",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654959050002DC79167933C1",
+        "statUid": "02F480B964CD1D560002C0EFB6754870",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FC3E000326E0ED5747D7",
+        "statUid": "90769BC163249EE2000323795440206E",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FC620003273FC298259D",
+        "statUid": "90769BC163249EE20003237C4A279B63",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E556D540003088E999C6E08": {
+      "headshot": {
+        "challengeUid": "90769BC1632A143400033C602E839813",
+        "statUid": "90769BC163249EE20003238BB324FEAB",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654959000002DC75841B1B64",
+        "statUid": "02F480B964CD1D560002C0F2FD3D71BF",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A13F600033BA203B38081",
+        "statUid": "90769BC163249EE2000323855E4311BE",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A141300033C01814FE96E",
+        "statUid": "90769BC163249EE2000323888CA7900D",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "F0F399BA62BCC8700002BDDE3A3F63E5": {
+      "headshot": {
+        "challengeUid": "01C1769F6705ABDF0002FD61E4CCB733",
+        "statUid": "02F480B96564D3E00002C0EABD52AD04",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "02F480B9652970630002C15E5088599F",
+        "statUid": "02F480B964D39C220002C0DA12976DF6",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "01C1769F6705ABDF0002FD62C32FED21",
+        "statUid": "02F480B96564D3E00002C0E8AC644B45",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "01C1769F6705ABDF0002FD63A072276B",
+        "statUid": "02F480B96564D3E00002C0E96F228716",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E55AD1200030893AD955D49": {
+      "headshot": {
+        "challengeUid": "90769BC16329FD5600032975F17347A5",
+        "statUid": "90769BC163249EE200032397BAF456FF",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958F90002DC713E9980CF",
+        "statUid": "02F480B964CD1F430002C0FB712B4A16",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FCD20003285CA84143FE",
+        "statUid": "90769BC163249EE20003239129A70504",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FD25000328BB40D6361C",
+        "statUid": "90769BC163249EE200032394E8F6DA8D",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFD86B000331580175F6A9": {
+      "headshot": {
+        "challengeUid": "90769BC16329FF9D000330E1EE72B71F",
+        "statUid": "90769BC16324B89F00032149F8B598DB",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958EC0002DC6DC44CDDBA",
+        "statUid": "02F480B964CD21700002C115D89F0187",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FF510003302334054281",
+        "statUid": "90769BC16324B89F00032143115402F5",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FF9000033082E66D79A1",
+        "statUid": "90769BC16324B89F000321467FB60262",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFDA000003316A5C075936": {
+      "headshot": {
+        "challengeUid": "90769BC1632A065C000322125871427A",
+        "statUid": "90769BC16324B89F00032154A1642308",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958E60002DC69EB7DAA53",
+        "statUid": "02F480B964CD21700002C118721E52C3",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A063D0003215496993921",
+        "statUid": "90769BC16324B89F0003214FF73DDBC9",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A064C000321B3FBC5B575",
+        "statUid": "90769BC16324B89F000321529957EA7D",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05F5FB90F0003BA1A95C668C2": {
+      "headshot": {
+        "challengeUid": "90769BC1632A06A10003238E675B8568",
+        "statUid": "90769BC16324B89F0003216017BAD2A4",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958DF0002DC659C370B86",
+        "statUid": "02F480B964CD21700002C11B3074D206",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0686000322D060F48144",
+        "statUid": "90769BC16324B89F0003215ABC2090A3",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A06940003232F21F42464",
+        "statUid": "90769BC16324B89F0003215D7DF28A86",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05F5FBB1F0003BA28698632CD": {
+      "headshot": {
+        "challengeUid": "90769BC1632A072F0003250A7C49AC27",
+        "statUid": "90769BC16324B8FE00032170F821C240",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958D00002DC61D9D0DAF6",
+        "statUid": "02F480B964CD21700002C11E6FDEF482",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A07140003244CF0135016",
+        "statUid": "90769BC16324B89F0003216641C37821",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0720000324ABDF6399E9",
+        "statUid": "90769BC16324B8FE0003216DA750FA51",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "F0F399BA62C488100005804A4CA832E3": {
+      "headshot": {
+        "challengeUid": "01C1769F6705AF5E0002FD7AA77F8608",
+        "statUid": "02F480B96564E23A0002C12BA5EA347F",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "02F480B965297DD30002C1E3994FF69C",
+        "statUid": "02F480B964D394450002C0D53578CBF7",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "01C1769F6705AF5E0002FD7BCA831720",
+        "statUid": "02F480B96564E23A0002C1255EBC8ABE",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "01C1769F6705AF5E0002FD7C28EDBD08",
+        "statUid": "02F480B96564E23A0002C128EE304D1E",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFEACD000331C139446B47": {
+      "headshot": {
+        "challengeUid": "90769BC1632A086800032AFACCF476B3",
+        "statUid": "90769BC16324BB17000321B197053C6B",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958C90002DC5D48DA58C7",
+        "statUid": "02F480B964CD21700002C12A86EE5DD6",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A085200032A3C8B24874C",
+        "statUid": "90769BC16324BB17000321AB9B93B2EE",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A085D00032A9B94E0F68F",
+        "statUid": "90769BC16324BB17000321AE224726C0",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFFA50000331D5DBB8EE54": {
+      "headshot": {
+        "challengeUid": "90769BC1632A08AB00032C76B3059720",
+        "statUid": "90769BC16324BB81000321C19A46D07E",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958C00002DC5951F0492E",
+        "statUid": "02F480B964CD21700002C12D72ECCEE0",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A088E00032BB83BD44C7D",
+        "statUid": "90769BC16324BB81000321BB9D7C819F",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A089C00032C17C26A3275",
+        "statUid": "90769BC16324BB81000321BE7138CAF5",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E5575690003088F6EB37A6F": {
+      "headshot": {
+        "challengeUid": "01C1769F6705B3880002FD8C4ABE432F",
+        "statUid": "02F480B96564E80B0002C1651037974E",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "02F480B9652A70210002C25CD145FE2E",
+        "statUid": "02F480B964D0CC7B0003E93CFB89AEF0",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "01C1769F6705B3880002FD8D992E2C84",
+        "statUid": "02F480B96564E80B0002C15FF4617DC5",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "01C1769F6705B3880002FD8E3E6BC926",
+        "statUid": "02F480B96564E80B0002C16210B578FB",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EFA510C000EAE1925F6932D": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0AA9000332C1561F7BC2",
+        "statUid": "90769BC16324898B000321B0E7E0156B",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958B40002DC5543C98585",
+        "statUid": "02F480B964CCF8330002C0C6D481425C",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0A8C000332030DCCAD04",
+        "statUid": "90769BC1630E226E000321081626A860",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0A9A0003326279373DE6",
+        "statUid": "90769BC1632486A8000321A4E67365AE",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EFA354E00088D259DFE13B9": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0B130003343DDBBBE5BD",
+        "statUid": "90769BC163248B99000321D0AFC65E42",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958AD0002DC5147903434",
+        "statUid": "02F480B964CCF8E70002C0CAB9C13103",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0AEC0003337F0BD43B0A",
+        "statUid": "90769BC163248B99000321CAF07F5063",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0B03000333DE219B17E5",
+        "statUid": "90769BC163248B99000321CD3002BB15",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E55AAE500030890C04AA62F": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0B69000335B93291ED63",
+        "statUid": "90769BC163248C23000321DDEB9EC729",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654958A60002DC4DFBB46D18",
+        "statUid": "02F480B964CCF9A10002C0D2DDE9F8AC",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0B36000334FB25FD1DC1",
+        "statUid": "90769BC163248C23000321DB6EB03DE5",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0B560003355A040A7946",
+        "statUid": "90769BC163248C23000321DCD83CFB6F",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "DD5C99645E544383000309C60895D950": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0BA500033735E3DC5346",
+        "statUid": "90769BC1632490B6000322D1E9125221",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC5536549589C0002DC49640D3049",
+        "statUid": "02F480B964CD19910002C0D5D5DE17AC",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0B89000336772AB8DA21",
+        "statUid": "90769BC1632490B6000322CB80C1903A",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0B96000336D6AC04FB77",
+        "statUid": "90769BC1632490B6000322CED66C6DE6",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "694566366196C7620002DF68CCF14EE3": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0BE8000338B1853EDCDB",
+        "statUid": "90769BC1632490B6000322DDF4ACF57D",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654A4B7C0002DC49C6F1796A",
+        "statUid": "02F480B964CD1D560002C0E0BF802502",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0BC5000337F307496EA9",
+        "statUid": "90769BC1632490B6000322D7410251DA",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0BD8000338529D58D73D",
+        "statUid": "90769BC1632490B6000322DA9AE3C1DD",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05FA87675000341B9412ECB82": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0C2500033A2D2BFEE6D7",
+        "statUid": "90769BC1632490B6000322E6A4B6FAF3",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654938CF0002DC4A6BB9E38C",
+        "statUid": "02F480B964CD1D560002C0E3A3BB29A5",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0C0B0003396F6E27D700",
+        "statUid": "90769BC1632490B6000322E34BA7DAFD",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0C18000339CE680F9B86",
+        "statUid": "90769BC1632490B6000322E5784A9F86",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFD209000331287BAEF969": {
+      "headshot": {
+        "challengeUid": "90769BC16329FDCE00032AF15DEA6F29",
+        "statUid": "90769BC163249EE2000323A3F9EDCAAC",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967CE0002DC614D955EC9",
+        "statUid": "02F480B964CD1F430002C0FE70A04165",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FDA500032A33383A2797",
+        "statUid": "90769BC163249EE20003239D997E9D28",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FDBD00032A921DE610FB",
+        "statUid": "90769BC163249EE2000323A001C3E58A",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFD4340003313AA01992C1": {
+      "headshot": {
+        "challengeUid": "90769BC16329FE3300032C6DD4E8BC6F",
+        "statUid": "90769BC163249EE2000323AFB4EE2754",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967C90002DC5D77E56899",
+        "statUid": "02F480B964CD1F430002C1019307977B",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FE0200032BAF56CBC1B7",
+        "statUid": "90769BC163249EE2000323A965AF2520",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FE2300032C0EBC8BD48A",
+        "statUid": "90769BC163249EE2000323AC91E93A28",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05F5FDB5700042E7EA68EBA32": {
+      "headshot": {
+        "challengeUid": "90769BC16329FE8400032DE99375D920",
+        "statUid": "90769BC163249EE2000323BB44C7526E",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967BF0002DC557F80AAEA",
+        "statUid": "02F480B964CD1F430002C104666B6219",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FE6100032D2B55986C38",
+        "statUid": "90769BC163249EE2000323B5AF3E7E97",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FE7500032D8A0B9FC9EA",
+        "statUid": "90769BC163249EE2000323B8BF38DCB2",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05F5FDDFC00042E8F5F69E9F0": {
+      "headshot": {
+        "challengeUid": "90769BC16329FED700032F6548F104C7",
+        "statUid": "90769BC163249EE2000323C79F9E6FE2",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967C50002DC59A6C8A31C",
+        "statUid": "02F480B964CD1F430002C105C9789DE0",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC16329FEAF00032EA744A64C60",
+        "statUid": "90769BC163249EE2000323C1A780FFF7",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC16329FEC400032F06DCBC4562",
+        "statUid": "90769BC163249EE2000323C4BF7B67C4",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6945663662BF2FD10002E378F644CE65": {
+      "headshot": {
+        "challengeUid": "9B1FC55365E71E5A000432DCA82E6F47",
+        "statUid": "02F480B96564E1490002C11BA8C71AA7",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "02F480B9652978AB0002C194058E8F79",
+        "statUid": "02F480B964D0CB9E0003E92F8A59DD35",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "9B1FC55365E71E49000432D9AC58AF04",
+        "statUid": "02F480B96564E1490002C1158D802DB1",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "9B1FC55365E71E72000432E0DE449523",
+        "statUid": "02F480B96564E1490002C118B968F493",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFFC8A000331EA89FF2EC6": {
+      "headshot": {
+        "challengeUid": "90769BC1632A08FD00032DF22A517C0C",
+        "statUid": "90769BC16324BC1C000321D1C453DAA3",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654B92A90002DC4DA05B28DD",
+        "statUid": "02F480B964CD21D60002C133BF7C3740",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A08DF00032D345362556C",
+        "statUid": "90769BC16324BC1C000321CBE4F29286",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A08F200032D937B7A1B14",
+        "statUid": "90769BC16324BC1C000321CE69A1CD92",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EE02ED30003EAB4FBB06551": {
+      "headshot": {
+        "challengeUid": "90769BC1632A094200032F6ED7BFA039",
+        "statUid": "90769BC16324BC8B000321E1AD30D18A",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654B92D60002DC4E65D5AF30",
+        "statUid": "02F480B964CD21D60002C136474FCA3F",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A092400032EB03D41394C",
+        "statUid": "90769BC16324BC8B000321DB02066164",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A093300032F0F6457319E",
+        "statUid": "90769BC16324BC8B000321DEE1A589FC",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05F5FE4ED00042EC058AB59C4": {
+      "headshot": {
+        "challengeUid": "90769BC1632A0A2B000331458A5B66E9",
+        "statUid": "90769BC16324BCF1000321EFE4956EF2",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654B92F40002DC4F578781F3",
+        "statUid": "02F480B964CD21D60002C1393628EDF2",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A09AD0003302CB7E98E31",
+        "statUid": "90769BC16324BCF1000321EB354FDA76",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A0A12000330E6BD6948A5",
+        "statUid": "90769BC16324BCF1000321ED14C1E3A8",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFE6F40003319DA6FC7575": {
+      "headshot": {
+        "challengeUid": "90769BC1632A078E00032686CF857D72",
+        "statUid": "90769BC16324B991000321808BBE2B5B",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967700002DC5156D04A47",
+        "statUid": "02F480B964CD21700002C121CCD9010D",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A0757000325C8AB0E4B37",
+        "statUid": "90769BC16324B9910003217A13142674",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A078000032627262AA3D1",
+        "statUid": "90769BC16324B9910003217DC3108B83",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05EDFE3910003318967A52504": {
+      "headshot": {
+        "challengeUid": "90769BC1632A07D7000328028350A855",
+        "statUid": "90769BC16324BA160003219189D8490D",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC5536549676C0002DC4D76FD985B",
+        "statUid": "02F480B964CD21700002C124C278D91A",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A07BC00032744E86E5096",
+        "statUid": "90769BC16324BA160003218BE2F802F5",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A07CA000327A3E1391BAA",
+        "statUid": "90769BC16324BA160003218E2FE95A81",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "6ACD23B05FA87974000341C5CB55E892": {
+      "headshot": {
+        "challengeUid": "90769BC1632A082C0003297E147214F6",
+        "statUid": "90769BC16324BA95000321A1BDA09766",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "9B1FC553654967660002DC49C13DD1A7",
+        "statUid": "02F480B964CD21700002C1272AE7EB09",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "90769BC1632A080E000328C0E4B4B91C",
+        "statUid": "90769BC16324BA950003219BF3CDF4F5",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "90769BC1632A081F0003291F38871016",
+        "statUid": "90769BC16324BA950003219EB0CFAE61",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    },
+    "69456636644C4637000FCDFED5554D86": {
+      "headshot": {
+        "challengeUid": "9B1FC55365E71DE7000432CAA31628C4",
+        "statUid": "02F480B96564E30B0002C13BC547DC3D",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "hipfire": {
+        "challengeUid": "02F480B965298D890002C228979D3C8C",
+        "statUid": "02F480B964D0CBFC0003E93857D0BA9B",
+        "threshold": 3,
+        "xpReward": 200
+      },
+      "longshot": {
+        "challengeUid": "9B1FC55365E71DD3000432C6E9281529",
+        "statUid": "02F480B96564E30B0002C13513230085",
+        "threshold": 1,
+        "xpReward": 50
+      },
+      "pointblank": {
+        "challengeUid": "9B1FC55365E71E00000432CEF5527AFE",
+        "statUid": "02F480B96564E30B0002C1386FC8D6AE",
+        "threshold": 1,
+        "xpReward": 50
+      }
+    }
+  },
+  "characterMastery": {
+    "C520FEC060392FD700050A04DCC42BCE": {
+      "levelStat": "61060A696705F78E0002C4D2BD94A333",
+      "rewards": [
+        {
+          "challengeUid": "61060A6966F352F400033B1AE19F243E",
+          "groupUid": "61060A6966F352F400033B1C02E05250",
+          "level": 100,
+          "storeUid": "072799216704696F0002C3C149BD5C5B"
+        },
+        {
+          "challengeUid": "61060A6966F3542600033B38FD4DC89E",
+          "groupUid": "61060A6966F3542600033B3E717C520F",
+          "level": 300,
+          "storeUid": "072799216704696F0002C3C3E94BEB43"
+        },
+        {
+          "challengeUid": "61060A6966F458490002C4EE9BE84735",
+          "groupUid": "61060A6966F458490002C4F4A13A9A68",
+          "level": 200,
+          "storeUid": "072799216704696F0002C3C2417472FA"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A06DD0F6C78": {
+      "levelStat": "61060A696705F7A10002C4D493673456",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670703EE0002C4D624C44849",
+          "groupUid": "61060A696707038C0002C4D33FED25FD",
+          "level": 100,
+          "storeUid": "072799216704696F0002C3C496E92446"
+        },
+        {
+          "challengeUid": "61060A69670707550002C5038626C4C6",
+          "groupUid": "61060A69670706790002C4F651133A9A",
+          "level": 300,
+          "storeUid": "072799216704696F0002C3C6D714AABE"
+        },
+        {
+          "challengeUid": "61060A69670705370002C4E9BCD046CF",
+          "groupUid": "61060A69670704880002C4DE6C0554D6",
+          "level": 200,
+          "storeUid": "072799216704696F0002C3C53515ED44"
+        }
+      ]
+    },
+    "75CD3A246160DE670002FE2E1349B63B": {
+      "levelStat": "61060A696705F80F0002C4DEC79FA3BF",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670EE5080002C522FB3C4239",
+          "groupUid": "61060A69670EE4C30002C51BAF77A2E6",
+          "level": 100,
+          "storeUid": "B3284115671011960002C40BFBA451AC"
+        },
+        {
+          "challengeUid": "61060A69670EE6240002C54E2026DCC2",
+          "groupUid": "61060A69670EE5D80002C5411399166C",
+          "level": 300,
+          "storeUid": "B3284115671011960002C40DDFB7A5C3"
+        },
+        {
+          "challengeUid": "61060A69670EE5740002C53313443586",
+          "groupUid": "61060A69670EE5250002C5277FD4786B",
+          "level": 200,
+          "storeUid": "B3284115671011960002C40C4F8320C7"
+        }
+      ]
+    },
+    "75CD3A246088CDCD000318C8BE47029E": {
+      "levelStat": "61060A696705F7CA0002C4D62F3B44F9",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670866AC0002C51D5439C9D4",
+          "groupUid": "61060A696708666F0002C51A1BEEAF71",
+          "level": 100,
+          "storeUid": "B314A92767087ACC00026C200A05B97F"
+        },
+        {
+          "challengeUid": "61060A696708682D0002C5569D02232C",
+          "groupUid": "61060A69670867CE0002C549D9E8F388",
+          "level": 300,
+          "storeUid": "B314A92767087ACC00026C22F7649FD4"
+        },
+        {
+          "challengeUid": "61060A69670867660002C533DC1C2E85",
+          "groupUid": "61060A69670867030002C526AB422B24",
+          "level": 200,
+          "storeUid": "B314A92767087ACC00026C21FB83D992"
+        }
+      ]
+    },
+    "C520FEC0621CAC370002E103CB1681A7": {
+      "levelStat": "61060A696705F8590002C4E604D942CD",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670868FB0002C56A684DD80A",
+          "groupUid": "61060A69670868A60002C562B91D7901",
+          "level": 100,
+          "storeUid": "B314A92767087ACC00026C97408A9F06"
+        },
+        {
+          "challengeUid": "61060A6967086A2E0002C59238471F54",
+          "groupUid": "61060A69670869DB0002C587CE46154F",
+          "level": 300,
+          "storeUid": "B314A92767087ACC00026D0D82C9121E"
+        },
+        {
+          "challengeUid": "61060A696708697B0002C57BBF97E481",
+          "groupUid": "61060A69670869240002C56E0DF41995",
+          "level": 200,
+          "storeUid": "B314A92767087ACC00026CE867631829"
+        }
+      ]
+    },
+    "EBD6BCB562288DAA00079F8D664F099F": {
+      "levelStat": "61060A696705F86C0002C4E8D91D3391",
+      "rewards": [
+        {
+          "challengeUid": "61060A6967086B190002C5AE6B21081E",
+          "groupUid": "61060A6967086AC70002C5A199884247",
+          "level": 100,
+          "storeUid": "B314A92767087ACC00026F635180A7AC"
+        },
+        {
+          "challengeUid": "61060A6967086C770002C5E51FF0BA93",
+          "groupUid": "61060A6967086C1F0002C5D48B8D379C",
+          "level": 300,
+          "storeUid": "B314A92767087ACC000270423A3B8AF0"
+        },
+        {
+          "challengeUid": "61060A6967086B860002C5BD0A2BA84A",
+          "groupUid": "61060A6967086B400002C5B252D47F4B",
+          "level": 200,
+          "storeUid": "B314A92767087ACC00026FBD45E67035"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A0E2F169463": {
+      "levelStat": "61060A696705F7DD0002C4D81BB0C8F2",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709A6BF0002C519A4828BF7",
+          "groupUid": "61060A696709A6560002C511A3BE630C",
+          "level": 100,
+          "storeUid": "B324FD1867085E770002C3EE0FD1C918"
+        },
+        {
+          "challengeUid": "61060A696709A93D0002C55278C78AE5",
+          "groupUid": "61060A696709A8790002C545065F1BED",
+          "level": 300,
+          "storeUid": "B324FD1867085E770002C3F0B5F76944"
+        },
+        {
+          "challengeUid": "61060A696709A71E0002C5275458B8D5",
+          "groupUid": "61060A696709A6D90002C51D60A8C5E6",
+          "level": 200,
+          "storeUid": "B324FD1867085E770002C3EF819177DD"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A0CDF908005": {
+      "levelStat": "61060A696705F7ED0002C4DAAE178A5E",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709A9F60002C56B71C91E5C",
+          "groupUid": "61060A696709A9B90002C5674BF8B2AC",
+          "level": 100,
+          "storeUid": "B324FD1867085E770002C3F124481238"
+        },
+        {
+          "challengeUid": "61060A696709AB540002C5A1AD492AF4",
+          "groupUid": "61060A696709AAFF0002C5949336319B",
+          "level": 300,
+          "storeUid": "B324FD1867085E770002C3F3AF752248"
+        },
+        {
+          "challengeUid": "61060A696709AA7E0002C57FED9263F1",
+          "groupUid": "61060A696709AA280002C572C091F95F",
+          "level": 200,
+          "storeUid": "B324FD1867085E770002C3F2A55086A0"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A0DF328AF99": {
+      "levelStat": "61060A696705F8000002C4DC7E174C05",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709AC2F0002C5BE4E76E3C0",
+          "groupUid": "61060A696709ABD90002C5B6BF68FD14",
+          "level": 100,
+          "storeUid": "B324FD1867085E780002C3F4A1C6C3AB"
+        },
+        {
+          "challengeUid": "61060A696709AD710002C5F5ED49FB8E",
+          "groupUid": "61060A696709AD1D0002C5E429D5AB3E",
+          "level": 300,
+          "storeUid": "B324FD1867085E780002C3F6E43F27F0"
+        },
+        {
+          "challengeUid": "61060A696709ACA20002C5CFAF5C4D73",
+          "groupUid": "61060A696709AC520002C5C2499D33B2",
+          "level": 200,
+          "storeUid": "B324FD1867085E780002C3F5C57BDC79"
+        }
+      ]
+    },
+    "4FCD3ABC60EDA4A00003E2E8C4F52761": {
+      "levelStat": "61060A696705F8200002C4E00FA3CD70",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670709440002C52AD56613D9",
+          "groupUid": "61060A69670708D90002C522EACF9A4E",
+          "level": 100,
+          "storeUid": "B33895066706D5BB0002ADD02EA61C29"
+        },
+        {
+          "challengeUid": "61060A6967070AE10002C5536A774BC4",
+          "groupUid": "61060A6967070A7E0002C549D3FB04D2",
+          "level": 300,
+          "storeUid": "B33895066706D5BB0002AE5B8D13A3C1"
+        },
+        {
+          "challengeUid": "61060A69670709F10002C53B2659705B",
+          "groupUid": "61060A696707097E0002C52EFE6178C1",
+          "level": 200,
+          "storeUid": "B33895066706D5BB0002AE1839F76E10"
+        }
+      ]
+    },
+    "4FCD3ABC60EDA4A00003E2E906E1415C": {
+      "levelStat": "61060A696705F8300002C4E2A473690D",
+      "rewards": [
+        {
+          "challengeUid": "61060A6967070BCC0002C567DD240B06",
+          "groupUid": "61060A6967070B780002C55FEC4FABC8",
+          "level": 100,
+          "storeUid": "B33895066706D5BB0002B10CF20067F1"
+        },
+        {
+          "challengeUid": "61060A6967070D200002C594E9F3F59B",
+          "groupUid": "61060A6967070CC60002C58A2A2E156E",
+          "level": 300,
+          "storeUid": "B33895066706D5BB0002B1B16E5C1EB9"
+        },
+        {
+          "challengeUid": "61060A6967070C4F0002C5766D9FF37C",
+          "groupUid": "61060A6967070BF70002C56B77C0BC1A",
+          "level": 200,
+          "storeUid": "B33895066706D5BB0002B17EEC596ACC"
+        }
+      ]
+    },
+    "4FCD3ABC60EDA4A00003E2EA6A2F25A1": {
+      "levelStat": "61060A696705F8470002C4E4F8CC91B0",
+      "rewards": [
+        {
+          "challengeUid": "61060A6967070F260002C5A896D67960",
+          "groupUid": "61060A6967070EC60002C5A0908061C0",
+          "level": 100,
+          "storeUid": "B33895066706D5BC0002B41D7E41B518"
+        },
+        {
+          "challengeUid": "61060A69670710B10002C5D1A818D5CB",
+          "groupUid": "61060A69670710520002C5C2AF4833BD",
+          "level": 300,
+          "storeUid": "B33895066706D5BC0002B49DA8A77EF9"
+        },
+        {
+          "challengeUid": "61060A6967070FC60002C5B689BF2C4C",
+          "groupUid": "61060A6967070F5B0002C5AC49D0E17B",
+          "level": 200,
+          "storeUid": "B33895066706D5BC0002B4298F8F6ACE"
+        }
+      ]
+    },
+    "C520FEC0621CA18A00035B9BD943B6E6": {
+      "levelStat": "61060A696705F87B0002C4EAC7EC437D",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670872260002C52279B124A2",
+          "groupUid": "61060A69670870AB0002C51AA70137F4",
+          "level": 100,
+          "storeUid": "B314A92767087ACF00028FB8F0A8364B"
+        },
+        {
+          "challengeUid": "61060A696708735A0002C552DF2FA0DE",
+          "groupUid": "61060A69670873080002C5455FBC73A7",
+          "level": 300,
+          "storeUid": "B314A92767087ACF00029070D250F950"
+        },
+        {
+          "challengeUid": "61060A696708729F0002C533554D1167",
+          "groupUid": "61060A696708724C0002C52675E1AB90",
+          "level": 200,
+          "storeUid": "B314A92767087ACF00029030A4415235"
+        }
+      ]
+    },
+    "C520FEC0621CA18A00035B9C4A212451": {
+      "levelStat": "61060A696705F88A0002C4ECB187C62F",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670874100002C5664AC31277",
+          "groupUid": "61060A69670873C30002C55EAA22BDBA",
+          "level": 100,
+          "storeUid": "B314A92767087ACF000291D034DA85E0"
+        },
+        {
+          "challengeUid": "61060A69670875350002C5973623F418",
+          "groupUid": "61060A69670874DE0002C58AE81BEB26",
+          "level": 300,
+          "storeUid": "B314A92767087ACF000292962B0FCD3F"
+        },
+        {
+          "challengeUid": "61060A696708747B0002C577AFE8E5EB",
+          "groupUid": "61060A69670874270002C56AD7ECD445",
+          "level": 200,
+          "storeUid": "B314A92767087ACF0002924D8571F75E"
+        }
+      ]
+    },
+    "C520FEC0621CA18A00035B9D93A9BD83": {
+      "levelStat": "61060A696705F8980002C4EE7061D957",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670875F50002C5B4054E6F70",
+          "groupUid": "61060A69670875AB0002C5AC1B11853E",
+          "level": 100,
+          "storeUid": "B314A92767087AD0000293D07EC02B77"
+        },
+        {
+          "challengeUid": "61060A69670877150002C5EBEE79DA1C",
+          "groupUid": "61060A69670876C10002C5DA6801EC74",
+          "level": 300,
+          "storeUid": "B314A92767087AD00002946C94148B49"
+        },
+        {
+          "challengeUid": "61060A69670876600002C5C55DD7EF0A",
+          "groupUid": "61060A69670876120002C5B821A4EE24",
+          "level": 200,
+          "storeUid": "B314A92767087AD00002941A9ED554CA"
+        }
+      ]
+    },
+    "C520FEC0621CA74D00031E123A35E938": {
+      "levelStat": "61060A696705F8AB0002C4F0C93974DD",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670711B40002C5E551D75AB3",
+          "groupUid": "61060A69670711430002C5DDD2661EBA",
+          "level": 100,
+          "storeUid": "B33895066706D5BD0002BCEC26801482"
+        },
+        {
+          "challengeUid": "61060A69670713130002C60CE1A6B521",
+          "groupUid": "61060A69670712B10002C5FF1099883F",
+          "level": 300,
+          "storeUid": "B33895066706D5BD0002BD4AA1374548"
+        },
+        {
+          "challengeUid": "61060A69670712350002C5F3F6FD5174",
+          "groupUid": "61060A69670711DB0002C5E9A695A37D",
+          "level": 200,
+          "storeUid": "B33895066706D5BD0002BD46551A8C3F"
+        }
+      ]
+    },
+    "C520FEC0621CA74D00031E132BFB075B": {
+      "levelStat": "61060A696705F8BD0002C4F2FE6FDA5B",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670713FB0002C621B4FE4791",
+          "groupUid": "61060A69670713960002C61951F8DF44",
+          "level": 100,
+          "storeUid": "B33895066706D5BD0002BF0632F4B721"
+        },
+        {
+          "challengeUid": "61060A69670715CE0002C648D81F150A",
+          "groupUid": "61060A69670715590002C63BCF8221D2",
+          "level": 300,
+          "storeUid": "B33895066706D5BD0002BF50950C9C2C"
+        },
+        {
+          "challengeUid": "61060A69670714E10002C62FD5B5D85A",
+          "groupUid": "61060A696707146A0002C62579174E97",
+          "level": 200,
+          "storeUid": "B33895066706D5BD0002BF3014F691F9"
+        }
+      ]
+    },
+    "C520FEC0621CA74D00031E146DFA81F2": {
+      "levelStat": "61060A696705F8CC0002C4F4B913613E",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670716FD0002C4DADD4099AD",
+          "groupUid": "61060A69670716A60002B5211D4B1C8F",
+          "level": 100,
+          "storeUid": "B33895066706D5BE0002C0AB8E0A96C0"
+        },
+        {
+          "challengeUid": "61060A696707188E0002C4FE1E7B277C",
+          "groupUid": "61060A696707183E0002C4F405778B8E",
+          "level": 300,
+          "storeUid": "B33895066706D5BE0002C0DAB9095605"
+        },
+        {
+          "challengeUid": "61060A69670717990002C4E8D8E983D7",
+          "groupUid": "61060A69670717280002C4DEAF7A771A",
+          "level": 200,
+          "storeUid": "B33895066706D5BE0002C0C919D0759F"
+        }
+      ]
+    },
+    "1D0A189864872EC6000499078748A21F": {
+      "levelStat": "61060A696705F90C0002C4FC0870A154",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709B21D0002C522C084D13C",
+          "groupUid": "61060A696709B1B50002C51A1E8179B1",
+          "level": 100,
+          "storeUid": "B324FD1867085E7B0002C3F7E25E3E5D"
+        },
+        {
+          "challengeUid": "61060A696709B34A0002C55BEA11F9DB",
+          "groupUid": "61060A696709B2F20002C5486B23554E",
+          "level": 300,
+          "storeUid": "B324FD1867085E7B0002C3F96E91E0E9"
+        },
+        {
+          "challengeUid": "61060A696709B2930002C533F9BC3F57",
+          "groupUid": "61060A696709B2410002C5260E4AFACD",
+          "level": 200,
+          "storeUid": "B324FD1867085E7B0002C3F875126226"
+        }
+      ]
+    },
+    "1D0A18986481FE620004DC7B2583EBFD": {
+      "levelStat": "61060A696705F91D0002C4FEB4AC9A56",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709B40A0002C578F8631CA7",
+          "groupUid": "61060A696709B3B70002C570FE0044CA",
+          "level": 100,
+          "storeUid": "B324FD1867085E7B0002C3FA738C4A6C"
+        },
+        {
+          "challengeUid": "61060A696709B58D0002C5B3EB0AB4FB",
+          "groupUid": "61060A696709B5410002C5A28E6D0B65",
+          "level": 300,
+          "storeUid": "B324FD1867085E7B0002C3FC86D663E4"
+        },
+        {
+          "challengeUid": "61060A696709B4D60002C589C4DCB04F",
+          "groupUid": "61060A696709B41F0002C57C969B4540",
+          "level": 200,
+          "storeUid": "B324FD1867085E7B0002C3FB60333E96"
+        }
+      ]
+    },
+    "1D0A18986487337E00049902C13C700D": {
+      "levelStat": "61060A696705F92B0002C50076A50EB3",
+      "rewards": [
+        {
+          "challengeUid": "61060A696709B64A0002C5CD15CC9897",
+          "groupUid": "61060A696709B5F70002C5C598917803",
+          "level": 100,
+          "storeUid": "B324FD1867085E7B0002C3FD67A14D7F"
+        },
+        {
+          "challengeUid": "61060A696709C12B0002C5FD79EA9E6E",
+          "groupUid": "61060A696709C0D70002C5F35E27197C",
+          "level": 300,
+          "storeUid": "B324FD1867085E7B0002C3FF8F51F318"
+        },
+        {
+          "challengeUid": "61060A696709B6C70002C5DEBB1E903E",
+          "groupUid": "61060A696709B66F0002C5D1A6DBE301",
+          "level": 200,
+          "storeUid": "B324FD1867085E7B0002C3FE766FB4CD"
+        }
+      ]
+    },
+    "EBD6BCB56242C70E0002FB3A98BCDF40": {
+      "levelStat": "61060A696705F8DE0002C4F669C7BDD0",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670EDA730002C5296487FC2D",
+          "groupUid": "61060A69670EDA010002C5217A44EE70",
+          "level": 100,
+          "storeUid": "B324FD1867085E7B0002C400BAAD6855"
+        },
+        {
+          "challengeUid": "61060A69670EDBCB0002C55B538BA694",
+          "groupUid": "61060A69670EDB5E0002C54EBE43210D",
+          "level": 300,
+          "storeUid": "B324FD1867085E7C0002C402DCC80F3A"
+        },
+        {
+          "challengeUid": "61060A69670EDAF40002C53C44A4C77A",
+          "groupUid": "61060A69670EDA990002C52DCCF1C4BA",
+          "level": 200,
+          "storeUid": "B324FD1867085E7B0002C401D70A00CA"
+        }
+      ]
+    },
+    "EBD6BCB5624C114B0002BC7C8CCF252E": {
+      "levelStat": "61060A696705F8F20002C4F883110C69",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670EDC830002C5744D096C0B",
+          "groupUid": "61060A69670EDC370002C56D0939C47F",
+          "level": 100,
+          "storeUid": "B324FD1867085E7C0002C403DC01EE88"
+        },
+        {
+          "challengeUid": "61060A69670EDDAF0002C5A7FD05F9BA",
+          "groupUid": "61060A69670EDD4C0002C59A3145B426",
+          "level": 300,
+          "storeUid": "B324FD1867085E7C0002C4058AB487A0"
+        },
+        {
+          "challengeUid": "61060A69670EDCEB0002C586F5937A28",
+          "groupUid": "61060A69670EDC9D0002C57997D69280",
+          "level": 200,
+          "storeUid": "B324FD1867085E7C0002C4040D3FDA9D"
+        }
+      ]
+    },
+    "EBD6BCB5624C114F0002BC7DDA8B9B09": {
+      "levelStat": "61060A696705F8FF0002C4FAEE52B7BA",
+      "rewards": [
+        {
+          "challengeUid": "61060A69670EDE660002C5BB1F4F48DF",
+          "groupUid": "61060A69670EDE1F0002C5B3D27A9AF2",
+          "level": 100,
+          "storeUid": "B324FD1867085E7C0002C4061699F813"
+        },
+        {
+          "challengeUid": "61060A69670EDF9F0002C5EA1242C63C",
+          "groupUid": "61060A69670EDF580002C5E154D64DAF",
+          "level": 300,
+          "storeUid": "B324FD1867085E7C0002C4083627E0EE"
+        },
+        {
+          "challengeUid": "61060A69670EDECA0002C5CB9B909B01",
+          "groupUid": "61060A69670EDE840002C5BFF1A42B8E",
+          "level": 200,
+          "storeUid": "B324FD1867085E7C0002C407C53F21E6"
+        }
+      ]
+    }
+  }
 }

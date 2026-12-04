@@ -19,6 +19,7 @@ const HELP = [
   "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
   "grant-xp <profile> <amount>: grants BattleCatXP to a player",
   "grant-weapon-xp <profile> <weapon UID> <amount>: grants WeaponXP and checks mastery skin unlocks",
+  "grant-character-xp <profile> <character UID> <amount>: grants character XP and checks mastery rewards",
   "reset-progression <profile> <all|player|weapons|weapons:<UID>|badges|stats|last_match>: resets progression individually or all at once",
   "The last argument takes the rest of the line.",
 ];
@@ -77,6 +78,7 @@ export function createConsole({ address, auth, config, logger }) {
     "match-complete": (profile, json) => progression.recordMatch(profile, json),
     "grant-xp": (profile, amount) => progression.grantXp(profile, amount),
     "grant-weapon-xp": (profile, weaponUid, amount) => progression.grantWeaponXp(profile, weaponUid, amount),
+    "grant-character-xp": (profile, character, amount) => progression.grantCharacterXp(profile, character, amount),
     "reset-progression": (profile, spec) => progression.reset(profile, spec),
   };
 
