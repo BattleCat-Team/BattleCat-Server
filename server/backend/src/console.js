@@ -22,8 +22,14 @@ const HELP = [
   "reset-progression <profile> <all|player|weapons|weapons:<UID>|badges|stats|last_match>: resets progression individually or all at once",
   "The last argument takes the rest of the line.",
 ];
-const MAX_LINE = 131072;
+const MAX_LINE = 16384;
+const MAX_MATCH_LINE = 131072;
+const MATCH_COMMAND = /^\s*match-complete[ \t]/u;
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
+
+function exceedsLineLimit(line) {
+  return Buffer.byteLength(line) > (MATCH_COMMAND.test(line) ? MAX_MATCH_LINE : MAX_LINE);
+}
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
 /// may contain spaces.
@@ -93,7 +99,7 @@ export function createConsole({ address, auth, config, logger }) {
       buffer += chunk;
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
-        if (Buffer.byteLength(line) > MAX_LINE) { socket.destroy(); return; }
+        if (exceedsLineLimit(line)) { socket.destroy(); return; }
         // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
         if (HTTP_REQUEST.test(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
@@ -102,7 +108,7 @@ export function createConsole({ address, auth, config, logger }) {
         catch (error) { answer = `error ${error.message}\n`; }
         socket.write(answer);
       }
-      if (Buffer.byteLength(buffer) > MAX_LINE) socket.destroy();
+      if (exceedsLineLimit(buffer)) socket.destroy();
     });
   });
   return { server, host, port };
