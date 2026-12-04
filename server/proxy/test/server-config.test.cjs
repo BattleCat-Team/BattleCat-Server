@@ -133,12 +133,21 @@ test("[Developer] switches are off by default and reject unknown keys and values
 });
 
 test("backend settings reject malformed limits, flags, logging levels and public WebSocket URLs", t => {
-  for (const setting of ["SessionSeconds=30", "SessionSeconds=3600seconds", "MaxBodyBytes=0", "ResponseLatencyMs=5001",
+  for (const setting of ["DiscordURL=http://example.com", "DiscordURL=https://user:pass@example.com", "GitHubURL=github.com/x",
+    "SessionSeconds=30", "SessionSeconds=3600seconds", "MaxBodyBytes=0", "ResponseLatencyMs=5001",
     "RegistrationEnabled=maybe", "DiscoveryMode=maybe", "DiscoveryStatus=600", "RequestBodies=maybe", "Level=verbose",
     "PublicWebSocketURL=https://example.com", "PublicWebSocketURL=wss://example.com/path"])
     assert.throws(() => loadServerConfig(directory(t, setting), {}), setting);
 });
 
+
+test("the overlay's Discord and GitHub links are optional HTTPS addresses", t => {
+  const empty = loadServerConfig(directory(t, ""), {}).backend;
+  assert.deepEqual([empty.discordUrl, empty.githubUrl], ["", ""]);
+  const ini = "[Server]\nDiscordURL=https://discord.gg/battlecat\nGitHubURL=https://github.com/BattleCat-Team/BattleCat\n";
+  const links = loadServerConfig(directory(t, ini), {}).backend;
+  assert.deepEqual([links.discordUrl, links.githubUrl], ["https://discord.gg/battlecat", "https://github.com/BattleCat-Team/BattleCat"]);
+});
 
 test("map voting duration is host policy with bounded INI and environment overrides", t => {
   const root = directory(t, "[Matches]\nVotingSeconds=40\n");

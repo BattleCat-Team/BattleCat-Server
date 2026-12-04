@@ -110,6 +110,9 @@ pub struct Form {
     pub public_address: String,
     pub public_url: String,
     pub public_websocket_url: String,
+    /// The page the in-game Ubisoft Connect button opens.
+    pub discord_url: String,
+    pub github_url: String,
     /// Port keys and values, in server.ini order.
     pub ports: Vec<(String, u16)>,
     pub registration: bool,
@@ -201,6 +204,8 @@ impl Form {
             public_address: text("PublicAddress", "127.0.0.1"),
             public_url: text("PublicBackendURL", ""),
             public_websocket_url: text("PublicWebSocketURL", ""),
+            discord_url: text("DiscordURL", ""),
+            github_url: text("GitHubURL", ""),
             ports,
             registration: flag(settings, "RegistrationEnabled", true)?,
             session_seconds: number(settings, "SessionSeconds", 86_400)?,
@@ -254,6 +259,8 @@ impl Form {
         settings.set("Server", "PublicAddress", self.public_address.trim().to_owned());
         settings.set("Server", "PublicBackendURL", self.public_url.trim().to_owned());
         settings.set("Server", "PublicWebSocketURL", self.public_websocket_url.trim().to_owned());
+        settings.set("Server", "DiscordURL", self.discord_url.trim().to_owned());
+        settings.set("Server", "GitHubURL", self.github_url.trim().to_owned());
         for (key, port) in &self.ports {
             settings.set("Server", key, port.to_string());
         }

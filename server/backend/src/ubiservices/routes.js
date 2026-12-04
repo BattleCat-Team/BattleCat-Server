@@ -104,6 +104,11 @@ const ROUTES = [
       reasons: [],
     }])) });
   }],
+  ["GET", new RegExp(`^/v1/profiles/(${UUID})/playerPreferences/standard$`, "u"), ([, profileId], request) => {
+    if (player(request).userId !== profileId.toLowerCase())
+      throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+    return ok({ crossPlayEnabled: true, lastModifiedAt: ubi.ubiTime() });
+  }],
   // Fabricated populations trigger a notification join that never completes; return none.
   ["GET", /\/populations?$/u, () => ok({ populations: [] })],
   ["PUT", /\/populations\/data$/u, () => ok({ populations: [] })],

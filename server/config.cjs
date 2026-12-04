@@ -121,13 +121,22 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     if (parsed.protocol !== "wss:" || parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash)
       throw new Error("PublicWebSocketURL must be a WSS origin without a path or credentials");
   }
+  // Links the in-game overlay offers; the game client opens them with the shell.
+  const link = (key, environment) => {
+    const address = value(key, environment, "");
+    const parsed = URL.canParse(address) ? new URL(address) : null;
+    if (address && (parsed?.protocol !== "https:" || parsed.username || parsed.password || address.length > 512))
+      throw new Error(`${key} must be an HTTPS address without credentials`);
+    return address;
+  };
+  const discordUrl = link("DiscordURL", "XD_DISCORD_URL"), githubUrl = link("GitHubURL", "XD_GITHUB_URL");
   const certDirectory = path.resolve(directory, value("CertificateDirectory", "XD_CERT_DIR", "certs"));
   const logDirectory = path.resolve(directory, value("LogDirectory", "XD_LOG_DIR", "logs"));
   const logLevel = value("Level", "LOG_LEVEL", "info");
   if (!["debug", "info", "warn", "error"].includes(logLevel)) throw new Error("Level must be debug, info, warn or error");
   const backend = Object.freeze({
     host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks,
-    unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name,
+    unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name, discordUrl, githubUrl,
     publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort,
     tlsCert: path.resolve(certDirectory, value("Certificate", "TLS_CERT", "probe-server.pem")),
     tlsKey: path.resolve(certDirectory, value("PrivateKey", "TLS_KEY", "probe-server-key.pem")),

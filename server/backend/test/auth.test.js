@@ -265,7 +265,7 @@ async function httpsFixture(t, options = {}) {
   const logger = Object.fromEntries(["info", "warn", "error"].map(level => [level,
     (event, fields) => events.push({ level, event, ...fields })]));
   const config = loadConfig({ host: "127.0.0.1", port: 0, responseLatencyMs: 0,
-    logRequestBodies: true, logResponseBodies: true, authMode: f.auth.mode });
+    logRequestBodies: true, logResponseBodies: true, authMode: f.auth.mode, ...options.config });
   const server = createBackendServer({ config, logger, auth: f.auth });
   const address = await listen(server, config);
   t.after(() => close(server));
@@ -448,12 +448,17 @@ test("backend discovery selects the access mode and protected accounts reach the
   assert.equal(info.status, 200);
   assert.equal(info.body.protocol, "xdefiant-revival");
   assert.deepEqual(info.body.authentication, { mode: "open", methods: ["name"], registrationEnabled: false });
+  assert.equal(info.body.discordUrl, undefined);
+  assert.equal(info.body.githubUrl, undefined);
   const connected = await open.request("/connect", { method: "POST", body: { username: "Friend" } });
   assert.equal(connected.status, 200);
   assert.equal(connected.body.user.username, "Friend");
   assert.equal(connected.body.serverId, info.body.serverId);
   assert.equal((await open.request("/session", { token: connected.body.accessToken })).status, 200);
-  const accounts = await httpsFixture(t, { mode: "accounts" });
+  const links = { discordUrl: "https://discord.gg/battlecat", githubUrl: "https://github.com/BattleCat-Team/BattleCat" };
+  const accounts = await httpsFixture(t, { mode: "accounts", config: links });
+  const { discordUrl, githubUrl } = (await accounts.request("/revival/v1/server")).body;
+  assert.deepEqual({ discordUrl, githubUrl }, links);
   assert.equal((await accounts.request("/connect", { method: "POST", body: { username: "Friend" } })).status, 403);
   assert.equal((await accounts.request("/register", { method: "POST", body: { username: "Protected", password } })).status, 201);
   const signedIn = await accounts.request("/login", { method: "POST", body: { username: "Protected", password } });
