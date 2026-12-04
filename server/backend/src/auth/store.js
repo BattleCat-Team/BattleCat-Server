@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 6) throw new Error("The account database was created by a newer server version");
+    if (version > 7) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -76,6 +76,43 @@ export function openAccountStore(directory) {
         item TEXT NOT NULL,
         configuration TEXT NOT NULL,
         PRIMARY KEY (profile_id, build, slot, role, item)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS player_progression (
+        profile_id TEXT PRIMARY KEY REFERENCES accounts(id),
+        xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+        level INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1),
+        prestige_xp INTEGER NOT NULL DEFAULT 0 CHECK (prestige_xp >= 0),
+        prestige_level INTEGER NOT NULL DEFAULT 0 CHECK (prestige_level >= 0),
+        matches_played INTEGER NOT NULL DEFAULT 0 CHECK (matches_played >= 0),
+        wins INTEGER NOT NULL DEFAULT 0 CHECK (wins >= 0),
+        losses INTEGER NOT NULL DEFAULT 0 CHECK (losses >= 0),
+        kills INTEGER NOT NULL DEFAULT 0 CHECK (kills >= 0),
+        deaths INTEGER NOT NULL DEFAULT 0 CHECK (deaths >= 0),
+        assists INTEGER NOT NULL DEFAULT 0 CHECK (assists >= 0),
+        score INTEGER NOT NULL DEFAULT 0 CHECK (score >= 0),
+        damage INTEGER NOT NULL DEFAULT 0 CHECK (damage >= 0),
+        playtime_seconds INTEGER NOT NULL DEFAULT 0 CHECK (playtime_seconds >= 0),
+        mmr REAL NOT NULL DEFAULT 12.5,
+        faction_playtime TEXT NOT NULL DEFAULT '{}',
+        stat_history TEXT NOT NULL DEFAULT '[]'
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS weapon_progression (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        weapon_uid TEXT NOT NULL,
+        xp INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+        level INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1),
+        PRIMARY KEY (profile_id, weapon_uid)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS player_stats (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        stat_uid TEXT NOT NULL,
+        value INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (profile_id, stat_uid)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS last_match_results (
+        profile_id TEXT PRIMARY KEY REFERENCES accounts(id),
+        result_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
       ) STRICT;`);
     if (version === 1) {
       db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
@@ -92,6 +129,9 @@ export function openAccountStore(directory) {
           WHERE json_extract(loadout, '$.loadout.${role}.item') != '00000000000000000000000000000000'`);
       }
       db.exec("PRAGMA user_version = 6");
+    }
+    if (version < 7) {
+      db.exec("PRAGMA user_version = 7");
     }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
@@ -263,15 +303,90 @@ export function openAccountStore(directory) {
           }
         });
       },
+      progression: (profileId) => db.prepare("SELECT * FROM player_progression WHERE profile_id = ?").get(profileId),
+      saveProgression(profileId, row) {
+        db.prepare(`INSERT INTO player_progression (
+            profile_id, xp, level, prestige_xp, prestige_level, matches_played, wins, losses,
+            kills, deaths, assists, score, damage, playtime_seconds, mmr, faction_playtime, stat_history
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (profile_id) DO UPDATE SET
+            xp = excluded.xp, level = excluded.level, prestige_xp = excluded.prestige_xp,
+            prestige_level = excluded.prestige_level, matches_played = excluded.matches_played,
+            wins = excluded.wins, losses = excluded.losses, kills = excluded.kills,
+            deaths = excluded.deaths, assists = excluded.assists, score = excluded.score,
+            damage = excluded.damage, playtime_seconds = excluded.playtime_seconds,
+            mmr = excluded.mmr, faction_playtime = excluded.faction_playtime,
+            stat_history = excluded.stat_history`).run(
+          profileId, row.xp, row.level, row.prestige_xp, row.prestige_level,
+          row.matches_played, row.wins, row.losses, row.kills, row.deaths,
+          row.assists, row.score, row.damage, row.playtime_seconds, row.mmr,
+          row.faction_playtime, row.stat_history,
+        );
+      },
+      weaponProgressions: (profileId) => db.prepare(
+        "SELECT weapon_uid, xp, level FROM weapon_progression WHERE profile_id = ? ORDER BY weapon_uid"
+      ).all(profileId),
+      saveWeaponProgressions(profileId, entries) {
+        transaction(() => {
+          const stmt = db.prepare(`INSERT INTO weapon_progression (profile_id, weapon_uid, xp, level)
+            VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, weapon_uid) DO UPDATE SET
+            xp = excluded.xp, level = excluded.level`);
+          for (const entry of entries) stmt.run(profileId, entry.weapon_uid, entry.xp, entry.level);
+        });
+      },
+      playerStats: (profileId) => db.prepare(
+        "SELECT stat_uid, value FROM player_stats WHERE profile_id = ? ORDER BY stat_uid"
+      ).all(profileId),
+      savePlayerStats(profileId, entries) {
+        transaction(() => {
+          const stmt = db.prepare(`INSERT INTO player_stats (profile_id, stat_uid, value)
+            VALUES (?, ?, ?) ON CONFLICT (profile_id, stat_uid) DO UPDATE SET value = excluded.value`);
+          for (const [statUid, value] of entries) stmt.run(profileId, statUid, value);
+        });
+      },
+      lastMatchResult: (profileId) => db.prepare(
+        "SELECT result_json, updated_at FROM last_match_results WHERE profile_id = ?"
+      ).get(profileId),
+      saveLastMatchResult(profileId, resultJson, now) {
+        db.prepare(`INSERT INTO last_match_results (profile_id, result_json, updated_at)
+          VALUES (?, ?, ?) ON CONFLICT (profile_id) DO UPDATE SET
+          result_json = excluded.result_json, updated_at = excluded.updated_at`)
+          .run(profileId, resultJson, now);
+      },
+      deleteWeaponProgression(profileId, weaponUid = null) {
+        if (weaponUid) {
+          db.prepare("DELETE FROM weapon_progression WHERE profile_id = ? AND weapon_uid = ?").run(profileId, weaponUid);
+        } else {
+          db.prepare("DELETE FROM weapon_progression WHERE profile_id = ?").run(profileId);
+        }
+      },
+      deletePlayerStats(profileId) {
+        db.prepare("DELETE FROM player_stats WHERE profile_id = ?").run(profileId);
+      },
+      deleteLastMatchResult(profileId) {
+        db.prepare("DELETE FROM last_match_results WHERE profile_id = ?").run(profileId);
+      },
+      deleteProgression(profileId) {
+        transaction(() => {
+          for (const table of ["player_progression", "weapon_progression", "player_stats", "last_match_results"])
+            db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
+        });
+      },
       resetPlayer(profileId) {
         transaction(() => {
-          for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons"])
+          for (const table of [
+            "inventory", "cosmetics", "loadouts", "loadout_weapons",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results",
+          ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
         });
       },
       deleteAccount(accountId) {
         transaction(() => {
-          for (const table of ["inventory", "cosmetics", "loadouts", "loadout_weapons", "profile_entities"])
+          for (const table of [
+            "inventory", "cosmetics", "loadouts", "loadout_weapons", "profile_entities",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results",
+          ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);
           db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId);

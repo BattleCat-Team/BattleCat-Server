@@ -99,6 +99,8 @@ pub struct Instances {
     hit_checks: HitChecks,
     /// Fill a match's open slots with bots using this difficulty preset.
     bots: Option<super::bots::Preset>,
+    /// Backend console client for persisting match progression (None in headless/unit tests).
+    backend: Option<crate::backend::Backend>,
     /// Keep all-bot instances alive without human connections (used by the match simulator).
     headless: bool,
     next: AtomicU64,
@@ -126,12 +128,17 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, headless: false, next: AtomicU64::new(1),
+        Self { limit, tick_rate, hit_checks, bots: None, backend: None, headless: false, next: AtomicU64::new(1),
             running: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_bots(mut self, bots: Option<super::bots::Preset>) -> Self {
         self.bots = bots;
+        self
+    }
+
+    pub fn with_backend(mut self, backend: crate::backend::Backend) -> Self {
+        self.backend = Some(backend);
         self
     }
 
@@ -803,22 +810,131 @@ impl Instance {
     fn send_results(&mut self) {
         let flow = self.match_flow.as_ref().expect("a match world");
         let (winners, scores) = (flow.winners(), flow.scores());
-        let players = self.members.iter().filter_map(|seat| Some((seat.member.conn(), seat.slot,
-            seat.member.admission.player.clone(), seat.member.team?, seat.member.stats, seat.member.appearance()))).collect::<Vec<_>>();
+        let players = self.members.iter().filter_map(|seat| Some((
+            seat.member.conn(),
+            seat.slot,
+            seat.member.admission.player.clone(),
+            seat.member.team?,
+            seat.member.stats,
+            seat.member.player.progression.level.max(1),
+            seat.member.appearance(),
+        ))).collect::<Vec<_>>();
+        let mvp_conn = players.iter().min_by_key(|(_, _, _, _, stats, _, _)| super::match_info::rank(stats)).map(|(conn, ..)| *conn);
+        let cfg = super::progression::config();
+        let backend = self.instances.backend.clone();
+        let log = self.log.clone();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let Some(plan) = member.match_plan().filter(|_| member.ready) else { continue; };
-            let rows = players.iter().map(|(conn, slot, player, team, stats, appearance)| super::match_info::ResultRow {
+            let won = member.team.is_some_and(|t| winners.contains(&t));
+            let lost = !winners.is_empty() && !won;
+            let end_bonus = (cfg.player_xp.match_completion_bonus
+                + if won { cfg.player_xp.match_win_bonus } else { 0 }).max(0);
+            let bonus_frames = member.award_player_xp(end_bonus);
+            let xp_before = member.match_start_xp;
+            let level_before = member.match_start_level;
+            let xp_after = member.player.progression.xp.max(xp_before);
+            let level_after = member.player.progression.level.max(1);
+            let xp_gained = (xp_after - xp_before).max(0);
+
+            let mut weapon_xp_delta = HashMap::new();
+            for (&weapon_uid, &gained) in &member.match_weapon_xp {
+                if gained == 0 { continue; }
+                weapon_xp_delta.insert(weapon_uid.to_guid(), gained);
+            }
+            member.match_persisted = true;
+
+            let rows = players.iter().map(|(conn, slot, player, team, stats, level, appearance)| super::match_info::ResultRow {
                 entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
                 profile: &player.profile, name: &player.name, team: *team, stats: *stats,
+                level: if *conn == member.conn() { level_after } else { *level },
                 outfit: appearance.as_ref().and_then(|appearance| appearance.outfit),
                 weapon: appearance.as_ref().map(|appearance| &appearance.loadout.primary),
             }).collect::<Vec<_>>();
             let mut frames = super::match_info::player_presentation_transforms(member.build, &plan.loading.player_presentation_transforms);
             frames.extend(super::match_info::match_winners(member.build, &winners));
-            let items = rows.iter().flat_map(|row| row.items()).collect::<Vec<_>>();
+            let items = std::iter::once(plan.id).chain(rows.iter().flat_map(|row| row.items())).collect::<Vec<_>>();
             frames.extend(super::events::announce(member.build, &mut member.ids, &items));
-            frames.extend(plan.results(member.build, &member.ids, scores, &winners, member.team, &rows));
+            frames.extend(plan.results(member.build, &member.ids, scores, &winners, member.team,
+                (xp_before, xp_after, level_before, level_after), &rows));
+            if member.brain.is_none() {
+                frames.extend(bonus_frames);
+                frames.extend(super::progression::weapon_xp_sync(member.build, &mut member.ids, LOCAL_PLAYER, &member.player.progression));
+                if let Some(backend) = backend.clone() {
+                    let saved_rows = rows.iter().map(|r| crate::backend::SavedResultRow {
+                        profile: r.profile.to_owned(),
+                        name: r.name.to_owned(),
+                        team: r.team as usize,
+                        level: r.level,
+                        outfit: r.outfit,
+                        weapon_item: r.weapon.map(|w| w.item_type),
+                        weapon_modifiers: r.weapon.map(|w| w.modifiers.clone()).unwrap_or_default(),
+                        kills: r.stats.kills,
+                        deaths: r.stats.deaths,
+                        assists: r.stats.assists,
+                        score: r.stats.score,
+                        damage: r.stats.damage,
+                        damage_received: r.stats.damage_received,
+                        headshot_kills: r.stats.headshot_kills,
+                        healing_done: r.stats.healing_done,
+                        captures: r.stats.captures,
+                        objective_score: r.stats.objective_score,
+                    }).collect();
+                    let last_match_result = crate::backend::SavedMatchResult {
+                        match_id: Some(plan.id),
+                        map_key: plan.map.key.clone(),
+                        mode_key: plan.mode.key.clone(),
+                        score_limit: plan.rules.score_limit,
+                        capacity: plan.capacity,
+                        scores,
+                        winners: winners.iter().map(|&t| t as usize).collect(),
+                        local_team: member.team.map(|t| t as usize),
+                        xp_before,
+                        xp_after,
+                        level_before,
+                        level_after,
+                        rows: saved_rows,
+                    };
+                    let mut faction_playtime = HashMap::new();
+                    let mut total_ms = 0u64;
+                    for (&faction, &ms) in &member.faction_playtime_ms {
+                        total_ms += ms;
+                        let secs = (ms / 1000) as u32;
+                        if secs > 0 {
+                            faction_playtime.insert(faction.to_string(), secs);
+                        }
+                    }
+                    let playtime_seconds = ((total_ms / 1000) as u32).max(1);
+                    let request = crate::backend::MatchCompleteRequest {
+                        xp_gained,
+                        kills: member.stats.kills,
+                        deaths: member.stats.deaths,
+                        assists: member.stats.assists,
+                        headshots: member.stats.headshot_kills,
+                        score: member.stats.score,
+                        damage: member.stats.damage,
+                        healing: member.stats.healing_done,
+                        captures: member.stats.captures,
+                        best_streak: member.stats.longest_streak,
+                        playtime_seconds,
+                        won,
+                        lost,
+                        mvp: mvp_conn == Some(member.conn()),
+                        faction_playtime,
+                        weapon_xp: weapon_xp_delta,
+                        stat_deltas: HashMap::new(),
+                        last_match_result,
+                    };
+                    let profile = member.admission.player.profile.clone();
+                    let conn = member.conn();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = backend.record_match(&profile, &request).await {
+                            log.event("progression-save-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
+                        }
+                    });
+                }
+            }
             seat.send(("match-results", frames), &self.log);
         }
     }
@@ -1738,18 +1854,30 @@ impl Instance {
                 _ => {}
             }
             let obj_score = score_feedback::objective_score(objective_bonus);
-            member.stats.objective_score += obj_score;
-            member.stats.score += score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(streak)
+            let kill_score = score_feedback::Kind::Kill.score(member.build) + score_feedback::streak_bonus(streak)
                 + if savior { score_feedback::Kind::Kill.savior().1 } else { 0 }
                 + obj_score;
-            streak
-        } else { 0 };
+            member.stats.objective_score += obj_score;
+            member.stats.score += kill_score;
+            let wxp = &super::progression::config().weapon_xp;
+            let gained = wxp.events.kill
+                + if streak >= 2 { wxp.bonuses.kill_streak } else { 0 }
+                + if savior { wxp.bonuses.savior } else { 0 }
+                + match objective_bonus {
+                    Some(score_feedback::ObjectiveBonus::Offensive) => wxp.bonuses.offensive,
+                    Some(score_feedback::ObjectiveBonus::Defensive) => wxp.bonuses.defensive,
+                    Some(score_feedback::ObjectiveBonus::HotShot) => wxp.bonuses.high_value_target,
+                    None => 0,
+                };
+            (streak, kill_score, gained)
+        } else { (0, 0, 0) };
         let now = member.server_clock();
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let target = remote.entity;
         let mut frames = feedback(LOCAL_PLAYER, target).message_with_options(
             member.build, &mut member.ids, hit.part == TargetPart::Head && !hit.hard_headed, damage_type, burn);
         if killed {
+            let (streak, kill_score, wxp_gained) = streak;
             let gameplay = member.gameplay.as_mut().expect("a shooter plays");
             let sources = &member.build.event_sources;
             let source = if let Some(&skill) = sources.weapons.get(&weapon) {
@@ -1769,6 +1897,8 @@ impl Instance {
             if streak > 0 {
                 frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
             }
+            frames.extend(member.award_player_xp(kill_score));
+            frames.extend(member.award_weapon_xp(weapon, wxp_gained));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -1933,8 +2063,11 @@ impl Instance {
         let now = member.server_clock();
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         let kind = if kill_assist { score_feedback::Kind::Kill } else { score_feedback::Kind::DamageAssist };
+        let assist_score = kind.score(member.build);
         member.stats.assists += 1;
-        member.stats.score += kind.score(member.build);
+        member.stats.score += assist_score;
+        let assist_weapon = gameplay.player.inventory.equipped_item();
+        let assist_xp = super::progression::config().weapon_xp.events.damage_assist;
         let Some(Some(remote)) = member.remotes.get(&victim_conn) else { return; };
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist, savior: false, objective: None };
@@ -1942,6 +2075,10 @@ impl Instance {
         let mut frames = popup.add(member.build, record, now, &member.ids);
         let event = if kill_assist { super::abilities::ChargeEvent::KillAssist } else { super::abilities::ChargeEvent::DamageAssist };
         frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory, event, &member.ids));
+        frames.extend(member.award_player_xp(assist_score));
+        if let Some(weapon) = assist_weapon {
+            frames.extend(member.award_weapon_xp(weapon, assist_xp));
+        }
         seat.send(("player-assist", frames), &self.log);
     }
 
@@ -1956,9 +2093,10 @@ impl Instance {
         let record = score_feedback::Record { target: remote.entity, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist: false, savior, objective: None };
         let popup = if kind == score_feedback::Kind::Heal { &mut gameplay.heal_popup } else { &mut gameplay.blocking_popup };
-        let (score, frames) = popup.accumulate(member.build, other, amount, record, now, &member.ids);
+        let (score, mut frames) = popup.accumulate(member.build, other, amount, record, now, &member.ids);
         if score == 0 { return; }
         member.stats.score += score;
+        frames.extend(member.award_player_xp(score));
         seat.send(("support-score", frames), &self.log);
         self.sync_match_roster(false);
     }
@@ -1972,6 +2110,7 @@ impl Instance {
         let points = kind.score(member.build);
         member.stats.score += points;
         member.stats.objective_score += points;
+        let obj_weapon = gameplay.player.inventory.equipped_item();
         let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist: false, savior: false, objective: None };
         let popup = if let Some(popup) = gameplay.objective_popups.iter_mut().find(|p| p.kind() == kind) {
@@ -1982,6 +2121,10 @@ impl Instance {
         };
         let mut frames = super::events::announce(member.build, &mut member.ids, &[target]);
         frames.extend(popup.add(member.build, record, now, &member.ids));
+        frames.extend(member.award_player_xp(points));
+        if let Some(weapon) = obj_weapon {
+            frames.extend(member.award_weapon_xp(weapon, points.max(0) as u32));
+        }
         seat.send(("objective-score", frames), &self.log);
     }
 
@@ -4630,12 +4773,40 @@ impl Instance {
         self.ads_interceptions();
         let log = &self.log;
         let mut left = Vec::new();
+        let is_match = self.match_flow.is_some();
+        let tick_ms = self.tick.as_millis() as u64;
+        let backend = self.instances.backend.clone();
         self.members.retain_mut(|seat| {
             let stays = (seat.member.brain.is_some() || !seat.outgoing.is_closed()) && {
+                if is_match && seat.member.brain.is_none()
+                    && let Some(gameplay) = &seat.member.gameplay
+                    && gameplay.player.phase == super::player::Phase::Playing
+                    && let Some(applied) = gameplay.player.applied
+                {
+                    *seat.member.faction_playtime_ms.entry(applied.faction).or_insert(0) += tick_ms;
+                }
                 let clock = seat.member.server_clock();
                 seat.member.tick(clock).is_none_or(|reply| seat.send(reply, log))
             };
             if !stays {
+                if is_match && seat.member.brain.is_none() && !seat.member.match_persisted
+                    && let Some(backend) = backend.clone()
+                {
+                    let profile = seat.member.admission.player.profile.clone();
+                    let xp_delta = (seat.member.player.progression.xp - seat.member.match_start_xp).max(0);
+                    let weapon_deltas: Vec<(Id, u32)> = seat.member.match_weapon_xp.iter()
+                        .filter(|&(_, &v)| v > 0)
+                        .map(|(&id, &v)| (id, v))
+                        .collect();
+                    if xp_delta > 0 || !weapon_deltas.is_empty() {
+                        tokio::spawn(async move {
+                            let _ = backend.grant_xp(&profile, xp_delta).await;
+                            for (weapon_uid, amount) in weapon_deltas {
+                                let _ = backend.grant_weapon_xp(&profile, weapon_uid, amount).await;
+                            }
+                        });
+                    }
+                }
                 left.push((seat.member.conn(), departure(&seat.member)));
             }
             stays

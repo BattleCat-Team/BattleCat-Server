@@ -30,6 +30,7 @@ mod player;
 pub mod plausibility;
 pub(crate) mod playlists;
 pub mod practice;
+pub mod progression;
 pub(crate) mod gameplay;
 mod practice_horde;
 mod practice_stations;
@@ -175,6 +176,15 @@ pub struct Member {
     match_roster: Vec<match_roster::Entry>,
     /// This player's match totals, shown in every member's roster.
     stats: match_roster::Stats,
+    /// Weapon XP accumulated per weapon item UID during the current match.
+    match_weapon_xp: HashMap<Id, u32>,
+    /// Player XP and level at the moment this member joined the match (for post-match delta and early-leave persistence).
+    match_start_xp: i32,
+    match_start_level: i32,
+    /// True once `send_results` persisted this match's progression to the backend.
+    match_persisted: bool,
+    /// Alive playtime per faction (milliseconds) during the current match.
+    faction_playtime_ms: HashMap<i32, u64>,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
     mvp_emoji: Option<(usize, Id)>,
@@ -234,16 +244,49 @@ impl Member {
             }
             practice
         });
+        let match_start_xp = player.progression.xp.max(0);
+        let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
             latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             shown: Vec::new(), player, brain: None, log, conn }
     }
 
     pub fn conn(&self) -> usize {
         self.conn
+    }
+
+    /// Awards player XP live during a match and returns the `xpUpdate` wire frames (S3 440 / S2 439),
+    /// which update the client's XP bar and automatically fire the Player Level Up HUD popup on level gain.
+    pub(super) fn award_player_xp(&mut self, amount: i32) -> Vec<u8> {
+        if amount <= 0 || self.brain.is_some() { return Vec::new(); }
+        let xp_after = self.player.progression.xp.max(0).saturating_add(amount);
+        let level_after = progression::player_level_from_xp(xp_after);
+        self.player.progression.xp = xp_after;
+        self.player.progression.level = level_after;
+        progression::xp_update(
+            self.build, &mut self.ids, world::LOCAL_PLAYER, amount, xp_after, level_after,
+            progression::config().player_xp.xp_type_index as i32,
+        )
+    }
+
+    /// Awards weapon XP live during a match, updating the client's weapon XP map & fractional level ring
+    /// (S3 47 / S2 44) and firing the Weapon Level Up HUD popup (S3 506) whenever the integer level increases.
+    pub(super) fn award_weapon_xp(&mut self, weapon: Id, amount: u32) -> Vec<u8> {
+        if amount == 0 || weapon == Id::NULL || self.brain.is_some() { return Vec::new(); }
+        *self.match_weapon_xp.entry(weapon).or_insert(0) += amount;
+        let entry = self.player.progression.weapons.entry(weapon).or_default();
+        let old_level = entry.level.max(1);
+        entry.xp = entry.xp.saturating_add(amount);
+        let new_level = progression::weapon_level_from_xp(entry.xp);
+        entry.level = new_level;
+        let mut frames = progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression);
+        if new_level > old_level {
+            frames.extend(progression::weapon_level_up(self.build, &mut self.ids, weapon, new_level as i32));
+        }
+        frames
     }
 
     /// The session's measurement of the connection, for the player's hits.
@@ -749,6 +792,14 @@ impl Member {
             let faction = crate::content::get().character(character).map_or(self.build.layout.faction_none, |known| known.faction);
             reply.extend(events::preferred_outfit(self.build, character, outfit, faction, 0, &mut self.ids));
         }
+        // Sync career statistics, skill rating, badges, weapon XP and (in menu) last match results.
+        reply.extend(progression::gameplay_statistics_initial(self.build, &mut self.ids, &self.player.progression));
+        reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+        if self.world.kind == WorldKind::Menu
+            && let Some(saved) = &self.player.progression.last_match_result
+        {
+            reply.extend(progression::saved_match_results(self.build, &mut self.ids, &self.admission.player.profile, saved));
+        }
         // Opening faction selection builds its tiles from the ownership already received.
         if self.world.kind != WorldKind::Menu {
             reply.extend(team::message(self.build, world::LOCAL_PLAYER, self.team, &self.ids));
@@ -1037,13 +1088,14 @@ mod tests {
             for kind in [WorldKind::Menu, WorldKind::Practice] {
                 let world = World { kind, map: if kind == WorldKind::Menu { world.map } else { crate::content::get().practice_zone.map } };
                 let player = world::LocalPlayer { team: member.team, ..world.player(build) };
+                let expected_player = world::LocalPlayer { player_level: member.player.progression.level.max(1), ..player };
                 let (ids, frames) = world.bootstrap(build, &token, &member.player, player, &member.playlists).unwrap();
                 let mut reader = FrameReader::default(); reader.push(&frames);
                 let info = std::iter::from_fn(|| reader.next_frame().unwrap())
                     .map(|frame| Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
                 let mut slots = vec![CustomLoadout::new(&build.custom_loadouts.default); build.custom_loadouts.count];
                 slots[1] = expected.clone();
-                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &player,
+                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &expected_player,
                     kind == WorldKind::Menu, &slots, &ids)).unwrap());
             }
         }

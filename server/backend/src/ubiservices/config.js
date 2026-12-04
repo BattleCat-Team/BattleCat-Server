@@ -129,7 +129,7 @@ const SPACE_GROUPS = {
     "profile", "loadoutsTab", "factionTab", "challengesProfileTab", "progressionProfileTab",
     "partyManagement", "quickParty", "followSystem", "textChat", "quickChat", "pingSystem",
     "killcamReplay", "killCounter", "careerStats", "careerStatsV2", "characterSkins", "weaponSkins",
-    "weaponChallenges", "dailyChallenges", "medalChallenges", "factionMastery", "factionLoadoutSelectV2",
+    "weaponChallenges", "dailyChallenges", "badgeChallenges", "medalChallenges", "factionMastery", "factionLoadoutSelectV2",
     "detailedFactionFlow", "endOfMatchProgression", "postMatchProgressParade", "teamChange",
     "dynamicSpawnHeading", "mantleV0", "oneShotKillsV2", "pistolSprintV2", "firebombv2", "spiderbotv2",
     "pickUpsUltra", "customizablePlayerCard", "customizableEmojis", "customizableMVPAnimations",

@@ -30,8 +30,26 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.uint(0); // +24
     w.int(-2); // +28 (reset value -2)
     w.int(0); // +32, must be < 256 (validator 246dab0)
-    for _ in 0..2 * layout.int_array_len {
-        w.int(0); // +36..+380, two int arrays (Season 3: 43 each)
+    let xp_cfg = &super::progression::config().player_xp;
+    for index in 0..layout.int_array_len {
+        let value = if index == xp_cfg.xp_type_index {
+            player.player_level
+        } else if index == xp_cfg.prestige_xp_type_index {
+            player.prestige_level
+        } else {
+            0
+        };
+        w.int(value); // +36..+208, level per XPTypes (Season 3: 43 entries; index 8 = BattleCatXP)
+    }
+    for index in 0..layout.int_array_len {
+        let value = if index == xp_cfg.xp_type_index {
+            player.player_xp
+        } else if index == xp_cfg.prestige_xp_type_index {
+            player.prestige_xp
+        } else {
+            0
+        };
+        w.int(value); // +208..+380, XP per XPTypes (Season 3: 43 entries; index 8 = BattleCatXP)
     }
     w.empty(); // +384
     w.boolean(false); // +400

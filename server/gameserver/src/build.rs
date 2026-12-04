@@ -105,9 +105,21 @@ pub struct Events {
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
+    /// Initial full sync of GameplayStatisticInstance counters, history and career stats (S3 23, S2 20).
+    #[serde(default)]
+    pub gameplay_statistics_initial: Option<u16>,
     /// Live update of GameplayStatisticInstance counters (S3 24, S2 21), driving the HUD killstreak counter.
     #[serde(default)]
     pub gameplay_statistics_update: Option<u16>,
+    /// Weapon XP and weapon level map sync (S3 47, S2 44).
+    #[serde(default)]
+    pub weapon_xp_sync: Option<u16>,
+    /// Weapon level-up HUD achievement notification popup (S3 506).
+    #[serde(default)]
+    pub weapon_level_up: Option<u16>,
+    /// Player XP and level update (S3 440, S2 439).
+    #[serde(default)]
+    pub xp_update: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.

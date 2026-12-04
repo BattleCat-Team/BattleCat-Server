@@ -1,6 +1,7 @@
 // Loopback inventory console: one command per line; replies are `ok <json>` or `error <message>`.
 import net from "node:net";
 import { createInventory } from "./inventory.js";
+import { createProgression } from "./progression.js";
 
 const HELP = [
   "help | players",
@@ -8,15 +9,20 @@ const HELP = [
   "session <sessionId> <profile> <appBuildId>: checks whether an admitted game session is still authorized",
   "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
-  "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
+  "reset <profile>: empties the player's inventory, equipped cosmetics, custom loadouts and progression",
   "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
   "ban <profile> | unban <profile>: a banned player cannot sign in, and connected sessions end at their next check",
   "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
+  "progression <profile>: player level/XP, weapon levels/XP, career stats, skill rating, badges and last match result",
+  "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
+  "grant-xp <profile> <amount>: grants BattleCatXP to a player",
+  "grant-weapon-xp <profile> <weapon UID> <amount>: grants WeaponXP and checks mastery skin unlocks",
+  "reset-progression <profile> <all|player|weapons|weapons:<UID>|badges|stats|last_match>: resets progression individually or all at once",
   "The last argument takes the rest of the line.",
 ];
-const MAX_LINE = 16384;
+const MAX_LINE = 131072;
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
@@ -38,6 +44,7 @@ export function createConsole({ address, auth, config, logger }) {
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
   const inventory = createInventory(auth, config);
+  const progression = createProgression(auth);
   const commands = {
     "debug-profile": (name) => {
       const user = auth.debugProfile(name);
@@ -60,6 +67,11 @@ export function createConsole({ address, auth, config, logger }) {
     player: (profile, build) => inventory.player(profile, build),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
+    progression: (profile) => progression.get(profile),
+    "match-complete": (profile, json) => progression.recordMatch(profile, json),
+    "grant-xp": (profile, amount) => progression.grantXp(profile, amount),
+    "grant-weapon-xp": (profile, weaponUid, amount) => progression.grantWeaponXp(profile, weaponUid, amount),
+    "reset-progression": (profile, spec) => progression.reset(profile, spec),
   };
 
   function run(line) {

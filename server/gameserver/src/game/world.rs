@@ -26,6 +26,10 @@ pub struct LocalPlayer<'a> {
     pub environment: Id,
     pub time_of_day: Option<u32>,
     pub identity: Option<&'a crate::tickets::Player>,
+    pub player_level: i32,
+    pub player_xp: i32,
+    pub prestige_level: i32,
+    pub prestige_xp: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,10 @@ impl World {
             environment: Id::NULL,
             time_of_day: None,
             identity: None,
+            player_level: 0,
+            player_xp: 0,
+            prestige_level: 0,
+            prestige_xp: 0,
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(content::get().practice_zone.spawn)
             } else {
@@ -91,6 +99,13 @@ impl World {
     fn bootstrap_player(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData, player: LocalPlayer<'_>,
         definitions: &[playlists::Definition], plan: Option<super::match_world::Plan>)
         -> anyhow::Result<(IdTable, Vec<u8>)> {
+        let player = LocalPlayer {
+            player_level: profile.progression.level.max(1),
+            player_xp: profile.progression.xp.max(0),
+            prestige_level: profile.progression.prestige_level.max(0),
+            prestige_xp: profile.progression.prestige_xp.max(0),
+            ..player
+        };
         let menu = self.kind == WorldKind::Menu;
         let playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));
         let loadouts: Vec<_> = (0..build.custom_loadouts.count).map(|index| profile.loadouts.get(&index).cloned()

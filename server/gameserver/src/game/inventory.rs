@@ -110,6 +110,15 @@ impl Default for Inventory {
 }
 
 impl Inventory {
+    pub fn selected_weapon_item(&self) -> Option<Id> {
+        self.weapons.get(self.selected_weapon).and_then(|w| w.as_ref()).map(|w| w.item.item_type)
+            .or_else(|| self.weapons[0].as_ref().map(|w| w.item.item_type))
+    }
+
+    pub fn equipped_item(&self) -> Option<Id> {
+        self.selected_weapon_item()
+    }
+
     /// Each soldier owns the upper 32 bits of its item IDs; replacing equipment cannot enter
     /// the next soldier's range. Agent handles and action sequences are 32-bit in the client.
     pub fn for_agent(agent: Id) -> Self {

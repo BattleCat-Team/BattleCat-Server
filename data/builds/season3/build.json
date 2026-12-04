@@ -14,6 +14,10 @@
   },
   "events": {
     "skillVariables": 38,
+    "weaponXpSync": 47,
+    "gameplayStatisticsInitial": 23,
+    "weaponLevelUp": 506,
+    "xpUpdate": 440,
     "graphOutputs": 42,
     "continuousFire": 454,
     "idTable": 26,

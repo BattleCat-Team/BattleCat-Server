@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
@@ -39,6 +39,159 @@ pub fn outfit_key(character: Id) -> String {
     format!("{OUTFIT}{}", character.to_guid())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponProgress {
+    pub xp: u32,
+    pub level: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatHistoryEntry {
+    pub wlr: u32,
+    pub kdr: u32,
+    pub spm: u32,
+    pub dpm: u32,
+    pub mmr: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedResultRow {
+    pub profile: String,
+    pub name: String,
+    pub team: usize,
+    pub level: i32,
+    pub outfit: Option<Id>,
+    pub weapon_item: Option<Id>,
+    pub weapon_modifiers: Vec<Id>,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub score: i32,
+    pub damage: i32,
+    pub damage_received: i32,
+    pub headshot_kills: i32,
+    pub healing_done: i32,
+    pub captures: i32,
+    pub objective_score: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedMatchResult {
+    #[serde(default)]
+    pub match_id: Option<Id>,
+    pub map_key: String,
+    pub mode_key: String,
+    pub score_limit: i32,
+    pub capacity: usize,
+    pub scores: [i32; 2],
+    pub winners: Vec<usize>,
+    pub local_team: Option<usize>,
+    pub xp_before: i32,
+    pub xp_after: i32,
+    pub level_before: i32,
+    pub level_after: i32,
+    pub rows: Vec<SavedResultRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionData {
+    pub xp: i32,
+    pub level: i32,
+    pub prestige_xp: i32,
+    pub prestige_level: i32,
+    pub matches_played: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub score: u32,
+    pub damage: u32,
+    pub playtime_seconds: u32,
+    pub mmr: f64,
+    pub skill_rating: i32,
+    pub wlr: f64,
+    pub kdr: f64,
+    pub spm: f64,
+    pub dpm: f64,
+    pub faction_playtime: HashMap<String, u32>,
+    pub stat_history: Vec<StatHistoryEntry>,
+    pub weapons: HashMap<Id, WeaponProgress>,
+    pub stats: HashMap<Id, u32>,
+    pub last_match_result: Option<SavedMatchResult>,
+}
+
+impl Default for ProgressionData {
+    fn default() -> Self {
+        Self {
+            xp: 0,
+            level: 1,
+            prestige_xp: 0,
+            prestige_level: 0,
+            matches_played: 0,
+            wins: 0,
+            losses: 0,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            score: 0,
+            damage: 0,
+            playtime_seconds: 0,
+            mmr: 12.5,
+            skill_rating: 0,
+            wlr: 0.0,
+            kdr: 0.0,
+            spm: 0.0,
+            dpm: 0.0,
+            faction_playtime: HashMap::new(),
+            stat_history: Vec::new(),
+            weapons: HashMap::new(),
+            stats: HashMap::new(),
+            last_match_result: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchCompleteRequest {
+    pub xp_gained: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub headshots: i32,
+    pub score: i32,
+    pub damage: i32,
+    pub healing: i32,
+    pub captures: i32,
+    pub best_streak: i32,
+    pub playtime_seconds: u32,
+    pub won: bool,
+    pub lost: bool,
+    pub mvp: bool,
+    pub faction_playtime: HashMap<String, u32>,
+    pub weapon_xp: HashMap<String, u32>,
+    pub stat_deltas: HashMap<String, u32>,
+    pub last_match_result: SavedMatchResult,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchCompleteAnswer {
+    pub xp_before: i32,
+    pub level_before: i32,
+    pub xp_after: i32,
+    pub level_after: i32,
+    pub match_skill_rating: i32,
+    pub newly_unlocked: Vec<Id>,
+    pub progression: ProgressionData,
+}
+
 #[derive(Debug, Default)]
 pub struct PlayerData {
     /// Owned store UIDs of the session's build.
@@ -47,6 +200,7 @@ pub struct PlayerData {
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,
     pub loadouts: HashMap<usize, CustomLoadout>,
+    pub progression: ProgressionData,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +214,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// The answer for a player who owns every store item stays below this.
 const MAX_ANSWER: usize = 1 << 20;
 
+#[derive(Clone)]
 pub struct Backend {
     address: String,
 }
@@ -104,6 +259,27 @@ impl Backend {
         let json = serde_json::to_string(loadout).expect("custom loadout JSON");
         serde_json::from_str(&self.ask(&format!("loadout {profile} {app_build_id} {index} {mode} {json}")).await?)
             .context("invalid saved loadout from the backend")
+    }
+
+    pub async fn progression(&self, profile: &str) -> anyhow::Result<ProgressionData> {
+        serde_json::from_str(&self.ask(&format!("progression {profile}")).await?)
+            .context("invalid progression answer from the backend")
+    }
+
+    pub async fn record_match(&self, profile: &str, request: &MatchCompleteRequest) -> anyhow::Result<MatchCompleteAnswer> {
+        let json = serde_json::to_string(request).expect("match complete JSON");
+        serde_json::from_str(&self.ask(&format!("match-complete {profile} {json}")).await?)
+            .context("invalid match-complete answer from the backend")
+    }
+
+    pub async fn grant_xp(&self, profile: &str, amount: i32) -> anyhow::Result<()> {
+        if amount <= 0 { return Ok(()); }
+        self.ask(&format!("grant-xp {profile} {amount}")).await.map(drop)
+    }
+
+    pub async fn grant_weapon_xp(&self, profile: &str, weapon_uid: Id, amount: u32) -> anyhow::Result<()> {
+        if amount == 0 || weapon_uid == Id::NULL { return Ok(()); }
+        self.ask(&format!("grant-weapon-xp {profile} {} {amount}", weapon_uid.to_guid())).await.map(drop)
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {

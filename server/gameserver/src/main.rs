@@ -79,8 +79,11 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate, config.hit_checks).with_bots(config.bots));
-    let server = Arc::new(Server { instances, backend: backend::Backend::new(config.backend.clone()), proxy: proxy::Proxy::new(config.proxy), config,
+    let backend = backend::Backend::new(config.backend.clone());
+    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate, config.hit_checks)
+        .with_bots(config.bots)
+        .with_backend(backend.clone()));
+    let server = Arc::new(Server { instances, backend, proxy: proxy::Proxy::new(config.proxy), config,
         log: EventLog::open(&log_dir)?, sessions: Default::default(),
         started: Instant::now(), listeners: listeners.clone() });
 

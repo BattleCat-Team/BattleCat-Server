@@ -1,0 +1,496 @@
+//! Player progression, weapon progression, career statistics, badges/challenges and last match results.
+//! Values are loaded from `data/content/progression.json` (extracted from game assets).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use anyhow::Context;
+use serde::Deserialize;
+
+use crate::backend::{ProgressionData, SavedMatchResult};
+use crate::build::Build;
+use crate::content;
+use crate::wire::{Id, IdTable, Writer};
+
+use super::events;
+use super::match_info::{self, ResultRow, Results};
+use super::match_roster::Stats;
+use super::playlists::TeamLayout;
+use super::team::Team;
+use super::world::LOCAL_PLAYER;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerXpConfig {
+    pub xp_type_index: usize,
+    pub prestige_xp_type_index: usize,
+    pub base: i32,
+    pub per_level: i32,
+    pub match_completion_bonus: i32,
+    pub match_win_bonus: i32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponXpEvents {
+    pub kill: u32,
+    pub damage_assist: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponXpBonuses {
+    pub savior: u32,
+    pub offensive: u32,
+    pub defensive: u32,
+    pub kill_streak: u32,
+    pub high_value_target: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponXpConfig {
+    pub base: u32,
+    pub growth: u32,
+    pub events: WeaponXpEvents,
+    pub bonuses: WeaponXpBonuses,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CareerStatsConfig {
+    pub player_level: Id,
+    pub xp_gained: Id,
+    pub time_played: Id,
+    pub time_played_alive: Id,
+    pub wins: Id,
+    pub win_loss_ratio: Id,
+    pub kill_death_ratio: Id,
+    pub score_per_minute: Id,
+    pub damage_per_minute: Id,
+    pub mmr_skill_rating: Id,
+    pub damage_dealt: Id,
+    pub faction_time_played: HashMap<String, Id>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionConfig {
+    pub player_xp: PlayerXpConfig,
+    pub weapon_xp: WeaponXpConfig,
+    pub career_stats: CareerStatsConfig,
+}
+
+static CONFIG: OnceLock<ProgressionConfig> = OnceLock::new();
+
+pub fn config() -> &'static ProgressionConfig {
+    CONFIG.get_or_init(|| {
+        let dir = std::env::var("XD_DATA_DIR").ok().filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let path = dir.join("content/progression.json");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("missing {}", path.display()))
+            .expect("progression.json");
+        serde_json::from_str(&text)
+            .with_context(|| format!("invalid {}", path.display()))
+            .expect("valid progression.json")
+    })
+}
+
+/// BattleCatXP curve from `xpsystem.rejuice`: XP to advance from `level` = base + perLevel * level.
+pub fn player_level_from_xp(total_xp: i32) -> i32 {
+    let cfg = &config().player_xp;
+    let mut level = 1;
+    let mut remaining = total_xp.max(0);
+    loop {
+        let needed = cfg.base + cfg.per_level * level;
+        if remaining < needed { break; }
+        remaining -= needed;
+        level += 1;
+    }
+    level
+}
+
+/// Weapon XP curve from `weapon_progression.juice`: flat 1500 XP per level.
+pub fn weapon_level_from_xp(total_xp: u32) -> u32 {
+    let cfg = &config().weapon_xp;
+    if cfg.growth == 0 {
+        return 1 + total_xp / cfg.base.max(1);
+    }
+    let mut level = 1;
+    let mut remaining = total_xp;
+    loop {
+        let needed = cfg.base + cfg.growth * (level - 1);
+        if remaining < needed { break; }
+        remaining -= needed;
+        level += 1;
+    }
+    level
+}
+
+/// Fractional weapon level (`1.0 + xp / 1500.0` when `growth == 0`).
+/// The client's `GetWeaponLevel` reads the fractional part to fill the circular XP bar around the
+/// weapon level icon (`sub_7FF72D34F9E0`) and truncates `(int)(v + 0.001)` for the integer level (`sub_7FF72D34FB20`).
+pub fn weapon_level_float(total_xp: u32) -> f32 {
+    let cfg = &config().weapon_xp;
+    let base = cfg.base.max(1);
+    if cfg.growth == 0 {
+        return 1.0 + (total_xp as f32) / (base as f32);
+    }
+    let mut level = 1u32;
+    let mut remaining = total_xp;
+    loop {
+        let needed = base + cfg.growth * (level - 1);
+        if remaining < needed {
+            return (level as f32) + (remaining as f32) / (needed as f32);
+        }
+        remaining -= needed;
+        level += 1;
+    }
+}
+
+/// One GameplayStatistics entry for S3 events 23/24 (S2 20/21).
+pub struct StatEntry {
+    pub stat: Id,
+    pub value: u32,
+    pub history: Vec<u32>,
+}
+
+/// Encodes S3 event 23 (S2 20) — full initial GameplayStatistics sync (career stats, skill rating,
+/// faction playtime, and badge/challenge statistics).
+pub fn gameplay_statistics_initial(build: &Build, ids: &mut IdTable, progression: &ProgressionData) -> Vec<u8> {
+    let Some(opcode) = build.events.gameplay_statistics_initial else { return Vec::new(); };
+    let cs = &config().career_stats;
+    let mut entries = Vec::new();
+
+    // Core career stats (precision 2 stats are scaled by 100 per career_statistics.juice).
+    entries.push(StatEntry { stat: cs.player_level, value: progression.level.max(1) as u32, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.xp_gained, value: progression.xp.max(0) as u32, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.time_played, value: progression.playtime_seconds, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.time_played_alive, value: progression.playtime_seconds, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.wins, value: progression.wins, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.damage_dealt, value: progression.damage, history: Vec::new() });
+
+    let wlr_hist: Vec<u32> = progression.stat_history.iter().map(|h| h.wlr).collect();
+    let kdr_hist: Vec<u32> = progression.stat_history.iter().map(|h| h.kdr).collect();
+    let spm_hist: Vec<u32> = progression.stat_history.iter().map(|h| h.spm).collect();
+    let dpm_hist: Vec<u32> = progression.stat_history.iter().map(|h| h.dpm).collect();
+    let mmr_hist: Vec<u32> = progression.stat_history.iter().map(|h| h.mmr as u32).collect();
+
+    entries.push(StatEntry {
+        stat: cs.win_loss_ratio,
+        value: (progression.wlr * 100.0).round().max(0.0) as u32,
+        history: wlr_hist,
+    });
+    entries.push(StatEntry {
+        stat: cs.kill_death_ratio,
+        value: (progression.kdr * 100.0).round().max(0.0) as u32,
+        history: kdr_hist,
+    });
+    entries.push(StatEntry {
+        stat: cs.score_per_minute,
+        value: (progression.spm * 100.0).round().max(0.0) as u32,
+        history: spm_hist,
+    });
+    entries.push(StatEntry {
+        stat: cs.damage_per_minute,
+        value: (progression.dpm * 100.0).round().max(0.0) as u32,
+        history: dpm_hist,
+    });
+    entries.push(StatEntry {
+        stat: cs.mmr_skill_rating,
+        value: progression.skill_rating as u32,
+        history: mmr_hist,
+    });
+
+    // Per-faction playtime
+    for (faction, &seconds) in &progression.faction_playtime {
+        if let Some(&stat) = cs.faction_time_played.get(faction) {
+            entries.push(StatEntry { stat, value: seconds, history: Vec::new() });
+        }
+    }
+
+    // Tracked badge / challenge stats
+    for (&stat, &value) in &progression.stats {
+        entries.push(StatEntry { stat, value, history: Vec::new() });
+    }
+
+    encode_stats(build, ids, opcode, &entries)
+}
+
+fn encode_stats(build: &Build, ids: &mut IdTable, opcode: u16, entries: &[StatEntry]) -> Vec<u8> {
+    if entries.is_empty() { return Vec::new(); }
+    let stat_ids: Vec<Id> = entries.iter().map(|e| e.stat).collect();
+    let mut frames = events::announce(build, ids, &stat_ids);
+    let mut w = Writer::with_ids(ids);
+    w.uint(entries.len() as u32);
+    for entry in entries {
+        w.id(entry.stat);
+        w.uint(entry.value);
+        w.uint(entry.history.len() as u32);
+        for &h in &entry.history {
+            w.uint(h);
+        }
+        w.uint(0); // breakdown map
+    }
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 47 (S2 44) — Weapon XP and weapon level map sync (`sub_7FF72D1CD860`).
+pub fn weapon_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression: &ProgressionData) -> Vec<u8> {
+    let Some(opcode) = build.events.weapon_xp_sync else { return Vec::new(); };
+    if progression.weapons.is_empty() { return Vec::new(); }
+    let mut weapons: Vec<(Id, u32, f32)> = progression.weapons.iter()
+        .map(|(&id, w)| (id, w.xp, weapon_level_float(w.xp).max(w.level.max(1) as f32)))
+        .collect();
+    weapons.sort_by_key(|(id, _, _)| id.to_guid());
+
+    let mut needed = vec![entity];
+    needed.extend(weapons.iter().map(|(id, _, _)| *id));
+    let mut frames = events::announce(build, ids, &needed);
+
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.uint(weapons.len() as u32);
+    for (weapon_uid, xp, level_f) in weapons {
+        w.id(weapon_uid);
+        w.uint(xp);
+        w.float(level_f);
+        w.uint(0);
+        w.uint(0);
+        w.uint(0);
+        w.float(level_f);
+        w.uint(0);
+    }
+    w.uint(0); // removed weapons list
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 506 — Weapon Level Up HUD achievement popup (`sub_7FF72D37A9A0` -> `sub_7FF72CBC4A20`).
+pub fn weapon_level_up(build: &Build, ids: &mut IdTable, weapon_uid: Id, new_level: i32) -> Vec<u8> {
+    let Some(opcode) = build.events.weapon_level_up else { return Vec::new(); };
+    let mut frames = events::announce(build, ids, &[weapon_uid]);
+    let mut w = Writer::with_ids(ids);
+    w.id(weapon_uid);
+    w.int(new_level);
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 440 (S2 439) — Player XP and level update (`sub_7FF72D1CD9B0`).
+pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, total_xp: i32, level: i32, xp_type: i32) -> Vec<u8> {
+    let Some(opcode) = build.events.xp_update else { return Vec::new(); };
+    let mut frames = events::announce(build, ids, &[entity, Id::NULL]);
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.id(Id::NULL);
+    w.int(xp_gained);
+    w.int(0);
+    w.int(total_xp);
+    w.int(level);
+    w.int(xp_type);
+    w.int(0); // reason: Default
+    w.raw(&[0; 16]);
+    w.uint(0);
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Replays the player's persisted last match result on menu join (S3 event 285 / S2 281),
+/// populating the Profile -> Last Match Results screen.
+pub fn saved_match_results(build: &Build, ids: &mut IdTable, local_profile: &str, saved: &SavedMatchResult) -> Vec<u8> {
+    let Some(mode) = build.matchmaking.modes.iter().find(|m| m.key == saved.mode_key) else { return Vec::new(); };
+    let Some(map) = build.matchmaking.maps.iter().find(|m| m.key == saved.map_key) else { return Vec::new(); };
+    let capacity = (saved.capacity / 2).max(1) as i32;
+    let teams = [
+        TeamLayout { name: "Alpha", capacity, bots: &[] },
+        TeamLayout { name: "Bravo", capacity, bots: &[] },
+    ];
+    let winners: Vec<Team> = saved.winners.iter().filter_map(|&t| match t {
+        0 => Some(Team::Alpha),
+        1 => Some(Team::Bravo),
+        _ => None,
+    }).collect();
+    let local = saved.local_team.and_then(|t| match t {
+        0 => Some(Team::Alpha),
+        1 => Some(Team::Bravo),
+        _ => None,
+    });
+    let weapon_holders: Vec<Option<content::LoadoutWeapon>> = saved.rows.iter().map(|r| {
+        r.weapon_item.map(|item_type| content::LoadoutWeapon {
+            item_type,
+            modifiers: r.weapon_modifiers.clone(),
+        })
+    }).collect();
+    let rows: Vec<ResultRow<'_>> = saved.rows.iter().enumerate().map(|(idx, r)| {
+        let entity = if r.profile == local_profile {
+            LOCAL_PLAYER
+        } else {
+            Id { low: 0x3_0000 + idx as u64, ..LOCAL_PLAYER }
+        };
+        let team = if r.team == 0 { Team::Alpha } else { Team::Bravo };
+        let stats = Stats {
+            kills: r.kills,
+            deaths: r.deaths,
+            assists: r.assists,
+            score: r.score,
+            damage: r.damage,
+            damage_received: r.damage_received,
+            headshot_kills: r.headshot_kills,
+            healing_done: r.healing_done,
+            captures: r.captures,
+            objective_score: r.objective_score,
+            ..Stats::default()
+        };
+        ResultRow {
+            entity,
+            profile: &r.profile,
+            name: &r.name,
+            team,
+            stats,
+            level: r.level.max(1),
+            outfit: r.outfit,
+            weapon: weapon_holders[idx].as_ref(),
+        }
+    }).collect();
+
+    let mut needed = match_info::match_ids(mode, map);
+    let match_id = saved.match_id.unwrap_or(Id::NULL);
+    needed.extend([Id::NULL, match_id]);
+    needed.push(super::match_roster::LITERAL_NAME);
+    for row in &rows {
+        needed.extend(row.items());
+        needed.push(row.entity);
+    }
+    let mut frames = events::announce(build, ids, &needed);
+    frames.extend(match_info::match_results(build, ids, &Results {
+        match_id,
+        mode,
+        map,
+        teams: &teams,
+        score_limit: saved.score_limit,
+        scores: saved.scores,
+        winners: &winners,
+        local,
+        xp_before: saved.xp_before,
+        xp_after: saved.xp_after,
+        level_before: saved.level_before,
+        level_after: saved.level_after,
+        rows: &rows,
+    }));
+    frames
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::WeaponProgress;
+    use crate::build::{season2, season3};
+    use crate::wire::{Message, Reader};
+
+    #[test]
+    fn player_level_follows_battlecat_xp_curve() {
+        // Level 1 -> 2 needs 4000 + 1000*1 = 5000 XP; Level 2 -> 3 needs 6000 XP (11000 total).
+        assert_eq!(player_level_from_xp(0), 1);
+        assert_eq!(player_level_from_xp(4999), 1);
+        assert_eq!(player_level_from_xp(5000), 2);
+        assert_eq!(player_level_from_xp(10999), 2);
+        assert_eq!(player_level_from_xp(11000), 3);
+    }
+
+    #[test]
+    fn weapon_level_follows_flat_1500_xp_curve() {
+        assert_eq!(weapon_level_from_xp(0), 1);
+        assert_eq!(weapon_level_from_xp(1499), 1);
+        assert_eq!(weapon_level_from_xp(1500), 2);
+        assert_eq!(weapon_level_from_xp(1500 * 99), 100);
+    }
+
+    #[test]
+    fn weapon_xp_sync_encodes_native_fields() {
+        for build in [season2(), season3()] {
+            let mut ids = IdTable::default();
+            let mut prog = ProgressionData::default();
+            let acr = Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap();
+            prog.weapons.insert(acr, WeaponProgress { xp: 4500, level: 4 });
+            let frames = weapon_xp_sync(build, &mut ids, LOCAL_PLAYER, &prog);
+            assert!(!frames.is_empty());
+            // Last frame is weapon_xp_sync
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let mut last = None;
+            while let Some(frame) = reader.next_frame().unwrap() {
+                last = Some(Message::parse(&frame).unwrap());
+            }
+            let msg = last.unwrap();
+            assert_eq!(msg.opcode, build.events.weapon_xp_sync.unwrap());
+            let mut r = Reader::new(&msg.body);
+            let _entity_idx = r.uint().unwrap();
+            assert_eq!(r.uint().unwrap(), 1); // 1 weapon
+            let _weapon_idx = r.uint().unwrap();
+            assert_eq!(r.uint().unwrap(), 4500);
+            assert_eq!(f32::from_le_bytes(r.bytes(4).unwrap().try_into().unwrap()), 4.0);
+        }
+    }
+
+    #[test]
+    fn saved_match_results_announces_all_ids_and_encodes_cleanly() {
+        use crate::backend::{SavedMatchResult, SavedResultRow};
+        for build in [season2(), season3()] {
+            let mut ids = IdTable::default();
+            let saved = SavedMatchResult {
+                match_id: Some(Id { high: 1, low: 2 }),
+                map_key: "arena".into(),
+                mode_key: "tdm".into(),
+                score_limit: 100,
+                capacity: 2,
+                scores: [50, 30],
+                winners: vec![0],
+                local_team: Some(0),
+                xp_before: 1000,
+                xp_after: 3500,
+                level_before: 1,
+                level_after: 1,
+                rows: vec![SavedResultRow {
+                    profile: "b8b69da0-31fc-4ebb-a7e7-112eef4d9fbd".into(),
+                    name: "Player1".into(),
+                    team: 0,
+                    level: 5,
+                    kills: 10,
+                    deaths: 2,
+                    score: 2000,
+                    ..SavedResultRow::default()
+                }],
+            };
+            let frames = saved_match_results(build, &mut ids, "b8b69da0-31fc-4ebb-a7e7-112eef4d9fbd", &saved);
+            assert!(!frames.is_empty());
+            assert!(ids.index(saved.match_id.unwrap()).is_some());
+        }
+    }
+
+    #[test]
+    fn weapon_level_float_and_level_up_popup_encode_cleanly() {
+        assert!((weapon_level_float(0) - 1.0).abs() < 1e-6);
+        assert!((weapon_level_float(750) - 1.5).abs() < 1e-6);
+        assert!((weapon_level_float(1500) - 2.0).abs() < 1e-6);
+        let build = season3();
+        let mut ids = IdTable::default();
+        let weapon = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let frames = weapon_level_up(build, &mut ids, weapon, 2);
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(&frames);
+        let mut last = None;
+        while let Some(frame) = reader.next_frame().unwrap() {
+            last = Some(Message::parse(&frame).unwrap());
+        }
+        let msg = last.unwrap();
+        assert_eq!(msg.opcode, 506);
+        let mut r = Reader::new(&msg.body);
+        let _weapon_idx = r.uint().unwrap();
+        assert_eq!(r.int().unwrap(), 2);
+    }
+}
