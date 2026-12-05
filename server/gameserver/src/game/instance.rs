@@ -922,7 +922,11 @@ impl Instance {
                         mvp: mvp_conn == Some(member.conn()),
                         faction_playtime,
                         weapon_xp: weapon_xp_delta,
-                        stat_deltas: super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats),
+                        stat_deltas: {
+                            let mut deltas = super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats);
+                            super::progression::add_match_challenge_deltas(&mut deltas, &member.stats, won, &plan.mode.key);
+                            deltas
+                        },
                         character_xp: member.match_character_xp.iter().map(|(id, &xp)| (id.to_guid(), xp)).collect(),
                         last_match_result,
                     };
@@ -1838,6 +1842,9 @@ impl Instance {
         } else { None };
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
+        if let Some(stat) = super::progression::class_damage_stat(weapon).filter(|_| !hit.melee && health_lost > 0) {
+            *member.match_badge_stats.entry(stat).or_default() += health_lost as u32;
+        }
         member.stats.kills += i32::from(killed);
         member.stats.savior_kills += i32::from(savior);
         let streak = if killed {
@@ -1906,6 +1913,11 @@ impl Instance {
                 frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
             }
             frames.extend(member.award_player_xp(kill_score));
+            let kill = super::progression::Kill { weapon, melee: hit.melee, headshot: hit.part == TargetPart::Head,
+                range: (!hit.melee && !burn).then(|| distance(hit.origin, hit.impact)), aiming, streak };
+            for stat in super::progression::kill_challenge_stats(&kill) {
+                *member.match_badge_stats.entry(stat).or_default() += 1;
+            }
             let (medal_xp, medals) = if !hit.melee && !burn {
                 use super::progression::MedalCondition::*;
                 let range = distance(hit.origin, hit.impact);

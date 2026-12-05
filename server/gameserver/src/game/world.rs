@@ -30,6 +30,8 @@ pub struct LocalPlayer<'a> {
     pub player_xp: i32,
     pub prestige_level: i32,
     pub prestige_xp: i32,
+    /// The loadout the player last selected; the loadout menu opens on its tab.
+    pub selected_loadout: Option<super::loadout::LoadoutId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,7 @@ impl World {
             player_xp: 0,
             prestige_level: 0,
             prestige_xp: 0,
+            selected_loadout: None,
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(content::get().practice_zone.spawn)
             } else {
@@ -104,6 +107,7 @@ impl World {
             player_xp: profile.progression.xp.max(0),
             prestige_level: profile.progression.prestige_level.max(0),
             prestige_xp: profile.progression.prestige_xp.max(0),
+            selected_loadout: profile.selected_loadout,
             ..player
         };
         let menu = self.kind == WorldKind::Menu;

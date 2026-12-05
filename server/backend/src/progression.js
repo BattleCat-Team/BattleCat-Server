@@ -12,7 +12,35 @@ const MATCH_BADGE_STATS = {
   "61060A696705A6490002C505DA55E23B": "mvp", // Best in Show
 };
 
+const LEGACY = new Map(DATA.legacyChallenges.map((group) => [group.groupUid, group]));
+const DAILY = DATA.dailyChallenges;
+const DIFFICULTIES = ["easy", "medium", "hard"];
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+/// The daily challenge period of a time: whole days since the epoch, starting at the authored UTC reset hour.
+export function dailyPeriod(now) {
+  return Math.floor((now - DAILY.resetHourUtc * HOUR_MS) / DAY_MS);
+}
+
+/// A daily period's first second, in Unix seconds.
+const periodStart = (period) => (period * DAY_MS + DAILY.resetHourUtc * HOUR_MS) / 1000;
+
+/// Draws a period's daily challenges: the authored count per difficulty, each a different pool entry.
+export function drawDailies(random = Math.random) {
+  const pool = [...DAILY.pool];
+  const drawn = [];
+  for (const difficulty of DIFFICULTIES) {
+    for (let count = 0; count < DAILY.counts[difficulty]; count += 1) {
+      const [entry] = pool.splice(Math.floor(random() * pool.length), 1);
+      drawn.push({ challengeUid: entry.challengeUid, statUid: entry.statUid, difficulty,
+        threshold: entry.thresholds[difficulty], progress: 0, completed: false });
+    }
+  }
+  return drawn;
+}
 
 /// BattleCatXP curve from xpsystem.rejuice: XP to advance from `level` = base + perLevel * level.
 export function playerLevelFromXp(totalXp) {
@@ -89,6 +117,68 @@ export function createProgression(auth) {
     return found;
   }
 
+  /// The legacy opt-in and its XP progress, and the current period's daily challenges (drawn and
+  /// saved when the period changed).
+  function challengeState(profileId, now = Date.now()) {
+    const saved = JSON.parse(auth.challengeState(profileId) ?? "{}");
+    const state = {
+      legacy: { optedIn: saved.legacy?.optedIn ?? null, progress: saved.legacy?.progress ?? {} },
+      daily: saved.daily,
+    };
+    const period = dailyPeriod(now);
+    if (state.daily?.period !== period) {
+      state.daily = { period, challenges: drawDailies() };
+      saveChallengeState(profileId, state);
+    }
+    return state;
+  }
+
+  function saveChallengeState(profileId, state) {
+    auth.saveChallengeState(profileId, JSON.stringify(state));
+  }
+
+  /// Advances the opted-in legacy group by earned XP and the daily challenges by statistic deltas.
+  /// Returns the daily XP reward and the store items of completed legacy groups.
+  function advanceChallenges(profileId, xpGained, statDeltas) {
+    const state = challengeState(profileId);
+    const unlocked = [];
+    const group = LEGACY.get(state.legacy.optedIn);
+    if (group && xpGained > 0) {
+      const progress = Math.min(group.threshold, (state.legacy.progress[group.groupUid] ?? 0) + xpGained);
+      state.legacy.progress[group.groupUid] = progress;
+      if (progress >= group.threshold) {
+        unlocked.push(...group.rewardStoreUids);
+        state.legacy.optedIn = null;
+      }
+    }
+    let xpReward = 0;
+    for (const daily of state.daily.challenges) {
+      const delta = statDeltas.get(daily.statUid) ?? 0;
+      if (daily.completed || delta <= 0) continue;
+      daily.progress = Math.min(daily.threshold, daily.progress + delta);
+      if (daily.progress >= daily.threshold) {
+        daily.completed = true;
+        xpReward += DAILY.xpRewards[daily.difficulty];
+      }
+    }
+    saveChallengeState(profileId, state);
+    if (unlocked.length) auth.grantItems(profileId, unlocked);
+    return { xpReward, unlocked };
+  }
+
+  /// Revokes the legacy challenge rewards the player has not earned, so those items stay locked
+  /// until their challenge is done. Returns the revoked store UIDs.
+  function relockChallenges(profileId) {
+    const { legacy } = challengeState(profileId);
+    const stats = new Map(auth.playerStats(profileId).map(({ stat_uid, value }) => [stat_uid, value]));
+    const earned = (group) => (group.optIn ? legacy.progress[group.groupUid] ?? 0 : stats.get(group.statUid) ?? 0) >= group.threshold;
+    const kept = new Set(DATA.legacyChallenges.filter(earned).flatMap(({ rewardStoreUids }) => rewardStoreUids));
+    const locked = [...new Set(DATA.legacyChallenges.flatMap(({ rewardStoreUids }) => rewardStoreUids))]
+      .filter((uid) => !kept.has(uid));
+    auth.revokeItems(profileId, locked);
+    return locked;
+  }
+
   function loadRow(profileId) {
     return auth.progression(profileId) ?? defaultRow();
   }
@@ -111,6 +201,7 @@ export function createProgression(auth) {
       }
     }
     const lastMatch = auth.lastMatchResult(profileId);
+    const challenges = challengeState(profileId);
     const minutes = Math.max(row.playtime_seconds / 60, 1 / 60);
     const spm = row.matches_played > 0 ? row.score / minutes : 0;
     const dpm = row.matches_played > 0 ? row.damage / minutes : 0;
@@ -144,6 +235,11 @@ export function createProgression(auth) {
       weapons,
       stats,
       characterXp,
+      legacyOptedIn: challenges.legacy.optedIn,
+      legacyProgress: challenges.legacy.progress,
+      dailyChallenges: challenges.daily.challenges.map(({ statUid, ...daily }) => daily),
+      dailyStart: periodStart(challenges.daily.period),
+      dailyEnd: periodStart(challenges.daily.period + 1),
       lastMatchResult: lastMatch ? JSON.parse(lastMatch.result_json) : null,
     };
   }
@@ -177,9 +273,13 @@ export function createProgression(auth) {
       if (match[metric]) bump(stat, 1);
     }
     for (const [uid, delta] of match.statDeltas) bump(uid, delta);
-    const newlyUnlocked = DATA.badges.filter(({ statUid, threshold }) =>
-      (before.get(statUid) ?? 0) < threshold && (statsMap.get(statUid) ?? 0) >= threshold)
-      .map(({ rewardStoreUid }) => rewardStoreUid);
+    const crossed = ({ statUid, threshold }) =>
+      (before.get(statUid) ?? 0) < threshold && (statsMap.get(statUid) ?? 0) >= threshold;
+    const newlyUnlocked = DATA.badges.filter(crossed).map(({ rewardStoreUid }) => rewardStoreUid);
+    // Legacy groups without opt-in progress through the player's lifetime statistics.
+    for (const group of DATA.legacyChallenges) {
+      if (!group.optIn && crossed(group)) newlyUnlocked.push(...group.rewardStoreUids);
+    }
     for (const [character, amount] of match.characterXp) {
       bump(character, amount);
       newlyUnlocked.push(...characterMasteryRewards(character, before.get(character) ?? 0, statsMap.get(character) ?? 0));
@@ -205,7 +305,24 @@ export function createProgression(auth) {
       row.xp += amount;
       row.level = playerLevelFromXp(row.xp);
       auth.saveProgression(id, row);
-      return { xpBefore, levelBefore, xpAfter: row.xp, levelAfter: row.level };
+      const { unlocked } = advanceChallenges(id, amount, new Map());
+      return { xpBefore, levelBefore, xpAfter: row.xp, levelAfter: row.level, unlocked };
+    },
+
+    /// Makes `groupUid` the player's active legacy challenge group, or none; returns the snapshot.
+    legacyOptIn(profileId, groupUid) {
+      const id = account(profileId).id;
+      const group = groupUid === "none" ? null : LEGACY.get(groupUid);
+      if (groupUid !== "none" && !group?.optIn) throw new Error(`${groupUid} is no opt-in legacy challenge group`);
+      const state = challengeState(id);
+      if (group && (state.legacy.progress[group.groupUid] ?? 0) >= group.threshold) throw new Error(`${groupUid} is complete`);
+      state.legacy.optedIn = group?.groupUid ?? null;
+      saveChallengeState(id, state);
+      return snapshot(id);
+    },
+
+    relockChallenges(profileId) {
+      return { revoked: relockChallenges(account(profileId).id) };
     },
 
     grantWeaponXp(profileId, weaponUid, amountText) {
@@ -260,9 +377,10 @@ export function createProgression(auth) {
       const row = loadRow(id);
       const xpBefore = row.xp;
       const levelBefore = row.level;
+      const challenges = advanceChallenges(id, xpGained, new Map(statDeltas));
 
-      // Update player XP & level
-      row.xp += xpGained;
+      // Update player XP & level; completed daily challenges add their reward.
+      row.xp += xpGained + challenges.xpReward;
       row.level = playerLevelFromXp(row.xp);
       row.matches_played += 1;
       if (won) row.wins += 1;
@@ -319,7 +437,7 @@ export function createProgression(auth) {
       // Update weapon XP & check mastery skin unlocks
       const existingWeapons = new Map(auth.weaponProgressions(id).map((w) => [w.weapon_uid, w]));
       const weaponUpdates = [];
-      const newlyUnlocked = [];
+      const newlyUnlocked = [...challenges.unlocked];
       if (input.weaponXp && typeof input.weaponXp === "object") {
         const toSave = [];
         for (const [weaponUid, delta] of Object.entries(input.weaponXp)) {
@@ -356,6 +474,7 @@ export function createProgression(auth) {
         xpAfter: row.xp,
         levelAfter: row.level,
         matchSkillRating,
+        dailyXp: challenges.xpReward,
         weaponUpdates,
         newlyUnlocked: [...new Set(newlyUnlocked)],
         progression: snapshot(id),
@@ -368,6 +487,11 @@ export function createProgression(auth) {
       switch (scope) {
         case "all":
           auth.deleteProgression(id);
+          relockChallenges(id);
+          break;
+        case "challenges":
+          auth.saveChallengeState(id, "{}");
+          relockChallenges(id);
           break;
         case "player": {
           const row = loadRow(id);
@@ -392,6 +516,7 @@ export function createProgression(auth) {
           const mastery = auth.playerStats(id).filter(({ stat_uid }) => Object.hasOwn(DATA.characterMastery, stat_uid));
           auth.deletePlayerStats(id);
           auth.savePlayerStats(id, mastery.map(({ stat_uid, value }) => [stat_uid, value]));
+          relockChallenges(id);
           break;
         }
         case "stats": {
@@ -408,7 +533,7 @@ export function createProgression(auth) {
           auth.deleteLastMatchResult(id);
           break;
         default:
-          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, weapons, weapons:<uid>, badges, stats, or last_match`);
+          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, weapons, weapons:<uid>, badges, challenges, stats, or last_match`);
       }
       return snapshot(id);
     },

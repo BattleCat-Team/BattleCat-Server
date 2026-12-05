@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 7) throw new Error("The account database was created by a newer server version");
+    if (version > 8) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -68,6 +68,13 @@ export function openAccountStore(directory) {
         loadout TEXT NOT NULL,
         PRIMARY KEY (profile_id, build, slot)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS selected_loadouts (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('custom', 'preset')),
+        value TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS loadout_weapons (
         profile_id TEXT NOT NULL REFERENCES accounts(id),
         build TEXT NOT NULL,
@@ -109,6 +116,10 @@ export function openAccountStore(directory) {
         value INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (profile_id, stat_uid)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS challenge_state (
+        profile_id TEXT PRIMARY KEY REFERENCES accounts(id),
+        state TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS last_match_results (
         profile_id TEXT PRIMARY KEY REFERENCES accounts(id),
         result_json TEXT NOT NULL,
@@ -130,8 +141,8 @@ export function openAccountStore(directory) {
       }
       db.exec("PRAGMA user_version = 6");
     }
-    if (version < 7) {
-      db.exec("PRAGMA user_version = 7");
+    if (version < 8) {
+      db.exec("PRAGMA user_version = 8");
     }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
@@ -279,6 +290,14 @@ export function openAccountStore(directory) {
         .run(profileId, build, slot, item),
       loadouts: (profileId, build) => db.prepare("SELECT slot, loadout FROM loadouts WHERE profile_id = ? AND build = ? ORDER BY slot")
         .all(profileId, build),
+      challengeState: (profileId) => db.prepare("SELECT state FROM challenge_state WHERE profile_id = ?").get(profileId)?.state,
+      saveChallengeState: (profileId, state) => db.prepare(`INSERT INTO challenge_state (profile_id, state) VALUES (?, ?)
+        ON CONFLICT (profile_id) DO UPDATE SET state = excluded.state`).run(profileId, state),
+      selectedLoadout: (profileId, build) => db.prepare("SELECT kind, value FROM selected_loadouts WHERE profile_id = ? AND build = ?")
+        .get(profileId, build),
+      selectLoadout: (profileId, build, kind, value) => db.prepare(`INSERT INTO selected_loadouts (profile_id, build, kind, value)
+        VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build) DO UPDATE SET kind = excluded.kind, value = excluded.value`)
+        .run(profileId, build, kind, value),
       loadoutWeapon: (profileId, build, slot, role, item) => db.prepare(`SELECT configuration FROM loadout_weapons
         WHERE profile_id = ? AND build = ? AND slot = ? AND role = ? AND item = ?`)
         .get(profileId, build, slot, role, item)?.configuration,
@@ -368,15 +387,15 @@ export function openAccountStore(directory) {
       },
       deleteProgression(profileId) {
         transaction(() => {
-          for (const table of ["player_progression", "weapon_progression", "player_stats", "last_match_results"])
+          for (const table of ["player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state"])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
         });
       },
       resetPlayer(profileId) {
         transaction(() => {
           for (const table of [
-            "inventory", "cosmetics", "loadouts", "loadout_weapons",
-            "player_progression", "weapon_progression", "player_stats", "last_match_results",
+            "inventory", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
         });
@@ -384,8 +403,8 @@ export function openAccountStore(directory) {
       deleteAccount(accountId) {
         transaction(() => {
           for (const table of [
-            "inventory", "cosmetics", "loadouts", "loadout_weapons", "profile_entities",
-            "player_progression", "weapon_progression", "player_stats", "last_match_results",
+            "inventory", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "profile_entities",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);

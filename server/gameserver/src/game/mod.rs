@@ -93,6 +93,8 @@ pub enum Choice {
     Outfit { character: Id, outfit: Id, faction: i32, sequence: u32 },
     /// A custom loadout edit and the loadout it results in.
     Loadout(Box<(Edit, CustomLoadout)>),
+    /// The legacy challenge group the player cancelled and the one they started, if any.
+    LegacyOptIn { cancelled: Option<Id>, started: Option<Id> },
 }
 
 /// A stand-in replaying the player's own input: its entity, the newest relayed sequence and its
@@ -614,6 +616,13 @@ impl Member {
                 }
                 self.player.loadouts.insert(edit.index, loadout);
                 ("custom-loadout-saved", reply)
+            }
+            Choice::LegacyOptIn { cancelled, started } => {
+                self.log.event("legacy-opt-in", json!({"conn": self.conn, "cancelled": cancelled.map(Id::to_guid),
+                    "started": started.map(Id::to_guid)}));
+                self.player.progression.legacy_opted_in = started;
+                let groups: Vec<Id> = cancelled.into_iter().chain(started).collect();
+                ("legacy-opt-in", progression::legacy_update(self.build, &mut self.ids, &self.player.progression, &self.player.owned, &groups))
             }
         }
     }

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
-use crate::game::loadout::CustomLoadout;
+use crate::game::loadout::{CustomLoadout, LoadoutId};
 use crate::wire::Id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -128,7 +128,38 @@ pub struct ProgressionData {
     pub stats: HashMap<Id, u32>,
     #[serde(default)]
     pub character_xp: HashMap<Id, u32>,
+    /// The active opt-in legacy challenge group and the earned XP of each opt-in group.
+    #[serde(default)]
+    pub legacy_opted_in: Option<Id>,
+    #[serde(default)]
+    pub legacy_progress: HashMap<Id, u32>,
+    #[serde(default)]
+    pub daily_challenges: Vec<DailyChallenge>,
+    /// The current daily period, in Unix seconds.
+    #[serde(default)]
+    pub daily_start: u32,
+    #[serde(default)]
+    pub daily_end: u32,
     pub last_match_result: Option<SavedMatchResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyChallenge {
+    pub challenge_uid: Id,
+    pub difficulty: DailyDifficulty,
+    pub threshold: u32,
+    pub progress: u32,
+    pub completed: bool,
+}
+
+/// `ChallengeDifficulty` without Onboarding.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DailyDifficulty {
+    Easy = 1,
+    Medium = 2,
+    Hard = 3,
 }
 
 impl Default for ProgressionData {
@@ -158,6 +189,11 @@ impl Default for ProgressionData {
             weapons: HashMap::new(),
             stats: HashMap::new(),
             character_xp: HashMap::new(),
+            legacy_opted_in: None,
+            legacy_progress: HashMap::new(),
+            daily_challenges: Vec::new(),
+            daily_start: 0,
+            daily_end: 0,
             last_match_result: None,
         }
     }
@@ -207,14 +243,25 @@ pub struct PlayerData {
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,
     pub loadouts: HashMap<usize, CustomLoadout>,
+    /// The loadout the player last selected, which the next world's loadout menu opens on.
+    pub selected_loadout: Option<LoadoutId>,
     pub progression: ProgressionData,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PlayerAnswer {
     owned: Vec<Id>,
     cosmetics: HashMap<String, Id>,
     loadouts: HashMap<usize, CustomLoadout>,
+    selected_loadout: Option<SelectedLoadout>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SelectedLoadout {
+    Custom(usize),
+    Preset(Id),
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -238,7 +285,11 @@ impl Backend {
     pub async fn player(&self, profile: &str, app_build_id: &str) -> anyhow::Result<PlayerData> {
         let answer: PlayerAnswer = serde_json::from_str(&self.ask(&format!("player {profile} {app_build_id}")).await?)
             .context("invalid player answer from the backend")?;
-        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, ..PlayerData::default() };
+        let selected_loadout = answer.selected_loadout.map(|selected| match selected {
+            SelectedLoadout::Custom(index) => LoadoutId::Custom(index),
+            SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
+        });
+        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, selected_loadout, ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
                 Some(character) => {
@@ -266,6 +317,22 @@ impl Backend {
         let json = serde_json::to_string(loadout).expect("custom loadout JSON");
         serde_json::from_str(&self.ask(&format!("loadout {profile} {app_build_id} {index} {mode} {json}")).await?)
             .context("invalid saved loadout from the backend")
+    }
+
+    /// Makes an opt-in legacy challenge group the player's active one, or none.
+    pub async fn legacy_opt_in(&self, profile: &str, group: Option<Id>) -> anyhow::Result<()> {
+        let group = group.map_or_else(|| "none".to_owned(), |group| group.to_guid());
+        self.ask(&format!("legacy-opt-in {profile} {group}")).await.map(drop)
+    }
+
+    /// Remembers the player's last selected custom slot or preset loadout.
+    pub async fn select_loadout(&self, profile: &str, app_build_id: &str, loadout: LoadoutId) -> anyhow::Result<()> {
+        let (kind, value) = match loadout {
+            LoadoutId::Custom(index) => ("custom", index.to_string()),
+            LoadoutId::Preset(id) => ("preset", id.to_guid()),
+            LoadoutId::Admin => bail!("the admin loadout is not saved"),
+        };
+        self.ask(&format!("select-loadout {profile} {app_build_id} {kind} {value}")).await.map(drop)
     }
 
     pub async fn progression(&self, profile: &str) -> anyhow::Result<ProgressionData> {

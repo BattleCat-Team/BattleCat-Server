@@ -83,6 +83,25 @@ pub struct ProgressionConfig {
     pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
     pub character_mastery: HashMap<Id, CharacterMastery>,
     badges: Vec<Badge>,
+    legacy_challenges: Vec<LegacyChallenge>,
+    daily_challenges: DailyChallenges,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyChallenge {
+    group_uid: Id,
+    challenge_uid: Id,
+    stat_uid: Id,
+    threshold: u32,
+    opt_in: bool,
+    reward_store_uids: Vec<Id>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyChallenges {
+    group_uid: Id,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -163,6 +182,134 @@ pub fn match_badge_deltas(stats: &Stats, event_counts: &HashMap<&'static str, u3
         }
     }
     deltas
+}
+
+/// GameplayStatistic UIDs the daily (`bc_daily_challenge_*`) and legacy (`bc_legacy_challenge_*`)
+/// challenges count.
+pub mod challenge_stat {
+    pub const KILLS: &str = "D79337625B58BF7B00019D9CB2B2FBA0";
+    pub const ASSISTS: &str = "ACDD50D46448F95E0002BF027778421E";
+    pub const DAMAGE: &str = "61060A6966C3BA640002C4931CC1B807";
+    pub const HEADSHOT_KILLS: &str = "ACDD50D4642D4EA50001E35FF5F3FC5F";
+    pub const HEALING: &str = "ACEDA4C5643962650002BEFCAB4E5D2D";
+    pub const MELEE_KILLS: &str = "D79337625C07F47A000319CD526567A6";
+    pub const DEVICE_KILLS: &str = "D79337625C05841700031719C66F1084";
+    pub const GADGET_KILLS: &str = "51BA9EBC62F6BBCF00043DD407E4A6C3";
+    pub const KILL_SPREES: &str = "D79337625BECA532000333309A324EC3";
+    pub const MATCHES_COMPLETED: &str = "D79337625C012FD500033044DBE0C31B";
+    pub const MATCHES_WON: &str = "D79337625B74732E0001CEC8CEB30F91";
+    pub const POSITIVE_KD_MATCHES: &str = "D79337625B870EC50002299CE963B4FF";
+    pub const OBJECTIVE_SCORE: &str = "1920B4A06081F24C0002E2DEF34098E3";
+}
+
+/// The weapon class statistics a kill or damage counts toward.
+#[derive(Default)]
+struct ClassStats {
+    kills: Option<&'static str>,
+    headshot_kills: Option<&'static str>,
+    longshot_kills: Option<&'static str>,
+    hipfire_kills: Option<&'static str>,
+    pointblank_kills: Option<&'static str>,
+    damage: Option<&'static str>,
+}
+
+fn class_stats(group: crate::content::WeaponGroup) -> ClassStats {
+    use crate::content::WeaponGroup::*;
+    match group {
+        AssaultRifle => ClassStats { kills: Some("51BA9EBC62F6B7910003B7AB746B5438"),
+            headshot_kills: Some("D00ECC62634D80AF0004911A53CC9F73"), longshot_kills: Some("D00ECC62634D89950004910CD7410348"),
+            damage: Some("AAC2F696634D9A2B0004900DC4B7BF09"), ..ClassStats::default() },
+        SubMachinegun => ClassStats { kills: Some("51BA9EBC62F6B7A20003B9C0D647BF32"),
+            hipfire_kills: Some("AABFB299634D719F00060FAC8D35C24B"), pointblank_kills: Some("D00ECC62634E74740004910F007FB1F6"),
+            damage: Some("AAC2F696634D9C3500049010DB163E09"), ..ClassStats::default() },
+        LightMachinegun => ClassStats { kills: Some("51BA9EBC62F6B7B40003BBDA90BACABF"),
+            damage: Some("AAC2F696634E426D0004900D298CF144"), ..ClassStats::default() },
+        Rifle => ClassStats { kills: Some("51BA9EBC62F6BB13000426FE4666F087"),
+            longshot_kills: Some("D00ECC62634EAE92000491092279DA67"), ..ClassStats::default() },
+        SniperRifle => ClassStats { kills: Some("51BA9EBC62F6BB280004298AFF8DB47A"), ..ClassStats::default() },
+        Shotgun => ClassStats { kills: Some("51BA9EBC62F6BAFA0004240CE569F023"),
+            hipfire_kills: Some("AABFB299634D71A600060FAE7B9B62CA"), pointblank_kills: Some("D00ECC62634E748E00049111C98B9917"),
+            ..ClassStats::default() },
+        Pistol => ClassStats { kills: Some("51BA9EBC62F6BBB000043A169558FE76"),
+            pointblank_kills: Some("D00ECC62634E742C0004910D4C34FEE3"), damage: Some("AAC2F696634E4380000490111CC91A12"),
+            ..ClassStats::default() },
+    }
+}
+
+/// How a kill happened, for its challenge statistics.
+pub struct Kill {
+    pub weapon: Id,
+    pub melee: bool,
+    pub headshot: bool,
+    /// Shooter-to-impact distance; None for kills without a shot (burns).
+    pub range: Option<f32>,
+    pub aiming: bool,
+    pub streak: i32,
+}
+
+/// The challenge statistics one kill counts toward. Longshot and point-blank use the weapon medal ranges.
+pub fn kill_challenge_stats(kill: &Kill) -> Vec<&'static str> {
+    let content = crate::content::get();
+    let mut stats = vec![challenge_stat::KILLS];
+    if kill.headshot { stats.push(challenge_stat::HEADSHOT_KILLS); }
+    if kill.streak == 3 { stats.push(challenge_stat::KILL_SPREES); }
+    if kill.melee {
+        stats.push(challenge_stat::MELEE_KILLS);
+    } else if let Some(group) = content.weapon_group(kill.weapon) {
+        let class = class_stats(group);
+        let range = kill.range.unwrap_or(f32::NAN);
+        stats.extend([
+            class.kills,
+            class.headshot_kills.filter(|_| kill.headshot),
+            class.longshot_kills.filter(|_| range >= 30.),
+            class.pointblank_kills.filter(|_| range <= 5.),
+            class.hipfire_kills.filter(|_| kill.range.is_some() && !kill.aiming),
+        ].into_iter().flatten());
+    } else if content.ammo(kill.weapon).is_some() {
+        // Gadgets are the loadout items with ammunition but no weapon group.
+        stats.extend([challenge_stat::DEVICE_KILLS, challenge_stat::GADGET_KILLS]);
+    }
+    stats
+}
+
+/// The weapon class damage statistic of a weapon, if its class has one.
+pub fn class_damage_stat(weapon: Id) -> Option<&'static str> {
+    class_stats(crate::content::get().weapon_group(weapon)?).damage
+}
+
+/// The "complete a match in <mode>" statistic of a mode key.
+fn mode_completed_stat(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "tdm" => "02EAB4C26686AAA40002C3DC0414B3F7",
+        "domination" => "02F480B96560CF250002C0DB1265CDA7",
+        "occupy" => "02F480B96560CF4C0002C0DE1C81CBB9",
+        "escort" => "02F480B96560CEE60002C0D553AA2F6C",
+        "zone-control" => "02F480B96560CEE60002C0D8D6D17CD0",
+        "capture-the-flag" => "02F480B96560D0450002C0E4353E6052",
+        "hot-shot" => "02F480B96560CF890002C0E1E0A65A5A",
+        "tilt" => "02EAB4C26686AAB70002C3DD73ADD0AF",
+        "bomb" => "9B1FC55366214A77000436FDF2ADBBA0",
+        _ => return None,
+    })
+}
+
+/// The match statistics daily challenges count, added to a completed match's deltas.
+pub fn add_match_challenge_deltas(deltas: &mut HashMap<String, u32>, stats: &Stats, won: bool, mode: &str) {
+    let mut add = |uid: &str, amount: i32| {
+        if amount > 0 {
+            *deltas.entry(uid.to_owned()).or_insert(0) += amount as u32;
+        }
+    };
+    add(challenge_stat::ASSISTS, stats.assists);
+    add(challenge_stat::DAMAGE, stats.damage);
+    add(challenge_stat::HEALING, stats.healing_done);
+    add(challenge_stat::OBJECTIVE_SCORE, stats.objective_score);
+    add(challenge_stat::MATCHES_COMPLETED, 1);
+    add(challenge_stat::MATCHES_WON, i32::from(won));
+    add(challenge_stat::POSITIVE_KD_MATCHES, i32::from(stats.kills > stats.deaths));
+    if let Some(stat) = mode_completed_stat(mode) {
+        add(stat, 1);
+    }
 }
 
 static CONFIG: OnceLock<ProgressionConfig> = OnceLock::new();
@@ -445,6 +592,8 @@ pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, c
 #[derive(Clone, Copy)]
 #[repr(i32)]
 enum ChallengeCategory {
+    Daily = 0,
+    Legacy = 5,
     Badge = 4,
     WeaponMedal = 8,
     FactionMastery = 9,
@@ -457,6 +606,18 @@ struct ChallengeStatus {
     progress: u32,
     threshold: u32,
     completed: bool,
+    /// `ChallengeDifficulty` (+56); None sends the threshold, as before dailies.
+    difficulty: Option<i32>,
+    /// The player opted in to the challenge's group (+83, the challenge's +81).
+    opted_in: bool,
+    /// A group's start and end, in Unix seconds.
+    window: (u32, u32),
+}
+
+impl ChallengeStatus {
+    fn new(uid: Id, group: Id, category: ChallengeCategory, progress: u32, threshold: u32, completed: bool) -> Self {
+        Self { uid, group, category, progress, threshold, completed, difficulty: None, opted_in: false, window: (0, 0) }
+    }
 }
 
 /// Native challenge catalog and completion update (S3 event 19, S2 event 16).
@@ -475,18 +636,18 @@ fn challenge_status(build: &Build, ids: &mut IdTable, statuses: &[ChallengeStatu
         w.id(status.uid); // Authored asset ID
         w.byte(1 | if status.completed { 4 } else { 0 });
         w.int(status.progress.min(i32::MAX as u32) as i32);
-        w.int(status.threshold as i32);
+        w.int(status.difficulty.unwrap_or(status.threshold as i32));
         w.int(status.threshold as i32); // Runtime threshold (+32): the challenge widget shows it as the goal (`13677e0`).
         w.int(status.category as i32);
         w.int(i32::from(status.completed));
         w.boolean(false);
         w.boolean(silent);
         w.boolean(is_group);
-        w.boolean(false);
+        w.boolean(status.opted_in);
         if is_group {
             w.uint(0); // Nested records are sent individually.
-            w.uint(0); // Start time
-            w.uint(0); // End time
+            w.uint(status.window.0);
+            w.uint(status.window.1);
         } else {
             w.boolean(false);
         }
@@ -505,14 +666,9 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
             progress = progress.max(badge.threshold);
         }
         if groups.insert(badge.group_uid) {
-            statuses.push(ChallengeStatus {
-                uid: badge.group_uid, group: Id::NULL, category, progress: 0, threshold: 0, completed: false,
-            });
+            statuses.push(ChallengeStatus::new(badge.group_uid, Id::NULL, category, 0, 0, false));
         }
-        statuses.push(ChallengeStatus {
-            uid: badge.challenge_uid, group: badge.group_uid, category,
-            progress, threshold: badge.threshold, completed: progress >= badge.threshold,
-        });
+        statuses.push(ChallengeStatus::new(badge.challenge_uid, badge.group_uid, category, progress, badge.threshold, progress >= badge.threshold));
     }
     if build.codec == crate::build::Codec::Season3 {
         let mut characters: Vec<_> = config().character_mastery.iter().collect();
@@ -522,24 +678,58 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
             let category = ChallengeCategory::FactionMastery;
             for reward in &mastery.rewards {
                 let completed = level >= reward.level;
-                statuses.push(ChallengeStatus {
-                    uid: reward.group_uid, group: Id::NULL, category, progress: level, threshold: reward.level, completed,
-                });
-                statuses.push(ChallengeStatus {
-                    uid: reward.challenge_uid, group: reward.group_uid, category,
-                    progress: level, threshold: reward.level, completed,
-                });
+                statuses.push(ChallengeStatus::new(reward.group_uid, Id::NULL, category, level, reward.level, completed));
+                statuses.push(ChallengeStatus::new(reward.challenge_uid, reward.group_uid, category, level, reward.level, completed));
             }
         }
+    }
+    if build.codec == crate::build::Codec::Season3 {
+        statuses.extend(legacy_statuses(progression, owned));
+        statuses.extend(daily_statuses(progression));
     }
     challenge_status(build, ids, &statuses, true)
 }
 
+/// The legacy unlock groups: opt-in groups count earned XP while active, the others a lifetime statistic.
+fn legacy_statuses(progression: &ProgressionData, owned: &[Id]) -> Vec<ChallengeStatus> {
+    let category = ChallengeCategory::Legacy;
+    config().legacy_challenges.iter().flat_map(|legacy| {
+        let earned = if legacy.opt_in { progression.legacy_progress.get(&legacy.group_uid) }
+            else { progression.stats.get(&legacy.stat_uid) };
+        let unlocked = !legacy.reward_store_uids.is_empty() && legacy.reward_store_uids.iter().all(|uid| owned.contains(uid));
+        let progress = earned.copied().unwrap_or(0).max(if unlocked { legacy.threshold } else { 0 }).min(legacy.threshold);
+        let completed = progress >= legacy.threshold;
+        let mut challenge = ChallengeStatus::new(legacy.challenge_uid, legacy.group_uid, category, progress, legacy.threshold, completed);
+        challenge.opted_in = progression.legacy_opted_in == Some(legacy.group_uid);
+        [ChallengeStatus::new(legacy.group_uid, Id::NULL, category, 0, 0, completed), challenge]
+    }).collect()
+}
+
+/// The period's daily challenges under the daily pool's group.
+fn daily_statuses(progression: &ProgressionData) -> Vec<ChallengeStatus> {
+    if progression.daily_challenges.is_empty() { return Vec::new(); }
+    let category = ChallengeCategory::Daily;
+    let group_uid = config().daily_challenges.group_uid;
+    let mut group = ChallengeStatus::new(group_uid, Id::NULL, category, 0, 0, false);
+    group.window = (progression.daily_start, progression.daily_end);
+    let mut statuses = vec![group];
+    statuses.extend(progression.daily_challenges.iter().map(|daily| {
+        let mut status = ChallengeStatus::new(daily.challenge_uid, group_uid, category, daily.progress, daily.threshold, daily.completed);
+        status.difficulty = Some(daily.difficulty as i32);
+        status
+    }));
+    statuses
+}
+
+/// The legacy challenges of `groups` after an opt-in change, with their opted-in flags.
+pub fn legacy_update(build: &Build, ids: &mut IdTable, progression: &ProgressionData, owned: &[Id], groups: &[Id]) -> Vec<u8> {
+    let statuses: Vec<_> = legacy_statuses(progression, owned).into_iter()
+        .filter(|status| groups.contains(&status.group)).collect();
+    challenge_status(build, ids, &statuses, true)
+}
+
 pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&WeaponMedal]) -> Vec<u8> {
-    let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus {
-        uid: medal.challenge_uid, group: Id::NULL, category: ChallengeCategory::WeaponMedal,
-        progress: medal.threshold, threshold: medal.threshold, completed: true,
-    }).collect();
+    let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus::new(medal.challenge_uid, Id::NULL, ChallengeCategory::WeaponMedal, medal.threshold, medal.threshold, true)).collect();
     challenge_status(build, ids, &statuses, false)
 }
 
@@ -785,6 +975,70 @@ mod tests {
         assert_eq!(cbr.int().unwrap(), 5);
         assert!(cbr.finish().is_ok());
         assert!(character_level_up(season2(), &mut IdTable::default(), cleaner, 5).is_empty());
+    }
+
+    /// The (+56, category, opted in, group window) of each record in a challenge status message.
+    fn records(frames: &[u8]) -> Vec<(i32, i32, bool, Option<(u32, u32)>)> {
+        let mut reader = crate::wire::FrameReader::default();
+        reader.push(frames);
+        let mut last = None;
+        while let Some(frame) = reader.next_frame().unwrap() { last = Some(Message::parse(&frame).unwrap()); }
+        let message = last.unwrap();
+        let mut r = Reader::new(&message.body);
+        let records = (0..r.uint().unwrap()).map(|_| {
+            for _ in 0..3 { r.uint().unwrap(); }
+            r.byte().unwrap();
+            r.int().unwrap();
+            let difficulty = r.int().unwrap();
+            r.int().unwrap();
+            let category = r.int().unwrap();
+            r.int().unwrap();
+            r.boolean().unwrap();
+            r.boolean().unwrap();
+            let is_group = r.boolean().unwrap();
+            let opted_in = r.boolean().unwrap();
+            let window = if is_group {
+                r.uint().unwrap();
+                Some((r.uint().unwrap(), r.uint().unwrap()))
+            } else {
+                r.boolean().unwrap();
+                None
+            };
+            (difficulty, category, opted_in, window)
+        }).collect();
+        r.finish().unwrap();
+        records
+    }
+
+    #[test]
+    fn catalog_lists_daily_and_legacy_challenges() {
+        use crate::backend::{DailyChallenge, DailyDifficulty};
+        let opt_in = config().legacy_challenges.iter().find(|legacy| legacy.opt_in).unwrap();
+        let mut prog = ProgressionData { daily_start: 100, daily_end: 86_500, legacy_opted_in: Some(opt_in.group_uid), ..ProgressionData::default() };
+        prog.daily_challenges.push(DailyChallenge { challenge_uid: Id::from_guid("1920B4A0608203F30002E31AD525A8E9").unwrap(),
+            difficulty: DailyDifficulty::Medium, threshold: 6, progress: 2, completed: false });
+        let catalog = records(&challenge_catalog(season3(), &mut IdTable::default(), &prog, &[]));
+        let daily: Vec<_> = catalog.iter().filter(|record| record.1 == ChallengeCategory::Daily as i32).collect();
+        assert_eq!(daily, [&(0, 0, false, Some((100, 86_500))), &(2, 0, false, None)]);
+        let legacy = catalog.iter().filter(|record| record.1 == ChallengeCategory::Legacy as i32);
+        assert_eq!(legacy.clone().count(), 2 * config().legacy_challenges.len());
+        assert_eq!(legacy.filter(|record| record.2).count(), 1, "only the active group's challenge is opted in");
+
+        let update = records(&legacy_update(season3(), &mut IdTable::default(), &prog, &[], &[opt_in.group_uid]));
+        assert_eq!(update, [(opt_in.threshold as i32, ChallengeCategory::Legacy as i32, true, None)]);
+    }
+
+    #[test]
+    fn kills_count_toward_their_weapon_class() {
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let kill = Kill { weapon: m4a1, melee: false, headshot: true, range: Some(40.), aiming: true, streak: 3 };
+        let stats = kill_challenge_stats(&kill);
+        for stat in [challenge_stat::KILLS, challenge_stat::HEADSHOT_KILLS, challenge_stat::KILL_SPREES,
+            "51BA9EBC62F6B7910003B7AB746B5438", "D00ECC62634D80AF0004911A53CC9F73", "D00ECC62634D89950004910CD7410348"] {
+            assert!(stats.contains(&stat), "{stat}");
+        }
+        let melee = kill_challenge_stats(&Kill { melee: true, range: None, streak: 1, ..kill });
+        assert_eq!(melee, [challenge_stat::KILLS, challenge_stat::HEADSHOT_KILLS, challenge_stat::MELEE_KILLS]);
     }
 
     #[test]

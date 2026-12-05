@@ -174,8 +174,10 @@ export function createInventory(auth, config) {
         return [slot, repaired];
       })
         .filter(([, loadout]) => loadoutItems(loadout).every((id) => defaults.has(id) || canUse(byItem.get(id), items)));
+      const selected = auth.selectedLoadout(account(profileId).id, appBuildId);
       return { owned: items.map((item) => item.store), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
-        loadouts: Object.fromEntries(loadouts) };
+        loadouts: Object.fromEntries(loadouts),
+        selectedLoadout: selected ? { [selected.kind]: selected.kind === "custom" ? Number(selected.value) : selected.value } : null };
     },
     /// Equips a cosmetic or a character's preferred outfit (slot outfit.<character GUID>). A
     /// store item must belong to the slot's category and be owned; other items (defaults that
@@ -191,6 +193,20 @@ export function createInventory(auth, config) {
         if (!canUse(item, owned(profileId, appBuildId))) throw new Error(`${itemUid} is not owned`);
       }
       auth.equip(account(profileId).id, appBuildId, slot, itemUid);
+    },
+    /// Remembers the loadout the player last selected: a custom slot index or a preset loadout UID.
+    /// The game server restores it so the next world's loadout menu opens on the same tab.
+    selectLoadout(profileId, appBuildId, kind, value) {
+      build(appBuildId);
+      if (kind === "custom") {
+        const count = buildPolicy.findBuild(appBuildId).customLoadouts.count;
+        if (!/^(?:0|[1-9]\d*)$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) >= count) throw new Error("a loadout index is out of range");
+      } else if (kind === "preset") {
+        if (!/^[0-9A-F]{32}$/u.test(value)) throw new Error("a preset loadout UID is 32 hex digits");
+      } else {
+        throw new Error("a selected loadout is custom or preset");
+      }
+      auth.selectLoadout(account(profileId).id, appBuildId, kind, value);
     },
     /// Saves the custom loadout at `index` (JSON in the game server's layout). Every store item
     /// it names must be owned.

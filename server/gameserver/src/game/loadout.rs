@@ -22,7 +22,7 @@ const PASTE: i32 = 5;
 /// Replaces the contents and, if the entry has one, the name.
 const SET: i32 = 6;
 /// The menu's "UNRANKED" custom loadouts; the other categories are not reconstructed.
-const STANDARD: i32 = 0;
+pub const STANDARD: i32 = 0;
 /// Item slots of add and remove (S3 24faa90, S2 1a94f20).
 const PRIMARY: i32 = 0;
 const SECONDARY: i32 = 1;

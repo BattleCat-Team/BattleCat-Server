@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openAccountStore } from "../src/auth/store.js";
-import { createProgression, playerLevelFromXp, weaponLevelFromXp, computeSkillRating } from "../src/progression.js";
+import { createProgression, playerLevelFromXp, weaponLevelFromXp, computeSkillRating, dailyPeriod, drawDailies } from "../src/progression.js";
 
 test("player and weapon XP curves match game assets", () => {
   // BattleCatXP: 4000 + 1000 * level per level (5000 for lv1->2, 6000 for lv2->3)
@@ -51,6 +51,9 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
       deletePlayerStats: (id) => store.deletePlayerStats(id),
       deleteLastMatchResult: (id) => store.deleteLastMatchResult(id),
       deleteProgression: (id) => store.deleteProgression(id),
+      revokeItems: (id, stores) => store.revokeItems(id, stores),
+      challengeState: (id) => store.challengeState(id),
+      saveChallengeState: (id, state) => store.saveChallengeState(id, state),
     };
     const prog = createProgression(auth);
     const acr = "6ACD23B05EDFC45A000330FD32B42D10";
@@ -139,6 +142,61 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.deepEqual(after.stats, {});
     assert.equal(after.statHistory.length, 0);
     assert.equal(after.lastMatchResult, null);
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("daily periods start at 09:00 UTC and draw one challenge per difficulty", () => {
+  assert.equal(dailyPeriod(Date.UTC(2026, 0, 2, 8, 59)), dailyPeriod(Date.UTC(2026, 0, 1, 9)));
+  assert.equal(dailyPeriod(Date.UTC(2026, 0, 2, 9)), dailyPeriod(Date.UTC(2026, 0, 1, 9)) + 1);
+  const drawn = drawDailies(() => 0);
+  assert.deepEqual(drawn.map(({ difficulty }) => difficulty), ["easy", "medium", "hard"]);
+  assert.equal(new Set(drawn.map(({ challengeUid }) => challengeUid)).size, 3);
+  assert.ok(drawn.every(({ threshold }) => threshold > 0));
+});
+
+test("daily challenges grant XP; legacy groups unlock by statistic or opted-in XP", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-chal-"));
+  const store = openAccountStore(dir);
+  try {
+    const user = store.openProfile("ChallengeTester", Math.floor(Date.now() / 1000));
+    const auth = new Proxy(store, { get: (target, key) => key === "findAccount" ? (id) => target.findById(id)
+      : key === "saveLastMatchResult" ? (id, json) => target.saveLastMatchResult(id, json, 0) : target[key] });
+    const prog = createProgression(auth);
+    const [easy] = prog.get(user.id).dailyChallenges;
+    const stat = JSON.parse(store.challengeState(user.id)).daily.challenges[0].statUid;
+    const daily = prog.recordMatch(user.id, JSON.stringify({ xpGained: 100, statDeltas: { [stat]: easy.threshold } }));
+    assert.equal(daily.dailyXp, 5000);
+    assert.equal(daily.xpAfter, 5100);
+    assert.ok(daily.progression.dailyChallenges[0].completed);
+    assert.equal(prog.recordMatch(user.id, JSON.stringify({ statDeltas: { [stat]: easy.threshold } })).dailyXp, 0);
+
+    const statGroup = JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url)))
+      .legacyChallenges.find(({ optIn, rewardStoreUids }) => !optIn && rewardStoreUids.length);
+    const unlocked = prog.recordMatch(user.id, JSON.stringify({ statDeltas: { [statGroup.statUid]: statGroup.threshold } }));
+    assert.ok(statGroup.rewardStoreUids.every((uid) => unlocked.newlyUnlocked.includes(uid)));
+
+    const xpGroup = JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url)))
+      .legacyChallenges.find(({ optIn, rewardStoreUids }) => optIn && rewardStoreUids.length);
+    assert.throws(() => prog.legacyOptIn(user.id, statGroup.groupUid));
+    assert.equal(prog.grantXp(user.id, String(xpGroup.threshold)).unlocked.length, 0, "XP before opting in does not count");
+    assert.equal(prog.legacyOptIn(user.id, xpGroup.groupUid).legacyOptedIn, xpGroup.groupUid);
+    assert.deepEqual(prog.grantXp(user.id, String(xpGroup.threshold)).unlocked, xpGroup.rewardStoreUids);
+    const done = prog.get(user.id);
+    assert.equal(done.legacyOptedIn, null);
+    assert.equal(done.legacyProgress[xpGroup.groupUid], xpGroup.threshold);
+
+    // Relocking keeps earned rewards; a challenge reset locks them all again.
+    const owns = (uid) => store.inventory(user.id).some(({ store_uid }) => store_uid === uid);
+    const locked = prog.relockChallenges(user.id).revoked;
+    assert.ok(!locked.includes(xpGroup.rewardStoreUids[0]) && !locked.includes(statGroup.rewardStoreUids[0]));
+    assert.ok(owns(xpGroup.rewardStoreUids[0]) && owns(statGroup.rewardStoreUids[0]));
+    prog.reset(user.id, "challenges");
+    assert.ok(!owns(xpGroup.rewardStoreUids[0]) && owns(statGroup.rewardStoreUids[0]), "lifetime statistics still earn theirs");
+    prog.reset(user.id, "all");
+    assert.ok(!owns(statGroup.rewardStoreUids[0]));
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

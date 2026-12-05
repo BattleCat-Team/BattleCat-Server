@@ -4,7 +4,7 @@ use crate::build::{Build, WorldInfoLayout};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::world::LocalPlayer;
-use super::loadout::{self, CustomLoadout};
+use super::loadout::{self, CustomLoadout, LoadoutId};
 
 /// IDs WorldInfo references, in announcement order.
 pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
@@ -14,6 +14,7 @@ pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
     }
     if player.environment != Id::NULL { ids.push(player.environment); }
     if player.identity.is_some() { ids.push(super::match_roster::LITERAL_NAME); }
+    if let Some(LoadoutId::Preset(preset)) = player.selected_loadout { ids.push(preset); }
     ids
 }
 
@@ -133,10 +134,22 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
         loadout::write_entry(w, entry, loadout::custom_id(index));
     }
     w.empties(layout.collections_3432 - 1); // Other custom categories.
-    w.boolean(false); // +3496
-    w.int(layout.int_3500); // +3500 (reset value; native 184b20 zigzag serializer)
-    w.id(Id::NULL); // +3504
-    w.id(Id::NULL); // +3520
+    // The last equipped loadout (+3496 custom flag, +3500 category, +3504 custom UID, +3520 preset UID).
+    // The agent copies it (`18af3c0`); the loadout menu opens on its tab, presets when none is custom.
+    match player.selected_loadout {
+        Some(LoadoutId::Custom(index)) => {
+            w.boolean(true);
+            w.int(loadout::STANDARD);
+            w.id(loadout::custom_id(index));
+            w.id(Id::NULL);
+        }
+        selected => {
+            w.boolean(false);
+            w.int(layout.int_3500); // Reset value: no custom category (native 184b20 zigzag serializer).
+            w.id(Id::NULL);
+            w.id(match selected { Some(LoadoutId::Preset(id)) => id, _ => Id::NULL });
+        }
+    }
     w.empty(); // +3536
     w.empty(); // +3552
     w.boolean(false); // +3568 (1a737e0): enabled (false: no payload)

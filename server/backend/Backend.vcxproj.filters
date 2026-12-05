@@ -71,6 +71,9 @@
     <None Include="src\parties.js">
       <Filter>src</Filter>
     </None>
+    <None Include="src\progression.js">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\router.js">
       <Filter>src</Filter>
     </None>
@@ -129,6 +132,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\playlists.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\progression.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\server.test.js">

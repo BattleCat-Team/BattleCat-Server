@@ -186,6 +186,9 @@
     <None Include="..\..\data\content\practice-loadouts.json">
       <Filter>data\content</Filter>
     </None>
+    <None Include="..\..\data\content\progression.json">
+      <Filter>data\content</Filter>
+    </None>
     <None Include="..\..\data\content\weapons\ammo.json">
       <Filter>data\content\weapons</Filter>
     </None>
@@ -351,6 +354,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\practice_targets.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\progression.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\remote_player.rs">
@@ -1134,6 +1140,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-mvp-emoji-vote.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-npc-motion-signed.hex">

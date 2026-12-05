@@ -133,6 +133,9 @@ pub struct Events {
     /// Challenge catalog and achievement completion (S3 19, S2 16).
     #[serde(default)]
     pub challenge_status: Option<u16>,
+    /// A legacy challenge group opt-in: the cancelled and the started group (S3 530).
+    #[serde(default)]
+    pub legacy_opt_in: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.

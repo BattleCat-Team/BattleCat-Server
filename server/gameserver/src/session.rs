@@ -230,6 +230,16 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                         }
                     }
                 } else {
+                    if let Some(selected) = connection.loadout_selection(&event) {
+                        let backend = server.backend.clone();
+                        let (profile, build) = (connection.profile().to_owned(), connection.build().app_build_id.clone());
+                        let log = server.log.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = backend.select_loadout(&profile, &build, selected).await {
+                                log.event("selected-loadout-not-saved", json!({"conn": conn, "error": format!("{error:#}")}));
+                            }
+                        });
+                    }
                     Some(instance::Input::Client { conn, event })
                 }
             }
@@ -259,6 +269,7 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
         Choice::Loadout(saved) => {
             saved.1 = server.backend.save_loadout(profile, build, saved.0.index, saved.0.save_mode(), &saved.1).await?;
         }
+        Choice::LegacyOptIn { started, .. } => server.backend.legacy_opt_in(profile, *started).await?,
     }
     Ok(choice)
 }

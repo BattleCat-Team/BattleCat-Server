@@ -353,7 +353,7 @@ test("a reset empties the player's inventory, cosmetics and loadouts; deleting r
     tags: "[]", obj: "{}" });
   inventory.reset(profile);
   const badges = released("main_1963").filter((item) => item.category === "Badges").map((item) => item.store);
-  assert.deepEqual(inventory.player(profile, "main_1963"), { owned: badges, cosmetics: {}, loadouts: {} });
+  assert.deepEqual(inventory.player(profile, "main_1963"), { owned: badges, cosmetics: {}, loadouts: {}, selectedLoadout: null });
   assert.equal(auth.listEntities(profile, ubi.SPACE_ID).length, 1, "a reset keeps the profile's saves");
   inventory.grant(profile, "PlayerCards");
   inventory.remove(profile);
