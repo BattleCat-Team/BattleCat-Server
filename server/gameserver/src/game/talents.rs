@@ -53,6 +53,19 @@ pub struct AreaHealing {
     pub damage_sequence: u64,
 }
 
+impl AreaHealing {
+    /// A remote HUD reads the health-boost status on the hit target. Its fullscreen graph is local.
+    pub fn boost_status(self, now: u64) -> Option<super::skills::UserStatus> {
+        self.heal.health_bonus.filter(|_| now < self.until)?;
+        Some(super::skills::UserStatus {
+            kind: crate::content::SelfStatus { status_action: self.heal.status_action, status_script: None,
+                blocks_fire: false, blocks_melee: false },
+            rule: self.instance, item: Id::NULL, refill_ms: 0, graph: None,
+            remaining_ms: self.until - now, until: self.until,
+        })
+    }
+}
+
 /// The HUD-disruption status a hostile Lockout leaves on a player. Its talent rule runs after the
 /// player's death, so only the clock ends it.
 #[derive(Debug, Clone, Copy, PartialEq)]

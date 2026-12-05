@@ -80,6 +80,7 @@ pub enum Shown {
     Detected { group: Id, detection: content::Detection, duration_ms: u64, pulse: i32 },
     Status(UserStatus),
     StatusGraph { rule: Id },
+    StatusRefreshed { rule: Id, remaining_ms: u64 },
     StatusEnded { rule: Id },
     /// An accepted ultimate graph and its child graph.
     SkillStarted { request: StartRequest, skill: EquippedSkill },
@@ -483,6 +484,9 @@ impl Remote {
                 let Some(view) = self.statuses.get_mut(rule) else { return Ok(Vec::new()) };
                 view.start_graph(build, self.entity, graph, ids)
             }
+            Shown::StatusRefreshed { rule, remaining_ms } => self.statuses.get(rule).map_or_else(Vec::new, |view|
+                events::talent_rule(build, self.entity, view.rule, view.kind.status_action,
+                    events::TalentRuleState::Refresh { remaining_ms: *remaining_ms }, ids)),
             Shown::StatusEnded { rule } => self.statuses.remove(rule)
                 .map_or_else(Vec::new, |view| view.end(build, self.entity, ids)),
             Shown::SkillStarted { request, skill } => {

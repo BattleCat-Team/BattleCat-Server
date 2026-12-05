@@ -1304,6 +1304,7 @@ impl Instance {
         let member = &mut self.members[owner].member;
         let now = member.server_clock();
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        let ultra = gameplay.player.abilities.active_ultimate(&gameplay.player.inventory, now);
         let Some((frames, destroyed)) = gameplay.player.abilities.damage_skill_object(member.build, &mut gameplay.player.inventory, &member.ids, amount, now) else { return; };
         let owner_conn = member.conn();
         self.log.event("skill-object-damaged", json!({"instance": self.id, "attacker": self.members[attacker].member.conn(),
@@ -1313,7 +1314,7 @@ impl Instance {
         if destroyed {
             let target = self.members[attacker].member.remotes.get(&owner_conn).and_then(|remote| Some(remote.as_ref()?.entity));
             self.credit_score_event(attacker, score_feedback::Kind::Destroyed(crate::content::DestroyedScore::SkillDestroyed),
-                Some(super::abilities::ChargeEvent::SkillDestroyed), target, "skill-object-destroyed");
+                Some(super::abilities::ChargeEvent::SkillDestroyed), target, ultra, "skill-object-destroyed");
         }
     }
 
@@ -1322,6 +1323,7 @@ impl Instance {
         let member = &mut self.members[owner].member;
         let now = member.server_clock();
         let Some(practice) = member.gameplay.as_mut() else { return; };
+        let ultra = practice.player.abilities.field.map(super::skills::Field::item_type);
         let Some((frames, destroyed)) = practice.player.abilities.damage_field_object(member.build, &practice.player.inventory, &member.ids, amount, now) else { return; };
         let owner_conn = member.conn();
         self.log.event("field-object-damaged", json!({"instance": self.id, "attacker": attacker.map(|index| self.members[index].member.conn()),
@@ -1331,7 +1333,7 @@ impl Instance {
         if let Some(attacker) = attacker.filter(|_| destroyed) {
             let target = self.members[attacker].member.remotes.get(&owner_conn).and_then(|remote| Some(remote.as_ref()?.entity));
             self.credit_score_event(attacker, score_feedback::Kind::Destroyed(crate::content::DestroyedScore::SkillDestroyed),
-                Some(super::abilities::ChargeEvent::SkillDestroyed), target, "field-object-destroyed");
+                Some(super::abilities::ChargeEvent::SkillDestroyed), target, ultra, "field-object-destroyed");
         }
     }
 
@@ -1365,7 +1367,7 @@ impl Instance {
         let target = if owner == shooter { Some(deployment.entity) }
             else { self.members[shooter].member.remotes.get(&owner_conn).and_then(|remote| remote.as_ref()?.deployment_entity(deployment.instance)) };
         self.credit_score_event(shooter, score_feedback::Kind::Destroyed(deployment.destroyed_score()),
-            Some(super::abilities::ChargeEvent::SkillDestroyed), target, "device-destroyed");
+            Some(super::abilities::ChargeEvent::SkillDestroyed), target, None, "device-destroyed");
     }
 
     pub(super) fn credit_grenade_defuse(&mut self, ads_owner: usize, target_owner: usize) {
@@ -1385,11 +1387,11 @@ impl Instance {
             self.members[index].send(("ads-blocked", frames), &self.log);
         }
         let target = self.members[ads_owner].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
-        self.credit_score_event(ads_owner, score_feedback::Kind::GrenadeDefuse, None, target, "ads-defuse");
+        self.credit_score_event(ads_owner, score_feedback::Kind::GrenadeDefuse, None, target, None, "ads-defuse");
     }
 
     fn credit_score_event(&mut self, receiver: usize, kind: score_feedback::Kind, charge: Option<super::abilities::ChargeEvent>,
-        target: Option<Id>, tag: &'static str) {
+        target: Option<Id>, source_item: Option<Id>, tag: &'static str) {
         let member = &mut self.members[receiver].member;
         let now = member.server_clock();
         member.stats.score += kind.score(member.build);
@@ -1399,7 +1401,8 @@ impl Instance {
         });
         if let Some(target) = target {
             if gameplay.destroyed_popup.kind() != kind { gameplay.destroyed_popup = score_feedback::Popup::new(kind); }
-            let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
+            let source = source_item.and_then(|item| member.build.event_sources.weapons.get(&item)).copied().unwrap_or_default();
+            let record = score_feedback::Record { target, source, clock: gameplay.player.snapshot_clock(member.build, now),
                 streak: 0, kill_assist: false, savior: false, objective: None };
             frames.extend(gameplay.destroyed_popup.add(member.build, record, now, &member.ids));
         }
@@ -1927,8 +1930,8 @@ impl Instance {
             "rtt": self.members[shooter].member.latency.rtt(),
             "jitter": self.members[shooter].member.gameplay.as_ref().expect("a shooter plays").player.arrivals.jitter()}));
         if killed {
-            if cancelled_ultra.is_some() {
-                self.credit_score_event(shooter, score_feedback::Kind::UltimateCancelled, None, Some(target), "ultimate-cancelled");
+            if let Some(ultra) = cancelled_ultra {
+                self.credit_score_event(shooter, score_feedback::Kind::UltimateCancelled, None, Some(target), Some(ultra), "ultimate-cancelled");
             }
             for (conn, kill_assist) in assisters { self.credit_assist(conn, victim_conn, kill_assist); }
             self.score_kill(shooter);
@@ -3484,7 +3487,8 @@ impl Instance {
         };
         let log = &self.log;
         let mut healed = Vec::new();
-        for seat in &mut self.members {
+        let mut changed_statuses = Vec::new();
+        for (index, seat) in self.members.iter_mut().enumerate() {
             let member = &mut seat.member;
             let (conn, team, now, build) = (member.conn(), member.team, member.server_clock(), member.build);
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
@@ -3496,10 +3500,14 @@ impl Instance {
                     && distance([at[0], 0., at[2]], [position[0], 0., position[2]]) <= source.area.heal.radius
                     && (at[1] - position[1]).abs() <= source.area.heal.height / 2.
             };
-            let end = |healing: &AreaHealing, player: &mut super::player::Player, ids: &crate::wire::IdTable| {
+            let shown_before = member.shown.len();
+            let end = |healing: &AreaHealing, player: &mut super::player::Player, ids: &crate::wire::IdTable, shown: &mut Vec<_>| {
                 let mut frames = events::talent_rule(build, LOCAL_PLAYER, healing.instance, healing.heal.status_action, TalentRuleState::End, ids);
                 if let Some(graph) = healing.graph { frames.extend(super::skills::stop(build, LOCAL_PLAYER, graph, ids)); }
-                if let Some(bonus) = healing.heal.health_bonus { frames.extend(player.set_health_bonus(build, bonus, 0, ids, now)); }
+                if let Some(bonus) = healing.heal.health_bonus {
+                    frames.extend(player.set_health_bonus(build, bonus, 0, ids, now));
+                    shown.push(remote_player::Shown::StatusEnded { rule: healing.instance });
+                }
                 frames
             };
             let mut frames = Vec::new();
@@ -3510,7 +3518,7 @@ impl Instance {
             for mut healing in std::mem::take(&mut gameplay.area_healing) {
                 if !player.alive() || cured == Some(healing.heal.status_action)
                     || healing.heal.cancelled_by_damage && player.damage_sequence != healing.damage_sequence {
-                    frames.extend(end(&healing, player, &member.ids));
+                    frames.extend(end(&healing, player, &member.ids, &mut member.shown));
                     continue;
                 }
                 if healing.heal.refreshes && let Some(source) = sources.iter().filter(covers)
@@ -3519,6 +3527,9 @@ impl Instance {
                     if now.saturating_sub(healing.healed_until) >= healing.heal.tick_ms {
                         frames.extend(events::talent_rule(build, LOCAL_PLAYER, healing.instance, healing.heal.status_action,
                             TalentRuleState::Refresh { remaining_ms: status_duration(healing.heal, source.area.remaining_ms) }, &member.ids));
+                        if let Some(status) = healing.boost_status(now) {
+                            member.shown.push(remote_player::Shown::StatusRefreshed { rule: status.rule, remaining_ms: status.remaining_ms });
+                        }
                     }
                 }
                 let ticks = (now.min(healing.until) - healing.healed_until.min(healing.until)) / healing.heal.tick_ms;
@@ -3529,7 +3540,7 @@ impl Instance {
                     frames.extend(player.health_snapshot(build, &member.ids, now));
                 }
                 if healing.heal.ends_at_full_health && player.at_full_health(build) || now >= healing.until {
-                    frames.extend(end(&healing, player, &member.ids));
+                    frames.extend(end(&healing, player, &member.ids, &mut member.shown));
                     continue;
                 }
                 if healing.graph.is_none() && build.events.talent_rule.is_some() {
@@ -3567,12 +3578,17 @@ impl Instance {
                 }
                 let healing = AreaHealing { heal, healer: source.healer, instance, graph: None, until: now + heal.duration_ms,
                     healed_until: now, damage_sequence: player.damage_sequence };
-                if heal.ends_at_full_health && player.at_full_health(build) { frames.extend(end(&healing, player, &member.ids)); }
-                else { active.push(healing); }
+                if heal.ends_at_full_health && player.at_full_health(build) { frames.extend(end(&healing, player, &member.ids, &mut member.shown)); }
+                else {
+                    if let Some(status) = healing.boost_status(now) { member.shown.push(remote_player::Shown::Status(status)); }
+                    active.push(healing);
+                }
             }
             gameplay.area_healing = active;
+            if member.shown.len() != shown_before { changed_statuses.push(index); }
             if !frames.is_empty() { seat.send(("area-heal", frames), log); }
         }
+        for index in changed_statuses { self.show(index); }
         for (healer, patient, amount, savior) in healed {
             if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == healer) {
                 seat.member.stats.healing_done += amount.round() as i32;
@@ -4051,7 +4067,7 @@ impl Instance {
             if destroyed && let Some(attacker) = self.members.iter().position(|seat| seat.member.conn() == controller) {
                 let target = self.members[attacker].member.remotes.get(&owner_conn).and_then(|r| Some(r.as_ref()?.entity));
                 self.credit_score_event(attacker, score_feedback::Kind::Destroyed(crate::content::DestroyedScore::SkillDestroyed),
-                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, "device-destroyed");
+                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, None, "device-destroyed");
             }
         }
         // Hostile placed Proximity Mines and C4 charges are disarmed by EMP and Lockout without exploding.
@@ -4076,7 +4092,7 @@ impl Instance {
             if let Some(attacker) = self.members.iter().position(|seat| seat.member.conn() == controller) {
                 let target = self.members[attacker].member.remotes.get(&owner_conn).and_then(|r| Some(r.as_ref()?.entity));
                 self.credit_score_event(attacker, score_feedback::Kind::Destroyed(crate::content::DestroyedScore::SkillDestroyed),
-                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, "device-destroyed");
+                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, None, "device-destroyed");
             }
         }
         // Hostile equipped skill objects (Aegis dome) take EMP damage from EMP pulses; Lockout cancels them outright below.
@@ -4249,7 +4265,7 @@ impl Instance {
                     self.members[attacker].member.remotes.get(&owner_conn).and_then(|r| r.as_ref()?.shock_wire_entity(object))
                 };
                 self.credit_score_event(attacker, score_feedback::Kind::Destroyed(score),
-                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, "shock-wire-destroyed");
+                    Some(super::abilities::ChargeEvent::SkillDestroyed), target, None, "shock-wire-destroyed");
             }
             self.shock_wires();
         }
@@ -6084,7 +6100,7 @@ mod tests {
         request.end.position = [0.; 3];
         let remedio_id = Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap();
         let Some(Mechanic::DeployedNpc(remedio)) = crate::content::get().ability(remedio_id).unwrap().mechanic else { panic!("Remedio") };
-        // Thrown just long enough ago for the canister to have stood its lifetime after impact.
+        // The canister has just landed.
         let mut deployment = super::super::skills::Deployment::accepted(&request, remedio, remedio_id, request.input_clock,
             now - remedio.spawn_delay_ms - request.end.elapsed_ms as u64, Id { low: 0x250, ..LOCAL_PLAYER }, Id { low: 0x251, ..LOCAL_PLAYER });
         member.ids.add(&deployment.npc_resources()); member.ids.add(&[deployment.instance, deployment.entity]);
@@ -6126,6 +6142,39 @@ mod tests {
         gameplay.area_healing.iter_mut().find(|status| status.heal == area_heal).unwrap().until = 0;
         instance.area_heal();
         assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.health, 100.);
+    }
+
+    #[tokio::test]
+    async fn supremo_boost_status_reaches_hostile_observers_and_ends_on_exit() {
+        use super::super::team::Team::{Alpha, Bravo};
+        use crate::content::Mechanic;
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Alpha, 3.), (3, Bravo, 4.)], 0);
+        let item = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let Some(Mechanic::DeployedField(config)) = crate::content::get().ability(item).unwrap().mechanic else { panic!("Supremo") };
+        let caster = &mut instance.members[0].member;
+        let now = caster.server_clock();
+        let mut field = super::super::skills::Field::accepted(item, config, Id { low: 0x320, ..LOCAL_PLAYER }, [0.; 3], now);
+        field.deploy(now);
+        caster.gameplay.as_mut().unwrap().player.abilities.field = Some(field);
+        instance.share();
+        for queue in &mut queues { opcodes(queue); }
+
+        let opcode = crate::build::season3().events.talent_rule.unwrap();
+        instance.area_heal();
+        let patient = &mut instance.members[1].member;
+        let gameplay = patient.gameplay.as_mut().unwrap();
+        assert_eq!(gameplay.player.shown_health(), 200);
+        assert_eq!(opcodes(&mut queues[2]).into_iter().filter(|&op| op == opcode).count(), 2,
+            "the enemy sees the status on both boosted players");
+        assert!(instance.members[2].member.gameplay.as_ref().unwrap().area_healing.is_empty());
+
+        let patient = instance.members[1].member.gameplay.as_mut().unwrap();
+        patient.player.position.position = [20., 0., 0.];
+        patient.area_healing[0].until = 0;
+        instance.area_heal();
+        assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.shown_health(), 100);
+        assert_eq!(opcodes(&mut queues[2]).into_iter().filter(|&op| op == opcode).count(), 1,
+            "only the departing player's status ends on the enemy client");
     }
 
     #[tokio::test]
@@ -8360,7 +8409,9 @@ mod tests {
         });
         assert_eq!(instance.members[0].member.stats.score - score_before,
             score_feedback::Kind::Kill.score(build) + score_feedback::Kind::UltimateCancelled.score(build));
-        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup.kind(), score_feedback::Kind::UltimateCancelled);
+        let popup = &instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup;
+        assert_eq!(popup.kind(), score_feedback::Kind::UltimateCancelled);
+        assert_eq!(popup.shown()[0].source, 40);
 
         // 2. Flash Shield active on victim -> credits UltimateCancelled (+100).
         let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);
@@ -8381,7 +8432,9 @@ mod tests {
         });
         assert_eq!(instance.members[0].member.stats.score - score_before,
             score_feedback::Kind::Kill.score(build) + score_feedback::Kind::UltimateCancelled.score(build));
-        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup.kind(), score_feedback::Kind::UltimateCancelled);
+        let popup = &instance.members[0].member.gameplay.as_ref().unwrap().destroyed_popup;
+        assert_eq!(popup.kind(), score_feedback::Kind::UltimateCancelled);
+        assert_eq!(popup.shown()[0].source, 49);
 
         // 3. No active ultimate -> only Kill (+100).
         let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.)], 0);

@@ -1200,6 +1200,7 @@ mod tests {
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, remedio.entity, remedio.instance]);
         ids.add(&remedio.npc_resources());
         assert_eq!(npc.spawn_height, -0.5);
+        assert_eq!(remedio.deploy_at, request.end.elapsed_ms as u64, "El Remedio deploys at impact");
         assert!(remedio.area_heal(remedio.deploy_at).is_none(), "a flying device heals nobody");
         remedio.update(LOCAL_PLAYER, remedio.deploy_at, 0, season3(), &ids);
         remedio.update(LOCAL_PLAYER, remedio.deploy_at + 1, 0, season3(), &ids);
