@@ -301,6 +301,7 @@ fn skill_active(player: &super::player::Player, guid: &str, now: u64) -> bool {
 fn status_affected(gameplay: &super::gameplay::Gameplay, now: u64) -> bool {
     gameplay.burning.is_some() || gameplay.is_blinded(now) || gameplay.disruption.is_some_and(|disruption| now < disruption.until)
         || gameplay.combat_statuses.iter().any(|status| now < status.until)
+        || gameplay.player.abilities.shock_victim.is_some_and(|shock| shock.shocked)
 }
 
 /// Challenge statistics that follow a match player's state from tick to tick: score per faction, time sprinted with
@@ -1815,12 +1816,12 @@ impl Instance {
             let build = member.build;
             let Some(gameplay) = member.gameplay.as_mut() else { continue };
             let player = &mut gameplay.player;
-            let revealed = player.revealed_by.contains(&group);
+            let revealed = player.revealed_by.iter().any(|&(g, _)| g == group);
             match duration_ms {
                 Some(_) if revealed || !player.alive() || distance(at, player.position.position) > detection.radius as f32 => continue,
-                Some(_) => player.revealed_by.push(group),
+                Some(_) => player.revealed_by.push((group, conn)),
                 None if !revealed => continue,
-                None => player.revealed_by.retain(|&other| other != group),
+                None => player.revealed_by.retain(|&(g, _)| g != group),
             }
             let mut frames = super::events::announce(build, &mut member.ids, &[group]);
             frames.extend(super::skills::pulse_state(build, LOCAL_PLAYER, group, source, duration_ms, detection.pulse_type, &member.ids));
@@ -1874,8 +1875,10 @@ impl Instance {
         let now = member.server_clock();
         let gameplay = member.gameplay.as_mut().expect("a victim plays");
         let victim_affected = status_affected(gameplay, now);
+        let shock_wire_owner = gameplay.player.abilities.shock_victim.filter(|shock| shock.shocked).map(|shock| shock.owner);
         let player = &mut gameplay.player;
-        let (full_before, revealed) = (player.at_full_health(member.build), !player.revealed_by.is_empty());
+        let full_before = player.at_full_health(member.build);
+        let revealers: Vec<usize> = player.revealed_by.iter().map(|&(_, conn)| conn).collect();
         let (applied, health_lost) = player.take_damage(member.build, hit.amount, now);
         let killed = !player.alive();
         let own = shooter == victim;
@@ -1958,7 +1961,7 @@ impl Instance {
                 member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
                 player.streak
             } else {
-                *member.match_badge_stats.entry(super::progression::BADGE_STAT_POST_MORTAL).or_default() += 1;
+                member.count_stat(super::progression::BADGE_STAT_POST_MORTAL, 1);
                 0
             };
             member.stats.headshot_kills += i32::from(hit.part == TargetPart::Head);
@@ -2027,10 +2030,10 @@ impl Instance {
             let (medal_xp, medals) = if let Some(range) = kill.range {
                 use super::progression::MedalCondition::*;
                 if range >= 30. {
-                    *member.match_badge_stats.entry(super::progression::BADGE_STAT_LONG_FLIGHT).or_default() += 1;
+                    member.count_stat(super::progression::BADGE_STAT_LONG_FLIGHT, 1);
                 }
                 if !aiming {
-                    *member.match_badge_stats.entry(super::progression::BADGE_STAT_ON_THE_GO).or_default() += 1;
+                    member.count_stat(super::progression::BADGE_STAT_ON_THE_GO, 1);
                 }
                 member.award_weapon_medals(weapon, [
                     (Hipfire, !aiming), (Pointblank, range <= 5.), (Longshot, range >= 30.),
@@ -2052,8 +2055,8 @@ impl Instance {
             }
             for (conn, kill_assist) in assisters {
                 self.credit_assist(conn, victim_conn, kill_assist);
-                self.count_assist_skill_stats(conn, revealed, victim_affected);
             }
+            self.count_kill_support_skill_stats(shooter_conn, &revealers, shock_wire_owner);
             self.score_kill(shooter);
             self.sync_match_roster(true);
             self.report_death(shooter, victim, weapon, &hit, kind, incarnation, position);
@@ -2225,13 +2228,24 @@ impl Instance {
         seat.send(("player-assist", frames), &self.log);
     }
 
-    /// An assist's ability statistics: Intel Suit on a victim its pulse revealed, Shock Wire on a victim under a status.
-    fn count_assist_skill_stats(&mut self, conn: usize, revealed: bool, victim_affected: bool) {
+    /// Support ability assists on a kill: Intel Suit for each teammate whose pulse revealed the victim,
+    /// and Shock Wire for the teammate whose wire was actively shocking the victim.
+    fn count_kill_support_skill_stats(&mut self, shooter_conn: usize, revealers: &[usize], shock_wire_owner: Option<usize>) {
         use super::progression::{challenge_stat, is_skill, skill_item};
-        let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
-        let Some(ability) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.applied).map(|applied| applied.ability) else { return; };
-        if revealed && is_skill(ability, skill_item::INTEL_SUIT) { seat.member.count_stat(challenge_stat::INTEL_SUIT_ASSISTS, 1); }
-        if victim_affected && is_skill(ability, skill_item::SHOCK_WIRE) { seat.member.count_stat(challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS, 1); }
+        let mut counted_revealers = Vec::new();
+        for &conn in revealers {
+            if conn == shooter_conn || counted_revealers.contains(&conn) { continue; }
+            counted_revealers.push(conn);
+            let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { continue; };
+            let Some(ability) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.applied).map(|applied| applied.ability) else { continue; };
+            if is_skill(ability, skill_item::INTEL_SUIT) {
+                seat.member.count_stat(challenge_stat::INTEL_SUIT_ASSISTS, 1);
+            }
+        }
+        if let Some(owner_conn) = shock_wire_owner.filter(|&conn| conn != shooter_conn)
+            && let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == owner_conn) {
+            seat.member.count_stat(challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS, 1);
+        }
     }
 
     /// Healing or blocking by `conn` for `other` (the teammate healed, the enemy blocked): each completed interval
@@ -4429,14 +4443,15 @@ impl Instance {
         use super::{abilities::ShockVictim, events::{self, TalentRuleState}};
         struct ActiveWire {
             owner: usize,
+            owner_conn: usize,
             team: Option<team::Team>,
             wire: super::skills::WireObject,
         }
         let wires: Vec<ActiveWire> = self.members.iter().enumerate().flat_map(|(owner, seat)| {
             let Some(gameplay) = &seat.member.gameplay else { return Vec::new(); };
-            let team = seat.member.team;
+            let (owner_conn, team) = (seat.member.conn(), seat.member.team);
             gameplay.player.abilities.active_shock_wires().iter().copied()
-                .map(move |wire| ActiveWire { owner, team, wire })
+                .map(move |wire| ActiveWire { owner, owner_conn, team, wire })
                 .collect()
         }).collect();
         let mut shocks: Vec<(usize, usize, Id, [f32; 3], [f32; 3], f32)> = Vec::new();
@@ -4508,6 +4523,7 @@ impl Instance {
                         let effect_graph = start_shock_effect(build, &mut player.inventory, &mut member.ids,
                             entry.wire.config.effect_script, shocked, &mut frames);
                         active = ShockVictim {
+                            owner: entry.owner_conn,
                             instance,
                             status_action: entry.wire.config.status_action,
                             status_script: entry.wire.config.status_script,
@@ -4550,6 +4566,7 @@ impl Instance {
                     let effect_graph = start_shock_effect(build, &mut player.inventory, &mut member.ids,
                         entry.wire.config.effect_script, shocked, &mut frames);
                     player.abilities.shock_victim = Some(ShockVictim {
+                        owner: entry.owner_conn,
                         instance,
                         status_action: entry.wire.config.status_action,
                         status_script: entry.wire.config.status_script,
@@ -8400,6 +8417,52 @@ mod tests {
         assert_eq!(stats.get(challenge_stat::GADGET_KILLS), Some(&1));
         assert!(!stats.contains_key(BADGE_STAT_ON_THE_GO));
         assert!(!stats.contains_key(BADGE_STAT_LONG_FLIGHT));
+    }
+
+    #[tokio::test]
+    async fn intel_suit_and_shock_wire_assists_credit_actual_contributors() {
+        use super::super::{abilities::ShockVictim, progression::{challenge_stat, skill_item}, team::Team::{Alpha, Bravo}};
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Alpha, 2.), (3, Bravo, 10.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+
+        // Member 1 (conn 2) has Intel Suit equipped and reveals victim (member 2, conn 3) without dealing bullet damage.
+        let intel_suit = Id::from_guid(skill_item::INTEL_SUIT).unwrap();
+        instance.members[1].member.gameplay.as_mut().unwrap().player.applied = Some(super::super::player::Applied {
+            faction: 4, character: None, ability: intel_suit,
+        });
+        let group = Id { high: 1, low: 99 };
+        instance.members[2].member.gameplay.as_mut().unwrap().player.revealed_by.push((group, 2));
+
+        // Victim is also actively shocked by member 1's Shock Wire.
+        instance.members[2].member.gameplay.as_mut().unwrap().player.abilities.shock_victim = Some(ShockVictim {
+            owner: 2,
+            instance: Id { high: 1, low: 100 },
+            status_action: Id::NULL,
+            status_script: Id::NULL,
+            effect_script: Id::NULL,
+            graph: None,
+            effect_graph: None,
+            shocked: true,
+            next_damage_at: 0,
+        });
+
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        instance.damage_player(0, 2, m4a1, PlayerHit {
+            origin: [0.; 3], impact: [10., 1.5, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+        });
+
+        // Killer (member 0) gets STATUS_AFFECTED_KILLS and STATUS_AFFECTED_DAMAGE because shock_victim.shocked is true.
+        let killer_stats = &instance.members[0].member.match_badge_stats;
+        assert_eq!(killer_stats.get(challenge_stat::STATUS_AFFECTED_KILLS), Some(&1));
+        assert!(killer_stats.get(challenge_stat::STATUS_AFFECTED_DAMAGE).copied().unwrap_or(0) > 0);
+        assert!(!killer_stats.contains_key(challenge_stat::INTEL_SUIT_ASSISTS));
+        assert!(!killer_stats.contains_key(challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS));
+
+        // Teammate (member 1, conn 2) gets INTEL_SUIT_ASSISTS and SHOCK_WIRE_KILLS_OR_ASSISTS without shooting the victim.
+        let assist_stats = &instance.members[1].member.match_badge_stats;
+        assert_eq!(assist_stats.get(challenge_stat::INTEL_SUIT_ASSISTS), Some(&1));
+        assert_eq!(assist_stats.get(challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS), Some(&1));
     }
 
     #[tokio::test]

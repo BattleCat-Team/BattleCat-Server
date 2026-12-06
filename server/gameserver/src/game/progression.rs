@@ -200,8 +200,7 @@ pub fn match_badge_deltas(stats: &Stats, event_counts: &HashMap<&'static str, u3
     add(BADGE_STAT_YOURE_WELCOME, stats.savior_kills);
     add(BADGE_STAT_BFFS, stats.healing_done);
     let objective_seconds = stats.escorting
-        .saturating_add(stats.capturing_time)
-        .saturating_add(stats.linear_capturing_time)
+        .saturating_add(stats.capturing_time.max(stats.linear_capturing_time))
         .saturating_add(stats.contesting_time);
     add(BADGE_STAT_CAKE_WALK, objective_seconds);
     for (&uid, &count) in event_counts {
@@ -407,6 +406,9 @@ pub fn kill_challenge_stats(kill: &Kill) -> Vec<&'static str> {
     if kill.faction == Some(2) { stats.push(challenge_stat::LMB_KILLS); }
     if kill.melee {
         stats.push(challenge_stat::MELEE_KILLS);
+        if damage_source(kill.weapon) == DamageSource::Ability {
+            stats.extend(skill_kill_stat(kill.weapon));
+        }
         return stats;
     }
     match damage_source(kill.weapon) {
@@ -435,7 +437,12 @@ pub fn damage_challenge_stats(weapon: Id, melee: bool, victim_affected: bool, he
     let mut stats = Vec::new();
     if health_lost == 0 { return stats; }
     if victim_affected { stats.push((challenge_stat::STATUS_AFFECTED_DAMAGE, health_lost)); }
-    if melee { return stats; }
+    if melee {
+        if damage_source(weapon) == DamageSource::Ability {
+            stats.push((challenge_stat::ABILITY_DAMAGE, health_lost));
+        }
+        return stats;
+    }
     match damage_source(weapon) {
         DamageSource::Firearm(group) => stats.extend(class_stats(group).damage.map(|stat| (stat, health_lost))),
         DamageSource::Ability => {
@@ -1540,6 +1547,20 @@ mod tests {
         assert_eq!(deltas.get(BADGE_STAT_ON_THE_GO), Some(&5));
         assert_eq!(deltas.get(BADGE_STAT_POST_MORTAL), Some(&1));
         assert!(match_badge_deltas(&Stats::default(), &HashMap::new()).is_empty());
+
+        // Zone Control increments both capturing_time and linear_capturing_time for the same second; Cake Walk must not double-count.
+        let zc = Stats { capturing_time: 20, linear_capturing_time: 20, contesting_time: 5, ..Stats::default() };
+        assert_eq!(match_badge_deltas(&zc, &HashMap::new()).get(BADGE_STAT_CAKE_WALK), Some(&25));
+    }
+
+    #[test]
+    fn blitz_shield_bash_counts_as_melee_and_ability_kill_and_damage() {
+        let shield = Id::from_guid(skill_item::BLITZ_SHIELD).unwrap();
+        let bash_kill = kill_challenge_stats(&Kill { weapon: shield, melee: true, ..Kill::default() });
+        assert_eq!(bash_kill, [challenge_stat::KILLS, challenge_stat::MELEE_KILLS, "51BA9EBC6356EEB000032423090532CD"]);
+        assert_eq!(damage_challenge_stats(shield, true, false, 50), [(challenge_stat::ABILITY_DAMAGE, 50)]);
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        assert!(damage_challenge_stats(m4a1, true, false, 50).is_empty());
     }
 
     #[test]

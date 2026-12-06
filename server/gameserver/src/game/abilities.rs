@@ -127,6 +127,7 @@ struct BotRoute {
 /// Victim-side active Shock Wire status/slow effect (`Skill016`), independent of Lockout/EMP disruption.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ShockVictim {
+    pub owner: usize,
     pub instance: Id,
     pub status_action: Id,
     pub status_script: Id,

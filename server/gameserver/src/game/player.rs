@@ -53,7 +53,7 @@ pub struct Player {
     /// The running "ability hacked by DedSec" alert graph and its server-clock expiry.
     pub(super) hijack_alert: Option<(Id, u64)>,
     /// Groups of the pulses that reveal this player to its own HUD.
-    pub(super) revealed_by: Vec<Id>,
+    pub(super) revealed_by: Vec<(Id, usize)>,
     /// Members who damaged this life, for assists.
     pub(super) attackers: Vec<Attacker>,
     /// When the player's inputs arrived, for the jitter allowance of its hits.
