@@ -869,9 +869,31 @@ impl Member {
         Some((label, reply))
     }
 
+    /// Loadouts with unearned challenge rewards can be edited but cannot be equipped.
+    fn loadout_lock(&self, loadout: loadout::LoadoutId) -> Option<&'static str> {
+        let items: Vec<Id> = match loadout {
+            loadout::LoadoutId::Custom(index) => {
+                let custom = self.custom_loadout(index);
+                let l = &custom.loadout;
+                [&l.primary, &l.secondary].into_iter()
+                    .flat_map(|weapon| std::iter::once(weapon.item).chain(weapon.attachments.iter().copied()))
+                    .chain([l.skill, l.gadget]).collect()
+            }
+            loadout::LoadoutId::Preset(id) => {
+                let preset = crate::content::get().loadouts.iter().find(|l| l.id == id)?;
+                [Some(preset.primary.item_type), Some(preset.secondary.item_type), preset.gadget].into_iter().flatten().collect()
+            }
+            loadout::LoadoutId::Admin => return None,
+        };
+        items.iter().any(|item| self.player.challenge_locked.contains(item)).then_some("loadout contains a locked challenge reward")
+    }
+
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match loadout::selected(&event.message.body, self.build.custom_loadouts.count) {
             Ok(Some(Selection::Now(loadout))) => {
+                if let Some(reason) = self.loadout_lock(loadout) {
+                    return self.rejected(event, anyhow::anyhow!(reason));
+                }
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 let reply = match self.gameplay.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
@@ -886,6 +908,9 @@ impl Member {
                 Some((self.gameplay_label("practice-match-start", "match-player-start"), reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
+                if let Some(reason) = self.loadout_lock(loadout) {
+                    return self.rejected(event, anyhow::anyhow!(reason));
+                }
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 match self.gameplay.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
@@ -961,6 +986,22 @@ mod tests {
     use super::*;
     use crate::build::season3;
     use std::time::Duration;
+
+    #[test]
+    fn a_loadout_with_a_locked_challenge_reward_is_kept_but_not_selectable() {
+        let build = season3();
+        let world = World { kind: WorldKind::Menu, map: Id::NULL };
+        let folder = std::env::temp_dir().join(format!("battlecat-challenge-lock-{}", std::process::id()));
+        let locked = Id { low: 0x93, high: 0x52 };
+        let mut custom = CustomLoadout::new(&build.custom_loadouts.default);
+        custom.loadout.secondary.item = locked;
+        let player = PlayerData { loadouts: HashMap::from([(1, custom)]), challenge_locked: std::collections::HashSet::from([locked]), ..PlayerData::default() };
+        let member = Member::new(build, world, IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), player, playlists::defaults(build));
+        assert_eq!(member.custom_loadout(1).loadout.secondary.item, locked, "the loadout is still sent");
+        assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(1)), Some("loadout contains a locked challenge reward"));
+        assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(0)), None);
+    }
 
     #[test]
     fn a_retried_menu_ready_does_not_reinitialize_the_world() {

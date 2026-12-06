@@ -1,6 +1,6 @@
 //! Loads and saves player inventories through the backend loopback console.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
@@ -245,6 +245,8 @@ pub struct PlayerData {
     pub loadouts: HashMap<usize, CustomLoadout>,
     /// The loadout the player last selected, which the next world's loadout menu opens on.
     pub selected_loadout: Option<LoadoutId>,
+    /// Item UIDs of unearned challenge rewards.
+    pub challenge_locked: HashSet<Id>,
     pub progression: ProgressionData,
 }
 
@@ -255,6 +257,8 @@ struct PlayerAnswer {
     cosmetics: HashMap<String, Id>,
     loadouts: HashMap<usize, CustomLoadout>,
     selected_loadout: Option<SelectedLoadout>,
+    #[serde(default)]
+    challenge_locked: Vec<Id>,
 }
 
 #[derive(Deserialize)]
@@ -289,7 +293,8 @@ impl Backend {
             SelectedLoadout::Custom(index) => LoadoutId::Custom(index),
             SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
         });
-        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, selected_loadout, ..PlayerData::default() };
+        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
+            challenge_locked: answer.challenge_locked.into_iter().collect(), ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
                 Some(character) => {

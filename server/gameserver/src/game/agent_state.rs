@@ -5,14 +5,15 @@ use anyhow::ensure;
 
 use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
-const AIMING: u32 = 2;
+const AIMING: u32 = 0x1;
+const FIRING: u32 = 0x2;
 const RELOADING: u32 = 4;
 /// S2 holds it while a melee swing plays; observers animate the swing from it (S3 reports no such bit).
 const MELEE_SWING: u32 = 0x4000;
 /// S3 reports each melee swing as this lone report field with one byte; observers animate the swing from it.
 const MELEE_SWING_FIELD: u64 = 0x1000_0000_0000;
 const IMPULSES: u32 = RELOADING | 0x1000_0000;
-const RELAYED_BITS: u32 = 0x1 | 0x2 | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | MELEE_SWING | 0x1_0000
+const RELAYED_BITS: u32 = AIMING | FIRING | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | MELEE_SWING | 0x1_0000
     | 0x8_0000 | 0x20_0000 | 0x40_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x1000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +93,7 @@ pub fn reload_report(player: Id, clip: i32, reserve: i32) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// The report a client sends as it starts or stops aiming down sights (state bit 2).
+/// The report a client sends as it starts or stops aiming down sights.
 pub fn aim_report(player: Id, aiming: bool) -> Vec<u8> {
     let mut w = Writer::default();
     w.raw_id(player);
@@ -111,7 +112,7 @@ pub fn firing_report(player: Id, firing: bool) -> Vec<u8> {
     w.raw_id(player);
     w.byte(2);
     w.u64(1);
-    let mask = if firing { 2 | 0x1000_0000 } else { 2 };
+    let mask = if firing { FIRING | 0x1000_0000 } else { FIRING };
     w.uint(mask);
     w.uint(if firing { mask } else { 0 });
     w.into_bytes()
@@ -215,18 +216,18 @@ mod tests {
         let mut state = AgentState::default();
         state.merge(reload);
         assert_eq!(state, AgentState::default());
-        let aim = report(&captured("02010202"), LOCAL_PLAYER).unwrap().unwrap();
+        let aim = report(&captured("02010101"), LOCAL_PLAYER).unwrap().unwrap();
         state.merge(aim);
         state.merge(reload);
-        assert_eq!((state.changed, state.values), (2, 2));
+        assert_eq!((state.changed, state.values), (1, 1));
         assert!(state.reload.is_none());
         state.merge(AgentState { changed: 0x1000_0000, values: 0x1000_0000, reload: None, melee: None, swing: None });
-        assert_eq!((state.changed, state.values), (2, 2));
+        assert_eq!((state.changed, state.values), (1, 1));
         state.merge(report(&captured("02010400"), LOCAL_PLAYER).unwrap().unwrap());
-        assert_eq!((state.changed, state.values), (2, 2));
+        assert_eq!((state.changed, state.values), (1, 1));
         assert!(state.reload.is_none());
         state.clear();
-        assert_eq!((state.changed, state.values), (2, 0));
+        assert_eq!((state.changed, state.values), (1, 0));
     }
 
     #[test]
@@ -295,5 +296,23 @@ mod tests {
         let mut wrong = Writer::default();
         wrong.raw_id(Id { low: 2, ..LOCAL_PLAYER });
         assert!(report(&wrong.into_bytes(), LOCAL_PLAYER).is_err());
+    }
+
+    #[test]
+    fn firing_reports_do_not_toggle_aiming() {
+        let mut state = AgentState::default();
+        let captured_update = |tail| report(&captured(tail), LOCAL_PLAYER).unwrap().unwrap();
+        // Native left mouse, right mouse, and combined reports with the accompanying draw impulse.
+        state.merge(captured_update("020182108210"));
+        assert!(!state.is_aiming());
+        state.merge(captured_update("020181808080028180808002"));
+        state.merge(captured_update("02010200"));
+        assert!(state.is_aiming());
+        state.merge(captured_update("020183808080028380808002"));
+        assert!(state.is_aiming());
+        state.merge(captured_update("020183808080028080808002"));
+        assert!(!state.is_aiming());
+        assert_eq!(aim_report(LOCAL_PLAYER, true), captured("02010101"));
+        assert_eq!(aim_report(LOCAL_PLAYER, false), captured("02010100"));
     }
 }

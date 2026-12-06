@@ -1913,14 +1913,14 @@ impl Instance {
                 frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
             }
             frames.extend(member.award_player_xp(kill_score));
+            let firearm_shot = !hit.melee && !burn && crate::content::get().weapon_group(weapon).is_some();
             let kill = super::progression::Kill { weapon, melee: hit.melee, headshot: hit.part == TargetPart::Head,
-                range: (!hit.melee && !burn).then(|| distance(hit.origin, hit.impact)), aiming, streak };
+                range: firearm_shot.then(|| distance(hit.origin, hit.impact)), aiming, streak };
             for stat in super::progression::kill_challenge_stats(&kill) {
                 *member.match_badge_stats.entry(stat).or_default() += 1;
             }
-            let (medal_xp, medals) = if !hit.melee && !burn {
+            let (medal_xp, medals) = if let Some(range) = kill.range {
                 use super::progression::MedalCondition::*;
-                let range = distance(hit.origin, hit.impact);
                 if range >= 30. {
                     *member.match_badge_stats.entry(super::progression::BADGE_STAT_LONG_FLIGHT).or_default() += 1;
                 }
@@ -6999,7 +6999,7 @@ mod tests {
             }
             // Keep aiming for a later join, without starting a historical reload there.
             let mut aim = crate::wire::Writer::default();
-            aim.raw_id(LOCAL_PLAYER); aim.raw(&[2, 1, 2, 2]);
+            aim.raw_id(LOCAL_PLAYER); aim.raw(&[2, 1, 1, 1]);
             let frame = crate::wire::message(build.events.health_snapshot, &aim.into_bytes());
             instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 3,
                 message: crate::wire::Message::parse(&frame).unwrap(), frame } });
@@ -7013,7 +7013,7 @@ mod tests {
             let entity = observer.remotes[&1].as_ref().unwrap().entity;
             let snapshot = instance.members[0].member.state.snapshot(build, entity, &observer.ids);
             assert!(frames.ends_with(&snapshot), "late observer receives the current aim");
-            assert!(crate::wire::Message::parse(&snapshot).unwrap().body.ends_with(&[2, 1, 2, 2]), "no historical reload impulse or ammunition fields");
+            assert!(crate::wire::Message::parse(&snapshot).unwrap().body.ends_with(&[2, 1, 1, 1]), "no historical reload impulse or ammunition fields");
         }
     }
 
@@ -7340,7 +7340,7 @@ mod tests {
             instance.handle(Input::Client { conn: 1, event });
         };
         // Aiming down sights reaches the soldier as its state bits.
-        send(&mut instance, crate::wire::hex::decode("161180808080100102010202").unwrap());
+        send(&mut instance, crate::wire::hex::decode("161180808080100102010101").unwrap());
         assert_eq!(opcodes(&mut second_queue), [events.health_snapshot]);
         // An accepted throw flies on the other client, and the grenade explodes there at its handover.
         instance.members[0].member.relayed = None;
@@ -8235,6 +8235,22 @@ mod tests {
             let normal_flag = hit_flag_nibble(&mut queues[0]);
             assert_eq!((normal_flag >> 3) & 0x3, 2, "normal headshot sends critical 2 << 3 hitmarker");
         }
+    }
+
+    #[tokio::test]
+    async fn grenade_kills_do_not_count_as_hipfire_or_longshots() {
+        use super::super::{progression::{BADGE_STAT_LONG_FLIGHT, BADGE_STAT_ON_THE_GO, challenge_stat}, team::Team::{Alpha, Bravo}};
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 40.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+        let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+        instance.damage_player(0, 1, frag, PlayerHit {
+            origin: [0.; 3], impact: [40., 1.5, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
+        });
+        let stats = &instance.members[0].member.match_badge_stats;
+        assert_eq!(stats.get(challenge_stat::GADGET_KILLS), Some(&1));
+        assert!(!stats.contains_key(BADGE_STAT_ON_THE_GO));
+        assert!(!stats.contains_key(BADGE_STAT_LONG_FLIGHT));
     }
 
     #[tokio::test]

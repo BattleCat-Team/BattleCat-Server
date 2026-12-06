@@ -1042,6 +1042,19 @@ mod tests {
     }
 
     #[test]
+    fn hipfire_weapon_unlocks_require_a_shot_without_aiming() {
+        let smg = Id::from_guid("6ACD23B05EDFD209000331287BAEF969").unwrap();
+        let p90_stat = "AABFB299634D719F00060FAC8D35C24B";
+        assert!(config().legacy_challenges.iter().any(|challenge| challenge.stat_uid == Id::from_guid(p90_stat).unwrap()));
+        let kill = Kill { weapon: smg, range: Some(4.), melee: false, headshot: false, aiming: false, streak: 1 };
+        let expected = [challenge_stat::KILLS, "51BA9EBC62F6B7A20003B9C0D647BF32", "D00ECC62634E74740004910F007FB1F6"];
+        assert_eq!(kill_challenge_stats(&kill), [expected.as_slice(), &[p90_stat]].concat());
+        assert_eq!(kill_challenge_stats(&Kill { aiming: true, ..kill }), expected);
+        assert!(!kill_challenge_stats(&Kill { range: None, ..kill }).contains(&p90_stat));
+        assert!(!kill_challenge_stats(&Kill { melee: true, ..kill }).contains(&p90_stat));
+    }
+
+    #[test]
     fn challenge_status_encodes_s2_and_s3_wire_format() {
         let cleaner = Id::from_guid("75CD3A246160DE670002FE2E1349B63B").unwrap();
         let big_head_stat = Id::from_guid(BADGE_STAT_BIG_HEAD).unwrap();
