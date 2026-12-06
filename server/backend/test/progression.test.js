@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openAccountStore } from "../src/auth/store.js";
-import { createProgression, playerLevelFromXp, weaponLevelFromXp, computeSkillRating, dailyPeriod, drawDailies } from "../src/progression.js";
+import { createInventory } from "../src/inventory.js";
+import { createProgression, playerLevelFromXp, weaponLevelFromXp, prestigeLevelFromXp, prestigeXpForLevel, isTrackableWeapon, computeSkillRating, dailyPeriod, drawDailies } from "../src/progression.js";
 
 test("player and weapon XP curves match game assets", () => {
   // BattleCatXP: 4000 + 1000 * level per level (5000 for lv1->2, 6000 for lv2->3)
@@ -197,6 +198,165 @@ test("daily challenges grant XP; legacy groups unlock by statistic or opted-in X
     assert.ok(!owns(xpGroup.rewardStoreUids[0]) && owns(statGroup.rewardStoreUids[0]), "lifetime statistics still earn theirs");
     prog.reset(user.id, "all");
     assert.ok(!owns(statGroup.rewardStoreUids[0]));
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapon filtering", () => {
+  // Prestige XP curve from xpsystem.rejuice: Track 1 = 29 * 14500 = 420500 -> level 30
+  assert.equal(prestigeLevelFromXp(0), 1);
+  assert.equal(prestigeLevelFromXp(14499), 1);
+  assert.equal(prestigeLevelFromXp(14500), 2);
+  assert.equal(prestigeXpForLevel(30), 29 * 14500);
+  assert.equal(prestigeLevelFromXp(29 * 14500), 30);
+  assert.equal(prestigeLevelFromXp(29 * 14500 + 23000), 31);
+  assert.equal(prestigeLevelFromXp(999_999_999), 291);
+
+  // Only real firearms track weapon XP/levels; gadgets and abilities (e.g. Highwaymen turret) do not.
+  const acr = "6ACD23B05EDFC45A000330FD32B42D10";
+  const m4a1 = "6ACD23B05EDFC6A500033109DC46488C";
+  const m9 = "694566366196C7620002DF68CCF14EE3";
+  const frag = "5C421F5C5FCDF4600002D876115C6466";
+  const turret = "657B1595593EA9AC000034C46FE37752";
+  assert.equal(isTrackableWeapon(acr), true);
+  assert.equal(isTrackableWeapon(frag), false);
+  assert.equal(isTrackableWeapon(turret), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-prestige-"));
+  const store = openAccountStore(dir);
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const user = store.openProfile("PrestigeTester", now);
+    const auth = {
+      findAccount: (id) => store.findById(id),
+      listAccounts: () => store.listAccounts(),
+      grantItems: (id, stores) => store.grantItems(id, stores),
+      revokeItems: (id, stores) => store.revokeItems(id, stores),
+      inventory: (id) => store.inventory(id),
+      cosmetics: (id, build) => store.cosmetics(id, build),
+      equip: (id, build, slot, item) => store.equip(id, build, slot, item),
+      loadouts: (id, build) => store.loadouts(id, build),
+      loadoutWeapon: (id, build, slot, role, item) => store.loadoutWeapon(id, build, slot, role, item),
+      saveLoadout: (id, build, slot, json) => store.saveLoadout(id, build, slot, json),
+      selectedLoadout: (id, build) => store.selectedLoadout(id, build),
+      selectLoadout: (id, build, kind, value) => store.selectLoadout(id, build, kind, value),
+      progression: (id) => store.progression(id),
+      saveProgression: (id, row) => store.saveProgression(id, row),
+      weaponProgressions: (id) => store.weaponProgressions(id),
+      saveWeaponProgressions: (id, entries) => store.saveWeaponProgressions(id, entries),
+      playerStats: (id) => store.playerStats(id),
+      savePlayerStats: (id, entries) => store.savePlayerStats(id, entries),
+      lastMatchResult: (id) => store.lastMatchResult(id),
+      saveLastMatchResult: (id, json) => store.saveLastMatchResult(id, json, now),
+      deleteWeaponProgression: (id, uid) => store.deleteWeaponProgression(id, uid),
+      deletePlayerStats: (id) => store.deletePlayerStats(id),
+      deleteLastMatchResult: (id) => store.deleteLastMatchResult(id),
+      deleteProgression: (id) => store.deleteProgression(id),
+      challengeState: (id) => store.challengeState(id),
+      saveChallengeState: (id, state) => store.saveChallengeState(id, state),
+      prestigeState: (id) => store.prestigeState(id),
+      savePrestigeState: (id, state) => store.savePrestigeState(id, state),
+    };
+    const inv = createInventory(auth, { unlocks: [], unreleasedStoreItems: false });
+    const prog = createProgression(auth, inv);
+
+    // Non-weapon UIDs (Highwaymen turret, Frag Grenade) are rejected by grantWeaponXp and ignored in recordMatch/snapshot.
+    assert.throws(() => prog.grantWeaponXp(user.id, turret, "1500"));
+    assert.throws(() => prog.grantWeaponXp(user.id, frag, "1500"));
+    store.saveWeaponProgressions(user.id, [{ weapon_uid: turret, xp: 3000, level: 3 }]);
+    assert.equal(prog.get(user.id).weapons[turret], undefined, "legacy non-weapon rows are filtered out");
+    prog.recordMatch(user.id, JSON.stringify({ xpGained: 100, weaponXp: { [turret]: 500, [acr]: 1500 } }));
+    assert.equal(prog.get(user.id).weapons[turret], undefined);
+    assert.equal(prog.get(user.id).weapons[acr].level, 2);
+
+    // Cannot prestige without owning all 29 required base weapons/gadgets.
+    assert.equal(prog.get(user.id).prestige.canPrestige, false);
+    assert.throws(() => prog.startPrestige(user.id, "main_1963"), /missing required item/u);
+
+    // Grant all Weapons (covers all 29 required items + DLC vault weapons).
+    inv.grant(user.id, "Weapons");
+    assert.equal(prog.get(user.id).prestige.canPrestige, true);
+
+    // Save a custom loadout using ACR before prestiging.
+    const acrLoadout = {
+      name: "ACR Class",
+      unknown: [0, 0],
+      loadout: {
+        title: { id: "0".repeat(32), text: "", number: 0 },
+        description: { id: "0".repeat(32), text: "", number: 0 },
+        primary: { item: acr, attachments: [], mods: [], texture: "" },
+        secondary: { item: m9, attachments: [], mods: [], texture: "" },
+        skill: "0".repeat(32),
+        gadget: frag,
+      },
+    };
+    inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify(acrLoadout));
+    assert.ok(inv.player(user.id, "main_1963").loadouts["0"]);
+
+    // Enter Prestige Track 1: 26 non-starting base items locked in track, starting items stay unlocked, DLC weapons in vault.
+    const started = prog.startPrestige(user.id, "main_1963");
+    assert.equal(started.prestige.isPrestiging, true);
+    assert.equal(started.prestige.canPrestige, false);
+    assert.equal(started.prestige.lockedTrackGear.length, 26);
+    assert.ok(started.prestige.lockedVaultGear.length > 0);
+    assert.ok(!started.prestige.lockedTrackGear.includes(m4a1));
+    assert.ok(!started.prestige.lockedTrackGear.includes(m9));
+    assert.ok(!started.prestige.lockedTrackGear.includes(frag));
+    assert.ok(started.prestige.lockedTrackGear.includes(acr));
+
+    // Cannot start prestige twice, and cannot spend a token with 0 tokens.
+    assert.throws(() => prog.startPrestige(user.id, "main_1963"), /already prestiging/u);
+    assert.throws(() => prog.unlockPrestigeGear(user.id, acr), /no prestige tokens/u);
+
+    // Saved loadout using locked ACR is preserved on join (not wiped), while saving prestige-locked gear is rejected!
+    assert.ok(inv.player(user.id, "main_1963").loadouts["0"]);
+    assert.throws(() => inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify(acrLoadout)), /locked by prestige/u);
+
+    // Advance Track 1 through Tier 1 (14500 XP) -> unlocks TAC-50 (6ACD23B05EE02ED30003EAB4FBB06551).
+    const tac50 = "6ACD23B05EE02ED30003EAB4FBB06551";
+    const step1 = prog.grantPrestigeXp(user.id, "14500");
+    assert.equal(step1.prestigeLevelAfter, 2);
+    assert.deepEqual(step1.unlockedItems, [tac50]);
+    assert.ok(!step1.progression.prestige.lockedTrackGear.includes(tac50));
+
+    // Advance Track 1 past Tier 14 (level 15, 14*14500 total XP) -> earns 1 Prestige Token mid-track.
+    const mid = prog.grantPrestigeXp(user.id, String(13 * 14500));
+    assert.equal(mid.prestigeLevelAfter, 15);
+    assert.equal(mid.tokensGained, 1);
+    assert.equal(mid.progression.prestige.tokens, 1);
+    assert.ok(mid.progression.prestige.lockedTrackGear.includes(acr));
+
+    // Spend 1 Prestige Token on ACR -> unlocks ACR for this track and decrements token count.
+    const spent = prog.unlockPrestigeGear(user.id, acr);
+    assert.equal(spent.tokens, 0);
+    assert.equal(spent.isVault, false);
+    assert.ok(!spent.prestige.lockedTrackGear.includes(acr));
+    // Now saving ACR loadout works again!
+    inv.saveLoadout(user.id, "main_1963", "0", "edit", JSON.stringify(acrLoadout));
+    // Rejects unlocking an item that is already unlocked (and rejects with 0 tokens).
+    assert.throws(() => prog.unlockPrestigeGear(user.id, acr), /no prestige tokens/u);
+
+    // Advance to complete Track 1 (with huge overflow XP) -> caps at level 30, earns Tier 21 token,
+    // unlocks all vault gear, ends track, and expires unused Prestige Tokens!
+    const finish1 = prog.grantPrestigeXp(user.id, "9999999");
+    assert.equal(finish1.prestigeLevelAfter, 30);
+    assert.equal(finish1.prestigeXpAfter, 29 * 14500);
+    assert.equal(finish1.tokensGained, 1);
+    assert.equal(finish1.unlockedAllVault, true);
+    assert.equal(finish1.trackCompleted, true);
+    assert.equal(finish1.progression.prestige.isPrestiging, false);
+    assert.equal(finish1.progression.prestige.canPrestige, true);
+    assert.equal(finish1.progression.prestige.tokens, 0, "unused Prestige Tokens expire on track completion");
+
+    // Cannot spend token while not prestiging.
+    assert.throws(() => prog.unlockPrestigeGear(user.id, acr), /not currently prestiging/u);
+
+    // Enter Track 2 -> ACR is locked again for the new Prestige track!
+    const track2 = prog.startPrestige(user.id, "main_1963");
+    assert.ok(track2.prestige.lockedTrackGear.includes(acr), "token unlock applies to the active track only");
+    assert.equal(track2.prestige.tokens, 0);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

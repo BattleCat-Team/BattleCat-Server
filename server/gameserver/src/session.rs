@@ -270,6 +270,13 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
             saved.1 = server.backend.save_loadout(profile, build, saved.0.index, saved.0.save_mode(), &saved.1).await?;
         }
         Choice::LegacyOptIn { started, .. } => server.backend.legacy_opt_in(profile, *started).await?,
+        Choice::PrestigeStart(state) => {
+            let updated = server.backend.prestige_start(profile, build).await?;
+            *state = Some(updated.prestige);
+        }
+        Choice::PrestigeUnlock { item, result } => {
+            *result = Some(server.backend.prestige_unlock(profile, *item).await?);
+        }
     }
     Ok(choice)
 }

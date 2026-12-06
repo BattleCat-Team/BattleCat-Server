@@ -4799,15 +4799,6 @@
         }
       },
       {
-        "challengeUid": "7CDDB1A863E284EB0002BE73F63C7C7A",
-        "statUid": "AC21F081630CAA880003B62B6B450E8C",
-        "thresholds": {
-          "easy": 1,
-          "medium": 2,
-          "hard": 3
-        }
-      },
-      {
         "challengeUid": "7CDDB1A863E149820002BE36CE7F70C0",
         "statUid": "02F480B96560CEE60002C0D553AA2F6C",
         "thresholds": {
@@ -4878,6 +4869,1577 @@
           "medium": 2,
           "hard": 3
         }
+      }
+    ]
+  },
+  "prestige": {
+    "maxLevel": 291,
+    "requiredItems": [
+      "6ACD23B05EDFC6A500033109DC46488C",
+      "694566366196C7620002DF68CCF14EE3",
+      "5C421F5C5FCDF4600002D876115C6466",
+      "DD5C99645E55979300030891AEDA3051",
+      "6ACD23B05EDFC45A000330FD32B42D10",
+      "6ACD23B05E44B0A5000813F7AE5F5875",
+      "6ACD23B05EDFD209000331287BAEF969",
+      "6ACD23B05F5FDDFC00042E8F5F69E9F0",
+      "6ACD23B05F5FDB5700042E7EA68EBA32",
+      "6ACD23B05EDFD4340003313AA01992C1",
+      "6ACD23B05F5FB90F0003BA1A95C668C2",
+      "6ACD23B05EDFD86B000331580175F6A9",
+      "6ACD23B05EDFDA000003316A5C075936",
+      "6ACD23B05EDFE3910003318967A52504",
+      "6ACD23B05FA87974000341C5CB55E892",
+      "6ACD23B05EDFE6F40003319DA6FC7575",
+      "6ACD23B05EDFEACD000331C139446B47",
+      "6ACD23B05EDFFA50000331D5DBB8EE54",
+      "6ACD23B05EDFFC8A000331EA89FF2EC6",
+      "6ACD23B05EE02ED30003EAB4FBB06551",
+      "DD5C99645E544383000309C60895D950",
+      "DD5C99645E55AAE500030890C04AA62F",
+      "6ACD23B05EFA354E00088D259DFE13B9",
+      "6ACD23B05EFA510C000EAE1925F6932D",
+      "5C421F5C5FCDF5060002D8869C565466",
+      "5C421F5C5FCDF9AD0002D8B470659181",
+      "5C421F5C5FCDF5BA0002D89095A8DA37",
+      "5C421F5C5FCDF9F80002D8BA5BA75C52",
+      "5C421F5C5FCDF94F0002D8AE59999EB6"
+    ],
+    "startingItems": [
+      "6ACD23B05EDFC6A500033109DC46488C",
+      "694566366196C7620002DF68CCF14EE3",
+      "5C421F5C5FCDF4600002D876115C6466"
+    ],
+    "tracks": [
+      {
+        "track": 1,
+        "uid": "7CDDB1A866C7B22E0002C4480B6BD2D4",
+        "startLevel": 1,
+        "xpPerLevel": 14500,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 1,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 2,
+            "level": 2,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 3,
+            "level": 3,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 4,
+            "level": 4,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 5,
+            "level": 5,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 6,
+            "level": 6,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 7,
+            "level": 7,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 8,
+            "level": 8,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 9,
+            "level": 9,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 10,
+            "level": 10,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 11,
+            "level": 11,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 12,
+            "level": 12,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 13,
+            "level": 13,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 14,
+            "level": 14,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 15,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 16,
+            "level": 16,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 17,
+            "level": 17,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 18,
+            "level": 18,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 19,
+            "level": 19,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 20,
+            "level": 20,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 21,
+            "level": 21,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 22,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 23,
+            "level": 23,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 24,
+            "level": 24,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 25,
+            "level": 25,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 26,
+            "level": 26,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 27,
+            "level": 27,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 28,
+            "level": 28,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 29,
+            "level": 29,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 2,
+        "uid": "7CDDB1A866C8CC960002C440434F52E7",
+        "startLevel": 30,
+        "xpPerLevel": 23000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 30,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 2,
+            "level": 31,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 3,
+            "level": 32,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 4,
+            "level": 33,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 5,
+            "level": 34,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 6,
+            "level": 35,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 7,
+            "level": 36,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 8,
+            "level": 37,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 9,
+            "level": 38,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 10,
+            "level": 39,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 11,
+            "level": 40,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 12,
+            "level": 41,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 13,
+            "level": 42,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 14,
+            "level": 43,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 44,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 16,
+            "level": 45,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 17,
+            "level": 46,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 18,
+            "level": 47,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 19,
+            "level": 48,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 20,
+            "level": 49,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 21,
+            "level": 50,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 22,
+            "level": 51,
+            "tokens": 1
+          },
+          {
+            "tier": 23,
+            "level": 52,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 24,
+            "level": 53,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 25,
+            "level": 54,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 26,
+            "level": 55,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 27,
+            "level": 56,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 28,
+            "level": 57,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 29,
+            "level": 58,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 3,
+        "uid": "7CDDB1A866CA19A20002C46FF954CEF1",
+        "startLevel": 59,
+        "xpPerLevel": 31500,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 59,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 2,
+            "level": 60,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 3,
+            "level": 61,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 4,
+            "level": 62,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 5,
+            "level": 63,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 6,
+            "level": 64,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 7,
+            "level": 65,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 8,
+            "level": 66,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 9,
+            "level": 67,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 10,
+            "level": 68,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 11,
+            "level": 69,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 12,
+            "level": 70,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 13,
+            "level": 71,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 14,
+            "level": 72,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 73,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 16,
+            "level": 74,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 17,
+            "level": 75,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 18,
+            "level": 76,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 19,
+            "level": 77,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 20,
+            "level": 78,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 21,
+            "level": 79,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 80,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 23,
+            "level": 81,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 24,
+            "level": 82,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 25,
+            "level": 83,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 26,
+            "level": 84,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 27,
+            "level": 85,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 28,
+            "level": 86,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 29,
+            "level": 87,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 4,
+        "uid": "7CDDB1A866CA1C800002C4A8DA24AD44",
+        "startLevel": 88,
+        "xpPerLevel": 40000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 88,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 2,
+            "level": 89,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 3,
+            "level": 90,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 4,
+            "level": 91,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 5,
+            "level": 92,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 6,
+            "level": 93,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 7,
+            "level": 94,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 8,
+            "level": 95,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 9,
+            "level": 96,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 10,
+            "level": 97,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 11,
+            "level": 98,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 12,
+            "level": 99,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 13,
+            "level": 100,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 14,
+            "level": 101,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 102,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 16,
+            "level": 103,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 17,
+            "level": 104,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 18,
+            "level": 105,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 19,
+            "level": 106,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 20,
+            "level": 107,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 21,
+            "level": 108,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 109,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 23,
+            "level": 110,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 24,
+            "level": 111,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 25,
+            "level": 112,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 26,
+            "level": 113,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 27,
+            "level": 114,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 28,
+            "level": 115,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 29,
+            "level": 116,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 5,
+        "uid": "7CDDB1A866CA2CFA0002C4E17154F275",
+        "startLevel": 117,
+        "xpPerLevel": 49000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 117,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 2,
+            "level": 118,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 3,
+            "level": 119,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 4,
+            "level": 120,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 5,
+            "level": 121,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 6,
+            "level": 122,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 7,
+            "level": 123,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 8,
+            "level": 124,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 9,
+            "level": 125,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 10,
+            "level": 126,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 11,
+            "level": 127,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 12,
+            "level": 128,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 13,
+            "level": 129,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 14,
+            "level": 130,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 131,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 16,
+            "level": 132,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 17,
+            "level": 133,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 18,
+            "level": 134,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 19,
+            "level": 135,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 20,
+            "level": 136,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 21,
+            "level": 137,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 138,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 23,
+            "level": 139,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 24,
+            "level": 140,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 25,
+            "level": 141,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 26,
+            "level": 142,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 27,
+            "level": 143,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 28,
+            "level": 144,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 29,
+            "level": 145,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 6,
+        "uid": "7CDDB1A866D9FC250002C4B735E3A488",
+        "startLevel": 146,
+        "xpPerLevel": 58000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 146,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 2,
+            "level": 147,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 3,
+            "level": 148,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 4,
+            "level": 149,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 5,
+            "level": 150,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 6,
+            "level": 151,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 7,
+            "level": 152,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 8,
+            "level": 153,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 9,
+            "level": 154,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 10,
+            "level": 155,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 11,
+            "level": 156,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 12,
+            "level": 157,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 13,
+            "level": 158,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 14,
+            "level": 159,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 160,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 16,
+            "level": 161,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 17,
+            "level": 162,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 18,
+            "level": 163,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 19,
+            "level": 164,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 20,
+            "level": 165,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 21,
+            "level": 166,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 167,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 23,
+            "level": 168,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 24,
+            "level": 169,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 25,
+            "level": 170,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 26,
+            "level": 171,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 27,
+            "level": 172,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 28,
+            "level": 173,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 29,
+            "level": 174,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 7,
+        "uid": "7CDDB1A866D9FC4D0002C529A9BC7C9D",
+        "startLevel": 175,
+        "xpPerLevel": 66500,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 175,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 2,
+            "level": 176,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 3,
+            "level": 177,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 4,
+            "level": 178,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 5,
+            "level": 179,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 6,
+            "level": 180,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 7,
+            "level": 181,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 8,
+            "level": 182,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 9,
+            "level": 183,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 10,
+            "level": 184,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 11,
+            "level": 185,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 12,
+            "level": 186,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 13,
+            "level": 187,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 14,
+            "level": 188,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 189,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 16,
+            "level": 190,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 17,
+            "level": 191,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 18,
+            "level": 192,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 19,
+            "level": 193,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 20,
+            "level": 194,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 21,
+            "level": 195,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 196,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 23,
+            "level": 197,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 24,
+            "level": 198,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 25,
+            "level": 199,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 26,
+            "level": 200,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 27,
+            "level": 201,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 28,
+            "level": 202,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 29,
+            "level": 203,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 8,
+        "uid": "7CDDB1A866D9FC630002C59B4F421BC4",
+        "startLevel": 204,
+        "xpPerLevel": 75000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 204,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 2,
+            "level": 205,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 3,
+            "level": 206,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 4,
+            "level": 207,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 5,
+            "level": 208,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 6,
+            "level": 209,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 7,
+            "level": 210,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 8,
+            "level": 211,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 9,
+            "level": 212,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 10,
+            "level": 213,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 11,
+            "level": 214,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 12,
+            "level": 215,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 13,
+            "level": 216,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 14,
+            "level": 217,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 218,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 16,
+            "level": 219,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 17,
+            "level": 220,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 18,
+            "level": 221,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 19,
+            "level": 222,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 20,
+            "level": 223,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 21,
+            "level": 224,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 225,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 23,
+            "level": 226,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 24,
+            "level": 227,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 25,
+            "level": 228,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 26,
+            "level": 229,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 27,
+            "level": 230,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 28,
+            "level": 231,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 29,
+            "level": 232,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 9,
+        "uid": "7CDDB1A866D9FC700002C60D5C454979",
+        "startLevel": 233,
+        "xpPerLevel": 84000,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 233,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 2,
+            "level": 234,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 3,
+            "level": 235,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 4,
+            "level": 236,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 5,
+            "level": 237,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 6,
+            "level": 238,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 7,
+            "level": 239,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 8,
+            "level": 240,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 9,
+            "level": 241,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 10,
+            "level": 242,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 11,
+            "level": 243,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 12,
+            "level": 244,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 13,
+            "level": 245,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 14,
+            "level": 246,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 247,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 16,
+            "level": 248,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 17,
+            "level": 249,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 18,
+            "level": 250,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 19,
+            "level": 251,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 20,
+            "level": 252,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 21,
+            "level": 253,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 254,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 23,
+            "level": 255,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 24,
+            "level": 256,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 25,
+            "level": 257,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 26,
+            "level": 258,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 27,
+            "level": 259,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 28,
+            "level": 260,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 29,
+            "level": 261,
+            "unlockAllGunVault": true
+          }
+        ]
+      },
+      {
+        "track": 10,
+        "uid": "7CDDB1A866D9FC870002C67FFB41CD9E",
+        "startLevel": 262,
+        "xpPerLevel": 92500,
+        "tiers": [
+          {
+            "tier": 1,
+            "level": 262,
+            "itemUid": "6ACD23B05EDFE6F40003319DA6FC7575"
+          },
+          {
+            "tier": 2,
+            "level": 263,
+            "itemUid": "6ACD23B05EDFD86B000331580175F6A9"
+          },
+          {
+            "tier": 3,
+            "level": 264,
+            "itemUid": "6ACD23B05EDFFA50000331D5DBB8EE54"
+          },
+          {
+            "tier": 4,
+            "level": 265,
+            "itemUid": "6ACD23B05EFA354E00088D259DFE13B9"
+          },
+          {
+            "tier": 5,
+            "level": 266,
+            "itemUid": "5C421F5C5FCDF94F0002D8AE59999EB6"
+          },
+          {
+            "tier": 6,
+            "level": 267,
+            "itemUid": "6ACD23B05E44B0A5000813F7AE5F5875"
+          },
+          {
+            "tier": 7,
+            "level": 268,
+            "itemUid": "6ACD23B05F5FDDFC00042E8F5F69E9F0"
+          },
+          {
+            "tier": 8,
+            "level": 269,
+            "itemUid": "6ACD23B05EDFFC8A000331EA89FF2EC6"
+          },
+          {
+            "tier": 9,
+            "level": 270,
+            "itemUid": "6ACD23B05FA87974000341C5CB55E892"
+          },
+          {
+            "tier": 10,
+            "level": 271,
+            "itemUid": "6ACD23B05EDFDA000003316A5C075936"
+          },
+          {
+            "tier": 11,
+            "level": 272,
+            "itemUid": "6ACD23B05EDFEACD000331C139446B47"
+          },
+          {
+            "tier": 12,
+            "level": 273,
+            "itemUid": "6ACD23B05EFA510C000EAE1925F6932D"
+          },
+          {
+            "tier": 13,
+            "level": 274,
+            "itemUid": "5C421F5C5FCDF5BA0002D89095A8DA37"
+          },
+          {
+            "tier": 14,
+            "level": 275,
+            "tokens": 1
+          },
+          {
+            "tier": 15,
+            "level": 276,
+            "itemUid": "6ACD23B05EDFC45A000330FD32B42D10"
+          },
+          {
+            "tier": 16,
+            "level": 277,
+            "itemUid": "6ACD23B05F5FDB5700042E7EA68EBA32"
+          },
+          {
+            "tier": 17,
+            "level": 278,
+            "itemUid": "6ACD23B05EE02ED30003EAB4FBB06551"
+          },
+          {
+            "tier": 18,
+            "level": 279,
+            "itemUid": "6ACD23B05EDFE3910003318967A52504"
+          },
+          {
+            "tier": 19,
+            "level": 280,
+            "itemUid": "6ACD23B05F5FB90F0003BA1A95C668C2"
+          },
+          {
+            "tier": 20,
+            "level": 281,
+            "itemUid": "DD5C99645E55AAE500030890C04AA62F"
+          },
+          {
+            "tier": 21,
+            "level": 282,
+            "tokens": 1
+          },
+          {
+            "tier": 22,
+            "level": 283,
+            "itemUid": "5C421F5C5FCDF9F80002D8BA5BA75C52"
+          },
+          {
+            "tier": 23,
+            "level": 284,
+            "itemUid": "DD5C99645E55979300030891AEDA3051"
+          },
+          {
+            "tier": 24,
+            "level": 285,
+            "itemUid": "6ACD23B05EDFD4340003313AA01992C1"
+          },
+          {
+            "tier": 25,
+            "level": 286,
+            "itemUid": "DD5C99645E544383000309C60895D950"
+          },
+          {
+            "tier": 26,
+            "level": 287,
+            "itemUid": "5C421F5C5FCDF9AD0002D8B470659181"
+          },
+          {
+            "tier": 27,
+            "level": 288,
+            "itemUid": "6ACD23B05EDFD209000331287BAEF969"
+          },
+          {
+            "tier": 28,
+            "level": 289,
+            "itemUid": "5C421F5C5FCDF5060002D8869C565466"
+          },
+          {
+            "tier": 29,
+            "level": 290,
+            "unlockAllGunVault": true
+          }
+        ]
       }
     ]
   }

@@ -105,7 +105,7 @@ impl World {
         let player = LocalPlayer {
             player_level: profile.progression.level.max(1),
             player_xp: profile.progression.xp.max(0),
-            prestige_level: profile.progression.prestige_level.max(0),
+            prestige_level: profile.progression.prestige_level.max(1),
             prestige_xp: profile.progression.prestige_xp.max(0),
             selected_loadout: profile.selected_loadout,
             ..player

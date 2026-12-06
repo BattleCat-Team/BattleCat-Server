@@ -95,7 +95,11 @@
     "cutsceneChange": 111,
     "streamTags": 400,
     "matchPlayer": 32,
-    "pvpScore": 10
+    "pvpScore": 10,
+    "prestigeUnlockGear": 561,
+    "prestigeStartRequest": 562,
+    "prestigeSync": 563,
+    "prestigeTokenCount": 564
   },
   "actions": {
     "navigation": 0,
@@ -329,7 +333,8 @@
       "badgeChallenges",
       "medalChallenges",
       "gameServerLobby",
-      "gameServerLobbyLooping"
+      "gameServerLobbyLooping",
+      "prestigeSystem"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",

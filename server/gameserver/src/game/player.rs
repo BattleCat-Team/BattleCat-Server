@@ -39,6 +39,8 @@ pub struct Player {
     pub(super) position: content::Spawn,
     /// Crouched or sliding, as the newest input reported it.
     pub(super) crouched: bool,
+    /// Sprinting (not sliding), as the newest input reported it.
+    pub(super) sprinting: bool,
     /// Where the player was during the lag window, for hit checks.
     pub(super) trail: super::plausibility::Trail,
     /// Kills in this life, for the Kill Streak bonus.
@@ -138,7 +140,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), sprinting: false, streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,

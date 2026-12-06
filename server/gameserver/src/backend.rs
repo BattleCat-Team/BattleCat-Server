@@ -65,7 +65,14 @@ pub struct SavedResultRow {
     pub profile: String,
     pub name: String,
     pub team: usize,
+    /// Results saved before the faction was kept have none.
+    #[serde(default)]
+    pub faction: Option<i32>,
     pub level: i32,
+    #[serde(default)]
+    pub prestige_level: i32,
+    #[serde(default)]
+    pub is_prestiging: bool,
     pub outfit: Option<Id>,
     pub weapon_item: Option<Id>,
     pub weapon_modifiers: Vec<Id>,
@@ -100,6 +107,40 @@ pub struct SavedMatchResult {
     pub rows: Vec<SavedResultRow>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeState {
+    #[serde(default)]
+    pub is_prestiging: bool,
+    #[serde(default)]
+    pub can_prestige: bool,
+    #[serde(default)]
+    pub tokens: u32,
+    #[serde(default)]
+    pub locked_track_gear: Vec<Id>,
+    #[serde(default)]
+    pub locked_vault_gear: Vec<Id>,
+    #[serde(default)]
+    pub permanent_unlocks: Vec<Id>,
+}
+
+impl PrestigeState {
+    pub fn is_locked(&self, item: Id) -> bool {
+        self.is_prestiging
+            && (self.locked_track_gear.contains(&item) || self.locked_vault_gear.contains(&item))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeUnlockAnswer {
+    pub item_uid: Id,
+    pub is_vault: bool,
+    pub unlock_all_vault: bool,
+    pub tokens: u32,
+    pub prestige: PrestigeState,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressionData {
@@ -107,6 +148,8 @@ pub struct ProgressionData {
     pub level: i32,
     pub prestige_xp: i32,
     pub prestige_level: i32,
+    #[serde(default)]
+    pub prestige: PrestigeState,
     pub matches_played: u32,
     pub wins: u32,
     pub losses: u32,
@@ -168,7 +211,8 @@ impl Default for ProgressionData {
             xp: 0,
             level: 1,
             prestige_xp: 0,
-            prestige_level: 0,
+            prestige_level: 1,
+            prestige: PrestigeState::default(),
             matches_played: 0,
             wins: 0,
             losses: 0,
@@ -245,7 +289,7 @@ pub struct PlayerData {
     pub loadouts: HashMap<usize, CustomLoadout>,
     /// The loadout the player last selected, which the next world's loadout menu opens on.
     pub selected_loadout: Option<LoadoutId>,
-    /// Item UIDs of unearned challenge rewards.
+    /// Item UIDs of unearned challenge rewards: a loadout using one is shown but cannot be selected.
     pub challenge_locked: HashSet<Id>,
     pub progression: ProgressionData,
 }
@@ -363,6 +407,16 @@ impl Backend {
 
     pub async fn grant_character_xp(&self, profile: &str, character: Id, amount: u32) -> anyhow::Result<()> {
         self.ask(&format!("grant-character-xp {profile} {} {amount}", character.to_guid())).await.map(drop)
+    }
+
+    pub async fn prestige_start(&self, profile: &str, app_build_id: &str) -> anyhow::Result<ProgressionData> {
+        serde_json::from_str(&self.ask(&format!("prestige-start {profile} {app_build_id}")).await?)
+            .context("invalid prestige-start answer from the backend")
+    }
+
+    pub async fn prestige_unlock(&self, profile: &str, item: Id) -> anyhow::Result<PrestigeUnlockAnswer> {
+        serde_json::from_str(&self.ask(&format!("prestige-unlock {profile} {}", item.to_guid())).await?)
+            .context("invalid prestige-unlock answer from the backend")
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {

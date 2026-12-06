@@ -308,9 +308,15 @@ pub(super) struct ResultRow<'a> {
     pub profile: &'a str,
     pub name: &'a str,
     pub team: super::team::Team,
+    /// `BCShared:PlayerFactions` of the character the player last played (record +592, the scoreboard's faction icon).
+    pub faction: i32,
     pub stats: super::match_roster::Stats,
     /// Player account level shown on the scoreboard and lineup (defaults to 1).
     pub level: i32,
+    /// Player Prestige level shown on the scoreboard and lineup (0 when not prestiged).
+    pub prestige_level: i32,
+    /// Whether the player is on an active Prestige track (record +768, read by GetMatchResultAgentInfo).
+    pub is_prestiging: bool,
     /// What the post-game lineup dresses and arms the player's display character with; none before a loadout.
     pub outfit: Option<Id>,
     pub weapon: Option<&'a crate::content::LoadoutWeapon>,
@@ -537,7 +543,7 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
     // A literal text's line is -1 (S3 literal setter 676bb0); this reader takes it unsigned.
     LocText { guid: super::match_roster::LITERAL_NAME, text: row.name, line_version: u32::MAX }.write(w);
     LocText::EMPTY.write(w);
-    w.int(0);
+    w.int(row.faction);
     w.id(Id::NULL);
     w.id(row.outfit.unwrap_or(Id::NULL)); // Record +616, the lineup's player outfit (`19dc000` pin 40).
     // Record +640/+644/+700/+648, the lineup highlight (`194e430`): type, variant, value and name.
@@ -578,9 +584,13 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
         stats[index] = value as f32;
     }
     for value in stats { w.float(value); }
-    w.int(row.level.max(1)); // Level (record +372)
-    for _ in 0..build.layout.result_row_ints { w.int(-1); }
-    w.boolean(false);
+    w.int(row.level.max(1)); // Level (record +372, XPTypes::BattleCatXP = 8 -> offset 0)
+    for index in 0..build.layout.result_row_ints {
+        // index 2 is XPTypes::PrestigeXP = 11 (record +384, read by GetMatchResultAgentLevel).
+        let value = if index == 2 && row.prestige_level > 0 { row.prestige_level } else { -1 };
+        w.int(value);
+    }
+    w.boolean(row.is_prestiging);
 }
 
 /// Assets store rows; Snowdrop serializes the four matrix columns, including translation last.
@@ -631,7 +641,7 @@ mod tests {
     fn highlights_follow_the_original_thresholds_and_priorities() {
         use crate::game::match_roster::Stats;
         use crate::game::team::Team;
-        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, level: 1, outfit: None, weapon: None };
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, faction: 0, stats, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None };
         let rows = [row(Team::Alpha, Stats { kills: 9, deaths: 2, longest_streak: 6, ..Stats::default() }),
             row(Team::Alpha, Stats { kills: 6, deaths: 6, damage: 1500, ..Stats::default() }),
             row(Team::Bravo, Stats { kills: 2, deaths: 7, ..Stats::default() })];
@@ -645,7 +655,7 @@ mod tests {
     fn mode_result_stats_and_highlights_match_native_indices() {
         use crate::game::match_roster::Stats;
         use crate::game::team::Team;
-        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, level: 1, outfit: None, weapon: None };
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, faction: 0, stats, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None };
         let rows = [
             row(Team::Alpha, Stats { tokens_collected: 14, time_as_hvt: 20, ..Stats::default() }),
             row(Team::Alpha, Stats { time_as_hvt: 45, ..Stats::default() }),
@@ -727,10 +737,10 @@ mod tests {
         ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
         let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
         let rows = [
-            ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
-                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, ..Stats::default() }, level: 1, outfit: Some(outfit), weapon: Some(&g36) },
-            ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo,
-                stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, level: 1, outfit: None, weapon: None },
+            ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha, faction: 0,
+                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, ..Stats::default() }, level: 1, prestige_level: 0, is_prestiging: false, outfit: Some(outfit), weapon: Some(&g36) },
+            ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo, faction: 0,
+                stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None },
         ];
         let results = Results { match_id: Id::NULL, mode, map, teams: &teams, score_limit: mode.rules.as_ref().unwrap().score_limit, scores: [3, 1],
             winners: &[Team::Alpha], local: Some(Team::Bravo), xp_before: 0, xp_after: 0, level_before: 0, level_after: 0, rows: &rows };

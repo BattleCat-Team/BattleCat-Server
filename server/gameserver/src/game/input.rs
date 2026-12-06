@@ -58,6 +58,10 @@ impl Batch {
     pub fn crouched(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
         newest_value(&self.movement_states, latest, newest).map(|state| state & CROUCHED != 0)
     }
+    /// Sprinting; a slide sets the sprint bit together with the crouch bit.
+    pub fn sprinting(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
+        newest_value(&self.movement_states, latest, newest).map(|state| state & (SPRINTING | CROUCHED) == SPRINTING)
+    }
     pub fn world_position(&self, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
         self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
             && latest.is_none_or(|latest| *sequence > latest.sequence))
@@ -74,6 +78,7 @@ impl Batch {
     }
 }
 
+const SPRINTING: u8 = 2;
 const CROUCHED: u8 = 4;
 
 /// The value of the newest record up to `newest` that `latest` has not applied yet.

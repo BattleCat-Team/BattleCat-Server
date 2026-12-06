@@ -66,7 +66,7 @@ impl Instance {
             });
             match (barrier, soldier_hit) {
                 (Some((index, fraction, distance)), hit) if hit.is_none_or(|(.., soldier_fraction)| fraction < soldier_fraction) =>
-                    self.damage_deployment(source, index, turret.damage_at(distance)),
+                    self.damage_deployment(source, index, turret.damage_at(distance), weapon),
                 (_, Some((victim, impact, range, _))) => self.damage_player(source, victim, weapon, PlayerHit {
                     origin, impact, part: TargetPart::Body, amount: turret.damage_at(range), rewind: 0, melee: false, hard_headed: false }),
                 _ => {}
@@ -204,7 +204,7 @@ impl Instance {
                     if let Some(owner) = device {
                         let now = self.members[thrower].member.server_clock();
                         self.members[thrower].member.gameplay.as_mut().unwrap().player.abilities.resolve_hit(index, None, now);
-                        self.damage_deployment(thrower, owner, direct.damage);
+                        self.damage_deployment(thrower, owner, direct.damage, grenade.weapon());
                         continue;
                     }
                 }
@@ -348,6 +348,7 @@ impl Instance {
             let position = grenade.position();
             let origin = above(position, 0.5);
             let (thrower, team) = (member.conn(), member.team);
+            let mut reached = 0;
             for (victim, seat) in self.members.iter_mut().enumerate() {
                 let member = &mut seat.member;
                 let (build, now) = (member.build, member.server_clock());
@@ -359,6 +360,7 @@ impl Instance {
                 let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { continue };
                 let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
                 if distance(origin, eyes) > flash.radius || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                if blinds && victim != source { reached += 1; }
                 if let Some(brain) = &member.brain {
                     if blinds {
                         let heading = brain.heading();
@@ -379,6 +381,7 @@ impl Instance {
                     ], flags: 0, reused_instance: false }.message(&member.ids, build));
                 seat.send(("flash-look", frames), &self.log);
             }
+            self.members[source].member.count_stat(super::super::progression::challenge_stat::DEVICE_STATUSES, reached);
         }
         let shield_flashes: Vec<(usize, super::super::skills::flash_shield::FlashPulse)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
             let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flash_shield_flashes());
@@ -485,10 +488,12 @@ impl Instance {
             let at = deployment.position();
             let amount = blast.damage(distance(origin, at));
             if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, at, Query::Shot)) { continue; }
+            let before = deployment.remaining_health();
             let destroyed = gameplay.player.abilities.damage_deployment(amount, now);
             let frames = gameplay.player.abilities.deployment.expect("damaged device").health(member.build,
                 gameplay.player.snapshot_clock(member.build, now), &member.ids);
             self.members[owner].send(("projectile-device-damage", frames), &self.log);
+            self.count_device_damage(source, weapon, before.min(amount));
             if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);
         }
@@ -504,7 +509,7 @@ impl Instance {
                 if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, above(pos, 0.25), Query::Shot)) {
                     continue;
                 }
-                self.damage_shock_wire_by(source, owner, object, amount);
+                self.damage_shock_wire_by(source, owner, object, amount, weapon);
             }
         }
     }

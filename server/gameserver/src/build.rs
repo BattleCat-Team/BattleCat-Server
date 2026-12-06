@@ -136,6 +136,18 @@ pub struct Events {
     /// A legacy challenge group opt-in: the cancelled and the started group (S3 530).
     #[serde(default)]
     pub legacy_opt_in: Option<u16>,
+    /// Prestige gear unlock via Prestige Token or tier reward (S3 565, S2 561).
+    #[serde(default)]
+    pub prestige_unlock_gear: Option<u16>,
+    /// Client request to start the next Prestige track (S3 566, S2 562).
+    #[serde(default)]
+    pub prestige_start_request: Option<u16>,
+    /// Full Prestige state sync: isPrestiging, canPrestige, tokenCount, locked track/vault gear (S3 567, S2 563).
+    #[serde(default)]
+    pub prestige_sync: Option<u16>,
+    /// Prestige token count update (S3 568, S2 564).
+    #[serde(default)]
+    pub prestige_token_count: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.

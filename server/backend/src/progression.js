@@ -3,10 +3,68 @@
 import fs from "node:fs";
 import path from "node:path";
 import buildPolicy from "./build-policy.cjs";
+import storeItems from "./store-items.cjs";
 
 const DATA = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/progression.json"), "utf8"));
+const AMMO = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/ammo.json"), "utf8"));
 const UID = /^[0-9A-F]{32}$/u;
 const CHARACTER_XP_PER_LEVEL = 1500;
+/// Only real primary/secondary firearms (those with a weaponGroup in ammo.json) track weapon XP and levels.
+const TRACKABLE_WEAPONS = new Set(
+  Object.entries(AMMO.weapons).filter(([, weapon]) => Boolean(weapon.weaponGroup)).map(([uid]) => uid)
+);
+const PRESTIGE = DATA.prestige;
+const PRESTIGE_REQUIRED = new Set(PRESTIGE.requiredItems);
+const PRESTIGE_STARTING = new Set(PRESTIGE.startingItems);
+/// Owned non-starting weapons and gadgets outside RequiredItemsShared are locked in the Gun Vault during Prestige.
+const PRESTIGE_VAULT_CANDIDATES = Object.entries(AMMO.weapons)
+  .filter(([uid, weapon]) =>
+    !PRESTIGE_REQUIRED.has(uid) && !PRESTIGE_STARTING.has(uid) &&
+    (Boolean(weapon.weaponGroup) || (weapon.name.startsWith("player_weapon_gadget_") && !weapon.name.endsWith("_detonator")))
+  )
+  .map(([uid]) => uid);
+const DEFAULT_PRESTIGE_BUILD = Object.keys(storeItems.STORE_ITEMS).at(-1);
+
+export function isTrackableWeapon(weaponUid) {
+  return TRACKABLE_WEAPONS.has(weaponUid);
+}
+
+/// PrestigeXP curve from xpsystem.rejuice: 10 tracks × 29 tiers (levels 1..291).
+export function prestigeLevelFromXp(totalXp) {
+  let remaining = Math.max(0, Math.trunc(totalXp));
+  let level = 1;
+  for (const track of PRESTIGE.tracks) {
+    for (let i = 0; i < track.tiers.length; i += 1) {
+      if (remaining < track.xpPerLevel) return level;
+      remaining -= track.xpPerLevel;
+      level += 1;
+    }
+  }
+  return Math.min(level, PRESTIGE.maxLevel);
+}
+
+/// Cumulative PrestigeXP required to reach `targetLevel` (1 -> 0).
+export function prestigeXpForLevel(targetLevel) {
+  const clamped = clamp(Math.trunc(targetLevel), 1, PRESTIGE.maxLevel);
+  let level = 1;
+  let total = 0;
+  for (const track of PRESTIGE.tracks) {
+    for (let i = 0; i < track.tiers.length; i += 1) {
+      if (level >= clamped) return total;
+      total += track.xpPerLevel;
+      level += 1;
+    }
+  }
+  return total;
+}
+
+export function prestigeTrackForLevel(level) {
+  const normalized = Math.max(1, Math.trunc(level));
+  if (normalized >= PRESTIGE.maxLevel) return null;
+  return PRESTIGE.tracks.find(
+    (track) => normalized >= track.startLevel && normalized < track.startLevel + track.tiers.length
+  ) ?? null;
+}
 const MATCH_BADGE_STATS = {
   "61060A696705AEBF0002C53F1EE91C13": "won", // Player Won
   "61060A696705A6490002C505DA55E23B": "mvp", // Best in Show
@@ -88,7 +146,7 @@ function defaultRow() {
     xp: 0,
     level: 1,
     prestige_xp: 0,
-    prestige_level: 0,
+    prestige_level: 1,
     matches_played: 0,
     wins: 0,
     losses: 0,
@@ -110,11 +168,117 @@ function safeInt(value, min = 0, max = 1_000_000_000) {
   return value;
 }
 
-export function createProgression(auth) {
+export function createProgression(auth, inventory = null) {
   function account(profileId) {
     const found = auth.findAccount(profileId);
     if (!found) throw new Error(`no player ${profileId}`);
     return found;
+  }
+
+  function prestigeState(profileId) {
+    const saved = JSON.parse(auth.prestigeState?.(profileId) ?? "{}");
+    return {
+      isPrestiging: Boolean(saved.isPrestiging),
+      tokens: Number.isInteger(saved.tokens) && saved.tokens > 0 ? saved.tokens : 0,
+      lockedTrackGear: Array.isArray(saved.lockedTrackGear) ? saved.lockedTrackGear : [],
+      lockedVaultGear: Array.isArray(saved.lockedVaultGear) ? saved.lockedVaultGear : [],
+      permanentUnlocks: Array.isArray(saved.permanentUnlocks) ? saved.permanentUnlocks : [],
+    };
+  }
+
+  function savePrestigeState(profileId, state) {
+    auth.savePrestigeState?.(profileId, JSON.stringify(state));
+  }
+
+  function ownsGearItem(profileId, appBuildId, itemUid, ownedStores, byItem) {
+    const storeItem = byItem.get(itemUid);
+    if (!storeItem) return true; // Native default weapon with no store item entry (M4A1, MP5A2, etc.)
+    if (storeItem.unreleased) return false;
+    return Boolean(storeItem.default) || ownedStores.has(storeItem.store);
+  }
+
+  function ownershipContext(profileId, appBuildId) {
+    const buildId = appBuildId && Object.hasOwn(storeItems.STORE_ITEMS, appBuildId)
+      ? appBuildId
+      : DEFAULT_PRESTIGE_BUILD;
+    const items = storeItems.STORE_ITEMS[buildId] ?? [];
+    const byItem = new Map(items.map((item) => [item.item, item]));
+    const ownedStores = inventory
+      ? new Set(inventory.owned(profileId, buildId).map((item) => item.store))
+      : new Set(auth.inventory(profileId).map((entry) => entry.store_uid));
+    return { ownedStores, byItem };
+  }
+
+  function canStartPrestige(profileId, row, state, appBuildId = null) {
+    if (state.isPrestiging) return false;
+    const level = Math.max(1, row.prestige_level);
+    if (!prestigeTrackForLevel(level)) return false;
+    const { ownedStores, byItem } = ownershipContext(profileId, appBuildId);
+    return PRESTIGE.requiredItems.every((uid) => ownsGearItem(profileId, appBuildId, uid, ownedStores, byItem));
+  }
+
+  function advancePrestige(profileId, row, xpGained) {
+    const state = prestigeState(profileId);
+    const levelBefore = Math.max(1, row.prestige_level);
+    const xpBefore = row.prestige_xp;
+    row.prestige_level = levelBefore;
+    if (!state.isPrestiging || xpGained <= 0) {
+      return {
+        prestigeXpBefore: xpBefore, prestigeXpAfter: xpBefore,
+        prestigeLevelBefore: levelBefore, prestigeLevelAfter: levelBefore,
+        unlockedItems: [], unlockedAllVault: false, tokensGained: 0, trackCompleted: false,
+      };
+    }
+    const track = prestigeTrackForLevel(levelBefore);
+    if (!track) {
+      state.isPrestiging = false;
+      state.lockedTrackGear = [];
+      state.lockedVaultGear = [];
+      savePrestigeState(profileId, state);
+      return {
+        prestigeXpBefore: xpBefore, prestigeXpAfter: xpBefore,
+        prestigeLevelBefore: levelBefore, prestigeLevelAfter: levelBefore,
+        unlockedItems: [], unlockedAllVault: false, tokensGained: 0, trackCompleted: false,
+      };
+    }
+    const trackEndLevel = track.startLevel + track.tiers.length;
+    const trackEndXp = prestigeXpForLevel(trackEndLevel);
+    const xpAfter = Math.min(trackEndXp, xpBefore + xpGained);
+    const levelAfter = Math.min(trackEndLevel, prestigeLevelFromXp(xpAfter));
+    row.prestige_xp = xpAfter;
+    row.prestige_level = levelAfter;
+
+    const unlockedItems = [];
+    let unlockedAllVault = false;
+    let tokensGained = 0;
+    const lockedTrack = new Set(state.lockedTrackGear);
+    for (const tier of track.tiers) {
+      if (tier.level < levelBefore || tier.level >= levelAfter) continue;
+      if (tier.itemUid && lockedTrack.delete(tier.itemUid)) unlockedItems.push(tier.itemUid);
+      if (tier.tokens) {
+        state.tokens += tier.tokens;
+        tokensGained += tier.tokens;
+      }
+      if (tier.unlockAllGunVault) {
+        unlockedAllVault = true;
+        lockedTrack.clear();
+        state.lockedVaultGear = [];
+      }
+    }
+    state.lockedTrackGear = [...lockedTrack];
+    const trackCompleted = levelAfter >= trackEndLevel;
+    if (trackCompleted) {
+      state.isPrestiging = false;
+      state.tokens = 0;
+      state.lockedTrackGear = [];
+      state.lockedVaultGear = [];
+    }
+    savePrestigeState(profileId, state);
+    return {
+      prestigeXpBefore: xpBefore, prestigeXpAfter: xpAfter,
+      prestigeLevelBefore: levelBefore, prestigeLevelAfter: levelAfter,
+      unlockedItems, unlockedAllVault, tokensGained, trackCompleted,
+    };
   }
 
   /// The legacy opt-in and its XP progress, and the current period's daily challenges (drawn and
@@ -183,12 +347,14 @@ export function createProgression(auth) {
     return auth.progression(profileId) ?? defaultRow();
   }
 
-  function snapshot(profileId) {
+  function snapshot(profileId, appBuildId = null) {
     const row = loadRow(profileId);
     const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
     const statHistory = JSON.parse(row.stat_history || "[]");
     const weapons = Object.fromEntries(
-      auth.weaponProgressions(profileId).map(({ weapon_uid, xp, level }) => [weapon_uid, { xp, level }])
+      auth.weaponProgressions(profileId)
+        .filter(({ weapon_uid }) => TRACKABLE_WEAPONS.has(weapon_uid))
+        .map(({ weapon_uid, xp, level }) => [weapon_uid, { xp, level }])
     );
     const stats = Object.fromEntries(
       auth.playerStats(profileId).map(({ stat_uid, value }) => [stat_uid, value])
@@ -202,6 +368,9 @@ export function createProgression(auth) {
     }
     const lastMatch = auth.lastMatchResult(profileId);
     const challenges = challengeState(profileId);
+    const pState = prestigeState(profileId);
+    const prestigeLevel = Math.max(1, row.prestige_level);
+    const canPrestige = canStartPrestige(profileId, { ...row, prestige_level: prestigeLevel }, pState, appBuildId);
     const minutes = Math.max(row.playtime_seconds / 60, 1 / 60);
     const spm = row.matches_played > 0 ? row.score / minutes : 0;
     const dpm = row.matches_played > 0 ? row.damage / minutes : 0;
@@ -214,7 +383,15 @@ export function createProgression(auth) {
       xp: row.xp,
       level: row.level,
       prestigeXp: row.prestige_xp,
-      prestigeLevel: row.prestige_level,
+      prestigeLevel,
+      prestige: {
+        isPrestiging: pState.isPrestiging,
+        canPrestige,
+        tokens: pState.tokens,
+        lockedTrackGear: pState.isPrestiging ? pState.lockedTrackGear : [],
+        lockedVaultGear: pState.isPrestiging ? pState.lockedVaultGear : [],
+        permanentUnlocks: pState.permanentUnlocks,
+      },
       matchesPlayed: row.matches_played,
       wins: row.wins,
       losses: row.losses,
@@ -304,9 +481,69 @@ export function createProgression(auth) {
       const levelBefore = row.level;
       row.xp += amount;
       row.level = playerLevelFromXp(row.xp);
+      const prestigeDelta = advancePrestige(id, row, amount);
       auth.saveProgression(id, row);
       const { unlocked } = advanceChallenges(id, amount, new Map());
-      return { xpBefore, levelBefore, xpAfter: row.xp, levelAfter: row.level, unlocked };
+      return { xpBefore, levelBefore, xpAfter: row.xp, levelAfter: row.level, unlocked, prestigeDelta };
+    },
+
+    /// Starts the player's next Prestige track, locking non-starting weapons and gadgets.
+    startPrestige(profileId, appBuildId = null) {
+      const id = account(profileId).id;
+      const row = loadRow(id);
+      const level = Math.max(1, row.prestige_level);
+      const state = prestigeState(id);
+      if (state.isPrestiging) throw new Error("already prestiging");
+      const track = prestigeTrackForLevel(level);
+      if (!track) throw new Error("all prestige tracks are complete");
+      const { ownedStores, byItem } = ownershipContext(id, appBuildId);
+      const missing = PRESTIGE.requiredItems.find((uid) => !ownsGearItem(id, appBuildId, uid, ownedStores, byItem));
+      if (missing) throw new Error(`missing required item ${missing} to prestige`);
+
+      const lockedTrackGear = track.tiers
+        .map((tier) => tier.itemUid)
+        .filter((uid) => uid && !PRESTIGE_STARTING.has(uid));
+      const lockedVaultGear = PRESTIGE_VAULT_CANDIDATES
+        .filter((uid) => ownsGearItem(id, appBuildId, uid, ownedStores, byItem));
+
+      state.isPrestiging = true;
+      state.tokens = 0;
+      state.lockedTrackGear = lockedTrackGear;
+      state.lockedVaultGear = lockedVaultGear;
+      row.prestige_level = level;
+      savePrestigeState(id, state);
+      auth.saveProgression(id, row);
+      return snapshot(id, appBuildId);
+    },
+
+    /// Spends one Prestige Token to unlock a currently prestige-locked weapon or gadget for this track.
+    unlockPrestigeGear(profileId, itemUid) {
+      const id = account(profileId).id;
+      if (!UID.test(itemUid)) throw new Error("item UID must be 32 uppercase hex digits");
+      const state = prestigeState(id);
+      if (!state.isPrestiging) throw new Error("not currently prestiging");
+      if (state.tokens <= 0) throw new Error("no prestige tokens available");
+      const inTrack = state.lockedTrackGear.indexOf(itemUid);
+      const inVault = state.lockedVaultGear.indexOf(itemUid);
+      if (inTrack === -1 && inVault === -1) throw new Error(`${itemUid} is not locked by prestige`);
+      const isVault = inTrack === -1;
+      if (isVault) state.lockedVaultGear.splice(inVault, 1);
+      else state.lockedTrackGear.splice(inTrack, 1);
+      state.tokens -= 1;
+      savePrestigeState(id, state);
+      return { itemUid, isVault, unlockAllVault: false, tokens: state.tokens, prestige: snapshot(id).prestige };
+    },
+
+    /// Admin helper: grants PrestigeXP directly while prestiging.
+    grantPrestigeXp(profileId, amountText) {
+      const id = account(profileId).id;
+      const amount = safeInt(Number(amountText), 1, 100_000_000);
+      const row = loadRow(id);
+      const state = prestigeState(id);
+      if (!state.isPrestiging) throw new Error("not currently prestiging");
+      const delta = advancePrestige(id, row, amount);
+      auth.saveProgression(id, row);
+      return { ...delta, progression: snapshot(id) };
     },
 
     /// Makes `groupUid` the player's active legacy challenge group, or none; returns the snapshot.
@@ -328,6 +565,7 @@ export function createProgression(auth) {
     grantWeaponXp(profileId, weaponUid, amountText) {
       const id = account(profileId).id;
       if (!UID.test(weaponUid)) throw new Error("weapon UID must be 32 uppercase hex digits");
+      if (!TRACKABLE_WEAPONS.has(weaponUid)) throw new Error(`${weaponUid} does not track weapon levels`);
       const amount = safeInt(Number(amountText), 1, 100_000_000);
       const existing = auth.weaponProgressions(id).find((w) => w.weapon_uid === weaponUid);
       const xpBefore = existing?.xp ?? 0;
@@ -380,8 +618,10 @@ export function createProgression(auth) {
       const challenges = advanceChallenges(id, xpGained, new Map(statDeltas));
 
       // Update player XP & level; completed daily challenges add their reward.
-      row.xp += xpGained + challenges.xpReward;
+      const totalXpDelta = xpGained + challenges.xpReward;
+      row.xp += totalXpDelta;
       row.level = playerLevelFromXp(row.xp);
+      const prestigeDelta = advancePrestige(id, row, totalXpDelta);
       row.matches_played += 1;
       if (won) row.wins += 1;
       else if (lost) row.losses += 1;
@@ -441,7 +681,7 @@ export function createProgression(auth) {
       if (input.weaponXp && typeof input.weaponXp === "object") {
         const toSave = [];
         for (const [weaponUid, delta] of Object.entries(input.weaponXp)) {
-          if (!UID.test(weaponUid)) continue;
+          if (!UID.test(weaponUid) || !TRACKABLE_WEAPONS.has(weaponUid)) continue;
           const gained = safeInt(delta, 0, 1_000_000);
           if (gained === 0) continue;
           const prev = existingWeapons.get(weaponUid);
@@ -473,6 +713,7 @@ export function createProgression(auth) {
         levelBefore,
         xpAfter: row.xp,
         levelAfter: row.level,
+        prestigeDelta,
         matchSkillRating,
         dailyXp: challenges.xpReward,
         weaponUpdates,
@@ -493,13 +734,22 @@ export function createProgression(auth) {
           auth.saveChallengeState(id, "{}");
           relockChallenges(id);
           break;
+        case "prestige": {
+          const row = loadRow(id);
+          row.prestige_xp = 0;
+          row.prestige_level = 1;
+          auth.saveProgression(id, row);
+          savePrestigeState(id, { isPrestiging: false, tokens: 0, lockedTrackGear: [], lockedVaultGear: [], permanentUnlocks: [] });
+          break;
+        }
         case "player": {
           const row = loadRow(id);
           row.xp = 0;
           row.level = 1;
           row.prestige_xp = 0;
-          row.prestige_level = 0;
+          row.prestige_level = 1;
           auth.saveProgression(id, row);
+          savePrestigeState(id, { isPrestiging: false, tokens: 0, lockedTrackGear: [], lockedVaultGear: [], permanentUnlocks: [] });
           break;
         }
         case "weapons": {
@@ -533,7 +783,7 @@ export function createProgression(auth) {
           auth.deleteLastMatchResult(id);
           break;
         default:
-          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, weapons, weapons:<uid>, badges, challenges, stats, or last_match`);
+          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, prestige, weapons, weapons:<uid>, badges, challenges, stats, or last_match`);
       }
       return snapshot(id);
     },

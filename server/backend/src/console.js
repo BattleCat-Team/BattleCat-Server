@@ -23,7 +23,10 @@ const HELP = [
   "relock-challenges <profile>: revokes the legacy challenge rewards the player has not earned",
   "grant-weapon-xp <profile> <weapon UID> <amount>: grants WeaponXP and checks mastery skin unlocks",
   "grant-character-xp <profile> <character UID> <amount>: grants character XP and checks mastery rewards",
-  "reset-progression <profile> <all|player|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
+  "prestige-start <profile> <appBuildId>: starts the player's next Prestige track and locks non-starting gear",
+  "prestige-unlock <profile> <item UID>: spends one Prestige Token to unlock a prestige-locked weapon or gadget",
+  "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
+  "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
   "The last argument takes the rest of the line.",
 ];
 const MAX_LINE = 16384;
@@ -54,7 +57,7 @@ export function createConsole({ address, auth, config, logger }) {
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
   const inventory = createInventory(auth, config);
-  const progression = createProgression(auth);
+  const progression = createProgression(auth, inventory);
   const commands = {
     "debug-profile": (name) => {
       const user = auth.debugProfile(name);
@@ -85,6 +88,9 @@ export function createConsole({ address, auth, config, logger }) {
     "relock-challenges": (profile) => progression.relockChallenges(profile),
     "grant-weapon-xp": (profile, weaponUid, amount) => progression.grantWeaponXp(profile, weaponUid, amount),
     "grant-character-xp": (profile, character, amount) => progression.grantCharacterXp(profile, character, amount),
+    "prestige-start": (profile, build) => progression.startPrestige(profile, build),
+    "prestige-unlock": (profile, itemUid) => progression.unlockPrestigeGear(profile, itemUid),
+    "grant-prestige-xp": (profile, amount) => progression.grantPrestigeXp(profile, amount),
     "reset-progression": (profile, spec) => progression.reset(profile, spec),
   };
 

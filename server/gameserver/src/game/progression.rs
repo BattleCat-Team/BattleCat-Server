@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use anyhow::Context;
 use serde::Deserialize;
 
-use crate::backend::{ProgressionData, SavedMatchResult};
+use crate::backend::{PrestigeState, ProgressionData, SavedMatchResult};
 use crate::build::Build;
 use crate::content;
 use crate::wire::{Id, IdTable, Writer};
@@ -82,9 +82,37 @@ pub struct ProgressionConfig {
     pub career_stats: CareerStatsConfig,
     pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
     pub character_mastery: HashMap<Id, CharacterMastery>,
+    pub prestige: PrestigeConfig,
     badges: Vec<Badge>,
     legacy_challenges: Vec<LegacyChallenge>,
     daily_challenges: DailyChallenges,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeConfig {
+    pub max_level: i32,
+    pub tracks: Vec<PrestigeTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeTrack {
+    pub start_level: i32,
+    pub xp_per_level: i32,
+    pub tiers: Vec<PrestigeTier>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeTier {
+    pub level: i32,
+    #[serde(default)]
+    pub item_uid: Option<Id>,
+    #[serde(default)]
+    pub tokens: u32,
+    #[serde(default)]
+    pub unlock_all_gun_vault: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,6 +228,106 @@ pub mod challenge_stat {
     pub const MATCHES_WON: &str = "D79337625B74732E0001CEC8CEB30F91";
     pub const POSITIVE_KD_MATCHES: &str = "D79337625B870EC50002299CE963B4FF";
     pub const OBJECTIVE_SCORE: &str = "1920B4A06081F24C0002E2DEF34098E3";
+    /// `DamageDone_ByPlayer_SkillDamage`: damage to players with faction abilities and ultimates.
+    pub const ABILITY_DAMAGE: &str = "ACEDA4C5642C4B670002BEE4C135ADE9";
+    /// `DamageDone_ByPlayer_Gadget_ToPlayer`.
+    pub const GADGET_DAMAGE: &str = "AAC2F696635A3BCE00049026D9252E36";
+    /// Kills and damage on players under Burn, Blind, Disrupt, Shock, Lockout or a stun.
+    pub const STATUS_AFFECTED_KILLS: &str = "AC21F0816357EA940002BE1687BC5EBB";
+    pub const STATUS_AFFECTED_DAMAGE: &str = "61060A6966E336160002F9B6C619A300";
+    /// `BC_Destruction`: any damage to hostile devices; the LMG and gadget (`Throwable`) shares have their own.
+    pub const DEVICE_DAMAGE: &str = "1920B4A06081EFC40002E2CCFA613587";
+    pub const LMG_DEVICE_DAMAGE: &str = "AAC2F696634E4C85000490154059F449";
+    pub const GADGET_DEVICE_DAMAGE: &str = "AAC2F696635A3DC50004900D6FBC4902";
+    /// `BC_DamageBlocked`: damage any shield or blocking device of the player absorbed.
+    pub const DAMAGE_BLOCKED: &str = "1920B4A060748B600002E28062502FB5";
+    pub const SNIPER_ONE_SHOT_KILLS: &str = "AC21F081634DA7B70002BE15F599CFED";
+    /// Firearm kills within 1.5 s of drawing the primary or sidearm from the other one.
+    pub const QUICK_SWITCH_KILLS: &str = "AABFB299634FCB910002BE0EB6476B98";
+    /// Seconds sprinted with a pistol drawn.
+    pub const SIDEARM_SPRINT_SECONDS: &str = "D00ECC62636BB32D0004913DD90E52AD";
+    /// Statuses EMP grenades and flashbangs put on enemies.
+    pub const DEVICE_STATUSES: &str = "AC21F081636CE7F00002BE1106806694";
+    pub const HIJACKED_DEVICES: &str = "51BA9EBC638621FD0002BE1390BAAF43";
+    /// Kills while Digital Ghillie Suit is active or ended at most 3 s ago.
+    pub const CAMO_KILLS: &str = "51BA9EBC640636250002E9610BD8D71F";
+    pub const EAGLE_VISION_KILLS: &str = "EB2E170E668DDE000002C3DC0B908D62";
+    pub const INTEL_SUIT_ASSISTS: &str = "51BA9EBC638A4F1D0002BE1752CB71A8";
+    pub const SHOCK_WIRE_KILLS_OR_ASSISTS: &str = "02F480B9646E18510002D56FEDA27745";
+    pub const ADS_INTERCEPTIONS: &str = "02F480B9646B82780002D570503BC3D0";
+    /// Spiderbot damage and statuses, and Cherry Bomb statuses applied or refreshed.
+    pub const SPIDERBOT_EFFECTS: &str = "7CDDB1A866F5746F0002C462B6C90C29";
+    pub const CHERRY_BOMB_STATUSES: &str = "EB2E170E669093240002C40223287DE7";
+    pub const MAG_BARRIER_BLOCKED: &str = "51BA9EBC631FA422000994EFA2AEAC54";
+    pub const BIOVIDA_HEALING: &str = "02EDF8BF64AD3FC80002C04EBB22F5E3";
+    pub const EL_REMEDIO_HEALING: &str = "51BA9EBC633732CD000323E02554AF5D";
+    /// Kills as faction `LMB` (Fac003, enum 2).
+    pub const LMB_KILLS: &str = "51BA9EBC636A6464000324B36245FC2A";
+}
+
+/// Ability items the challenge statistics name (their `skill_player_*` scripts).
+pub mod skill_item {
+    pub const DRONE_STRIKE: &str = "2736EF8C5DA75D6200032CAD1A5EE460";
+    pub const SKILL015: &str = "2736EF8C61FC79A20002BA8DDD6A19EA";
+    pub const TURRET: &str = "657B1595593EA9AC000034C46FE37752";
+    pub const M79: &str = "D67852696024474E0002D00AF381C1B0";
+    pub const BLITZ_SHIELD: &str = "08F4C1EE61D65F310002D0A725C42BFD";
+    pub const SHOCK_WIRE: &str = "93D30865621F74B10002FA441E95E62A";
+    pub const ACTIVE_CAMO: &str = "2736EF8C5DA4EE3000032CABA2AE0648";
+    pub const EAGLE_VISION: &str = "D678526962E956370002E13FA9E01A0D";
+    pub const INTEL_SUIT: &str = "2736EF8C61C252530003009F21A099C2";
+    pub const SPIDERBOT: &str = "93D3086562B5BA440011B9FB1942B98B";
+    pub const CHERRY_BOMB: &str = "271647AA62F456620002E18B7C7075F2";
+    pub const MAG_BARRIER: &str = "2736EF8C5E72F0C50003224BF99271FD";
+    pub const BIOVIDA: &str = "271647AA623A91630002DF77126361F6";
+    pub const EL_REMEDIO: &str = "2736EF8C5E3874D00004E7BEEE0A72DB";
+}
+
+/// Whether `item` is the ability item `guid` of `skill_item`.
+pub fn is_skill(item: Id, guid: &str) -> bool {
+    Id::from_guid(guid).is_ok_and(|skill| skill == item)
+}
+
+/// What dealt damage, as the statistics tell firearms, faction abilities and gadgets apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageSource {
+    Firearm(crate::content::WeaponGroup),
+    Ability,
+    Gadget,
+    Other,
+}
+
+pub fn damage_source(item: Id) -> DamageSource {
+    let content = crate::content::get();
+    if let Some(group) = content.weapon_group(item) { return DamageSource::Firearm(group); }
+    if content.factions.values().any(|faction| faction.ultimate == item || faction.abilities.contains(&item)) {
+        return DamageSource::Ability;
+    }
+    // Gadgets are the loadout items with ammunition but no weapon group.
+    if content.ammo(item).is_some() { DamageSource::Gadget } else { DamageSource::Other }
+}
+
+/// Each faction's "Score as <faction>" statistic (`bc_career_sub_statistics`), by `PlayerFactions` value.
+pub fn faction_score_stat(faction: i32) -> Option<&'static str> {
+    Some(match faction {
+        0 => "AABFB29962226763000613E868538542",
+        2 => "51BA9EBC63696C410006CBEBEDDD0A17",
+        4 => "AABFB2996234841E0002BB5D7A1EDDFC",
+        7 => "AABFB2996234841E0002BB59A4792963",
+        8 => "AABFB2996234841E0002BB61525BE943",
+        _ => return None,
+    })
+}
+
+/// The healing statistic of a Libertad ability's area (`AgentHealed_PlayerSkillHealing`, self-healing excluded by
+/// the caller): BioVida Boost or El Remedio, told apart by their status action. Medico Supremo counts toward neither.
+pub fn healing_stat(status_action: Id) -> Option<&'static str> {
+    let content = crate::content::get();
+    [(skill_item::BIOVIDA, challenge_stat::BIOVIDA_HEALING), (skill_item::EL_REMEDIO, challenge_stat::EL_REMEDIO_HEALING)]
+        .into_iter().find(|&(item, _)| Id::from_guid(item).ok()
+            .and_then(|item| content.ability(item)?.mechanic?.area_heal())
+            .is_some_and(|heal| heal.status_action == status_action))
+        .map(|(_, stat)| stat)
 }
 
 /// The weapon class statistics a kill or damage counts toward.
@@ -236,7 +364,20 @@ fn class_stats(group: crate::content::WeaponGroup) -> ClassStats {
     }
 }
 
+/// The ability whose kills (and for Shock Wire, assists) a legacy challenge counts (`KillAgentOrKillAssist_WithSkill_*`).
+fn skill_kill_stat(weapon: Id) -> Option<&'static str> {
+    [
+        (skill_item::DRONE_STRIKE, "51BA9EBC63039F60000322A7D72C13A0"),
+        (skill_item::SKILL015, "51BA9EBC63039F41000322A6AD5BEBD5"),
+        (skill_item::TURRET, "51BA9EBC62FE93D201EB1F14E4132DAE"),
+        (skill_item::M79, "51BA9EBC62FE93ED01EBCD29EDE94A7E"),
+        (skill_item::BLITZ_SHIELD, "51BA9EBC6356EEB000032423090532CD"),
+        (skill_item::SHOCK_WIRE, challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS),
+    ].into_iter().find(|&(item, _)| is_skill(weapon, item)).map(|(_, stat)| stat)
+}
+
 /// How a kill happened, for its challenge statistics.
+#[derive(Default)]
 pub struct Kill {
     pub weapon: Id,
     pub melee: bool,
@@ -245,36 +386,80 @@ pub struct Kill {
     pub range: Option<f32>,
     pub aiming: bool,
     pub streak: i32,
+    /// The killer's faction (`PlayerFactions`).
+    pub faction: Option<i32>,
+    /// The killing hit took the victim from full health.
+    pub one_shot: bool,
+    pub victim_affected: bool,
+    pub quick_switch: bool,
+    pub camo: bool,
+    pub eagle_vision: bool,
 }
 
 /// The challenge statistics one kill counts toward. Longshot and point-blank use the weapon medal ranges.
 pub fn kill_challenge_stats(kill: &Kill) -> Vec<&'static str> {
-    let content = crate::content::get();
     let mut stats = vec![challenge_stat::KILLS];
     if kill.headshot { stats.push(challenge_stat::HEADSHOT_KILLS); }
     if kill.streak == 3 { stats.push(challenge_stat::KILL_SPREES); }
+    if kill.victim_affected { stats.push(challenge_stat::STATUS_AFFECTED_KILLS); }
+    if kill.camo { stats.push(challenge_stat::CAMO_KILLS); }
+    if kill.eagle_vision { stats.push(challenge_stat::EAGLE_VISION_KILLS); }
+    if kill.faction == Some(2) { stats.push(challenge_stat::LMB_KILLS); }
     if kill.melee {
         stats.push(challenge_stat::MELEE_KILLS);
-    } else if let Some(group) = content.weapon_group(kill.weapon) {
-        let class = class_stats(group);
-        let range = kill.range.unwrap_or(f32::NAN);
-        stats.extend([
-            class.kills,
-            class.headshot_kills.filter(|_| kill.headshot),
-            class.longshot_kills.filter(|_| range >= 30.),
-            class.pointblank_kills.filter(|_| range <= 5.),
-            class.hipfire_kills.filter(|_| kill.range.is_some() && !kill.aiming),
-        ].into_iter().flatten());
-    } else if content.ammo(kill.weapon).is_some() {
-        // Gadgets are the loadout items with ammunition but no weapon group.
-        stats.extend([challenge_stat::DEVICE_KILLS, challenge_stat::GADGET_KILLS]);
+        return stats;
+    }
+    match damage_source(kill.weapon) {
+        DamageSource::Firearm(group) => {
+            let class = class_stats(group);
+            let range = kill.range.unwrap_or(f32::NAN);
+            stats.extend([
+                class.kills,
+                class.headshot_kills.filter(|_| kill.headshot),
+                class.longshot_kills.filter(|_| range >= 30.),
+                class.pointblank_kills.filter(|_| range <= 5.),
+                class.hipfire_kills.filter(|_| kill.range.is_some() && !kill.aiming),
+                Some(challenge_stat::SNIPER_ONE_SHOT_KILLS).filter(|_| group == crate::content::WeaponGroup::SniperRifle && kill.one_shot),
+                Some(challenge_stat::QUICK_SWITCH_KILLS).filter(|_| kill.quick_switch && kill.range.is_some()),
+            ].into_iter().flatten());
+        }
+        DamageSource::Gadget => stats.extend([challenge_stat::DEVICE_KILLS, challenge_stat::GADGET_KILLS]),
+        DamageSource::Ability => stats.extend(skill_kill_stat(kill.weapon)),
+        DamageSource::Other => {}
     }
     stats
 }
 
-/// The weapon class damage statistic of a weapon, if its class has one.
-pub fn class_damage_stat(weapon: Id) -> Option<&'static str> {
-    class_stats(crate::content::get().weapon_group(weapon)?).damage
+/// The challenge statistics damage to an enemy player counts toward, with the amount each adds.
+pub fn damage_challenge_stats(weapon: Id, melee: bool, victim_affected: bool, health_lost: u32) -> Vec<(&'static str, u32)> {
+    let mut stats = Vec::new();
+    if health_lost == 0 { return stats; }
+    if victim_affected { stats.push((challenge_stat::STATUS_AFFECTED_DAMAGE, health_lost)); }
+    if melee { return stats; }
+    match damage_source(weapon) {
+        DamageSource::Firearm(group) => stats.extend(class_stats(group).damage.map(|stat| (stat, health_lost))),
+        DamageSource::Ability => {
+            stats.push((challenge_stat::ABILITY_DAMAGE, health_lost));
+            // These count each damage event: Cherry Bomb's ticks refresh its status, the Spiderbot's shock hurts.
+            if is_skill(weapon, skill_item::CHERRY_BOMB) { stats.push((challenge_stat::CHERRY_BOMB_STATUSES, 1)); }
+            if is_skill(weapon, skill_item::SPIDERBOT) { stats.push((challenge_stat::SPIDERBOT_EFFECTS, 1)); }
+        }
+        DamageSource::Gadget => stats.push((challenge_stat::GADGET_DAMAGE, health_lost)),
+        DamageSource::Other => {}
+    }
+    stats
+}
+
+/// The challenge statistics damage to a hostile device counts toward.
+pub fn device_damage_stats(weapon: Id, amount: u32) -> Vec<(&'static str, u32)> {
+    if amount == 0 { return Vec::new(); }
+    let mut stats = vec![(challenge_stat::DEVICE_DAMAGE, amount)];
+    match damage_source(weapon) {
+        DamageSource::Firearm(crate::content::WeaponGroup::LightMachinegun) => stats.push((challenge_stat::LMG_DEVICE_DAMAGE, amount)),
+        DamageSource::Gadget => stats.push((challenge_stat::GADGET_DEVICE_DAMAGE, amount)),
+        _ => {}
+    }
+    stats
 }
 
 /// The "complete a match in <mode>" statistic of a mode key.
@@ -341,6 +526,44 @@ pub fn player_level_from_xp(total_xp: i32) -> i32 {
         level += 1;
     }
     level
+}
+
+/// PrestigeXP curve from `xpsystem.rejuice`: 10 tracks × 29 tiers (levels 1..=291).
+pub fn prestige_level_from_xp(total_xp: i32) -> i32 {
+    let cfg = &config().prestige;
+    let mut remaining = total_xp.max(0);
+    let mut level = 1;
+    for track in &cfg.tracks {
+        for _ in &track.tiers {
+            if remaining < track.xp_per_level { return level; }
+            remaining -= track.xp_per_level;
+            level += 1;
+        }
+    }
+    level.min(cfg.max_level)
+}
+
+/// Cumulative PrestigeXP required to reach `target_level` (1 -> 0).
+pub fn prestige_xp_for_level(target_level: i32) -> i32 {
+    let cfg = &config().prestige;
+    let target = target_level.clamp(1, cfg.max_level);
+    let mut level = 1;
+    let mut total = 0i32;
+    for track in &cfg.tracks {
+        for _ in &track.tiers {
+            if level >= target { return total; }
+            total = total.saturating_add(track.xp_per_level);
+            level += 1;
+        }
+    }
+    total
+}
+
+pub fn prestige_track_for_level(level: i32) -> Option<&'static PrestigeTrack> {
+    let cfg = &config().prestige;
+    let normalized = level.max(1);
+    if normalized >= cfg.max_level { return None; }
+    cfg.tracks.iter().find(|t| normalized >= t.start_level && normalized < t.start_level + t.tiers.len() as i32)
 }
 
 /// Weapon XP curve from `weapon_progression.juice`: flat 1500 XP per level.
@@ -480,9 +703,12 @@ fn encode_stats(build: &Build, ids: &mut IdTable, opcode: u16, entries: &[StatEn
 pub fn weapon_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression: &ProgressionData) -> Vec<u8> {
     let Some(opcode) = build.events.weapon_xp_sync else { return Vec::new(); };
     if progression.weapons.is_empty() { return Vec::new(); }
+    let content = content::get();
     let mut weapons: Vec<(Id, u32, f32)> = progression.weapons.iter()
+        .filter(|(id, _)| content.weapon_group(**id).is_some())
         .map(|(&id, w)| (id, w.xp, weapon_level_float(w.xp).max(w.level.max(1) as f32)))
         .collect();
+    if weapons.is_empty() { return Vec::new(); }
     weapons.sort_by_key(|(id, _, _)| id.to_guid());
 
     let mut needed = vec![entity];
@@ -589,10 +815,65 @@ pub fn xp_update(build: &Build, ids: &mut IdTable, entity: Id, xp_gained: i32, c
     frames
 }
 
+/// Encodes S3 event 567 (S2 563) — full Prestige state sync (`sub_7FF72D2981A0`, handler `sub_7FF72C851690`).
+pub fn prestige_sync(build: &Build, ids: &mut IdTable, state: &PrestigeState) -> Vec<u8> {
+    let Some(opcode) = build.events.prestige_sync else { return Vec::new(); };
+    let mut needed = Vec::with_capacity(state.locked_track_gear.len() + state.locked_vault_gear.len());
+    if state.is_prestiging {
+        needed.extend_from_slice(&state.locked_track_gear);
+        needed.extend_from_slice(&state.locked_vault_gear);
+    }
+    let mut frames = events::announce(build, ids, &needed);
+    let mut w = Writer::with_ids(ids);
+    w.boolean(state.is_prestiging);
+    w.boolean(state.can_prestige);
+    w.uint(state.tokens);
+    let (track, vault) = if state.is_prestiging {
+        (state.locked_track_gear.as_slice(), state.locked_vault_gear.as_slice())
+    } else {
+        (&[][..], &[][..])
+    };
+    w.uint(track.len() as u32);
+    for &item in track { w.id(item); }
+    w.uint(vault.len() as u32);
+    for &item in vault { w.id(item); }
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 565 (S2 561) — Prestige gear unlock / Gun Vault clear (`sub_7FF72D2980C0`, handler `sub_7FF72C8513E0`).
+pub fn prestige_unlock_gear(
+    build: &Build,
+    ids: &mut IdTable,
+    item: Id,
+    unlock_all_vault: bool,
+    is_vault: bool,
+    tokens: u32,
+) -> Vec<u8> {
+    let Some(opcode) = build.events.prestige_unlock_gear else { return Vec::new(); };
+    let mut frames = events::announce(build, ids, &[item]);
+    let mut w = Writer::with_ids(ids);
+    w.id(item);
+    w.boolean(unlock_all_vault);
+    w.boolean(is_vault);
+    w.uint(tokens);
+    frames.extend(w.into_message(opcode));
+    frames
+}
+
+/// Encodes S3 event 568 (S2 564) — Prestige token count update (`sub_7FF72D298110`, handler `sub_7FF72C8515F0`).
+pub fn prestige_token_count(build: &Build, tokens: u32) -> Vec<u8> {
+    let Some(opcode) = build.events.prestige_token_count else { return Vec::new(); };
+    let mut w = Writer::default();
+    w.uint(tokens);
+    w.into_message(opcode)
+}
+
 #[derive(Clone, Copy)]
 #[repr(i32)]
 enum ChallengeCategory {
     Daily = 0,
+    Medal = 2,
     Legacy = 5,
     Badge = 4,
     WeaponMedal = 8,
@@ -612,11 +893,17 @@ struct ChallengeStatus {
     opted_in: bool,
     /// A group's start and end, in Unix seconds.
     window: (u32, u32),
+    /// Sent as a group record (+82); a group is the parent of other records.
+    is_group: bool,
 }
 
 impl ChallengeStatus {
     fn new(uid: Id, group: Id, category: ChallengeCategory, progress: u32, threshold: u32, completed: bool) -> Self {
-        Self { uid, group, category, progress, threshold, completed, difficulty: None, opted_in: false, window: (0, 0) }
+        Self { uid, group, category, progress, threshold, completed, difficulty: None, opted_in: false, window: (0, 0), is_group: false }
+    }
+
+    fn group(uid: Id, category: ChallengeCategory, completed: bool) -> Self {
+        Self { is_group: true, ..Self::new(uid, Id::NULL, category, 0, 0, completed) }
     }
 }
 
@@ -630,7 +917,7 @@ fn challenge_status(build: &Build, ids: &mut IdTable, statuses: &[ChallengeStatu
     let mut w = Writer::with_ids(ids);
     w.uint(statuses.len() as u32);
     for status in statuses {
-        let is_group = status.group == Id::NULL && silent;
+        let is_group = status.is_group;
         w.id(status.uid); // Runtime ID
         w.id(status.group);
         w.id(status.uid); // Authored asset ID
@@ -666,7 +953,7 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
             progress = progress.max(badge.threshold);
         }
         if groups.insert(badge.group_uid) {
-            statuses.push(ChallengeStatus::new(badge.group_uid, Id::NULL, category, 0, 0, false));
+            statuses.push(ChallengeStatus::group(badge.group_uid, category, false));
         }
         statuses.push(ChallengeStatus::new(badge.challenge_uid, badge.group_uid, category, progress, badge.threshold, progress >= badge.threshold));
     }
@@ -678,7 +965,7 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
             let category = ChallengeCategory::FactionMastery;
             for reward in &mastery.rewards {
                 let completed = level >= reward.level;
-                statuses.push(ChallengeStatus::new(reward.group_uid, Id::NULL, category, level, reward.level, completed));
+                statuses.push(ChallengeStatus { progress: level, threshold: reward.level, ..ChallengeStatus::group(reward.group_uid, category, completed) });
                 statuses.push(ChallengeStatus::new(reward.challenge_uid, reward.group_uid, category, level, reward.level, completed));
             }
         }
@@ -701,20 +988,21 @@ fn legacy_statuses(progression: &ProgressionData, owned: &[Id]) -> Vec<Challenge
         let completed = progress >= legacy.threshold;
         let mut challenge = ChallengeStatus::new(legacy.challenge_uid, legacy.group_uid, category, progress, legacy.threshold, completed);
         challenge.opted_in = progression.legacy_opted_in == Some(legacy.group_uid);
-        [ChallengeStatus::new(legacy.group_uid, Id::NULL, category, 0, 0, completed), challenge]
+        [ChallengeStatus::group(legacy.group_uid, category, completed), challenge]
     }).collect()
 }
 
-/// The period's daily challenges under the daily pool's group.
+/// The period's daily challenges. They are sent without a parent group: the client keeps ungrouped
+/// challenges in its per-category list (challenge manager +40 + 56 × category, apply `13677e0`), which
+/// is what `RClient:GetPlayerDailyChallenges` returns; a challenge under a group never reaches it.
 fn daily_statuses(progression: &ProgressionData) -> Vec<ChallengeStatus> {
     if progression.daily_challenges.is_empty() { return Vec::new(); }
     let category = ChallengeCategory::Daily;
-    let group_uid = config().daily_challenges.group_uid;
-    let mut group = ChallengeStatus::new(group_uid, Id::NULL, category, 0, 0, false);
+    let mut group = ChallengeStatus::group(config().daily_challenges.group_uid, category, false);
     group.window = (progression.daily_start, progression.daily_end);
     let mut statuses = vec![group];
     statuses.extend(progression.daily_challenges.iter().map(|daily| {
-        let mut status = ChallengeStatus::new(daily.challenge_uid, group_uid, category, daily.progress, daily.threshold, daily.completed);
+        let mut status = ChallengeStatus::new(daily.challenge_uid, Id::NULL, category, daily.progress, daily.threshold, daily.completed);
         status.difficulty = Some(daily.difficulty as i32);
         status
     }));
@@ -730,6 +1018,34 @@ pub fn legacy_update(build: &Build, ids: &mut IdTable, progression: &Progression
 
 pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&WeaponMedal]) -> Vec<u8> {
     let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus::new(medal.challenge_uid, Id::NULL, ChallengeCategory::WeaponMedal, medal.threshold, medal.threshold, true)).collect();
+    challenge_status(build, ids, &statuses, false)
+}
+
+/// The end-of-match medals of `medals_pool.juice` (`Medal` assets, not achievement medals) the win, draw or loss
+/// banner lists: Victory or A Tie?!, High Score (best score on the team) and Complete Game.
+pub mod match_medal {
+    pub const WIN: &str = "1920B4A0602C16050002E252CF529D40";
+    pub const DRAW: &str = "1920B4A060808BC70002E2B54F337CBA";
+    /// Complete Game: the banner shows the arena or linear variant; the generic `Medal Complete` shows nothing.
+    pub const COMPLETE_ARENA: &str = "61060A6966C524B40002C4BA3DB7093F";
+    pub const COMPLETE_LINEAR: &str = "61060A6966C517E50002C497AA55DBB3";
+    pub const HIGHEST_SCORE: &str = "1920B4A0602C170D0002E25D7B5DD8F9";
+}
+
+/// The end-of-match medals a player earned: completed `Medal` challenges (category Medal), which the banner shows.
+pub fn match_medals(mode: &str, won: bool, draw: bool, best_on_team: bool) -> Vec<&'static str> {
+    let mut medals = Vec::new();
+    if won { medals.push(match_medal::WIN); }
+    if draw { medals.push(match_medal::DRAW); }
+    if best_on_team { medals.push(match_medal::HIGHEST_SCORE); }
+    // Escort is the only linear (attack/defend track) mode; every other mode is an arena mode.
+    medals.push(if mode == "escort" { match_medal::COMPLETE_LINEAR } else { match_medal::COMPLETE_ARENA });
+    medals
+}
+
+pub fn match_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&str]) -> Vec<u8> {
+    let statuses: Vec<_> = medals.iter().filter_map(|guid| Id::from_guid(guid).ok())
+        .map(|uid| ChallengeStatus::new(uid, Id::NULL, ChallengeCategory::Medal, 1, 1, true)).collect();
     challenge_status(build, ids, &statuses, false)
 }
 
@@ -784,8 +1100,11 @@ pub fn saved_match_results(build: &Build, ids: &mut IdTable, local_profile: &str
             profile: &r.profile,
             name: &r.name,
             team,
+            faction: r.faction.unwrap_or(build.layout.faction_none),
             stats,
             level: r.level.max(1),
+            prestige_level: r.prestige_level,
+            is_prestiging: r.is_prestiging,
             outfit: r.outfit,
             weapon: weapon_holders[idx].as_ref(),
         }
@@ -925,6 +1244,7 @@ mod tests {
                     profile: "b8b69da0-31fc-4ebb-a7e7-112eef4d9fbd".into(),
                     name: "Player1".into(),
                     team: 0,
+                    faction: None,
                     level: 5,
                     kills: 10,
                     deaths: 2,
@@ -977,8 +1297,8 @@ mod tests {
         assert!(character_level_up(season2(), &mut IdTable::default(), cleaner, 5).is_empty());
     }
 
-    /// The (+56, category, opted in, group window) of each record in a challenge status message.
-    fn records(frames: &[u8]) -> Vec<(i32, i32, bool, Option<(u32, u32)>)> {
+    /// The (+56, category, opted in, group window, parent group) of each record in a challenge status message.
+    fn records(frames: &[u8]) -> Vec<(i32, i32, bool, Option<(u32, u32)>, u32)> {
         let mut reader = crate::wire::FrameReader::default();
         reader.push(frames);
         let mut last = None;
@@ -986,7 +1306,9 @@ mod tests {
         let message = last.unwrap();
         let mut r = Reader::new(&message.body);
         let records = (0..r.uint().unwrap()).map(|_| {
-            for _ in 0..3 { r.uint().unwrap(); }
+            r.uint().unwrap();
+            let group = r.uint().unwrap();
+            r.uint().unwrap();
             r.byte().unwrap();
             r.int().unwrap();
             let difficulty = r.int().unwrap();
@@ -1004,7 +1326,7 @@ mod tests {
                 r.boolean().unwrap();
                 None
             };
-            (difficulty, category, opted_in, window)
+            (difficulty, category, opted_in, window, group)
         }).collect();
         r.finish().unwrap();
         records
@@ -1019,19 +1341,21 @@ mod tests {
             difficulty: DailyDifficulty::Medium, threshold: 6, progress: 2, completed: false });
         let catalog = records(&challenge_catalog(season3(), &mut IdTable::default(), &prog, &[]));
         let daily: Vec<_> = catalog.iter().filter(|record| record.1 == ChallengeCategory::Daily as i32).collect();
-        assert_eq!(daily, [&(0, 0, false, Some((100, 86_500))), &(2, 0, false, None)]);
+        // The daily challenge has no parent, like the group record itself: the client lists only ungrouped dailies.
+        assert_eq!(daily, [&(0, 0, false, Some((100, 86_500)), daily[0].4), &(2, 0, false, None, daily[0].4)]);
         let legacy = catalog.iter().filter(|record| record.1 == ChallengeCategory::Legacy as i32);
         assert_eq!(legacy.clone().count(), 2 * config().legacy_challenges.len());
         assert_eq!(legacy.filter(|record| record.2).count(), 1, "only the active group's challenge is opted in");
 
         let update = records(&legacy_update(season3(), &mut IdTable::default(), &prog, &[], &[opt_in.group_uid]));
-        assert_eq!(update, [(opt_in.threshold as i32, ChallengeCategory::Legacy as i32, true, None)]);
+        assert_eq!(update.len(), 1);
+        assert_eq!((update[0].0, update[0].1, update[0].2, update[0].3), (opt_in.threshold as i32, ChallengeCategory::Legacy as i32, true, None));
     }
 
     #[test]
     fn kills_count_toward_their_weapon_class() {
         let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
-        let kill = Kill { weapon: m4a1, melee: false, headshot: true, range: Some(40.), aiming: true, streak: 3 };
+        let kill = Kill { weapon: m4a1, melee: false, headshot: true, range: Some(40.), aiming: true, streak: 3, ..Kill::default() };
         let stats = kill_challenge_stats(&kill);
         for stat in [challenge_stat::KILLS, challenge_stat::HEADSHOT_KILLS, challenge_stat::KILL_SPREES,
             "51BA9EBC62F6B7910003B7AB746B5438", "D00ECC62634D80AF0004911A53CC9F73", "D00ECC62634D89950004910CD7410348"] {
@@ -1046,12 +1370,40 @@ mod tests {
         let smg = Id::from_guid("6ACD23B05EDFD209000331287BAEF969").unwrap();
         let p90_stat = "AABFB299634D719F00060FAC8D35C24B";
         assert!(config().legacy_challenges.iter().any(|challenge| challenge.stat_uid == Id::from_guid(p90_stat).unwrap()));
-        let kill = Kill { weapon: smg, range: Some(4.), melee: false, headshot: false, aiming: false, streak: 1 };
+        let kill = Kill { weapon: smg, range: Some(4.), ..Kill::default() };
         let expected = [challenge_stat::KILLS, "51BA9EBC62F6B7A20003B9C0D647BF32", "D00ECC62634E74740004910F007FB1F6"];
         assert_eq!(kill_challenge_stats(&kill), [expected.as_slice(), &[p90_stat]].concat());
         assert_eq!(kill_challenge_stats(&Kill { aiming: true, ..kill }), expected);
         assert!(!kill_challenge_stats(&Kill { range: None, ..kill }).contains(&p90_stat));
         assert!(!kill_challenge_stats(&Kill { melee: true, ..kill }).contains(&p90_stat));
+    }
+
+    #[test]
+    fn ability_and_gadget_damage_feed_their_own_statistics() {
+        let content = crate::content::get();
+        for skill in [skill_item::TURRET, skill_item::M79, skill_item::SPIDERBOT, skill_item::CHERRY_BOMB, skill_item::BLITZ_SHIELD] {
+            assert_eq!(damage_source(Id::from_guid(skill).unwrap()), DamageSource::Ability, "{skill}");
+        }
+        let gadget = content.factions.values().flat_map(|faction| faction.abilities.iter().copied()).next().unwrap();
+        assert_eq!(damage_source(gadget), DamageSource::Ability);
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        assert_eq!(damage_challenge_stats(m4a1, false, true, 40),
+            [(challenge_stat::STATUS_AFFECTED_DAMAGE, 40), ("AAC2F696634D9A2B0004900DC4B7BF09", 40)]);
+        let cherry = damage_challenge_stats(Id::from_guid(skill_item::CHERRY_BOMB).unwrap(), false, false, 12);
+        assert_eq!(cherry, [(challenge_stat::ABILITY_DAMAGE, 12), (challenge_stat::CHERRY_BOMB_STATUSES, 1)]);
+        assert_eq!(device_damage_stats(m4a1, 30), [(challenge_stat::DEVICE_DAMAGE, 30)]);
+        let turret_kill = kill_challenge_stats(&Kill { weapon: Id::from_guid(skill_item::TURRET).unwrap(), faction: Some(2), ..Kill::default() });
+        assert_eq!(turret_kill, [challenge_stat::KILLS, challenge_stat::LMB_KILLS, "51BA9EBC62FE93D201EB1F14E4132DAE"]);
+    }
+
+    #[test]
+    fn libertad_area_heals_are_told_apart() {
+        let content = crate::content::get();
+        for (item, stat) in [(skill_item::BIOVIDA, challenge_stat::BIOVIDA_HEALING), (skill_item::EL_REMEDIO, challenge_stat::EL_REMEDIO_HEALING)] {
+            let heal = content.ability(Id::from_guid(item).unwrap()).and_then(|ability| ability.mechanic?.area_heal()).expect(item);
+            assert_eq!(healing_stat(heal.status_action), Some(stat));
+        }
+        assert_eq!(healing_stat(Id::NULL), None);
     }
 
     #[test]
@@ -1188,5 +1540,79 @@ mod tests {
         assert_eq!(deltas.get(BADGE_STAT_ON_THE_GO), Some(&5));
         assert_eq!(deltas.get(BADGE_STAT_POST_MORTAL), Some(&1));
         assert!(match_badge_deltas(&Stats::default(), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn prestige_curve_and_wire_events_match_client_codecs() {
+        assert_eq!(prestige_level_from_xp(0), 1);
+        assert_eq!(prestige_level_from_xp(14_499), 1);
+        assert_eq!(prestige_level_from_xp(14_500), 2);
+        assert_eq!(prestige_xp_for_level(30), 29 * 14_500);
+        assert_eq!(prestige_level_from_xp(29 * 14_500), 30);
+        assert_eq!(prestige_level_from_xp(i32::MAX), 291);
+        assert_eq!(config().prestige.tracks.len(), 10);
+
+        let acr = Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap();
+        let lvoa = Id::from_guid("DD5C99645E55AD1200030893AD955D49").unwrap();
+        let state = PrestigeState {
+            is_prestiging: true,
+            can_prestige: false,
+            tokens: 2,
+            locked_track_gear: vec![acr],
+            locked_vault_gear: vec![lvoa],
+            permanent_unlocks: Vec::new(),
+        };
+        for build in crate::build::all() {
+            let mut ids = IdTable::default();
+            let frames = prestige_sync(build, &mut ids, &state);
+            let mut fr = crate::wire::FrameReader::default();
+            fr.push(&frames);
+            let mut last = None;
+            while let Some(frame) = fr.next_frame().unwrap() { last = Some(Message::parse(&frame).unwrap()); }
+            let msg = last.unwrap();
+            assert_eq!(msg.opcode, build.events.prestige_sync.unwrap());
+            let mut r = Reader::new(&msg.body);
+            assert_eq!(r.boolean().unwrap(), true);
+            assert_eq!(r.boolean().unwrap(), false);
+            assert_eq!(r.uint().unwrap(), 2);
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), ids.index(acr).unwrap());
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), ids.index(lvoa).unwrap());
+            assert!(r.finish().is_ok());
+
+            let unlock_frames = prestige_unlock_gear(build, &mut ids, acr, false, false, 1);
+            let mut ur = crate::wire::FrameReader::default();
+            ur.push(&unlock_frames);
+            let mut ulast = None;
+            while let Some(frame) = ur.next_frame().unwrap() { ulast = Some(Message::parse(&frame).unwrap()); }
+            let umsg = ulast.unwrap();
+            assert_eq!(umsg.opcode, build.events.prestige_unlock_gear.unwrap());
+            let mut br = Reader::new(&umsg.body);
+            assert_eq!(br.uint().unwrap(), ids.index(acr).unwrap());
+            assert_eq!(br.boolean().unwrap(), false);
+            assert_eq!(br.boolean().unwrap(), false);
+            assert_eq!(br.uint().unwrap(), 1);
+            assert!(br.finish().is_ok());
+        }
+    }
+
+    #[test]
+    fn weapon_xp_sync_excludes_abilities_and_gadgets() {
+        let acr = Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap();
+        let turret = Id::from_guid("657B1595593EA9AC000034C46FE37752").unwrap();
+        let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
+        let mut prog = ProgressionData::default();
+        prog.weapons.insert(acr, crate::backend::WeaponProgress { xp: 1500, level: 2 });
+        prog.weapons.insert(turret, crate::backend::WeaponProgress { xp: 3000, level: 3 });
+        prog.weapons.insert(frag, crate::backend::WeaponProgress { xp: 1500, level: 2 });
+
+        let build = crate::build::season3();
+        let mut ids = IdTable::default();
+        let frames = weapon_xp_sync(build, &mut ids, LOCAL_PLAYER, &prog);
+        assert!(ids.index(acr).is_some());
+        assert!(ids.index(turret).is_none());
+        assert!(ids.index(frag).is_none());
+        assert!(!frames.is_empty());
     }
 }

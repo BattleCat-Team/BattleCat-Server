@@ -125,7 +125,11 @@
     "cutsceneChange": 115,
     "streamTags": 403,
     "matchPlayer": 35,
-    "pvpScore": 13
+    "pvpScore": 13,
+    "prestigeUnlockGear": 565,
+    "prestigeStartRequest": 566,
+    "prestigeSync": 567,
+    "prestigeTokenCount": 568
   },
   "actions": {
     "navigation": 0,
@@ -387,7 +391,8 @@
       "factionMastery",
       "gameServerLobby",
       "gameServerLobbyLooping",
-      "spiderbotv2"
+      "spiderbotv2",
+      "prestigeSystem"
     ],
     "menuSwitches": [
       "homeScreenTakeoverTexture",
@@ -435,7 +440,16 @@
       "streaming": {
         "manager": "0x1e0",
         "flags": "0x30",
-        "completeMask": "0x10"
+        "loadingMask": "0x8",
+        "completeMask": "0x10",
+        "frontendMap": "0x73b1718",
+        "streamer": "0x990",
+        "streamerWorld": "0x8",
+        "worldMap": "0x10",
+        "streamerLoading": "0x8c8",
+        "streamerEnded": "0x8c9",
+        "progressTarget": "0x9f4",
+        "progress": "0x9f8"
       },
       "context": {
         "cipher": "SubtractRotate",

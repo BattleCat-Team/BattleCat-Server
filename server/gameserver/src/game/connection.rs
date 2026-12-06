@@ -88,6 +88,12 @@ impl Connection {
         if Some(opcode) == self.build.events.legacy_opt_in {
             return Some(legacy_opt_in(&event.message.body));
         }
+        if Some(opcode) == self.build.events.prestige_start_request {
+            return Some(prestige_start_request(&event.message.body));
+        }
+        if Some(opcode) == self.build.events.prestige_unlock_gear {
+            return Some(prestige_unlock_request(&event.message.body));
+        }
         events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
     }
 
@@ -126,4 +132,27 @@ fn legacy_opt_in(body: &[u8]) -> anyhow::Result<Choice> {
     let started = group(r.raw_id()?);
     r.finish()?;
     Ok(Choice::LegacyOptIn { cancelled, started })
+}
+
+/// Client request to start the next Prestige track (S3 566 / S2 562, serializer `2248120`).
+fn prestige_start_request(body: &[u8]) -> anyhow::Result<Choice> {
+    let mut r = crate::wire::Reader::new(body);
+    let action = r.int()?;
+    anyhow::ensure!(action == 1, "unexpected prestige start action {action}");
+    r.finish()?;
+    Ok(Choice::PrestigeStart(None))
+}
+
+/// Client request to unlock a prestige-locked item with a Prestige Token (S3 565 / S2 561, serializer `22480c0`).
+/// Only the requested item UID is read; lock status, list membership and token count are validated by the backend.
+fn prestige_unlock_request(body: &[u8]) -> anyhow::Result<Choice> {
+    use crate::wire::Id;
+    let mut r = crate::wire::Reader::new(body);
+    let item = r.raw_id()?;
+    let _unlock_all_vault = r.boolean()?;
+    let _is_vault = r.boolean()?;
+    let _tokens = r.uint()?;
+    r.finish()?;
+    anyhow::ensure!(item != Id::NULL, "prestige unlock item must not be null");
+    Ok(Choice::PrestigeUnlock { item, result: None })
 }
