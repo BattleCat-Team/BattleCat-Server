@@ -30,6 +30,7 @@ mod player;
 pub mod plausibility;
 pub(crate) mod playlists;
 pub mod practice;
+pub mod progression;
 pub(crate) mod gameplay;
 mod practice_horde;
 mod practice_stations;
@@ -92,6 +93,12 @@ pub enum Choice {
     Outfit { character: Id, outfit: Id, faction: i32, sequence: u32 },
     /// A custom loadout edit and the loadout it results in.
     Loadout(Box<(Edit, CustomLoadout)>),
+    /// The legacy challenge group the player cancelled and the one they started, if any.
+    LegacyOptIn { cancelled: Option<Id>, started: Option<Id> },
+    /// Client requested starting the next Prestige track; backend fills in the updated PrestigeState.
+    PrestigeStart(Option<crate::backend::PrestigeState>),
+    /// Client requested unlocking a prestige-locked gear item with a Prestige Token.
+    PrestigeUnlock { item: Id, result: Option<crate::backend::PrestigeUnlockAnswer> },
 }
 
 /// A stand-in replaying the player's own input: its entity, the newest relayed sequence and its
@@ -175,6 +182,25 @@ pub struct Member {
     match_roster: Vec<match_roster::Entry>,
     /// This player's match totals, shown in every member's roster.
     stats: match_roster::Stats,
+    /// Weapon XP accumulated per weapon item UID during the current match.
+    match_weapon_xp: HashMap<Id, u32>,
+    match_character_xp: HashMap<Id, u32>,
+    match_medal_kills: HashMap<Id, u32>,
+    match_badge_stats: HashMap<&'static str, u32>,
+    /// Challenge statistics that follow the player's state over time: sprint time not yet a whole second, the score
+    /// already credited to a faction, the Ghillie Suit's 3 s grace and the last primary/sidearm swap.
+    sidearm_sprint_ms: u64,
+    faction_scored: i32,
+    camo_until: u64,
+    held_weapon: Option<Id>,
+    switched_at: Option<u64>,
+    /// Player XP and level at the moment this member joined the match (for post-match delta and early-leave persistence).
+    match_start_xp: i32,
+    match_start_level: i32,
+    /// True once `send_results` persisted this match's progression to the backend.
+    match_persisted: bool,
+    /// Alive playtime per faction (milliseconds) during the current match.
+    faction_playtime_ms: HashMap<i32, u64>,
     /// This player's latest death record until they react to it.
     death_record: Option<Id>,
     mvp_emoji: Option<(usize, Id)>,
@@ -234,16 +260,169 @@ impl Member {
             }
             practice
         });
+        let match_start_xp = player.progression.xp.max(0);
+        let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
             latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            match_character_xp: HashMap::new(), match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
+            sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
     }
 
     pub fn conn(&self) -> usize {
         self.conn
+    }
+
+    /// Adds to a challenge statistic the match saves; bots keep none.
+    pub(super) fn count_stat(&mut self, stat: &'static str, amount: u32) {
+        if amount > 0 && self.brain.is_none() { *self.match_badge_stats.entry(stat).or_default() += amount; }
+    }
+
+    /// Awards player XP live during a match and returns the `xpUpdate` wire frames (S3 440 / S2 439),
+    /// which update the client's XP bar and automatically fire the Player Level Up HUD popup on level gain.
+    pub(super) fn award_player_xp(&mut self, amount: i32) -> Vec<u8> {
+        if amount <= 0 || self.brain.is_some() || self.world.kind != WorldKind::Match { return Vec::new(); }
+        let xp_after = self.player.progression.xp.max(0).saturating_add(amount);
+        let level_after = progression::player_level_from_xp(xp_after);
+        self.player.progression.xp = xp_after;
+        self.player.progression.level = level_after;
+        let character = self.gameplay.as_ref().and_then(|g| g.player.applied?.character);
+        let mut character_xp = 0;
+        let mut leveled_character = None;
+        if self.build.codec == crate::build::Codec::Season3 && self.world.kind == WorldKind::Match
+            && let Some(character) = character.filter(|id| progression::config().character_mastery.contains_key(id))
+        {
+            *self.match_character_xp.entry(character).or_default() += amount as u32;
+            let entry = self.player.progression.character_xp.entry(character).or_insert(0);
+            let old_level = progression::character_level(*entry);
+            *entry = entry.saturating_add(amount as u32);
+            let new_level = progression::character_level(*entry);
+            character_xp = amount;
+            leveled_character = Some((character, (new_level > old_level).then_some(new_level)));
+        }
+        let mut frames = progression::xp_update(
+            self.build, &mut self.ids, world::LOCAL_PLAYER, amount, character_xp, xp_after, level_after,
+            progression::config().player_xp.xp_type_index as i32,
+        );
+        if let Some((character, new_level)) = leveled_character {
+            frames.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+            if let Some(level) = new_level {
+                frames.extend(progression::character_level_up(self.build, &mut self.ids, character, level as i32));
+            }
+        }
+        // Advance Prestige XP & unlock crossed Prestige tier rewards while on an active track.
+        if self.player.progression.prestige.is_prestiging
+            && let Some(track) = progression::prestige_track_for_level(self.player.progression.prestige_level)
+        {
+            let level_before = self.player.progression.prestige_level.max(1);
+            let xp_before = self.player.progression.prestige_xp.max(0);
+            let track_end_level = track.start_level + track.tiers.len() as i32;
+            let track_end_xp = progression::prestige_xp_for_level(track_end_level);
+            let xp_after = xp_before.saturating_add(amount).min(track_end_xp);
+            let gained = (xp_after - xp_before).max(0);
+            if gained > 0 {
+                let level_after = progression::prestige_level_from_xp(xp_after).min(track_end_level);
+                self.player.progression.prestige_xp = xp_after;
+                self.player.progression.prestige_level = level_after;
+                frames.extend(progression::xp_update(
+                    self.build, &mut self.ids, world::LOCAL_PLAYER, gained, 0, xp_after, level_after,
+                    progression::config().player_xp.prestige_xp_type_index as i32,
+                ));
+                let mut unlocked_all_vault = false;
+                let mut tokens_changed = false;
+                for tier in &track.tiers {
+                    if tier.level < level_before || tier.level >= level_after { continue; }
+                    if let Some(item_uid) = tier.item_uid {
+                        let before_len = self.player.progression.prestige.locked_track_gear.len();
+                        self.player.progression.prestige.locked_track_gear.retain(|&id| id != item_uid);
+                        if self.player.progression.prestige.locked_track_gear.len() != before_len {
+                            let tokens = self.player.progression.prestige.tokens;
+                            frames.extend(progression::prestige_unlock_gear(
+                                self.build, &mut self.ids, item_uid, false, false, tokens,
+                            ));
+                        }
+                    }
+                    if tier.tokens > 0 {
+                        self.player.progression.prestige.tokens = self.player.progression.prestige.tokens.saturating_add(tier.tokens);
+                        tokens_changed = true;
+                    }
+                    if tier.unlock_all_gun_vault {
+                        unlocked_all_vault = true;
+                        self.player.progression.prestige.locked_track_gear.clear();
+                        self.player.progression.prestige.locked_vault_gear.clear();
+                    }
+                }
+                if tokens_changed {
+                    frames.extend(progression::prestige_token_count(self.build, self.player.progression.prestige.tokens));
+                }
+                if unlocked_all_vault {
+                    let tokens = self.player.progression.prestige.tokens;
+                    frames.extend(progression::prestige_unlock_gear(
+                        self.build, &mut self.ids, Id::NULL, true, true, tokens,
+                    ));
+                }
+                if level_after >= track_end_level {
+                    self.player.progression.prestige.is_prestiging = false;
+                    self.player.progression.prestige.tokens = 0;
+                    self.player.progression.prestige.locked_track_gear.clear();
+                    self.player.progression.prestige.locked_vault_gear.clear();
+                    self.player.progression.prestige.can_prestige =
+                        progression::prestige_track_for_level(level_after).is_some();
+                    frames.extend(progression::prestige_sync(
+                        self.build, &mut self.ids, &self.player.progression.prestige,
+                    ));
+                }
+            }
+        }
+        frames
+    }
+
+    fn award_weapon_medals(&mut self, weapon: Id, conditions: [(progression::MedalCondition, bool); 4]) -> (u32, Vec<u8>) {
+        if self.brain.is_some() || self.world.kind != WorldKind::Match { return (0, Vec::new()); }
+        let Some(medals) = progression::config().weapon_medals.get(&weapon) else { return (0, Vec::new()); };
+        let mut frames = Vec::new();
+        let mut xp = 0;
+        let mut completions = Vec::new();
+        for (condition, met) in conditions {
+            let Some(medal) = medals.get(&condition).filter(|_| met) else { continue; };
+            let count = self.match_medal_kills.entry(medal.stat_uid).or_default();
+            *count += 1;
+            let completed = *count % medal.threshold == 0;
+            frames.extend(score_feedback::pvp_stat_update(self.build, &mut self.ids, medal.stat_uid, *count));
+            if completed {
+                xp += medal.xp_reward;
+                completions.push(medal);
+            }
+        }
+        frames.extend(progression::weapon_medal_completions(self.build, &mut self.ids, &completions));
+        (xp, frames)
+    }
+
+    /// Awards weapon XP live during a match, updating the client's weapon XP map & fractional level ring
+    /// (S3 47 / S2 44) and firing the Weapon Level Up HUD popup (S3 506) whenever the integer level increases.
+    pub(super) fn award_weapon_xp(&mut self, weapon: Id, amount: u32) -> Vec<u8> {
+        // Only real firearms (with a WeaponGroup in ammo.json) track weapon XP/levels, and only in matches;
+        // abilities (e.g. Highwaymen turret), ultimates, gadgets and melee do not.
+        if amount == 0 || weapon == Id::NULL || self.brain.is_some()
+            || self.world.kind != WorldKind::Match
+            || crate::content::get().weapon_group(weapon).is_none()
+        {
+            return Vec::new();
+        }
+        *self.match_weapon_xp.entry(weapon).or_insert(0) += amount;
+        let entry = self.player.progression.weapons.entry(weapon).or_default();
+        let old_level = entry.level.max(1);
+        entry.xp = entry.xp.saturating_add(amount);
+        let new_level = progression::weapon_level_from_xp(entry.xp);
+        entry.level = new_level;
+        let mut frames = progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression);
+        if new_level > old_level {
+            frames.extend(progression::weapon_level_up(self.build, &mut self.ids, weapon, new_level as i32));
+        }
+        frames
     }
 
     /// The session's measurement of the connection, for the player's hits.
@@ -411,6 +590,7 @@ impl Member {
         let now = self.server_clock();
         self.gameplay.as_ref().map_or_else(Vec::new, |practice| {
             let mut shown = practice.player.abilities.ongoing(now);
+            shown.extend(practice.area_healing.iter().filter_map(|healing| healing.boost_status(now)).map(Shown::Status));
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
             }
@@ -502,6 +682,8 @@ impl Member {
         match choice {
             Choice::Cosmetic(slot, item) => {
                 self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": slot.name(), "item": item.to_guid()}));
+                self.player.cosmetics.retain(|(saved, _)| *saved != slot);
+                self.player.cosmetics.push((slot, item));
                 ("cosmetic-equipped", events::equipped(self.build, slot, item, &mut self.ids))
             }
             Choice::Outfit { character, outfit, faction, sequence } => {
@@ -522,6 +704,35 @@ impl Member {
                 }
                 self.player.loadouts.insert(edit.index, loadout);
                 ("custom-loadout-saved", reply)
+            }
+            Choice::LegacyOptIn { cancelled, started } => {
+                self.log.event("legacy-opt-in", json!({"conn": self.conn, "cancelled": cancelled.map(Id::to_guid),
+                    "started": started.map(Id::to_guid)}));
+                self.player.progression.legacy_opted_in = started;
+                let groups: Vec<Id> = cancelled.into_iter().chain(started).collect();
+                ("legacy-opt-in", progression::legacy_update(self.build, &mut self.ids, &self.player.progression, &self.player.owned, &groups))
+            }
+            Choice::PrestigeStart(state) => {
+                if let Some(state) = state {
+                    self.log.event("prestige-started", json!({"conn": self.conn,
+                        "lockedTrack": state.locked_track_gear.len(), "lockedVault": state.locked_vault_gear.len()}));
+                    self.player.progression.prestige = state;
+                }
+                ("prestige-started", progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige))
+            }
+            Choice::PrestigeUnlock { item, result } => {
+                if let Some(ans) = result {
+                    self.log.event("prestige-gear-unlocked", json!({"conn": self.conn, "item": ans.item_uid.to_guid(),
+                        "isVault": ans.is_vault, "tokens": ans.tokens}));
+                    self.player.progression.prestige = ans.prestige;
+                    ("prestige-gear-unlocked", progression::prestige_unlock_gear(
+                        self.build, &mut self.ids, ans.item_uid, ans.unlock_all_vault, ans.is_vault, ans.tokens,
+                    ))
+                } else {
+                    ("prestige-gear-unlocked", progression::prestige_unlock_gear(
+                        self.build, &mut self.ids, item, false, false, self.player.progression.prestige.tokens,
+                    ))
+                }
             }
         }
     }
@@ -749,6 +960,18 @@ impl Member {
             let faction = crate::content::get().character(character).map_or(self.build.layout.faction_none, |known| known.faction);
             reply.extend(events::preferred_outfit(self.build, character, outfit, faction, 0, &mut self.ids));
         }
+        // Sync career statistics, skill rating, badges, weapon XP and (in menu) last match results.
+        reply.extend(progression::gameplay_statistics_initial(self.build, &mut self.ids, &self.player.progression));
+        reply.extend(progression::challenge_catalog(self.build, &mut self.ids, &self.player.progression, &self.player.owned));
+        reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+        reply.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
+        reply.extend(progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige));
+        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu));
+        if self.world.kind == WorldKind::Menu
+            && let Some(saved) = &self.player.progression.last_match_result
+        {
+            reply.extend(progression::saved_match_results(self.build, &mut self.ids, &self.admission.player.profile, saved));
+        }
         // Opening faction selection builds its tiles from the ownership already received.
         if self.world.kind != WorldKind::Menu {
             reply.extend(team::message(self.build, world::LOCAL_PLAYER, self.team, &self.ids));
@@ -757,9 +980,38 @@ impl Member {
         Some((label, reply))
     }
 
+    /// Why the player may not select a loadout: it uses gear an active Prestige track locks, or an
+    /// unearned challenge reward. Such loadouts are still shown so the player keeps the setup.
+    fn loadout_lock(&self, loadout: loadout::LoadoutId) -> Option<&'static str> {
+        let prestige = &self.player.progression.prestige;
+        let (primary, secondary, gadget, items) = match loadout {
+            loadout::LoadoutId::Custom(index) => {
+                let custom = self.custom_loadout(index);
+                let l = &custom.loadout;
+                let items: Vec<Id> = [&l.primary, &l.secondary].into_iter()
+                    .flat_map(|weapon| std::iter::once(weapon.item).chain(weapon.attachments.iter().copied()))
+                    .chain([l.skill, l.gadget]).collect();
+                (l.primary.item, l.secondary.item, Some(l.gadget), items)
+            }
+            loadout::LoadoutId::Preset(id) => {
+                let preset = crate::content::get().loadouts.iter().find(|l| l.id == id)?;
+                let items = [Some(preset.primary.item_type), Some(preset.secondary.item_type), preset.gadget].into_iter().flatten().collect();
+                (preset.primary.item_type, preset.secondary.item_type, preset.gadget, items)
+            }
+            loadout::LoadoutId::Admin => return None,
+        };
+        if prestige.is_prestiging && (prestige.is_locked(primary) || prestige.is_locked(secondary) || gadget.is_some_and(|g| prestige.is_locked(g))) {
+            return Some("loadout contains prestige-locked gear");
+        }
+        items.iter().any(|item| self.player.challenge_locked.contains(item)).then_some("loadout contains a locked challenge reward")
+    }
+
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
         match loadout::selected(&event.message.body, self.build.custom_loadouts.count) {
             Ok(Some(Selection::Now(loadout))) => {
+                if let Some(reason) = self.loadout_lock(loadout) {
+                    return self.rejected(event, anyhow::anyhow!(reason));
+                }
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 let reply = match self.gameplay.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
@@ -774,6 +1026,9 @@ impl Member {
                 Some((self.gameplay_label("practice-match-start", "match-player-start"), reply))
             }
             Ok(Some(Selection::OnRespawn(loadout))) => {
+                if let Some(reason) = self.loadout_lock(loadout) {
+                    return self.rejected(event, anyhow::anyhow!(reason));
+                }
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 match self.gameplay.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
@@ -838,7 +1093,7 @@ fn equipped_cosmetic(build: &Build, saved: &[(Slot, Id)], slot: Slot) -> Id {
 }
 
 fn equipped_cosmetics(build: &Build, saved: &[(Slot, Id)]) -> Vec<(Slot, Id)> {
-    Slot::ALL.into_iter().filter_map(|slot| {
+    Slot::ALL.into_iter().chain(Slot::BADGES).filter_map(|slot| {
         let item = saved.iter().find(|(saved, _)| *saved == slot).map(|&(_, item)| item);
         item.or_else(|| build.default_cosmetics.get(&slot).copied()).map(|item| (slot, item))
     }).collect()
@@ -849,6 +1104,22 @@ mod tests {
     use super::*;
     use crate::build::season3;
     use std::time::Duration;
+
+    #[test]
+    fn a_loadout_with_a_locked_challenge_reward_is_kept_but_not_selectable() {
+        let build = season3();
+        let world = World { kind: WorldKind::Menu, map: Id::NULL };
+        let folder = std::env::temp_dir().join(format!("battlecat-challenge-lock-{}", std::process::id()));
+        let locked = Id { low: 0x93, high: 0x52 };
+        let mut custom = CustomLoadout::new(&build.custom_loadouts.default);
+        custom.loadout.secondary.item = locked;
+        let player = PlayerData { loadouts: HashMap::from([(1, custom)]), challenge_locked: std::collections::HashSet::from([locked]), ..PlayerData::default() };
+        let member = Member::new(build, world, IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            EventLog::open(&folder).unwrap(), 1, practice::Settings::default(), player, playlists::defaults(build));
+        assert_eq!(member.custom_loadout(1).loadout.secondary.item, locked, "the loadout is still sent");
+        assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(1)), Some("loadout contains a locked challenge reward"));
+        assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(0)), None);
+    }
 
     #[test]
     fn a_retried_menu_ready_does_not_reinitialize_the_world() {
@@ -1037,13 +1308,18 @@ mod tests {
             for kind in [WorldKind::Menu, WorldKind::Practice] {
                 let world = World { kind, map: if kind == WorldKind::Menu { world.map } else { crate::content::get().practice_zone.map } };
                 let player = world::LocalPlayer { team: member.team, ..world.player(build) };
+                let expected_player = world::LocalPlayer {
+                    player_level: member.player.progression.level.max(1),
+                    prestige_level: member.player.progression.prestige_level.max(1),
+                    ..player
+                };
                 let (ids, frames) = world.bootstrap(build, &token, &member.player, player, &member.playlists).unwrap();
                 let mut reader = FrameReader::default(); reader.push(&frames);
                 let info = std::iter::from_fn(|| reader.next_frame().unwrap())
                     .map(|frame| Message::parse(&frame).unwrap()).find(|message| message.opcode == build.events.world_info).unwrap();
                 let mut slots = vec![CustomLoadout::new(&build.custom_loadouts.default); build.custom_loadouts.count];
                 slots[1] = expected.clone();
-                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &player,
+                assert_eq!(info, Message::parse(&world_info::event(build, world.map, &expected_player,
                     kind == WorldKind::Menu, &slots, &ids)).unwrap());
             }
         }

@@ -83,12 +83,13 @@ impl Plan {
     /// S2 playlists have no `myRejoinMatchmaking`: its post-game handler (`2f7abd0`) queues again for any match playlist
     /// it finds in the catalog. Naming no playlist there releases it as S3's cleared flag does.
     pub(super) fn results(&self, build: &Build, ids: &crate::wire::IdTable, scores: [i32; 2], winners: &[Team], local: Option<Team>,
-        rows: &[match_info::ResultRow<'_>]) -> Vec<u8> {
+        xp: (i32, i32, i32, i32), rows: &[match_info::ResultRow<'_>]) -> Vec<u8> {
         let mut frames = if build.codec == Codec::Season2 {
             match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, Id::NULL)
         } else { Vec::new() };
-        frames.extend(match_info::match_results(build, ids, &match_info::Results { mode: self.mode, map: self.map, teams: &self.teams(),
-            score_limit: self.rules.score_limit, scores, winners, local, rows }));
+        let (xp_before, xp_after, level_before, level_after) = xp;
+        frames.extend(match_info::match_results(build, ids, &match_info::Results { match_id: self.id, mode: self.mode, map: self.map, teams: &self.teams(),
+            score_limit: self.rules.score_limit, scores, winners, local, xp_before, xp_after, level_before, level_after, rows }));
         frames
     }
 
@@ -573,9 +574,9 @@ mod tests {
         for build in [season2(), season3()] {
             let plan = test_plan(build, 1, 0, 0, 2);
             let mut ids = crate::wire::IdTable::default();
-            ids.add(&[Id::NULL]);
+            ids.add(&[Id::NULL, plan.id]);
             ids.add(&match_info::match_ids(plan.mode, plan.map));
-            let frames = plan.results(build, &ids, [0, 0], &[], Some(Team::Alpha), &[]);
+            let frames = plan.results(build, &ids, [0, 0], &[], Some(Team::Alpha), (0, 0, 0, 0), &[]);
             let mut reader = crate::wire::FrameReader::default();
             reader.push(&frames);
             let first = reader.next_frame().unwrap().map(|frame| crate::wire::Message::parse(&frame).unwrap());

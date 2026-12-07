@@ -1,6 +1,7 @@
 // Loopback inventory console: one command per line; replies are `ok <json>` or `error <message>`.
 import net from "node:net";
 import { createInventory } from "./inventory.js";
+import { createProgression } from "./progression.js";
 
 const HELP = [
   "help | players",
@@ -8,16 +9,34 @@ const HELP = [
   "session <sessionId> <profile> <appBuildId>: checks whether an admitted game session is still authorized",
   "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
-  "reset <profile>: empties the player's inventory, equipped cosmetics and custom loadouts",
+  "reset <profile>: empties the player's inventory, equipped cosmetics, custom loadouts and progression",
   "delete <profile>: deletes the player with all their data; the name can sign in again as a new profile",
   "ban <profile> | unban <profile>: a banned player cannot sign in, and connected sessions end at their next check",
   "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
+  "select-loadout <profile> <appBuildId> <custom|preset> <index|UID>: remembers the last selected loadout",
+  "progression <profile>: player level/XP, weapon levels/XP, career stats, skill rating, badges and last match result",
+  "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
+  "grant-xp <profile> <amount>: grants BattleCatXP to a player",
+  "legacy-opt-in <profile> <group UID|none>: makes an opt-in legacy challenge group the active one",
+  "relock-challenges <profile>: revokes the legacy challenge rewards the player has not earned",
+  "grant-weapon-xp <profile> <weapon UID> <amount>: grants WeaponXP and checks mastery skin unlocks",
+  "grant-character-xp <profile> <character UID> <amount>: grants character XP and checks mastery rewards",
+  "prestige-start <profile> <appBuildId>: starts the player's next Prestige track and locks non-starting gear",
+  "prestige-unlock <profile> <item UID>: spends one Prestige Token to unlock a prestige-locked weapon or gadget",
+  "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
+  "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
   "The last argument takes the rest of the line.",
 ];
 const MAX_LINE = 16384;
+const MAX_MATCH_LINE = 131072;
+const MATCH_COMMAND = /^\s*match-complete[ \t]/u;
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
+
+function exceedsLineLimit(line) {
+  return Buffer.byteLength(line) > (MATCH_COMMAND.test(line) ? MAX_MATCH_LINE : MAX_LINE);
+}
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
 /// may contain spaces.
@@ -38,6 +57,7 @@ export function createConsole({ address, auth, config, logger }) {
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
   const inventory = createInventory(auth, config);
+  const progression = createProgression(auth, inventory);
   const commands = {
     "debug-profile": (name) => {
       const user = auth.debugProfile(name);
@@ -60,6 +80,18 @@ export function createConsole({ address, auth, config, logger }) {
     player: (profile, build) => inventory.player(profile, build),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
+    "select-loadout": (profile, build, kind, value) => (inventory.selectLoadout(profile, build, kind, value), {}),
+    progression: (profile) => progression.get(profile),
+    "match-complete": (profile, json) => progression.recordMatch(profile, json),
+    "grant-xp": (profile, amount) => progression.grantXp(profile, amount),
+    "legacy-opt-in": (profile, group) => progression.legacyOptIn(profile, group),
+    "relock-challenges": (profile) => progression.relockChallenges(profile),
+    "grant-weapon-xp": (profile, weaponUid, amount) => progression.grantWeaponXp(profile, weaponUid, amount),
+    "grant-character-xp": (profile, character, amount) => progression.grantCharacterXp(profile, character, amount),
+    "prestige-start": (profile, build) => progression.startPrestige(profile, build),
+    "prestige-unlock": (profile, itemUid) => progression.unlockPrestigeGear(profile, itemUid),
+    "grant-prestige-xp": (profile, amount) => progression.grantPrestigeXp(profile, amount),
+    "reset-progression": (profile, spec) => progression.reset(profile, spec),
   };
 
   function run(line) {
@@ -81,7 +113,7 @@ export function createConsole({ address, auth, config, logger }) {
       buffer += chunk;
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = buffer.slice(0, end);
-        if (Buffer.byteLength(line) > MAX_LINE) { socket.destroy(); return; }
+        if (exceedsLineLimit(line)) { socket.destroy(); return; }
         // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
         if (HTTP_REQUEST.test(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
@@ -90,7 +122,7 @@ export function createConsole({ address, auth, config, logger }) {
         catch (error) { answer = `error ${error.message}\n`; }
         socket.write(answer);
       }
-      if (Buffer.byteLength(buffer) > MAX_LINE) socket.destroy();
+      if (exceedsLineLimit(buffer)) socket.destroy();
     });
   });
   return { server, host, port };

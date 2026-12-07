@@ -16,6 +16,8 @@ import { createStoreService } from "../src/ubiservices/store.js";
 const CATALOG_URL = new URL(`https://localhost/v1/spaces/${ubi.SPACE_ID}/items/all`);
 const INVENTORY_URL = new URL(`https://localhost/v1/profiles/c0d3c0d3-c0d3-c0d3-c0d3-c0d3c0d3c0d3/inventory?spaceId=${ubi.SPACE_ID}`);
 const builds = Object.keys(storeItems.STORE_ITEMS);
+const CHALLENGE_REWARDS = new Set(JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url), "utf8"))
+  .legacyChallenges.flatMap(({ rewardStoreUids }) => rewardStoreUids));
 const released = (build) => storeItems.STORE_ITEMS[build].filter((item) => !item.unreleased);
 const logger = { info() {} };
 
@@ -150,7 +152,7 @@ test("preferred outfits are kept per character; revoked items fall back to the d
 test("custom loadouts name only owned store items and are kept per build", (t) => {
   const { auth, profile } = fixture(t);
   const inventory = createInventory(auth, { unlocks: [] });
-  const weapon = released("main_1963").find((item) => item.category === "Weapons" && !item.default).item;
+  const weapon = released("main_1963").find((item) => item.category === "Weapons" && !item.default && !CHALLENGE_REWARDS.has(item.store)).item;
   const loadout = customLoadout;
   const m4a1 = "6ACD23B05EDFC6A500033109DC46488C";
   inventory.saveLoadout(profile, "main_1963", "0", "edit", JSON.stringify(loadout(m4a1)));
@@ -169,6 +171,50 @@ test("custom loadouts name only owned store items and are kept per build", (t) =
   assert.deepEqual(inventory.player(profile, "main_1963").loadouts, { 0: loadout(m4a1) }, "a revoked weapon's loadout falls back");
   inventory.reset(profile);
   assert.deepEqual(inventory.player(profile, "main_1963").loadouts, {});
+});
+
+for (const build of builds) {
+  test(`weapons locked by challenges can be replaced one at a time in ${build}`, (t) => {
+    const { auth, profile } = fixture(t);
+    const inventory = createInventory(auth, { unlocks: [] });
+    const entry = customLoadout();
+    const save = (slot, mode, value) => inventory.saveLoadout(profile, build, slot, mode, JSON.stringify(value));
+    const challengeWeapon = (name) => released(build).find((item) => item.name === name && CHALLENGE_REWARDS.has(item.store)).item;
+    const p90 = challengeWeapon("P90");
+    const burstPistol = challengeWeapon("93R");
+    const locked = customLoadout(p90);
+    locked.loadout.secondary.item = burstPistol;
+    inventory.grant(profile, "Weapons");
+    save("0", "edit", locked);
+    assert.ok(!inventory.player(profile, build).challengeLocked.includes(p90));
+    inventory.revoke(profile, "Weapons");
+    const player = inventory.player(profile, build);
+    assert.deepEqual(player.loadouts, { 0: locked });
+    assert.ok(player.challengeLocked.includes(p90));
+    assert.ok(player.challengeLocked.includes(burstPistol));
+    assert.throws(() => save("0", "primary", locked), /is not owned/u);
+    assert.throws(() => save("1", "edit", locked), /is not owned/u);
+    const repair = structuredClone(locked);
+    repair.loadout.primary = entry.loadout.primary;
+    assert.throws(() => save("1", "primary", repair), /is not owned/u);
+    assert.deepEqual(save("0", "primary", repair), repair);
+    assert.deepEqual(save("0", "secondary", entry), entry);
+    assert.deepEqual(inventory.player(profile, build).loadouts, { 0: entry });
+  });
+}
+
+test("a weapon swap preserves the other weapon while it is locked by prestige", (t) => {
+  const { auth, profile } = fixture(t);
+  const build = "main_1963";
+  const acr = "6ACD23B05EDFC45A000330FD32B42D10";
+  let state = null;
+  const inventory = createInventory({ ...auth, prestigeState: () => state }, { unlocks: ["Weapons"] });
+  const entry = customLoadout(acr);
+  const save = (mode) => inventory.saveLoadout(profile, build, "0", mode, JSON.stringify(entry));
+  save("edit");
+  state = JSON.stringify({ isPrestiging: true, lockedTrackGear: [acr] });
+  assert.throws(() => save("primary"), /locked by prestige/u);
+  assert.deepEqual(save("secondary"), entry);
 });
 
 test("native default weapons and outfits work without grants while locked items still require ownership", (t) => {
@@ -353,7 +399,9 @@ test("a reset empties the player's inventory, cosmetics and loadouts; deleting r
     tags: "[]", obj: "{}" });
   inventory.reset(profile);
   const badges = released("main_1963").filter((item) => item.category === "Badges").map((item) => item.store);
-  assert.deepEqual(inventory.player(profile, "main_1963"), { owned: badges, cosmetics: {}, loadouts: {} });
+  const { challengeLocked, ...player } = inventory.player(profile, "main_1963");
+  assert.deepEqual(player, { owned: badges, cosmetics: {}, loadouts: {}, selectedLoadout: null });
+  assert.ok(challengeLocked.length > 0, "every challenge reward is locked again");
   assert.equal(auth.listEntities(profile, ubi.SPACE_ID).length, 1, "a reset keeps the profile's saves");
   inventory.grant(profile, "PlayerCards");
   inventory.remove(profile);
@@ -452,6 +500,9 @@ test("the console answers one command per line on loopback", async (t) => {
   assert.match(await ask("grant"), /^error grant takes 2 arguments/u);
   assert.match(await ask("drop everything"), /^error unknown command/u);
   assert.match(await ask("delete nobody"), /^error no player nobody/u);
+  const complete = await ask(`match-complete ${profile} {"xpGained":100,${" ".repeat(17000)}"kills":1}`);
+  assert.match(complete, /^ok /u, "match results can exceed the ordinary command limit");
+  assert.equal(JSON.parse(complete.slice(3)).xpAfter, 100);
   assert.throws(() => createConsole({ address: "0.0.0.0:20098", auth, config: {}, logger }), /loopback/u);
 });
 

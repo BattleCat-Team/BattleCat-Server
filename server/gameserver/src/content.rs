@@ -119,6 +119,17 @@ pub enum Mechanic {
     FlashShield(crate::game::skills::FlashShieldConfig),
 }
 
+impl Mechanic {
+    /// The healing area a thrown or deployed ability leaves.
+    pub fn area_heal(self) -> Option<AreaHeal> {
+        match self {
+            Self::ThrownScript(thrown) => thrown.area_heal,
+            Self::DeployedNpc(npc) => npc.area_heal,
+            _ => None,
+        }
+    }
+}
+
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -660,6 +671,7 @@ pub struct Incinerator {
     /// The graph's `DoMultiRayCast` result: hit, entity, position, sent by the owner's client every 100 ms.
     pub impact_node: i32,
     pub proxy_script: Id,
+    pub flame_script: Id,
     /// Replicated `BattleCat/DroneStrike_IsMoving`: the flame graph spawns fire patches only while it is true.
     pub moving_metadata: i32,
     /// Replicated `BattleCat/ProxyEntity_BoundSkill` on the proxy: its graph starts the flame graph once

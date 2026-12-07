@@ -97,16 +97,16 @@ struct Definition<'a> {
 
 fn definition(build: &Build, ids: &IdTable, info: Definition<'_>) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
-    write_definition(&mut w, build.codec, &info);
+    write_definition(&mut w, build.codec, &info, Id::NULL);
     w.id(info.playlist);
     w.into_message(build.events.match_info)
 }
 
 /// The common match definition (S3 266be00); MatchInfo adds the playlist after it.
-fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>) {
+fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>, match_id: Id) {
     let season3 = codec == Codec::Season3;
     w.id(info.mode);
-    w.id(Id::NULL);
+    w.id(match_id);
     w.int(info.mode_type);
     w.int(0);
     info.mode_name.write(w);
@@ -308,7 +308,15 @@ pub(super) struct ResultRow<'a> {
     pub profile: &'a str,
     pub name: &'a str,
     pub team: super::team::Team,
+    /// `BCShared:PlayerFactions` of the character the player last played (record +592, the scoreboard's faction icon).
+    pub faction: i32,
     pub stats: super::match_roster::Stats,
+    /// Player account level shown on the scoreboard and lineup (defaults to 1).
+    pub level: i32,
+    /// Player Prestige level shown on the scoreboard and lineup (0 when not prestiged).
+    pub prestige_level: i32,
+    /// Whether the player is on an active Prestige track (record +768, read by GetMatchResultAgentInfo).
+    pub is_prestiging: bool,
     /// What the post-game lineup dresses and arms the player's display character with; none before a loadout.
     pub outfit: Option<Id>,
     pub weapon: Option<&'a crate::content::LoadoutWeapon>,
@@ -439,6 +447,7 @@ fn highlights(rows: &[&ResultRow<'_>]) -> Vec<Highlight> {
 
 /// What a match result shows to one recipient.
 pub(super) struct Results<'a> {
+    pub match_id: Id,
     pub mode: &'a MatchMode,
     pub map: &'a MatchMap,
     pub teams: &'a [TeamLayout<'a>],
@@ -446,6 +455,10 @@ pub(super) struct Results<'a> {
     pub scores: [i32; 2],
     pub winners: &'a [super::team::Team],
     pub local: Option<super::team::Team>,
+    pub xp_before: i32,
+    pub xp_after: i32,
+    pub level_before: i32,
+    pub level_after: i32,
     pub rows: &'a [ResultRow<'a>],
 }
 
@@ -476,8 +489,8 @@ pub(super) fn rank(stats: &super::match_roster::Stats) -> impl Ord + use<> {
     (std::cmp::Reverse(stats.kills), std::cmp::Reverse(stats.damage), stats.deaths)
 }
 
-/// The match result the post-game screens list (S3 285, retained by `115a570`; S2 281). The top-level personal bests and the
-/// XP block stay zero: there is no progression yet. Teams list their players best first, and the MVP team is the
+/// The match result the post-game screens list (S3 285, retained by `115a570`; S2 281). The top-level personal bests
+/// and XP booster contributions stay zero. Teams list their players best first, and the MVP team is the
 /// team whose first player is the best (`264e9e0` takes that team's first player).
 pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>) -> Vec<u8> {
     use super::team::native;
@@ -493,7 +506,9 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
     for _ in 0..8 { w.int(0); } // Best score and XP overall and per category.
     w.uint(0); // Best XP per award.
     w.uint(1); // One result.
-    for value in [0, 0, 0, 0, 0, 0, local, other] { w.int(value); } // Levels and XP before and after, then the scores.
+    for value in [results.level_before, results.xp_before, results.level_after, results.xp_after, 0, 0, local, other] {
+        w.int(value);
+    } // Levels and XP before and after, then the scores.
     for _ in 0..3 {
         for _ in 0..4 { w.int(0); }
         w.uint(0);
@@ -512,7 +527,8 @@ pub(super) fn match_results(build: &Build, ids: &IdTable, results: &Results<'_>)
         w.int(-1);
     }
     for _ in 0..3 { w.boolean(false); }
-    write_definition(&mut w, build.codec, &played(results.mode, Some(results.map), results.teams, results.score_limit, Id::NULL));
+    write_definition(&mut w, build.codec, &played(results.mode, Some(results.map), results.teams, results.score_limit, Id::NULL),
+        results.match_id);
     w.uint(0);
     for _ in 0..build.layout.result_trailer_ints { w.int(0); }
     for _ in 0..build.layout.result_trailer_lists { w.uint(0); }
@@ -527,7 +543,7 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
     // A literal text's line is -1 (S3 literal setter 676bb0); this reader takes it unsigned.
     LocText { guid: super::match_roster::LITERAL_NAME, text: row.name, line_version: u32::MAX }.write(w);
     LocText::EMPTY.write(w);
-    w.int(0);
+    w.int(row.faction);
     w.id(Id::NULL);
     w.id(row.outfit.unwrap_or(Id::NULL)); // Record +616, the lineup's player outfit (`19dc000` pin 40).
     // Record +640/+644/+700/+648, the lineup highlight (`194e430`): type, variant, value and name.
@@ -568,9 +584,13 @@ fn write_result_row(w: &mut Writer, build: &Build, row: &ResultRow<'_>, highligh
         stats[index] = value as f32;
     }
     for value in stats { w.float(value); }
-    w.int(1); // Level (record +372); without progression every player is level 1, the client's own default.
-    for _ in 0..build.layout.result_row_ints { w.int(-1); }
-    w.boolean(false);
+    w.int(row.level.max(1)); // Level (record +372, XPTypes::BattleCatXP = 8 -> offset 0)
+    for index in 0..build.layout.result_row_ints {
+        // index 2 is XPTypes::PrestigeXP = 11 (record +384, read by GetMatchResultAgentLevel).
+        let value = if index == 2 && row.prestige_level > 0 { row.prestige_level } else { -1 };
+        w.int(value);
+    }
+    w.boolean(row.is_prestiging);
 }
 
 /// Assets store rows; Snowdrop serializes the four matrix columns, including translation last.
@@ -621,7 +641,7 @@ mod tests {
     fn highlights_follow_the_original_thresholds_and_priorities() {
         use crate::game::match_roster::Stats;
         use crate::game::team::Team;
-        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, outfit: None, weapon: None };
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, faction: 0, stats, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None };
         let rows = [row(Team::Alpha, Stats { kills: 9, deaths: 2, longest_streak: 6, ..Stats::default() }),
             row(Team::Alpha, Stats { kills: 6, deaths: 6, damage: 1500, ..Stats::default() }),
             row(Team::Bravo, Stats { kills: 2, deaths: 7, ..Stats::default() })];
@@ -635,7 +655,7 @@ mod tests {
     fn mode_result_stats_and_highlights_match_native_indices() {
         use crate::game::match_roster::Stats;
         use crate::game::team::Team;
-        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, stats, outfit: None, weapon: None };
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, faction: 0, stats, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None };
         let rows = [
             row(Team::Alpha, Stats { tokens_collected: 14, time_as_hvt: 20, ..Stats::default() }),
             row(Team::Alpha, Stats { time_as_hvt: 45, ..Stats::default() }),
@@ -717,13 +737,13 @@ mod tests {
         ids.add(&HIGHLIGHT_RULES.iter().map(|rule| rule.name.guid).collect::<Vec<_>>());
         let teams = [TeamLayout { name: "Alpha", capacity: 2, bots: &[] }, TeamLayout { name: "Bravo", capacity: 2, bots: &[] }];
         let rows = [
-            ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha,
-                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, ..Stats::default() }, outfit: Some(outfit), weapon: Some(&g36) },
-            ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo,
-                stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, outfit: None, weapon: None },
+            ResultRow { entity: LOCAL_PLAYER, profile: "0b9a1d4e-4a5f-4c64-9a52-3f2f2d7f1c11", name: "Alpha", team: Team::Alpha, faction: 0,
+                stats: Stats { kills: 3, deaths: 1, damage: 312, damage_received: 100, assists: 1, score: 500, longest_streak: 3, ..Stats::default() }, level: 1, prestige_level: 0, is_prestiging: false, outfit: Some(outfit), weapon: Some(&g36) },
+            ResultRow { entity: remote, profile: "5c3e7a20-91d8-4b0e-8f61-2a7c9e4d6b02", name: "Zwei", team: Team::Bravo, faction: 0,
+                stats: Stats { kills: 1, deaths: 3, damage: 140, damage_received: 312, ..Stats::default() }, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None },
         ];
-        let results = Results { mode, map, teams: &teams, score_limit: mode.rules.as_ref().unwrap().score_limit, scores: [3, 1],
-            winners: &[Team::Alpha], local: Some(Team::Bravo), rows: &rows };
+        let results = Results { match_id: Id::NULL, mode, map, teams: &teams, score_limit: mode.rules.as_ref().unwrap().score_limit, scores: [3, 1],
+            winners: &[Team::Alpha], local: Some(Team::Bravo), xp_before: 0, xp_after: 0, level_before: 0, level_after: 0, rows: &rows };
         let message = Message::parse(&match_results(build, &ids, &results)).unwrap();
         assert_eq!(message.opcode, 285);
         assert_eq!(message.body, fixture!("season3-match-results"));

@@ -635,6 +635,7 @@ impl Gameplay {
                 player.position.angle = heading;
             }
             if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
+            if let Some(sprinting) = batch.sprinting(player.input, checkpoint) { player.sprinting = sprinting; }
             if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
                 && player.position_correction.is_none()
                 && let Some(position) = batch.world_position(player.input, checkpoint, player.origin)

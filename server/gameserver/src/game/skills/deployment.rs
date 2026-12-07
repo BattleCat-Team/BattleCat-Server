@@ -198,7 +198,7 @@ impl Deployment {
     /// Resources the deployment's events reference, in announcement order.
     pub fn resources(npc: &DeployedNpc) -> Vec<Id> {
         let mut resources = vec![npc.deploy_script, npc.equip_script, npc.npc_template, npc.health_attribute];
-        if let Some(drone) = npc.incinerator { resources.extend([drone.proxy_template, drone.proxy_script]); }
+        if let Some(drone) = npc.incinerator { resources.extend([drone.proxy_template, drone.proxy_script, drone.flame_script]); }
         if let Some(weapon_type) = npc.turret.and_then(|turret| turret.weapon_item) {
             resources.extend([crate::game::npc::PLAYER_FACTION, weapon_type]);
         }
@@ -227,7 +227,10 @@ impl Deployment {
     pub fn ids_of(npc: &DeployedNpc, instance: Id, entity: Id) -> Vec<Id> {
         let mut ids = vec![instance, entity];
         if npc.spawn_in_child { ids.push(super::first_child(instance)); }
-        if npc.incinerator.is_some() { ids.extend([Id { low: entity.low + 1, ..entity }, super::first_child(instance)]); }
+        if npc.incinerator.is_some() {
+            let proxy_graph = super::first_child(instance);
+            ids.extend([Id { low: entity.low + 1, ..entity }, proxy_graph, super::first_child(proxy_graph)]);
+        }
         if npc.turret.and_then(|turret| turret.weapon_item).is_some() {
             ids.push(crate::game::npc::turret_weapon_id(instance));
         }
@@ -296,10 +299,20 @@ impl Deployment {
                     let mut w = Writer::with_ids(ids);
                     w.int(1); w.id(actor); w.id(self.spawn_instance()); w.int(drone.proxy_node); w.boolean(false); w.id(proxy);
                     frames.extend(w.into_message(build.events.spawn_result));
-                    frames.extend(super::start(build, proxy, drone.proxy_script, super::first_child(self.instance), ids));
-                    // The owner's deploy graph binds the proxy to the drone only in its own client, and the behavior
-                    // tree sets IsMoving on the server; every client's proxy and flame graphs read them.
+                    let local = actor == crate::game::world::LOCAL_PLAYER;
+                    if !local {
+                        frames.extend(super::start(build, proxy, drone.proxy_script, super::first_child(self.instance), ids));
+                    }
                     frames.extend(events::metadata_sync(build, proxy, &[(drone.bound_metadata, events::MetaValue::Id(self.entity))], ids));
+                    if local {
+                        // The owner's predicted deploy graph already binds the proxy. Start the flame graph
+                        // explicitly so its movement listener is installed before IsMoving arrives.
+                        frames.extend(super::StartRequest {
+                            actor: proxy, scripts: [drone.flame_script, Id::NULL, Id::NULL], instance: self.flame_graph(),
+                            arguments: vec![super::Argument { type_name: "RShared:Agent".to_owned(), text: format!("#{}", self.entity.to_guid()) }],
+                            flags: 0, reused_instance: false,
+                        }.message(ids, build));
+                    }
                     frames.extend(events::metadata_sync(build, self.entity, &[(drone.proxy_metadata, events::MetaValue::Id(proxy)),
                         (drone.moving_metadata, events::MetaValue::Bool(true))], ids));
                 }
@@ -741,7 +754,8 @@ impl Deployment {
         if self.phase == Phase::Flying { return Vec::new(); }
         let mut frames = Vec::new();
         if let Some(proxy) = self.proxy() {
-            frames.extend(super::stop(build, proxy, super::first_child(self.instance), ids));
+            let graph = if actor == crate::game::world::LOCAL_PLAYER { self.flame_graph() } else { super::first_child(self.instance) };
+            frames.extend(super::stop(build, proxy, graph, ids));
             frames.extend(super::stop(build, actor, self.instance, ids));
             frames.extend(events::remove_entity(build, proxy, ids));
         }
@@ -1186,6 +1200,7 @@ mod tests {
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, remedio.entity, remedio.instance]);
         ids.add(&remedio.npc_resources());
         assert_eq!(npc.spawn_height, -0.5);
+        assert_eq!(remedio.deploy_at, request.end.elapsed_ms as u64, "El Remedio deploys at impact");
         assert!(remedio.area_heal(remedio.deploy_at).is_none(), "a flying device heals nobody");
         remedio.update(LOCAL_PLAYER, remedio.deploy_at, 0, season3(), &ids);
         remedio.update(LOCAL_PLAYER, remedio.deploy_at + 1, 0, season3(), &ids);

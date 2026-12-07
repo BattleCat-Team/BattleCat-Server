@@ -320,7 +320,7 @@ pub fn local() -> Vec<Playlist<'static>> {
         enable_kill_cam_replay: true,
         is_onboarding: false,
         is_versus_bots: false,
-        show_progression: false,
+        show_progression: true,
         rejoin_matchmaking: false,
         force_session_creation_timeout_sec: 30,
     };
@@ -457,7 +457,7 @@ mod tests {
             assert_eq!(r.bytes(1).unwrap(), [1]);
             assert_eq!(r.string(64).unwrap(), "");
             if build.codec == Codec::Season3 {
-                assert_eq!(r.bytes(1).unwrap(), [0x01]);
+                assert_eq!(r.bytes(1).unwrap(), [0x09], "kill cam replay and show progression");
                 assert_eq!(r.varint().unwrap(), 30);
             }
             r.finish().unwrap();

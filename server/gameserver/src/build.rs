@@ -96,6 +96,7 @@ pub struct Events {
     pub equip_pose: u16,
     pub equip_player_card: u16,
     pub equip_emoji_pack: u16,
+    pub equip_badge: u16,
     pub generic_command: u16,
     pub playlists: u16,
     pub input_batch: u16,
@@ -105,9 +106,48 @@ pub struct Events {
     /// Agent state snapshot (health, resources, ammunition and stamina).
     pub health_snapshot: u16,
     pub damage_feedback: u16,
+    /// Initial full sync of GameplayStatisticInstance counters, history and career stats (S3 23, S2 20).
+    #[serde(default)]
+    pub gameplay_statistics_initial: Option<u16>,
     /// Live update of GameplayStatisticInstance counters (S3 24, S2 21), driving the HUD killstreak counter.
     #[serde(default)]
     pub gameplay_statistics_update: Option<u16>,
+    /// Weapon XP and weapon level map sync (S3 47, S2 44).
+    #[serde(default)]
+    pub weapon_xp_sync: Option<u16>,
+    /// Character level-up HUD achievement notification popup (S3 505).
+    #[serde(default)]
+    pub character_level_up: Option<u16>,
+    /// Weapon level-up HUD achievement notification popup (S3 506).
+    #[serde(default)]
+    pub weapon_level_up: Option<u16>,
+    /// The local player's record update carrying the character mastery tier (S3 477).
+    #[serde(default)]
+    pub player_record: Option<u16>,
+    /// The local agent's character XP and level map, read by faction mastery (S3 572).
+    #[serde(default)]
+    pub character_xp_sync: Option<u16>,
+    /// Player XP and level update (S3 440, S2 439).
+    #[serde(default)]
+    pub xp_update: Option<u16>,
+    /// Challenge catalog and achievement completion (S3 19, S2 16).
+    #[serde(default)]
+    pub challenge_status: Option<u16>,
+    /// A legacy challenge group opt-in: the cancelled and the started group (S3 530).
+    #[serde(default)]
+    pub legacy_opt_in: Option<u16>,
+    /// Prestige gear unlock via Prestige Token or tier reward (S3 565, S2 561).
+    #[serde(default)]
+    pub prestige_unlock_gear: Option<u16>,
+    /// Client request to start the next Prestige track (S3 566, S2 562).
+    #[serde(default)]
+    pub prestige_start_request: Option<u16>,
+    /// Full Prestige state sync: isPrestiging, canPrestige, tokenCount, locked track/vault gear (S3 567, S2 563).
+    #[serde(default)]
+    pub prestige_sync: Option<u16>,
+    /// Prestige token count update (S3 568, S2 564).
+    #[serde(default)]
+    pub prestige_token_count: Option<u16>,
     /// A player's death for the kill feed: identities, killer and weapon.
     pub death_info: u16,
     /// A victim's emoji reaction to their kill feed entry; the Season 2 counterpart is not reconstructed.
@@ -192,6 +232,7 @@ impl Events {
             Slot::Pose => self.equip_pose,
             Slot::PlayerCard => self.equip_player_card,
             Slot::EmojiPack => self.equip_emoji_pack,
+            Slot::Badge(_) => self.equip_badge,
         }
     }
 

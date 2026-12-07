@@ -85,7 +85,24 @@ impl Connection {
             return requests.iter().rev().find_map(|request| request.preferred_outfit().map(|(character, outfit)|
                 Ok(Choice::Outfit { character, outfit, faction: request.faction, sequence: request.sequence })));
         }
+        if Some(opcode) == self.build.events.legacy_opt_in {
+            return Some(legacy_opt_in(&event.message.body));
+        }
+        if Some(opcode) == self.build.events.prestige_start_request {
+            return Some(prestige_start_request(&event.message.body));
+        }
+        if Some(opcode) == self.build.events.prestige_unlock_gear {
+            return Some(prestige_unlock_request(&event.message.body));
+        }
         events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
+    }
+
+    /// A loadout selection, which the session remembers for the player's next world.
+    pub fn loadout_selection(&self, event: &ClientEvent) -> Option<loadout::LoadoutId> {
+        if event.message.opcode != self.build.events.profile_operation { return None; }
+        match loadout::selected(&event.message.body, self.build.custom_loadouts.count).ok()?? {
+            loadout::Selection::Now(selected) | loadout::Selection::OnRespawn(selected) => Some(selected),
+        }
     }
 
     /// Records a choice the backend saved; later edits apply to it.
@@ -104,4 +121,38 @@ impl Connection {
         self.log.event("client-event-error", json!({"conn": self.conn, "type": event.stream_type,
             "delimiter": event.message.opcode, "error": format!("{error:#}")}));
     }
+}
+
+/// A legacy opt-in request (S3 530, serializer `2431920`): the cancelled group, then the started one.
+fn legacy_opt_in(body: &[u8]) -> anyhow::Result<Choice> {
+    use crate::wire::Id;
+    let mut r = crate::wire::Reader::new(body);
+    let group = |id: Id| (id != Id::NULL).then_some(id);
+    let cancelled = group(r.raw_id()?);
+    let started = group(r.raw_id()?);
+    r.finish()?;
+    Ok(Choice::LegacyOptIn { cancelled, started })
+}
+
+/// Client request to start the next Prestige track (S3 566 / S2 562, serializer `2248120`).
+fn prestige_start_request(body: &[u8]) -> anyhow::Result<Choice> {
+    let mut r = crate::wire::Reader::new(body);
+    let action = r.int()?;
+    anyhow::ensure!(action == 1, "unexpected prestige start action {action}");
+    r.finish()?;
+    Ok(Choice::PrestigeStart(None))
+}
+
+/// Client request to unlock a prestige-locked item with a Prestige Token (S3 565 / S2 561, serializer `22480c0`).
+/// Only the requested item UID is read; lock status, list membership and token count are validated by the backend.
+fn prestige_unlock_request(body: &[u8]) -> anyhow::Result<Choice> {
+    use crate::wire::Id;
+    let mut r = crate::wire::Reader::new(body);
+    let item = r.raw_id()?;
+    let _unlock_all_vault = r.boolean()?;
+    let _is_vault = r.boolean()?;
+    let _tokens = r.uint()?;
+    r.finish()?;
+    anyhow::ensure!(item != Id::NULL, "prestige unlock item must not be null");
+    Ok(Choice::PrestigeUnlock { item, result: None })
 }

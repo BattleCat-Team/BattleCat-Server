@@ -1,14 +1,21 @@
 // Per-player store ownership, cosmetics and custom loadouts. See docs/store.md.
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import storeItems from "./store-items.cjs";
 import buildPolicy from "./build-policy.cjs";
 
 const attachments = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/attachments.json"), "utf8"));
+/// Store UIDs a legacy unlock challenge rewards: until earned they are locked, not missing.
+const CHALLENGE_REWARDS = new Set(JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/progression.json"), "utf8"))
+  .legacyChallenges.flatMap(({ rewardStoreUids }) => rewardStoreUids));
 
 /// Cosmetic slots the client equips through the game server, and the store category an item
 /// of the slot belongs to.
-export const SLOTS = Object.freeze({ pose: "Poses", playerCard: "PlayerCards", emojiPack: "EmojiPacks" });
+export const SLOTS = Object.freeze({
+  pose: "Poses", playerCard: "PlayerCards", emojiPack: "EmojiPacks",
+  "badge.0": "Badges", "badge.1": "Badges", "badge.2": "Badges",
+});
 /// A character's preferred outfit is kept under this prefix and the character's GUID.
 const OUTFIT = "outfit.";
 
@@ -139,6 +146,15 @@ export function createInventory(auth, config) {
     return !item || (counts(item) && (item.default || items.includes(item)));
   }
 
+  /// Item UIDs locked by an active Prestige track (empty when not prestiging).
+  function prestigeLocked(profileId) {
+    const raw = auth.prestigeState?.(profileId);
+    if (!raw) return new Set();
+    const state = JSON.parse(raw);
+    if (!state.isPrestiging) return new Set();
+    return new Set([...(state.lockedTrackGear ?? []), ...(state.lockedVaultGear ?? [])]);
+  }
+
   return Object.freeze({
     owned,
     players: () => auth.listAccounts().map(({ id, username, kind, banned }) => ({ id, name: username, kind, banned: banned === 1 })),
@@ -161,18 +177,29 @@ export function createInventory(auth, config) {
     player(profileId, appBuildId) {
       const items = owned(profileId, appBuildId);
       const { byItem, defaults } = build(appBuildId);
+      const id = account(profileId).id;
       // A cosmetic or loadout with a store item the player no longer owns falls back to the default.
-      const cosmetics = auth.cosmetics(account(profileId).id, appBuildId)
+      // Custom loadouts containing prestige-locked items are preserved so players keep their setups;
+      // equipping/saving prestige-locked gear is enforced separately.
+      const cosmetics = auth.cosmetics(id, appBuildId)
         .filter(({ item }) => canUse(byItem.get(item), items));
-      const loadouts = auth.loadouts(account(profileId).id, appBuildId).map(({ slot, loadout }) => {
+      const loadouts = auth.loadouts(id, appBuildId).map(({ slot, loadout }) => {
         const repaired = normalizeLoadout(JSON.parse(loadout), byItem);
         const json = JSON.stringify(repaired);
         if (json !== loadout) auth.saveLoadout(profileId, appBuildId, slot, json);
         return [slot, repaired];
       })
-        .filter(([, loadout]) => loadoutItems(loadout).every((id) => defaults.has(id) || canUse(byItem.get(id), items)));
+        // A loadout whose only unusable items are unearned challenge rewards stays: the client shows it with
+        // the items locked and the game server refuses to select it.
+        .filter(([, loadout]) => loadoutItems(loadout).every((uid) => defaults.has(uid) || canUse(byItem.get(uid), items)
+          || CHALLENGE_REWARDS.has(byItem.get(uid)?.store)));
+      const ownedStores = new Set(items.map((item) => item.store));
+      const challengeLocked = [...byItem.values()]
+        .filter((item) => CHALLENGE_REWARDS.has(item.store) && !item.default && !ownedStores.has(item.store)).map((item) => item.item);
+      const selected = auth.selectedLoadout(id, appBuildId);
       return { owned: items.map((item) => item.store), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
-        loadouts: Object.fromEntries(loadouts) };
+        loadouts: Object.fromEntries(loadouts), challengeLocked: [...new Set(challengeLocked)],
+        selectedLoadout: selected ? { [selected.kind]: selected.kind === "custom" ? Number(selected.value) : selected.value } : null };
     },
     /// Equips a cosmetic or a character's preferred outfit (slot outfit.<character GUID>). A
     /// store item must belong to the slot's category and be owned; other items (defaults that
@@ -181,14 +208,29 @@ export function createInventory(auth, config) {
       const category = slotCategory(slot);
       if (!/^[0-9A-F]{32}$/u.test(itemUid)) throw new Error("an item UID is 32 hex digits");
       const item = build(appBuildId).byItem.get(itemUid);
+      if (category === "Badges" && !item && itemUid !== "0".repeat(32))
+        throw new Error(`${itemUid} is no Badges item`);
       if (item) {
         if (item.category !== category) throw new Error(`${itemUid} is no ${category} item`);
         if (!canUse(item, owned(profileId, appBuildId))) throw new Error(`${itemUid} is not owned`);
       }
       auth.equip(account(profileId).id, appBuildId, slot, itemUid);
     },
-    /// Saves the custom loadout at `index` (JSON in the game server's layout). Every store item
-    /// it names must be owned.
+    /// Remembers the loadout the player last selected: a custom slot index or a preset loadout UID.
+    /// The game server restores it so the next world's loadout menu opens on the same tab.
+    selectLoadout(profileId, appBuildId, kind, value) {
+      build(appBuildId);
+      if (kind === "custom") {
+        const count = buildPolicy.findBuild(appBuildId).customLoadouts.count;
+        if (!/^(?:0|[1-9]\d*)$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) >= count) throw new Error("a loadout index is out of range");
+      } else if (kind === "preset") {
+        if (!/^[0-9A-F]{32}$/u.test(value)) throw new Error("a preset loadout UID is 32 hex digits");
+      } else {
+        throw new Error("a selected loadout is custom or preset");
+      }
+      auth.selectLoadout(account(profileId).id, appBuildId, kind, value);
+    },
+    /// Saves the custom loadout at `index` (JSON in the game server's layout).
     saveLoadout(profileId, appBuildId, index, mode, json) {
       if (!["edit", "primary", "secondary"].includes(mode)) throw new Error("a loadout save mode is edit, primary or secondary");
       const { byItem, defaults } = build(appBuildId);
@@ -199,14 +241,33 @@ export function createInventory(auth, config) {
       try { loadout = JSON.parse(json); } catch { throw new Error("a loadout is JSON"); }
       validateLoadout(loadout);
       const items = owned(profileId, appBuildId);
+      const id = account(profileId).id;
+      const slot = Number(index);
+      const locked = prestigeLocked(id);
+      const isOwned = (uid) => defaults.has(uid) || canUse(byItem.get(uid), items);
       if (mode !== "edit") {
         const item = loadout.loadout[mode].item;
-        const stored = auth.loadoutWeapon(account(profileId).id, appBuildId, Number(index), mode, item);
+        const stored = auth.loadoutWeapon(id, appBuildId, slot, mode, item);
         const previous = stored ? normalizeWeapon(JSON.parse(stored), byItem) : null;
-        loadout.loadout[mode] = previous && weaponItems(previous).every((id) => defaults.has(id) || canUse(byItem.get(id), items))
+        loadout.loadout[mode] = previous && weaponItems(previous).every((uid) => !locked.has(uid) && isOwned(uid))
           ? previous : { item, attachments: [], mods: [], texture: "" };
       }
       normalizeLoadout(loadout, byItem);
+      let checkedItems = loadoutItems(loadout);
+      if (mode !== "edit") {
+        const saved = auth.loadouts(id, appBuildId).find((row) => row.slot === slot);
+        const current = saved && normalizeLoadout(JSON.parse(saved.loadout), byItem).loadout;
+        const other = mode === "primary" ? "secondary" : "primary";
+        const next = loadout.loadout;
+        // A weapon swap can carry forward locked gear from an untouched slot.
+        const requiresOwnership = (uid, unchanged) => !unchanged
+          || (!locked.has(uid) && !CHALLENGE_REWARDS.has(byItem.get(uid)?.store));
+        const sameWeapon = isDeepStrictEqual(next[other], current?.[other]);
+        checkedItems = weaponItems(next[mode]).concat(
+          weaponItems(next[other]).filter((uid) => requiresOwnership(uid, sameWeapon)),
+          ["skill", "gadget"].filter((key) => requiresOwnership(next[key], next[key] === current?.[key])).map((key) => next[key]),
+        );
+      }
       for (const weapon of [loadout.loadout.primary, loadout.loadout.secondary]) {
         const item = byItem.get(weapon.item);
         if (item && item.category !== "Weapons") throw new Error(`${weapon.item} is no Weapons item`);
@@ -215,10 +276,11 @@ export function createInventory(auth, config) {
           if (mod && !["WeaponSkins", "Reticles"].includes(mod.category)) throw new Error(`${id} is no weapon customization item`);
         }
       }
-      const missing = loadoutItems(loadout).filter((id) => !defaults.has(id))
-        .map((id) => byItem.get(id)).find((item) => !canUse(item, items));
-      if (missing) throw new Error(`${missing.item} is not owned`);
-      auth.saveLoadout(account(profileId).id, appBuildId, Number(index), JSON.stringify(loadout));
+      const prestigeBlocked = checkedItems.find((uid) => locked.has(uid));
+      if (prestigeBlocked) throw new Error(`${prestigeBlocked} is locked by prestige`);
+      const missing = checkedItems.find((uid) => !isOwned(uid));
+      if (missing) throw new Error(`${missing} is not owned`);
+      auth.saveLoadout(id, appBuildId, slot, JSON.stringify(loadout));
       return loadout;
     },
   });

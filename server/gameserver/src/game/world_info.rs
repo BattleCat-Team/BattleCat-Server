@@ -4,7 +4,7 @@ use crate::build::{Build, WorldInfoLayout};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::world::LocalPlayer;
-use super::loadout::{self, CustomLoadout};
+use super::loadout::{self, CustomLoadout, LoadoutId};
 
 /// IDs WorldInfo references, in announcement order.
 pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
@@ -14,6 +14,7 @@ pub fn ids(build: &Build, map: Id, player: &LocalPlayer) -> Vec<Id> {
     }
     if player.environment != Id::NULL { ids.push(player.environment); }
     if player.identity.is_some() { ids.push(super::match_roster::LITERAL_NAME); }
+    if let Some(LoadoutId::Preset(preset)) = player.selected_loadout { ids.push(preset); }
     ids
 }
 
@@ -30,8 +31,26 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.uint(0); // +24
     w.int(-2); // +28 (reset value -2)
     w.int(0); // +32, must be < 256 (validator 246dab0)
-    for _ in 0..2 * layout.int_array_len {
-        w.int(0); // +36..+380, two int arrays (Season 3: 43 each)
+    let xp_cfg = &super::progression::config().player_xp;
+    for index in 0..layout.int_array_len {
+        let value = if index == xp_cfg.xp_type_index {
+            player.player_level
+        } else if index == xp_cfg.prestige_xp_type_index {
+            player.prestige_level
+        } else {
+            0
+        };
+        w.int(value); // +36..+208, level per XPTypes (Season 3: 43 entries; index 8 = BattleCatXP)
+    }
+    for index in 0..layout.int_array_len {
+        let value = if index == xp_cfg.xp_type_index {
+            player.player_xp
+        } else if index == xp_cfg.prestige_xp_type_index {
+            player.prestige_xp
+        } else {
+            0
+        };
+        w.int(value); // +208..+380, XP per XPTypes (Season 3: 43 entries; index 8 = BattleCatXP)
     }
     w.empty(); // +384
     w.boolean(false); // +400
@@ -115,10 +134,22 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
         loadout::write_entry(w, entry, loadout::custom_id(index));
     }
     w.empties(layout.collections_3432 - 1); // Other custom categories.
-    w.boolean(false); // +3496
-    w.int(layout.int_3500); // +3500 (reset value; native 184b20 zigzag serializer)
-    w.id(Id::NULL); // +3504
-    w.id(Id::NULL); // +3520
+    // The last equipped loadout (+3496 custom flag, +3500 category, +3504 custom UID, +3520 preset UID).
+    // The agent copies it (`18af3c0`); the loadout menu opens on its tab, presets when none is custom.
+    match player.selected_loadout {
+        Some(LoadoutId::Custom(index)) => {
+            w.boolean(true);
+            w.int(loadout::STANDARD);
+            w.id(loadout::custom_id(index));
+            w.id(Id::NULL);
+        }
+        selected => {
+            w.boolean(false);
+            w.int(layout.int_3500); // Reset value: no custom category (native 184b20 zigzag serializer).
+            w.id(Id::NULL);
+            w.id(match selected { Some(LoadoutId::Preset(id)) => id, _ => Id::NULL });
+        }
+    }
     w.empty(); // +3536
     w.empty(); // +3552
     w.boolean(false); // +3568 (1a737e0): enabled (false: no payload)
@@ -179,8 +210,28 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
+/// S3 index, among the +4008 collections, of the (int value, int type) list whose type-1 entry is the
+/// character mastery tier (record +392, read by `221bc90` for Get Character Max Level `1085ed0`).
+const MASTERY_TIER_COLLECTION: usize = 16;
+
+/// The local player's record update (S3 event 477, handler `17fc560` -> `2263a40`). It replaces the
+/// whole record the client first copies from WorldInfo's feature rollout, so it repeats those switches
+/// and adds the character mastery tier; the codec (`2177e00`) ends with two packed bools.
+pub fn player_record(build: &Build, menu: bool) -> Vec<u8> {
+    let Some(opcode) = build.events.player_record else { return Vec::new(); };
+    let mut w = Writer::default();
+    rollout_record(&mut w, &build.world_info, menu, Some(crate::game::progression::CHARACTER_MASTERY_TIER));
+    w.boolean(false);
+    w.boolean(false);
+    w.into_message(opcode)
+}
+
 // Current world switches override the UbiServices base values.
 fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
+    rollout_record(w, layout, menu, None);
+}
+
+fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, mastery_tier: Option<i32>) {
     // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
     let switches: Vec<(&String, i32)> = if menu {
         layout.menu_switches.iter().chain(&layout.enabled_switches).map(|switch| (switch, 1))
@@ -195,7 +246,16 @@ fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
         w.string(switch);
         w.int(state);
     }
-    w.empties(layout.collections_4008 - 1);
+    for collection in 1..layout.collections_4008 {
+        match mastery_tier {
+            Some(tier) if collection == MASTERY_TIER_COLLECTION => {
+                w.uint(1);
+                w.int(tier);
+                w.int(1); // Type 1: character mastery tier.
+            }
+            _ => w.uint(0),
+        }
+    }
 }
 
 fn match_settings(w: &mut Writer, extra_fields: bool, predict_health: bool) {
@@ -397,6 +457,24 @@ mod tests {
             feature_rollout(&mut w, &build.world_info, true);
             assert_eq!(w.into_bytes(), expected);
         }
+    }
+
+    #[test]
+    fn player_record_repeats_the_menu_switches_and_adds_the_mastery_tier() {
+        let build = crate::build::season3();
+        let mut frames = crate::wire::FrameReader::default();
+        frames.push(&player_record(&build, true));
+        let message = crate::wire::Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+        assert_eq!(message.opcode, 477);
+        let native = fixture!("season3-menu-feature-rollout");
+        // Native rollout bytes, with collection 16 holding (tier 3, type 1), then two packed bools.
+        let mut expected = Writer::default();
+        rollout_record(&mut expected, &build.world_info, true, Some(3));
+        let expected = expected.into_bytes();
+        assert_eq!(expected.len(), native.len() + 2);
+        assert_eq!(&message.body[..expected.len()], &expected[..]);
+        assert_eq!(message.body.len(), expected.len() + 1);
+        assert!(player_record(&crate::build::season2(), true).is_empty());
     }
 
     #[test]

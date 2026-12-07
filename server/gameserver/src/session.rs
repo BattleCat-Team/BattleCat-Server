@@ -60,7 +60,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let game_session = verified.game_session_id;
     let profile = admission.player.profile.clone();
     server.backend.check_session(&session, &profile, &build.app_build_id).await?;
-    let player = server.backend.player(&profile, &build.app_build_id).await?;
+    let mut player = server.backend.player(&profile, &build.app_build_id).await?;
+    player.progression = server.backend.progression(&profile).await.unwrap_or_default();
     let plan = match admission.match_id {
         Some(id) => Some(crate::game::match_world::Plan::admit(build, id, verified.r#match.context("missing match placement")?)?),
         None => None,
@@ -229,6 +230,16 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                         }
                     }
                 } else {
+                    if let Some(selected) = connection.loadout_selection(&event) {
+                        let backend = server.backend.clone();
+                        let (profile, build) = (connection.profile().to_owned(), connection.build().app_build_id.clone());
+                        let log = server.log.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = backend.select_loadout(&profile, &build, selected).await {
+                                log.event("selected-loadout-not-saved", json!({"conn": conn, "error": format!("{error:#}")}));
+                            }
+                        });
+                    }
                     Some(instance::Input::Client { conn, event })
                 }
             }
@@ -257,6 +268,14 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
         Choice::Outfit { character, outfit, .. } => server.backend.equip(profile, build, &outfit_key(*character), *outfit).await?,
         Choice::Loadout(saved) => {
             saved.1 = server.backend.save_loadout(profile, build, saved.0.index, saved.0.save_mode(), &saved.1).await?;
+        }
+        Choice::LegacyOptIn { started, .. } => server.backend.legacy_opt_in(profile, *started).await?,
+        Choice::PrestigeStart(state) => {
+            let updated = server.backend.prestige_start(profile, build).await?;
+            *state = Some(updated.prestige);
+        }
+        Choice::PrestigeUnlock { item, result } => {
+            *result = Some(server.backend.prestige_unlock(profile, *item).await?);
         }
     }
     Ok(choice)

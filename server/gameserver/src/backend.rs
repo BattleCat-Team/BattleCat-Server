@@ -1,14 +1,14 @@
 //! Loads and saves player inventories through the backend loopback console.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
-use crate::game::loadout::CustomLoadout;
+use crate::game::loadout::{CustomLoadout, LoadoutId};
 use crate::wire::Id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -17,10 +17,12 @@ pub enum Slot {
     Pose,
     PlayerCard,
     EmojiPack,
+    Badge(u8),
 }
 
 impl Slot {
     pub const ALL: [Slot; 3] = [Slot::Pose, Slot::PlayerCard, Slot::EmojiPack];
+    pub const BADGES: [Slot; 3] = [Slot::Badge(0), Slot::Badge(1), Slot::Badge(2)];
 
     /// The backend's name of the slot.
     pub fn name(self) -> &'static str {
@@ -28,6 +30,7 @@ impl Slot {
             Slot::Pose => "pose",
             Slot::PlayerCard => "playerCard",
             Slot::EmojiPack => "emojiPack",
+            Slot::Badge(index) => ["badge.0", "badge.1", "badge.2"][usize::from(index)],
         }
     }
 }
@@ -39,6 +42,243 @@ pub fn outfit_key(character: Id) -> String {
     format!("{OUTFIT}{}", character.to_guid())
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WeaponProgress {
+    pub xp: u32,
+    pub level: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatHistoryEntry {
+    pub wlr: u32,
+    pub kdr: u32,
+    pub spm: u32,
+    pub dpm: u32,
+    pub mmr: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedResultRow {
+    pub profile: String,
+    pub name: String,
+    pub team: usize,
+    /// Results saved before the faction was kept have none.
+    #[serde(default)]
+    pub faction: Option<i32>,
+    pub level: i32,
+    #[serde(default)]
+    pub prestige_level: i32,
+    #[serde(default)]
+    pub is_prestiging: bool,
+    pub outfit: Option<Id>,
+    pub weapon_item: Option<Id>,
+    pub weapon_modifiers: Vec<Id>,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub score: i32,
+    pub damage: i32,
+    pub damage_received: i32,
+    pub headshot_kills: i32,
+    pub healing_done: i32,
+    pub captures: i32,
+    pub objective_score: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedMatchResult {
+    #[serde(default)]
+    pub match_id: Option<Id>,
+    pub map_key: String,
+    pub mode_key: String,
+    pub score_limit: i32,
+    pub capacity: usize,
+    pub scores: [i32; 2],
+    pub winners: Vec<usize>,
+    pub local_team: Option<usize>,
+    pub xp_before: i32,
+    pub xp_after: i32,
+    pub level_before: i32,
+    pub level_after: i32,
+    pub rows: Vec<SavedResultRow>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeState {
+    #[serde(default)]
+    pub is_prestiging: bool,
+    #[serde(default)]
+    pub can_prestige: bool,
+    #[serde(default)]
+    pub tokens: u32,
+    #[serde(default)]
+    pub locked_track_gear: Vec<Id>,
+    #[serde(default)]
+    pub locked_vault_gear: Vec<Id>,
+    #[serde(default)]
+    pub permanent_unlocks: Vec<Id>,
+}
+
+impl PrestigeState {
+    pub fn is_locked(&self, item: Id) -> bool {
+        self.is_prestiging
+            && (self.locked_track_gear.contains(&item) || self.locked_vault_gear.contains(&item))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrestigeUnlockAnswer {
+    pub item_uid: Id,
+    pub is_vault: bool,
+    pub unlock_all_vault: bool,
+    pub tokens: u32,
+    pub prestige: PrestigeState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionData {
+    pub xp: i32,
+    pub level: i32,
+    pub prestige_xp: i32,
+    pub prestige_level: i32,
+    #[serde(default)]
+    pub prestige: PrestigeState,
+    pub matches_played: u32,
+    pub wins: u32,
+    pub losses: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub score: u32,
+    pub damage: u32,
+    pub playtime_seconds: u32,
+    pub mmr: f64,
+    pub skill_rating: i32,
+    pub wlr: f64,
+    pub kdr: f64,
+    pub spm: f64,
+    pub dpm: f64,
+    pub faction_playtime: HashMap<String, u32>,
+    pub stat_history: Vec<StatHistoryEntry>,
+    pub weapons: HashMap<Id, WeaponProgress>,
+    pub stats: HashMap<Id, u32>,
+    #[serde(default)]
+    pub character_xp: HashMap<Id, u32>,
+    /// The active opt-in legacy challenge group and the earned XP of each opt-in group.
+    #[serde(default)]
+    pub legacy_opted_in: Option<Id>,
+    #[serde(default)]
+    pub legacy_progress: HashMap<Id, u32>,
+    #[serde(default)]
+    pub daily_challenges: Vec<DailyChallenge>,
+    /// The current daily period, in Unix seconds.
+    #[serde(default)]
+    pub daily_start: u32,
+    #[serde(default)]
+    pub daily_end: u32,
+    pub last_match_result: Option<SavedMatchResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyChallenge {
+    pub challenge_uid: Id,
+    pub difficulty: DailyDifficulty,
+    pub threshold: u32,
+    pub progress: u32,
+    pub completed: bool,
+}
+
+/// `ChallengeDifficulty` without Onboarding.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum DailyDifficulty {
+    Easy = 1,
+    Medium = 2,
+    Hard = 3,
+}
+
+impl Default for ProgressionData {
+    fn default() -> Self {
+        Self {
+            xp: 0,
+            level: 1,
+            prestige_xp: 0,
+            prestige_level: 1,
+            prestige: PrestigeState::default(),
+            matches_played: 0,
+            wins: 0,
+            losses: 0,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            score: 0,
+            damage: 0,
+            playtime_seconds: 0,
+            mmr: 12.5,
+            skill_rating: 0,
+            wlr: 0.0,
+            kdr: 0.0,
+            spm: 0.0,
+            dpm: 0.0,
+            faction_playtime: HashMap::new(),
+            stat_history: Vec::new(),
+            weapons: HashMap::new(),
+            stats: HashMap::new(),
+            character_xp: HashMap::new(),
+            legacy_opted_in: None,
+            legacy_progress: HashMap::new(),
+            daily_challenges: Vec::new(),
+            daily_start: 0,
+            daily_end: 0,
+            last_match_result: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchCompleteRequest {
+    pub xp_gained: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub headshots: i32,
+    pub score: i32,
+    pub damage: i32,
+    pub healing: i32,
+    pub captures: i32,
+    pub best_streak: i32,
+    pub playtime_seconds: u32,
+    pub won: bool,
+    pub lost: bool,
+    pub mvp: bool,
+    pub faction_playtime: HashMap<String, u32>,
+    pub weapon_xp: HashMap<String, u32>,
+    pub stat_deltas: HashMap<String, u32>,
+    pub character_xp: HashMap<String, u32>,
+    pub last_match_result: SavedMatchResult,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchCompleteAnswer {
+    pub xp_before: i32,
+    pub level_before: i32,
+    pub xp_after: i32,
+    pub level_after: i32,
+    pub match_skill_rating: i32,
+    pub newly_unlocked: Vec<Id>,
+    pub progression: ProgressionData,
+}
+
 #[derive(Debug, Default)]
 pub struct PlayerData {
     /// Owned store UIDs of the session's build.
@@ -47,19 +287,36 @@ pub struct PlayerData {
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,
     pub loadouts: HashMap<usize, CustomLoadout>,
+    /// The loadout the player last selected, which the next world's loadout menu opens on.
+    pub selected_loadout: Option<LoadoutId>,
+    /// Item UIDs of unearned challenge rewards: a loadout using one is shown but cannot be selected.
+    pub challenge_locked: HashSet<Id>,
+    pub progression: ProgressionData,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PlayerAnswer {
     owned: Vec<Id>,
     cosmetics: HashMap<String, Id>,
     loadouts: HashMap<usize, CustomLoadout>,
+    selected_loadout: Option<SelectedLoadout>,
+    #[serde(default)]
+    challenge_locked: Vec<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SelectedLoadout {
+    Custom(usize),
+    Preset(Id),
 }
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The answer for a player who owns every store item stays below this.
 const MAX_ANSWER: usize = 1 << 20;
 
+#[derive(Clone)]
 pub struct Backend {
     address: String,
 }
@@ -76,20 +333,25 @@ impl Backend {
     pub async fn player(&self, profile: &str, app_build_id: &str) -> anyhow::Result<PlayerData> {
         let answer: PlayerAnswer = serde_json::from_str(&self.ask(&format!("player {profile} {app_build_id}")).await?)
             .context("invalid player answer from the backend")?;
-        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, ..PlayerData::default() };
+        let selected_loadout = answer.selected_loadout.map(|selected| match selected {
+            SelectedLoadout::Custom(index) => LoadoutId::Custom(index),
+            SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
+        });
+        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
+            challenge_locked: answer.challenge_locked.into_iter().collect(), ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
                 Some(character) => {
                     player.outfits.insert(Id::from_guid(character).context("invalid outfit key from the backend")?, item);
                 }
                 None => {
-                    let slot = Slot::ALL.into_iter().find(|slot| slot.name() == key)
+                    let slot = Slot::ALL.into_iter().chain(Slot::BADGES).find(|slot| slot.name() == key)
                         .with_context(|| format!("unknown cosmetic slot {key} from the backend"))?;
                     player.cosmetics.push((slot, item));
                 }
             }
         }
-        player.cosmetics.sort_by_key(|(slot, _)| Slot::ALL.iter().position(|known| known == slot));
+        player.cosmetics.sort_by_key(|(slot, _)| Slot::ALL.into_iter().chain(Slot::BADGES).position(|known| known == *slot));
         Ok(player)
     }
 
@@ -104,6 +366,57 @@ impl Backend {
         let json = serde_json::to_string(loadout).expect("custom loadout JSON");
         serde_json::from_str(&self.ask(&format!("loadout {profile} {app_build_id} {index} {mode} {json}")).await?)
             .context("invalid saved loadout from the backend")
+    }
+
+    /// Makes an opt-in legacy challenge group the player's active one, or none.
+    pub async fn legacy_opt_in(&self, profile: &str, group: Option<Id>) -> anyhow::Result<()> {
+        let group = group.map_or_else(|| "none".to_owned(), |group| group.to_guid());
+        self.ask(&format!("legacy-opt-in {profile} {group}")).await.map(drop)
+    }
+
+    /// Remembers the player's last selected custom slot or preset loadout.
+    pub async fn select_loadout(&self, profile: &str, app_build_id: &str, loadout: LoadoutId) -> anyhow::Result<()> {
+        let (kind, value) = match loadout {
+            LoadoutId::Custom(index) => ("custom", index.to_string()),
+            LoadoutId::Preset(id) => ("preset", id.to_guid()),
+            LoadoutId::Admin => bail!("the admin loadout is not saved"),
+        };
+        self.ask(&format!("select-loadout {profile} {app_build_id} {kind} {value}")).await.map(drop)
+    }
+
+    pub async fn progression(&self, profile: &str) -> anyhow::Result<ProgressionData> {
+        serde_json::from_str(&self.ask(&format!("progression {profile}")).await?)
+            .context("invalid progression answer from the backend")
+    }
+
+    pub async fn record_match(&self, profile: &str, request: &MatchCompleteRequest) -> anyhow::Result<MatchCompleteAnswer> {
+        let json = serde_json::to_string(request).expect("match complete JSON");
+        serde_json::from_str(&self.ask(&format!("match-complete {profile} {json}")).await?)
+            .context("invalid match-complete answer from the backend")
+    }
+
+    pub async fn grant_xp(&self, profile: &str, amount: i32) -> anyhow::Result<()> {
+        if amount <= 0 { return Ok(()); }
+        self.ask(&format!("grant-xp {profile} {amount}")).await.map(drop)
+    }
+
+    pub async fn grant_weapon_xp(&self, profile: &str, weapon_uid: Id, amount: u32) -> anyhow::Result<()> {
+        if amount == 0 || weapon_uid == Id::NULL { return Ok(()); }
+        self.ask(&format!("grant-weapon-xp {profile} {} {amount}", weapon_uid.to_guid())).await.map(drop)
+    }
+
+    pub async fn grant_character_xp(&self, profile: &str, character: Id, amount: u32) -> anyhow::Result<()> {
+        self.ask(&format!("grant-character-xp {profile} {} {amount}", character.to_guid())).await.map(drop)
+    }
+
+    pub async fn prestige_start(&self, profile: &str, app_build_id: &str) -> anyhow::Result<ProgressionData> {
+        serde_json::from_str(&self.ask(&format!("prestige-start {profile} {app_build_id}")).await?)
+            .context("invalid prestige-start answer from the backend")
+    }
+
+    pub async fn prestige_unlock(&self, profile: &str, item: Id) -> anyhow::Result<PrestigeUnlockAnswer> {
+        serde_json::from_str(&self.ask(&format!("prestige-unlock {profile} {}", item.to_guid())).await?)
+            .context("invalid prestige-unlock answer from the backend")
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {
