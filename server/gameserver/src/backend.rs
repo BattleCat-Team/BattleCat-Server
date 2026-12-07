@@ -384,8 +384,8 @@ impl Backend {
         self.ask(&format!("select-loadout {profile} {app_build_id} {kind} {value}")).await.map(drop)
     }
 
-    pub async fn progression(&self, profile: &str) -> anyhow::Result<ProgressionData> {
-        serde_json::from_str(&self.ask(&format!("progression {profile}")).await?)
+    pub async fn progression(&self, profile: &str, app_build_id: &str) -> anyhow::Result<ProgressionData> {
+        serde_json::from_str(&self.ask(&format!("progression {profile} {app_build_id}")).await?)
             .context("invalid progression answer from the backend")
     }
 

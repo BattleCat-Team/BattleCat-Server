@@ -44,6 +44,10 @@
       "clearing": 25
     }
   },
+  "characterXp": {
+    "perLevel": 1500,
+    "maxLevel": 300
+  },
   "weaponMastery": {
     "levels": [
       {

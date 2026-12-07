@@ -79,6 +79,7 @@ pub struct CareerStatsConfig {
 pub struct ProgressionConfig {
     pub player_xp: PlayerXpConfig,
     pub weapon_xp: WeaponXpConfig,
+    pub character_xp: CharacterXpConfig,
     pub career_stats: CareerStatsConfig,
     pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
     pub character_mastery: HashMap<Id, CharacterMastery>,
@@ -175,7 +176,14 @@ struct Badge {
     reward_store_uid: Id,
 }
 
-pub const CHARACTER_XP_PER_LEVEL: u32 = 1500;
+/// Faction mastery XP (`myXPToCharacterLevel` in `xpsystem.rejuice`) and its top level (gold tier 3 in
+/// `faction_character_mastery_levels.juice`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterXpConfig {
+    pub per_level: u32,
+    pub max_level: u32,
+}
 
 /// Authored badge GameplayStatisticInstance UIDs from `bc_badge_statistics.juice`
 /// mapped to authoritative match counters in the gameserver.
@@ -506,19 +514,22 @@ pub fn add_match_challenge_deltas(deltas: &mut HashMap<String, u32>, stats: &Sta
 
 static CONFIG: OnceLock<ProgressionConfig> = OnceLock::new();
 
+fn read(data: &Path) -> anyhow::Result<ProgressionConfig> {
+    let path = data.join("content/progression.json");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("invalid {}", path.display()))
+}
+
+/// Reads `content/progression.json` under `data`; the server calls this once at startup.
+pub fn load(data: &Path) -> anyhow::Result<()> {
+    CONFIG.set(read(data)?).map_err(|_| anyhow::anyhow!("progression is already loaded"))
+}
+
 pub fn config() -> &'static ProgressionConfig {
-    CONFIG.get_or_init(|| {
-        let dir = std::env::var("XD_DATA_DIR").ok().filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let path = dir.join("content/progression.json");
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("missing {}", path.display()))
-            .expect("progression.json");
-        serde_json::from_str(&text)
-            .with_context(|| format!("invalid {}", path.display()))
-            .expect("valid progression.json")
-    })
+    #[cfg(test)]
+    return CONFIG.get_or_init(|| read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")).unwrap());
+    #[cfg(not(test))]
+    CONFIG.get().expect("progression is loaded at startup")
 }
 
 /// BattleCatXP curve from `xpsystem.rejuice`: XP to advance from `level` = base + perLevel * level.
@@ -741,16 +752,13 @@ pub fn weapon_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression:
 }
 
 /// Top `myMasteryLevel` (gold) in `faction_character_mastery_levels.juice`; Get Character Max Level maps it
-/// through `22ea210` to `CHARACTER_MAX_LEVEL`.
+/// through `22ea210` to `characterXp.maxLevel` in progression.json.
 pub const CHARACTER_MASTERY_TIER: i32 = 3;
-/// Highest level of the top mastery tier in `faction_character_mastery_levels.juice` (bronze 1 → level 100,
-/// silver 2 → 200, gold 3 → 300).
-pub const CHARACTER_MAX_LEVEL: u32 = 300;
-
-/// Faction mastery level shown for a character's saved XP (`myXPToCharacterLevel` 1500 in `xpsystem.rejuice`).
-/// The client's `Get Character Starting XP For Level` (`2300050`) is `1500 * L`, so level `L` starts at `1500 * L`.
+/// Faction mastery level shown for a character's saved XP. The client's `Get Character Starting XP For Level`
+/// (`2300050`) is `perLevel * L`; the gold tier ends at `maxLevel`.
 pub fn character_level(xp: u32) -> u32 {
-    (xp / CHARACTER_XP_PER_LEVEL).min(CHARACTER_MAX_LEVEL)
+    let cfg = &config().character_xp;
+    (xp / cfg.per_level).min(cfg.max_level)
 }
 
 /// Encodes S3 event 572 — the local agent's character XP map (handler `17f8ee0`, store `12012a0`,

@@ -60,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
     build::load(&data)?;
     content::load(&data)?;
     for build in build::all() { content::check_build(build)?; }
+    game::progression::load(&data)?;
     let missing_collision = game::collision::load(&data)?;
     game::navigation::load(&data)?;
     if std::env::args().nth(1).as_deref() == Some("simulate") {
