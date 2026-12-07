@@ -80,6 +80,9 @@
     <None Include="src\server.js">
       <Filter>src</Filter>
     </None>
+    <None Include="src\social.js">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\store-items.cjs">
       <Filter>src</Filter>
     </None>
@@ -138,6 +141,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\server.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\social.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\store.test.js">

@@ -5,20 +5,25 @@ import { createAuthService } from "./auth/service.js";
 import { close, createBackendServer, listen } from "./server.js";
 import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websocket.js";
 import { createConsole } from "./console.js";
+import { createPartyService } from "./parties.js";
 
 const config = loadConfig();
 const logger = createLogger({ filePath: config.logFile, level: config.logLevel });
 const auth = createAuthService({ directory: config.authDataDirectory,
   mode: config.authMode, allowedBuilds: config.allowedBuilds,
   registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds });
-const server = createBackendServer({ config, logger, auth });
-const wsServer = config.useTls ? createWebSocketServer({ config, logger }) : null;
-const backendConsole = config.consoleAddress ? createConsole({ address: config.consoleAddress, auth, config, logger }) : null;
+let wsServer = null;
+const partyService = createPartyService({ auth, notify: (...message) => wsServer?.notify(...message) });
+const server = createBackendServer({ config, logger, auth, partyService });
+wsServer = config.useTls ? createWebSocketServer({ config, logger, auth }) : null;
+const backendConsole = config.consoleAddress ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService }) : null;
+const partyTimer = setInterval(partyService.prune, 1000).unref();
 
 let shuttingDown = false;
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearInterval(partyTimer);
   logger.info("server.stopping", { signal });
   const forcedExit = setTimeout(() => process.exit(1), 10_000).unref();
   try {

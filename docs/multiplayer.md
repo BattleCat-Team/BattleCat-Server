@@ -142,3 +142,13 @@ World state is tested by driving `Gameplay` directly: `tick` and `on_input` at c
 2. Season 2's death screen countdown and emoji reactions.
 3. Capture the Flag; Hot Shot's playlist variants; Zone Control's round summary; Escort score events and payload interaction; Domination's neutral state, mercy rule and objective XP; Team Elimination's trophy, round banners and lives HUD; the client exit after a round-based match.
 4. Scaling: game servers report their load to the proxy, which spreads matches over processes or machines.
+
+## Friends and parties
+
+Open **Social** in the BattleCat launcher to search for another player on the selected server. The recipient accepts under **Friend requests**. Once both players are in the same game version, the party leader can send a separate invitation. The recipient joins under **Party invites**. The party roster lists its leader and gives the leader controls to promote or remove a member.
+
+To queue together, only the party leader chooses a playlist in the game's **Play** menu; a follower's own search is rejected. The proxy reserves seats for the whole party at once and later moves each follower into the match through their open group channel. Closing the leader's search, changing the roster or losing a follower releases the group's reservation. The allocator assigns the party to the same team and issues an individual ticket to each player.
+
+Friendships and pending friend requests are stored on the server. Party membership and pending party invites are held for the life of the backend process. Presence comes from game-server session checks and expires after 90 seconds without a check. A disconnected leader is succeeded by the first remaining member in roster order.
+
+Party Management's **Invite to Party** opens the UPC runtime's Social panel (player search, requests, invitations, roster controls), drawn into the game's Direct3D 11 frame; the game re-enables its buttons on overlay event 2001. The launcher's Social panel offers the same actions. Native social notifications, the native party roster and automatic follower queueing still require client protocol verification.

@@ -150,7 +150,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
             }
         });
     }
-    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session, world.kind == WorldKind::Menu));
+    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session, world.kind));
 
     let mut outgoing_queue = Some(outgoing_queue);
     for stream_type in RUNTIME_STREAMS {
@@ -199,20 +199,20 @@ async fn watch_session(backend: &crate::backend::Backend, session: &str, profile
 /// Handles requests that need the backend or proxy, in arrival order, and forwards everything
 /// else to the player's world.
 async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>, instance: Sender<instance::Input>,
-    server: Arc<Server>, game_session: String, menu: bool) {
+    server: Arc<Server>, game_session: String, world: WorldKind) {
     let conn = connection.conn();
     while let Some(input) = inputs.recv().await {
         let forward = match input {
             Input::Client(event) => {
                 if let Some(request) = connection.leave_match_request(&event) {
-                    match leave_match(&connection, request, &server.proxy).await {
+                    match leave_match(&connection, request, &server.proxy, &game_session, world).await {
                         Ok(reason) => connection.menu_return_requested(reason),
                         Err(error) => connection.refused(&event, error),
                     }
                     None
                 } else if event.message.opcode == connection.build().events.map_vote {
                     let result = async {
-                        anyhow::ensure!(menu, "map votes belong to the menu lobby");
+                        anyhow::ensure!(world == WorldKind::Menu, "map votes belong to the menu lobby");
                         let vote = crate::game::lobby::vote(connection.build(), &event.message.body)?;
                         server.proxy.vote(&game_session, &vote).await
                     }.await;
@@ -251,9 +251,14 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
     }
 }
 
-async fn leave_match(connection: &Connection, request: anyhow::Result<i32>, proxy: &crate::proxy::Proxy) -> anyhow::Result<i32> {
+async fn leave_match(connection: &Connection, request: anyhow::Result<i32>, proxy: &crate::proxy::Proxy,
+    game_session: &str, world: WorldKind) -> anyhow::Result<i32> {
     let reason = request?;
-    proxy.return_to_menu(connection.profile()).await?;
+    if world == WorldKind::Match && reason == 3 {
+        proxy.return_with_party(game_session, connection.profile()).await?;
+    } else {
+        proxy.return_to_menu(connection.profile()).await?;
+    }
     Ok(reason)
 }
 
@@ -374,7 +379,7 @@ mod tests {
     fn connection(build: &'static Build, kind: WorldKind) -> Connection {
         let folder = std::env::temp_dir().join(format!("battlecat-leave-test-{}-{}", std::process::id(), build.name));
         let log = EventLog::open(&folder).unwrap();
-        Connection::new(build, PROFILE.to_owned(), kind == WorldKind::Practice, Default::default(), log, 1)
+        Connection::new(build, PROFILE.to_owned(), kind != WorldKind::Menu, Default::default(), log, 1)
     }
 
     fn exit(build: &Build, body: &[u8]) -> ClientEvent {
@@ -383,9 +388,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leaving_practice_uses_the_verified_player_once_for_each_build() {
-        for build in crate::build::all() {
-            let mut connection = connection(build, WorldKind::Practice);
+    async fn leaving_gameplay_uses_the_verified_player_once_for_each_build() {
+        for (build, world) in crate::build::all().iter().flat_map(|build| [WorldKind::Practice, WorldKind::Match]
+            .into_iter().map(move |world| (build, world))) {
+            let mut connection = connection(build, world);
             let frame = match build.codec {
                 crate::build::Codec::Season2 => fixture!("season2-leave-match"),
                 crate::build::Codec::Season3 => fixture!("season3-leave-match"),
@@ -402,9 +408,12 @@ mod tests {
                 write.write_all(b"ok {\"games\":1,\"channel\":11}\n").await.unwrap();
                 line
             });
-            let reason = leave_match(&connection, connection.leave_match_request(&event).unwrap(), &proxy).await.unwrap();
+            let reason = leave_match(&connection, connection.leave_match_request(&event).unwrap(),
+                &proxy, PROFILE, world).await.unwrap();
             assert_eq!(reason, 3);
-            assert_eq!(command.await.unwrap(), format!("menu {PROFILE}\n"));
+            let expected = if world == WorldKind::Match { format!("menu-party {PROFILE} {PROFILE}\n") }
+                else { format!("menu {PROFILE}\n") };
+            assert_eq!(command.await.unwrap(), expected);
             connection.menu_return_requested(reason);
             assert!(connection.leave_match_request(&event).is_none(), "duplicate requests cannot move the next world");
         }

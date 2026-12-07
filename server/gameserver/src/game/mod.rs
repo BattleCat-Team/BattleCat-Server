@@ -489,8 +489,8 @@ impl Member {
         let (ids, frames) = match self.match_plan() {
             Some(plan) => self.world.bootstrap_match(self.build, &token, &self.player, plan, self.team, &self.admission.player)?,
             None => {
-                let player = world::LocalPlayer { team: self.team,
-                    identity: (self.world.kind == WorldKind::Practice).then_some(&self.admission.player),
+                // The menu's party code skips "self" by this identity and crashes on matchmaking without it.
+                let player = world::LocalPlayer { team: self.team, identity: Some(&self.admission.player),
                     ..self.world.player(self.build) };
                 self.world.bootstrap(self.build, &token, &self.player, player, &self.playlists)?
             }
@@ -1326,10 +1326,10 @@ mod tests {
     }
 
     #[test]
-    fn practice_bootstrap_identifies_the_local_player_before_profile_subscriptions() {
+    fn menu_and_practice_bootstraps_identify_the_local_player() {
         use crate::wire::{FrameReader, Reader};
-        for build in crate::build::all() {
-            let world = World { kind: WorldKind::Practice, map: crate::content::get().practice_zone.map };
+        for (build, kind) in crate::build::all().into_iter().flat_map(|build| [(build, WorldKind::Menu), (build, WorldKind::Practice)]) {
+            let world = World { kind, map: crate::content::get().practice_zone.map };
             let mut admission = Admission::new(&[0; 32], &build.app_build_id, "test-auth");
             admission.player.name = "PracticePlayer".into();
             let profile = admission.player.profile.clone();

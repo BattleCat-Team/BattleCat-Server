@@ -152,8 +152,8 @@ impl Roster {
     }
 }
 
-/// A bot in roster place `index` of `plan`'s match (team `index % 2`, slot `index / 2`, as the proxy
-/// places players), ready and with its faction, character and loadout chosen. `heroes` gives a team
+/// A bot in roster place `index` of `plan`'s match (team `index % 2`, slot `index / 2`),
+/// ready and with its faction, character and loadout chosen. `heroes` gives a team
 /// without players the original's hero bots.
 pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into<Preset>, heroes: bool, roster: &mut Roster, log: EventLog)
     -> anyhow::Result<Member> {
@@ -680,7 +680,7 @@ mod tests {
         let signed = Id::from_guid(&match_id.replace('-', "")).unwrap();
         let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement {
             id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(),
-            capacity: 12, roster_size: 12, team: 0, slot: 0,
+            capacity: 12, roster_size: 12, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let rock_plan = admit("rockefeller-center", "tdm");
         for seed in 0..40u64 {

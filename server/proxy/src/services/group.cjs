@@ -1,6 +1,6 @@
 "use strict";
 // Group play tokens assign the menu or a match instance.
-const { Reader, varint, zigzag, string, lease, packet } = require("../wire.cjs");
+const { Reader, varint, zigzag, string, lease, packet, nativeUuid } = require("../wire.cjs");
 const { BUILDS } = require("../../../backend/src/build-policy.cjs");
 const { issueTicket, ticketPlayer } = require("../tickets.cjs");
 
@@ -12,6 +12,7 @@ const DEFAULT_GAME_SERVER = { address: "127.0.0.1", port: BUILDS[0].defaultPort,
 const LOCAL_INSTANCE_NAME = "pvp_zone";
 /// Every join opens three group channels and proceeds once two of them hold the play token.
 const JOIN_TOKEN_CHANNELS = 2;
+const MENU_RETURN_WINDOW_MS = 90_000;
 
 function rawString(value) {
   const bytes = Buffer.from(value, "utf8");
@@ -81,6 +82,12 @@ function resolveGameServer(gameServer, session) {
   return typeof gameServer === "function" ? gameServer(session) : gameServer;
 }
 
+function sharedPartyGuid(session, playerParty) {
+  const { profileId, appBuildId } = session.claims;
+  const party = playerParty?.(profileId, appBuildId);
+  return party?.members.length > 1 ? nativeUuid(party.id) : undefined;
+}
+
 /// Location blob: uint32 proxy ID, then raw instance name and type strings.
 function locationInstance(name = LOCAL_INSTANCE_NAME) {
   const blob = Buffer.concat([Buffer.alloc(4), rawString(name), rawString("pvp_zone")]);
@@ -106,11 +113,16 @@ function localGameInfo(sessionGuid, gameServer = DEFAULT_GAME_SERVER, instance =
 }
 
 /// Native pvp_match opcode 3 hands a gameplay destination to the searching client.
-function matchAssignment(ticket, gameInfo) {
-  return packet(3, Buffer.concat([localGrant(ticket), localGrant(ticket), Buffer.alloc(4), gameInfo]));
+function matchAssignment(ticket, gameInfo, groupGrant) {
+  return packet(3, Buffer.concat([
+    localGrant(ticket),
+    localGrant(ticket),
+    lease(groupGrant ?? "", groupGrant ? 120 : 0),
+    gameInfo,
+  ]));
 }
 
-/// Opcode 44: party GUID, two grants and GameInfo. The party ID must match the request.
+/// Opcode 44: destination party GUID, two grants and GameInfo.
 function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DEFAULT_GAME_SERVER, match = undefined, menuTicket = undefined) {
   if (!Buffer.isBuffer(request) || request.length !== 32) throw Error("Invalid server-token request");
   if (!Buffer.isBuffer(partyGuid) || partyGuid.length !== 16) throw Error("Invalid local party GUID");
@@ -128,7 +140,7 @@ function serverPlayTokenResponse(request, partyGuid = ZERO_GUID, gameServer = DE
 function loadedMatchResponse(channel, match) {
   if (!match.loaded || match.sessionRestored) return;
   const request = channel.playTokenRequest;
-  const response = serverPlayTokenResponse(request, request.subarray(0, 16), match.endpoint, match);
+  const response = serverPlayTokenResponse(request, match.partyGuid ?? request.subarray(0, 16), match.endpoint, match);
   match.sessionRestored = true;
   delete channel.pendingMatch;
   return response;
@@ -142,6 +154,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   gameServer = DEFAULT_GAME_SERVER,
   assignments = new Map(),
   matches = new Map(),
+  playerParty,
 } = {}) {
   if (opcode === 0) {
     const r = new Reader(body);
@@ -155,6 +168,43 @@ function handleGroup(opcode, body, channel, issuedTokens, {
     return { event: "group-hello-replied", fields: { remaining, flags, flags2, option }, response: packet(1, varint(0)) };
   }
   if (!channel.groupSession || channel.groupSession.expires <= Date.now()) throw Error("Group channel is unauthenticated");
+  if (opcode === 43) {
+    const r = new Reader(body);
+    const party = r.bytes(16);
+    const hasParty = r.number(1);
+    const grant = r.string(1023);
+    const remaining = r.number(Number.MAX_SAFE_INTEGER);
+    r.number();
+    r.number();
+    r.done();
+    const now = Date.now();
+    const { gameSessionId, profileId } = channel.groupSession.claims;
+    const match = matches.get(gameSessionId);
+    const handoff = match?.partyHandoff;
+    if (!hasParty || !remaining || !handoff || handoff.expires <= now || match.expires <= now ||
+        !party.equals(handoff.party) || grant !== handoff.grant ||
+        issuedTokens.get(handoff.login) !== channel.groupSession)
+      return { event: "group-party-handoff-rejected", fields: {} };
+    const request = Buffer.concat([party, nativeUuid(profileId)]);
+    const response = serverPlayTokenResponse(request, party, match.endpoint, match);
+    const followers = handoff.followers;
+    handoff.followers = [];
+    for (const send of followers) send();
+    return { event: "group-party-handoff-replied", fields: { followers: followers.length, bytes: response.length }, response };
+  }
+  // A party leader registers members (51) and their group (2); replies 52 and 3 carry the
+  // party GUID and a group grant, and 3 also an empty (int, GUID) pair and byte list.
+  if (opcode === 51 || opcode === 2) {
+    if (body.length < 16) throw Error("Invalid group request");
+    const session = channel.groupSession;
+    const grant = localGrant(matches.get(session.claims.gameSessionId)?.ticket ?? (matchKey
+      ? issueTicket(matchKey, "menu", session.claims.appBuildId, channel.groupToken, ticketPlayer(session.claims))
+      : "revival-local-group-token"));
+    const party = body.subarray(0, 16);
+    const response = opcode === 51 ? packet(52, Buffer.concat([party, grant]))
+      : packet(3, Buffer.concat([party, grant, varint(0), ZERO_GUID, varint(0)]));
+    return { event: "group-party-replied", fields: { opcode, bytes: response.length }, response };
+  }
   if (opcode !== 42) return { event: "group-operation-pending", fields: { opcode, bytes: body.length } };
   if (!Buffer.isBuffer(body) || body.length !== 32) throw Error("Invalid server-token request");
   channel.playTokenRequest = body;
@@ -185,7 +235,12 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   // to this login (the game server rejects the placeholder). The key is absent only in unit tests.
   const menuTicket = match?.ticket || !matchKey ? undefined
     : issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims));
-  const response = serverPlayTokenResponse(body, body.subarray(0, 16), gameServer, match, menuTicket);
+  // A fresh login has no native party yet. A return from a world retains the party
+  // across the new group channels on that same authenticated login.
+  const returning = channel.groupSession.menuReturnUntil > Date.now();
+  const party = (match ? match.partyGuid : returning ? sharedPartyGuid(channel.groupSession, playerParty) : undefined)
+    ?? body.subarray(0, 16);
+  const response = serverPlayTokenResponse(body, party, gameServer, match, menuTicket);
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
 }
 
@@ -204,8 +259,33 @@ function scheduleGroupRequest(opcode, body, channel, issuedTokens, getOptions,
   else processRequest();
 }
 
+/// Sends a player who is not searching into a match through their newest group channel.
+function playerHandoff(groupChannels, profile, build) {
+  const find = (session) => [...groupChannels].findLast((c) => c.playTokenRequest && c.groupSession.expires > Date.now() &&
+    c.groupSession.claims.profileId === profile && c.groupSession.claims.appBuildId === build &&
+    (!session || c.groupSession.claims.gameSessionId === session));
+  const found = find();
+  if (!found) return;
+  const { gameSessionId } = found.groupSession.claims;
+  return {
+    authentication: found.groupSession,
+    authenticationToken: found.groupToken,
+    connected: () => Boolean(find(gameSessionId)),
+    /// Returns the send step so a whole roster can be checked before anyone moves.
+    prepare(match, partyId) {
+      const channel = find(gameSessionId);
+      if (!channel) throw Error("A player has no group channel to receive the match");
+      const request = channel.playTokenRequest;
+      // A party member drops a pushed token that does not name its current party.
+      const party = partyId ? nativeUuid(partyId) : request.subarray(0, 16);
+      const response = serverPlayTokenResponse(request, party, match.endpoint, match);
+      return () => find(gameSessionId)?.push(response);
+    },
+  };
+}
+
 /// Clears the Practice assignment and sends a menu token through the newest group channel.
-function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServer = DEFAULT_GAME_SERVER }) {
+function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServer = DEFAULT_GAME_SERVER, playerParty }) {
   const games = [...matches].filter(([, match]) => match.profile === profile).map(([game]) => game);
   if (!games.length) throw Error("No Practice assignment for this player");
   const channel = [...groupChannels]
@@ -218,21 +298,29 @@ function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServ
   const menuTicket = matchKey
     ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
     : undefined;
-  const response = serverPlayTokenResponse(request, request.subarray(0, 16), resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
+  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? request.subarray(0, 16);
+  const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
   return { games, channel, response };
 }
 
 function returnToMenu(profile, options) {
   const { games, channel, response } = prepareMenuReturn(profile, options);
   for (const game of games) options.matches.delete(game);
-  channel.push(response);
+  pushMenuReturn(channel, response);
   return { games: games.length, channel: channel.channel };
+}
+
+function pushMenuReturn(channel, response) {
+  channel.groupSession.menuReturnUntil = Date.now() + MENU_RETURN_WINDOW_MS;
+  channel.push(response);
 }
 
 module.exports = {
   handleGroup,
   returnToMenu,
   prepareMenuReturn,
+  pushMenuReturn,
+  playerHandoff,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   loadedMatchResponse,

@@ -6,33 +6,183 @@ const { Matchmaking } = require("../src/matchmaking.cjs");
 const { MatchAllocations } = require("../src/match-allocation.cjs");
 const { Playlists } = require("../src/playlists.cjs");
 const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
-const { verifyTicket } = require("../src/tickets.cjs");
-const { Reader, nativeUuid } = require("../src/wire.cjs");
-const { handleGroup, serverPlayTokenResponse } = require("../src/services/group.cjs");
+const { issueTicket, verifyTicket } = require("../src/tickets.cjs");
+const { Reader, lease, nativeUuid, string, varint } = require("../src/wire.cjs");
+const { handleMatch } = require("../src/services/match.cjs");
+const { placeTeams } = require("../src/team-placement.cjs");
+const { handleGroup, serverPlayTokenResponse, playerHandoff } = require("../src/services/group.cjs");
 const key = Buffer.alloc(32, 0x23);
 
 function setup(build = "main_1963") {
   let now = Date.now();
   const clock = () => now, matches = new Map(), issuedTokens = new Map();
+  const parties = new Map(), groupChannels = new Set();
   const maker = new Matchmaking({ playlists: new Playlists(require("node:path").resolve(__dirname, "../../server.ini")),
-    limit: 8, lobbyMs: 120000, clock, choose: () => 0 });
-  const groupChannels = new Set();
+    limit: 8, lobbyMs: 120000, clock, choose: () => 0,
+    readParty: id => parties.get(id) ?? [...parties.values()].find(party => party.groupId === id),
+    playerParty: profile => [...parties.values()].find(party => party.members.includes(profile)),
+    findFollower: (profile, build) => playerHandoff(groupChannels, profile, build) });
   const allocator = new MatchAllocations({ matchmaking: maker, matches, issuedTokens, key, groupChannels,
     gameServer: { address: "192.0.2.17", port: build === "main_1963" ? 20003 : 20002, connectionType: 1 }, clock });
   const lobby = maker.create(build, "tdm", "arena", 12);
-  function join() {
+  function player() {
     const token = randomUUID().replaceAll("-", "");
     const claims = { sid: randomUUID(), gameSessionId: randomUUID(), profileId: randomUUID(), appBuildId: build,
       nameOnPlatform: `Player ${issuedTokens.size + 1}` };
+    claims.userId = claims.profileId;
     const session = { claims, expires: now + 120000 };
     issuedTokens.set(token, session);
     const channel = { responses: [], push(data) { this.responses.push(data); } };
-    const list = CATALOGS.find(c => c.build === build).modes.find(m => m.key === "tdm");
-    maker.join(channel, session, [{ id: nativeGuid(list.playlist) }], token);
     return { token, claims, session, channel };
   }
-  return { maker, allocator, matches, issuedTokens, groupChannels, lobby, join, advance(ms) { now += ms; } };
+  const list = CATALOGS.find(c => c.build === build).modes.find(m => m.key === "tdm");
+  const playlists = [{ id: nativeGuid(list.playlist) }];
+  function join() {
+    const p = player();
+    maker.join(p.channel, p.session, playlists, p.token);
+    return p;
+  }
+  function openGroup(p) {
+    const channel = { groupSession: p.session, groupToken: p.token,
+      playTokenRequest: Buffer.concat([nativeUuid(randomUUID()), nativeUuid(p.claims.profileId)]),
+      push(data) { p.channel.responses.push(data); } };
+    groupChannels.add(channel);
+    return channel;
+  }
+  function party(...players) {
+    for (const p of players.slice(1)) p.group = openGroup(p);
+    const group = { id: randomUUID(), groupId: randomUUID(), revision: "1",
+      leader: players[0].claims.profileId, members: players.map(p => p.claims.profileId) };
+    parties.set(group.id, group);
+    return group;
+  }
+  function queue(p, groupId, roster = [p]) {
+    const zero = Buffer.alloc(16);
+    const request = Buffer.concat([lease(p.token, 60), lease("", 0), varint(roster.length),
+      ...roster.map(p => Buffer.concat([varint(2), string(p.claims.userId), string(p.claims.nameOnPlatform),
+        Buffer.alloc(5), lease(issueTicket(key, "mm", build, p.token), 60), varint(0)])),
+      varint(1), playlists[0].id, string("TDM"), Buffer.alloc(3),
+      groupId ? nativeUuid(groupId) : zero, zero, string(""), zero, Buffer.alloc(6),
+      ...(build === "main_1963" ? [zero, zero, Buffer.alloc(2)] : []), varint(0)]);
+    return handleMatch(0, request, p.channel, issuedTokens, { key, matches, matchmaking: maker });
+  }
+  return { maker, allocator, matches, issuedTokens, groupChannels, lobby, join, player, group: openGroup, party, queue,
+    advance(ms) { now += ms; } };
 }
+
+for (const build of ["s02_65", "main_1963"]) test(`${build}: a party reserves seats together and gets private same-team assignments`, () => {
+  const f = setup(build), a = f.player(), b = f.player(), other = f.player(), party = f.party(a, b);
+  assert.equal(f.queue(other, party.id).event, "match-request-rejected");
+  assert.equal(f.queue(b).event, "match-request-rejected", "only the leader searches");
+  assert.equal(f.maker.members.size, 0);
+  const opponent = f.join();
+  assert.equal(f.queue(a, undefined, [a, other]).event, "match-request-rejected", "only party members may be listed");
+  // The native leader lists the whole party without a group ID.
+  assert.equal(f.queue(a, undefined, [a, b]).event, "match-queued");
+  assert.equal(f.maker.members.size, 3);
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  const placed = p => match.players.find(player => player.profile === p.claims.profileId);
+  assert.equal(placed(a).team, placed(b).team);
+  assert.notEqual(placed(a).team, placed(opponent).team);
+  assert.notEqual(placed(a).slot, placed(b).slot);
+  const first = f.matches.get(a.claims.gameSessionId), second = f.matches.get(b.claims.gameSessionId);
+  for (const player of [a, b, opponent]) {
+    const sizes = f.matches.get(player.claims.gameSessionId).match.rosterTeamSizes;
+    assert.equal(sizes[placed(a).team], 2);
+    assert.equal(sizes[placed(opponent).team], 1);
+  }
+  assert.notEqual(first.ticket, second.ticket);
+  assert(verifyTicket(key, first.ticket, `match-${match.id}`, build, a.token));
+  assert(!verifyTicket(key, second.ticket, `match-${match.id}`, build, a.token));
+  const assignment = new Reader(a.channel.responses.at(-1));
+  assignment.number();
+  assert.equal(assignment.number(), 3);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(assignment.string(1023), first.ticket);
+    for (let j = 0; j < 3; j++) assignment.number();
+  }
+  const grant = assignment.string(1023);
+  assert(grant && grant !== first.ticket);
+  assert.equal(assignment.number(), 120);
+  assert.equal(assignment.number(), 0);
+  assert.equal(assignment.number(), 0);
+  assert.deepEqual(assignment.rest(), first.gameInfo);
+  const confirm = (player, partyId, value) => handleGroup(43,
+    Buffer.concat([nativeUuid(partyId), varint(1), lease(value, 120)]),
+    { groupSession: player.session, groupToken: player.token }, f.issuedTokens, { matches: f.matches });
+  assert.equal(confirm(b, party.id, grant).event, "group-party-handoff-rejected");
+  assert.equal(confirm(a, party.groupId, grant).event, "group-party-handoff-rejected");
+  assert.equal(confirm(a, party.id, first.ticket).event, "group-party-handoff-rejected");
+  assert.equal(b.channel.responses.length, 0);
+  const response = confirm(a, party.id, grant);
+  assert.equal(response.event, "group-party-handoff-replied");
+  assert.deepEqual(response.response, serverPlayTokenResponse(
+    Buffer.concat([nativeUuid(party.id), nativeUuid(a.claims.profileId)]), nativeUuid(party.id), first.endpoint, first));
+  const handoff = new Reader(b.channel.responses.at(-1));
+  handoff.number();
+  assert.equal(handoff.number(), 44, "the follower is moved by a group play token");
+  assert(b.channel.responses.at(-1).includes(nativeUuid(party.id)), "the token names the follower's party");
+  assert.equal(handoff.bytes(16).toString("hex"), nativeUuid(party.id).toString("hex"));
+  assert.equal(handoff.string(1023), second.ticket);
+  confirm(a, party.id, grant);
+  assert.equal(b.channel.responses.length, 1, "a repeated confirmation does not move the follower again");
+  for (const player of [a, b]) {
+    const channel = { channel: 9, groupSession: player.session, groupToken: player.token };
+    const request = Buffer.concat([Buffer.alloc(16), nativeUuid(player.claims.profileId)]);
+    const reopened = handleGroup(42, request, channel, f.issuedTokens, { matches: f.matches });
+    const token = new Reader(reopened.response);
+    token.number();
+    assert.equal(token.number(), 44);
+    assert.deepEqual(token.bytes(16), nativeUuid(party.id), "the reopened channel receives the shared party ID");
+    assert.equal(token.string(1023), f.matches.get(player.claims.gameSessionId).ticket);
+  }
+  party.revision = "2";
+  f.maker.prune();
+  assert.equal(f.matches.size, 3, "a revised party cannot alter a committed match");
+});
+
+test("a cancelled search, new roster revision or lost follower releases the whole party", () => {
+  const f = setup(), a = f.player(), b = f.player(), party = f.party(a, b);
+  f.queue(a);
+  assert.equal(f.maker.members.size, 2);
+  f.maker.leave(a.channel);
+  assert.equal(f.maker.members.size, 0);
+  f.queue(a);
+  party.revision = "2";
+  f.maker.prune();
+  assert.equal(f.maker.members.size, 0);
+  assert.equal(f.matches.size, 0);
+  f.queue(a);
+  f.groupChannels.delete(b.group);
+  f.maker.prune();
+  assert.equal(f.maker.members.size, 0);
+  assert.equal(f.queue(a).event, "match-request-rejected");
+});
+
+test("a party without opponents keeps waiting when bots are disabled", () => {
+  const f = setup(), a = f.player(), b = f.player();
+  f.party(a, b);
+  f.queue(a);
+  f.maker.finishVoting(f.lobby.id);
+  assert.throws(() => f.allocator.start(f.lobby.id), /opposing player/);
+  const opponent = f.join();
+  const match = f.allocator.start(f.lobby.id);
+  assert.notEqual(match.players[0].team, match.players.find(p => p.profile === opponent.claims.profileId).team);
+});
+
+test("a partition must fit every party within one team and break ties in queue order", () => {
+  const members = ["a", "a", "a", "b", "b", "b", "c", "c"].map(partyId => ({ partyId }));
+  assert.equal(placeTeams(members, 8), null);
+  assert.deepEqual(placeTeams(members, 10).map(p => p.team), [0, 0, 0, 1, 1, 1, 0, 0]);
+  const f = setup(), players = Array.from({ length: 8 }, f.player);
+  for (const group of [players.slice(0, 3), players.slice(3, 6), players.slice(6)]) {
+    f.party(...group);
+    assert.equal(f.queue(group[0]).event, "match-queued");
+  }
+  assert.equal(f.lobby.members.size, 8);
+  assert.throws(() => f.maker.edit(f.lobby.id, "tdm", "arena", 8), /splitting a party/);
+});
 
 for (const build of ["s02_65", "main_1963"]) test(`${build}: a frozen roster receives individual signed tickets for one instance`, () => {
   const f = setup(build), players = [f.join(), f.join(), f.join(), f.join()];
@@ -258,5 +408,40 @@ test("a host stop prepares every menu handoff before changing assignments", () =
     frame.number(); assert.equal(frame.number(), 44);
     frame.bytes(16);
     assert(verifyTicket(key, frame.string(32768), "menu", "main_1963", p.token), "the menu handoff carries a real menu ticket");
+  }
+});
+
+test("return with party prepares only the current party's handoffs atomically", () => {
+  const f = setup(), a = f.player(), b = f.player(), opponent = f.join();
+  const party = f.party(a, b);
+  f.queue(a);
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  f.groupChannels.delete(b.group);
+  assert.throws(() => f.allocator.returnParty(b.claims.gameSessionId), /party leader/);
+  f.group(a);
+  assert.throws(() => f.allocator.returnParty(a.claims.gameSessionId), /no group channel/);
+  assert.equal(f.matches.size, 3);
+  f.group(b);
+  assert.deepEqual(f.allocator.returnParty(a.claims.gameSessionId), { id: match.id, returned: 2 });
+  assert.deepEqual([...f.matches.keys()], [opponent.claims.gameSessionId]);
+  assert.equal(f.allocator.running.size, 1);
+  for (const player of [a, b]) {
+    const channel = { channel: 10, groupSession: player.session, groupToken: player.token };
+    const request = Buffer.concat([Buffer.alloc(16), nativeUuid(player.claims.profileId)]);
+    const options = { matches: f.matches, playerParty: f.maker.playerParty };
+    const menu = handleGroup(42, request, channel, f.issuedTokens, options).response;
+    for (const response of [player.channel.responses.at(-1), menu]) {
+      const frame = new Reader(response);
+      frame.number();
+      assert.equal(frame.number(), 44);
+      assert.deepEqual(frame.bytes(16), nativeUuid(party.id));
+    }
+    const newLogin = { expires: player.session.expires, claims: { ...player.claims, gameSessionId: randomUUID() } };
+    const freshChannel = { channel: 6, groupSession: newLogin, groupToken: "fresh-login" };
+    const freshMenu = new Reader(handleGroup(42, request, freshChannel, f.issuedTokens, options).response);
+    freshMenu.number();
+    assert.equal(freshMenu.number(), 44);
+    assert.deepEqual(freshMenu.bytes(16), Buffer.alloc(16));
   }
 });

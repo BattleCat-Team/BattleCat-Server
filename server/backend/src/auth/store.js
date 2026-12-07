@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 8) throw new Error("The account database was created by a newer server version");
+    if (version > 10) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -148,6 +148,27 @@ export function openAccountStore(directory) {
     if (version < 8) {
       db.exec("PRAGMA user_version = 8");
     }
+    if (version < 9) db.exec(`
+      CREATE TABLE IF NOT EXISTS friendships (
+        first_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        second_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        requester_id TEXT NOT NULL CHECK (requester_id IN (first_id, second_id)),
+        accepted INTEGER NOT NULL CHECK (accepted IN (0, 1)),
+        PRIMARY KEY (first_id, second_id),
+        CHECK (first_id < second_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS friendships_second ON friendships(second_id);
+      CREATE TABLE IF NOT EXISTS party_rosters (
+        id TEXT PRIMARY KEY, group_id TEXT NOT NULL UNIQUE, build TEXT NOT NULL,
+        deadline INTEGER NOT NULL, roster TEXT NOT NULL
+      ) STRICT;
+      PRAGMA user_version = 9;
+    `);
+    if (version < 10) {
+      db.exec("ALTER TABLE friendships ADD COLUMN last_modified_at INTEGER NOT NULL DEFAULT 0");
+      db.prepare("UPDATE friendships SET last_modified_at = ?").run(Date.now());
+      db.exec("PRAGMA user_version = 10");
+    }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -179,6 +200,59 @@ export function openAccountStore(directory) {
       },
       findByName: (name, kind = "account") => byName.get(`${kind}/${name.toLowerCase()}`),
       findById: id => byId.get(id),
+      searchPlayers(profileId, kind, query) {
+        const prefix = `${kind}/${query.toLowerCase()}`;
+        return db.prepare(`SELECT id, username FROM accounts WHERE kind = ? AND banned = 0 AND id != ?
+            AND username_key >= ? AND username_key < ? ORDER BY username_key LIMIT 20`)
+          .all(kind, profileId, prefix, prefix + "\u{10ffff}");
+      },
+      relationships(profileId) {
+        return db.prepare(`SELECT a.id, a.username, f.requester_id AS requesterId, f.accepted,
+            f.last_modified_at AS lastModifiedAt FROM friendships f
+          JOIN accounts a ON a.id = CASE WHEN f.first_id = ? THEN f.second_id ELSE f.first_id END
+          WHERE (f.first_id = ? OR f.second_id = ?) AND a.banned = 0 ORDER BY a.username_key`)
+          .all(profileId, profileId, profileId);
+      },
+      changeFriendship(profileId, peerId, action, time) {
+        return transaction(() => {
+          const self = byId.get(profileId);
+          const peer = byId.get(peerId);
+          if (!self || !peer || peer.banned || peer.kind !== self.kind || profileId === peerId) return "player_not_found";
+          const pair = [profileId, peerId].sort();
+          const row = db.prepare("SELECT requester_id, accepted FROM friendships WHERE first_id = ? AND second_id = ?").get(...pair);
+          if (action === "send") {
+            if (row && !row.accepted && row.requester_id !== profileId) return "incoming_request_exists";
+            if (!row) {
+              const count = db.prepare("SELECT count(*) AS total FROM friendships WHERE first_id = ? OR second_id = ?");
+              if ([profileId, peerId].some(id => count.get(id, id).total >= 256)) return "friend_limit";
+              db.prepare("INSERT INTO friendships VALUES (?, ?, ?, 0, ?)").run(...pair, profileId, time);
+            }
+          } else if (action === "accept") {
+            if (!row || row.requester_id !== peerId) return "request_not_found";
+            if (!row.accepted)
+              db.prepare("UPDATE friendships SET accepted = 1, last_modified_at = ? WHERE first_id = ? AND second_id = ?")
+                .run(time, ...pair);
+          } else if (row) {
+            const allowed = action === "remove" ? row.accepted
+              : !row.accepted && row.requester_id === (action === "cancel" ? profileId : peerId);
+            if (!allowed) return "invalid_relationship_state";
+            db.prepare("DELETE FROM friendships WHERE first_id = ? AND second_id = ?").run(...pair);
+          }
+          return null;
+        });
+      },
+      clearPartyRosters: () => db.exec("DELETE FROM party_rosters"),
+      publishPartyRoster(id, groupId, build, deadline, roster, oldId) {
+        const publish = () => db.prepare(`INSERT INTO party_rosters VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET deadline = excluded.deadline, roster = excluded.roster`)
+          .run(id, groupId, build, deadline, JSON.stringify(roster));
+        if (!oldId) return publish();
+        return transaction(() => {
+          db.prepare("DELETE FROM party_rosters WHERE id = ?").run(oldId);
+          publish();
+        });
+      },
+      removePartyRoster: id => db.prepare("DELETE FROM party_rosters WHERE id = ?").run(id),
       createAccount(username, passwordHash, now) {
         const id = randomUUID();
         const result = db.prepare(`INSERT OR IGNORE INTO accounts

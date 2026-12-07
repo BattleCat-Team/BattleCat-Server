@@ -14,6 +14,7 @@ pub struct Placement {
     pub mode: String,
     pub capacity: usize,
     pub roster_size: usize,
+    pub roster_team_sizes: Option<[usize; 2]>,
     pub team: usize,
     pub slot: usize,
 }
@@ -26,6 +27,7 @@ pub struct Plan {
     pub loading: &'static MapLoading,
     pub capacity: usize,
     pub roster_size: usize,
+    pub roster_team_sizes: Option<[usize; 2]>,
     pub rules: &'static crate::build::MatchRules,
     pub team: Team,
     /// The player's place within its team's initial spawns.
@@ -42,6 +44,11 @@ impl Plan {
         ensure!((2..=12).contains(&placement.capacity) && placement.capacity.is_multiple_of(2)
             && placement.team < 2 && placement.slot < placement.capacity / 2
             && (1..=placement.capacity).contains(&placement.roster_size), "invalid match team placement");
+        if let Some(sizes) = placement.roster_team_sizes {
+            ensure!(sizes.iter().all(|&size| size <= placement.capacity / 2)
+                && sizes.iter().sum::<usize>() == placement.roster_size
+                && placement.slot < sizes[placement.team], "invalid match roster team sizes");
+        }
         let map = build.matchmaking.maps.iter().find(|m| m.key == placement.map).context("unknown match map")?;
         let mode = build.matchmaking.modes.iter().find(|m| m.key == placement.mode).context("unknown match mode")?;
         ensure!(map.modes.contains(&mode.key), "incompatible match map and mode");
@@ -59,6 +66,7 @@ impl Plan {
                 .context("the mode's respawn sectors are not reconstructed")?
         };
         Ok(Self { id, map, mode, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
+            roster_team_sizes: placement.roster_team_sizes,
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
 
@@ -103,7 +111,8 @@ impl Plan {
 pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot: usize, capacity: usize) -> Plan {
     let id = Id { low: 0, high: instance };
     let text = format!("00000000-0000-0000-0000-{instance:012x}");
-    Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), capacity, roster_size: capacity, team, slot }).unwrap()
+    Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), capacity,
+        roster_size: capacity, roster_team_sizes: None, team, slot }).unwrap()
 }
 
 pub(super) struct Flow {
@@ -631,7 +640,7 @@ mod tests {
 
     fn zone_plan() -> Plan {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
-            capacity: 2, roster_size: 2, team: 0, slot: 0 };
+            capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
     }
 
@@ -684,7 +693,7 @@ mod tests {
 
     fn elimination_flow() -> (Flow, Instant) {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 2, roster_size: 2, team: 0, slot: 0 };
+            mode: "team-elimination".into(), capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let now = crate::game::time::now();
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
         flow.fast_start();
@@ -809,7 +818,7 @@ mod tests {
     #[test]
     fn hot_shot_streak_overtime_keeps_an_expired_match_open_only_while_it_holds() {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
-            capacity: 2, roster_size: 2, team: 0, slot: 0 };
+            capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let plan = Plan::admit(season3(), Id { low: 0, high: 8 }, placement).unwrap();
         let now = crate::game::time::now();
         let mut flow = Flow::new(plan, now);
@@ -959,6 +968,11 @@ mod tests {
             let raw = r#"{"id":"00000000-0000-0000-0000-000000000001","map":"arena","mode":"tdm","capacity":12,"rosterSize":2,"team":0,"slot":0}"#;
             let signed = Id { low: 0, high: 1 };
             assert!(Plan::admit(build, Id { high: 2, ..signed }, serde_json::from_str(raw).unwrap()).is_err());
+            let with_teams = |sizes| raw.replace("\"team\":0", &format!("\"rosterTeamSizes\":{sizes},\"team\":0"));
+            assert!(Plan::admit(build, signed, serde_json::from_str(&with_teams("[2,0]")).unwrap()).is_ok());
+            for sizes in ["[1,0]", "[0,2]", "[7,0]"] {
+                assert!(Plan::admit(build, signed, serde_json::from_str(&with_teams(sizes)).unwrap()).is_err());
+            }
             // Season 2 has no Daytona loading data; Season 3's Daytona has no authored Tilt team sectors.
             let unreconstructed = if build.codec == crate::build::Codec::Season2 { "\"map\":\"daytona\",\"mode\":\"escort\"" }
                 else { "\"map\":\"daytona\",\"mode\":\"tilt\"" };

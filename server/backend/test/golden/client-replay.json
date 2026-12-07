@@ -183,7 +183,9 @@
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
               "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "profilesPlayerPreferencesStandard": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/preferences/standard",
               "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "spacesPartiesPartyIdMembersProfileId": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties/{partyId}/members/{profileId}",
               "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
               "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
               "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
@@ -343,7 +345,9 @@
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
               "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "profilesPlayerPreferencesStandard": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/preferences/standard",
               "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "spacesPartiesPartyIdMembersProfileId": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties/{partyId}/members/{profileId}",
               "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
               "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
               "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
@@ -399,7 +403,19 @@
             "relatedPopulation": null
           },
           "us-sdkClientNotificationsInternal": {
-            "fields": {},
+            "fields": {
+              "PARTY_MEMBER_ADDED": true,
+              "PARTY_MEMBER_REMOVED": true,
+              "PARTY_MEMBER_UPDATED": true,
+              "PARTY_PARTY_OWNER_UPDATED": true,
+              "PARTY_PARTY_UPDATED": true,
+              "PARTY_PARTY_LOCKSTATE_UPDATED": true,
+              "PARTY_INVITATION_SENT": true,
+              "PARTY_INVITATION_ACCEPTED": true,
+              "PARTY_INVITATION_DECLINED": true,
+              "PARTY_INVITATION_CANCELLED": true,
+              "PARTY_INVITATION_EXPIRED": true
+            },
             "relatedPopulation": null
           },
           "us-sdkClientNotificationsSpaceIds": {
@@ -801,7 +817,7 @@
         "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
         "groupId": "<uuid>",
         "obj": {
-          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+          "ownerPlatformId": "Uplay:<uuid>"
         },
         "createdAt": "<time>",
         "lastModifiedAt": "<time>",
@@ -822,7 +838,7 @@
         "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
         "groupId": "<uuid>",
         "obj": {
-          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+          "ownerPlatformId": "Uplay:<uuid>"
         },
         "createdAt": "<time>",
         "lastModifiedAt": "<time>",
@@ -845,7 +861,7 @@
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
             "groupId": "<uuid>",
             "obj": {
-              "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+              "ownerPlatformId": "Uplay:<uuid>"
             },
             "createdAt": "<time>",
             "lastModifiedAt": "<time>",
@@ -1099,7 +1115,9 @@
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
               "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "profilesPlayerPreferencesStandard": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/preferences/standard",
               "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "spacesPartiesPartyIdMembersProfileId": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties/{partyId}/members/{profileId}",
               "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
               "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
               "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
@@ -1259,7 +1277,9 @@
               "profilesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/richPresences",
               "spacesRichPresences": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/richPresences",
               "profilesParties": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/parties",
+              "profilesPlayerPreferencesStandard": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/preferences/standard",
               "spacesParties": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties",
+              "spacesPartiesPartyIdMembersProfileId": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/parties/{partyId}/members/{profileId}",
               "personaProfile": "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/persona",
               "personaSpace": "https://{env}public-ubiservices.ubi.com/{version}/spaces/{spaceId}/persona",
               "news": "https://{env}public-ubiservices.ubi.com/{version}/news",
@@ -1315,7 +1335,19 @@
             "relatedPopulation": null
           },
           "us-sdkClientNotificationsInternal": {
-            "fields": {},
+            "fields": {
+              "PARTY_MEMBER_ADDED": true,
+              "PARTY_MEMBER_REMOVED": true,
+              "PARTY_MEMBER_UPDATED": true,
+              "PARTY_PARTY_OWNER_UPDATED": true,
+              "PARTY_PARTY_UPDATED": true,
+              "PARTY_PARTY_LOCKSTATE_UPDATED": true,
+              "PARTY_INVITATION_SENT": true,
+              "PARTY_INVITATION_ACCEPTED": true,
+              "PARTY_INVITATION_DECLINED": true,
+              "PARTY_INVITATION_CANCELLED": true,
+              "PARTY_INVITATION_EXPIRED": true
+            },
             "relatedPopulation": null
           },
           "us-sdkClientNotificationsSpaceIds": {
@@ -1726,7 +1758,7 @@
         "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
         "groupId": "<uuid>",
         "obj": {
-          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+          "ownerPlatformId": "Uplay:<uuid>"
         },
         "createdAt": "<time>",
         "lastModifiedAt": "<time>",
@@ -1747,7 +1779,7 @@
         "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
         "groupId": "<uuid>",
         "obj": {
-          "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+          "ownerPlatformId": "Uplay:<uuid>"
         },
         "createdAt": "<time>",
         "lastModifiedAt": "<time>",
@@ -1770,7 +1802,7 @@
             "spaceId": "30101a43-422c-4c6b-ab19-e6ea319a5dfa",
             "groupId": "<uuid>",
             "obj": {
-              "ownerPlatformId": "Uplay:c0d3c0d3-c0d3-c0d3-c0d3-000000000001"
+              "ownerPlatformId": "Uplay:<uuid>"
             },
             "createdAt": "<time>",
             "lastModifiedAt": "<time>",

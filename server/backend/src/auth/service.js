@@ -44,9 +44,11 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     store.publishPublicKey(issuer.publicPem);
     state = store.configureMode(mode, now());
     store.publishAllowedBuilds(builds);
+    store.clearPartyRosters();
   }
   catch (error) { store.close(); throw error; }
   const attempts = new Map();
+  const gamePresence = new Map();
   let hashing = 0, closed = false, drained, closePromise;
 
   function throttle(address, username = "") {
@@ -248,10 +250,26 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     /// Internal game-server checks use the session verified by the proxy at admission.
     checkGameSession(sessionId, profileId, appBuildId) {
       requireBuild(appBuildId);
-      const account = store.findSession(sessionId, now());
+      const time = now();
+      const account = store.findSession(sessionId, time);
       if (!account || account.id !== profileId || account.kind !== (mode === "open" ? "open" : "account"))
         throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
+      const id = `${profileId}/${appBuildId}`;
+      if (!gamePresence.has(id)) for (const [key, game] of gamePresence)
+        if (game.until <= time) gamePresence.delete(key);
+      gamePresence.set(id, { sessionId, until: time + 90 });
     },
+    isPlaying(profileId, build) {
+      const game = gamePresence.get(`${profileId}/${build}`);
+      const time = now();
+      return !!game && game.until > time && !!store.findSession(game.sessionId, time);
+    },
+    activeBuilds: () => builds,
+    searchPlayers: (profileId, query) => store.searchPlayers(profileId, mode === "open" ? "open" : "account", query),
+    relationships: store.relationships,
+      changeFriendship: (profileId, peerId, action) => store.changeFriendship(profileId, peerId, action, now() * 1000),
+    publishPartyRoster: store.publishPartyRoster,
+    removePartyRoster: store.removePartyRoster,
     listEntities: (profileId, spaceId) => store.listEntities(profileId, spaceId),
     saveEntity: (entity) => store.saveEntity(entity, now()),
     updateEntity: (id, profileId, changes) => store.updateEntity(id, profileId, changes, now()),

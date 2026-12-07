@@ -35,7 +35,21 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
       return claims;
     } catch { return null; }
   }
-  return { verify, close() { db?.close(); db = undefined; } };
+  function readParty(build, match, ...values) {
+    try {
+      db ??= new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
+      const row = db.prepare(`SELECT roster FROM party_rosters WHERE build = ? AND deadline > ? AND ${match}`)
+        .get(build, now() * 1000, ...values);
+      return row ? JSON.parse(row.roster) : null;
+    } catch { return null; }
+  }
+  return {
+    verify,
+    party: (id, build) => readParty(build, "(id = ? OR group_id = ?)", id, id),
+    playerParty: (profile, build) => readParty(build, `json_array_length(roster, '$.members') > 1
+      AND EXISTS (SELECT 1 FROM json_each(roster, '$.members') WHERE value = ?)`, profile),
+    close() { db?.close(); db = undefined; },
+  };
 }
 
 module.exports = { createGameAuthority };

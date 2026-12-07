@@ -18,6 +18,12 @@ function player({ identity }) {
   return identity;
 }
 
+// Cross-play stays on: BattleCat has only PC clients, so there is no choice to store.
+function preferences(_, request) {
+  player(request);
+  return ok({ crossPlayEnabled: true, lastModifiedAt: ubi.ubiTime() });
+}
+
 // The native parser requires all three collection fields.
 const EVENT_DEFINITIONS = {
   attributes: [
@@ -38,6 +44,17 @@ const EVENT_CONFIG = {
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const PROFILE_ID = new RegExp(`^${UUID}$`, "u");
 const COMMUNICATION_CONSENT = "8212886d-abfa-49fb-b95f-169122881030";
+
+function friends([, profileId], request, auth) {
+  const { userId } = player(request);
+  if (userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+  return ok({ friends: auth.relationships(userId).map(({ id, requesterId, accepted, lastModifiedAt }) => ({
+    pid: id,
+    state: accepted ? "Friends" : requesterId === userId ? "PendingSentInvite" : "PendingReceivedInvite",
+    lastModified: ubi.ubiTime(lastModifiedAt),
+  })) }, { "cache-control": "no-store" });
+}
 
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
@@ -61,7 +78,11 @@ const ROUTES = [
     const { name } = player(request);
     return ok({ userId, profileId: userId, username: name, nameOnPlatform: name, country: "US", preferredLanguage: "en-US" });
   }],
-  ["GET", /\/profiles\/[^/]+\/friends$/u, () => ok({ friends: [] })],
+  ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), friends],
+  // Social actions stay disabled in the client until the standard preferences request completes.
+  ["GET", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
+  ["PUT", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
+  ["DELETE", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
   ["GET", /^\/v2\/consents\/acceptances$/u, (_, request, auth) => {
     player(request);
     const { searchParams } = request.url;
