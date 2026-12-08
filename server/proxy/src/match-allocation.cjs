@@ -4,7 +4,8 @@ const { randomUUID } = require("node:crypto");
 const { nativeUuid } = require("./wire.cjs");
 const { objectivesReady } = require("./match-catalog.cjs");
 const { issueTicket, ticketPlayer } = require("./tickets.cjs");
-const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, loadedMatchResponse } = require("./services/group.cjs");
+const { placeTeams } = require("./team-placement.cjs");
+const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, pushMenuReturn, loadedMatchResponse } = require("./services/group.cjs");
 
 const LOAD_TIMEOUT = 120000;
 const LEASE_TIMEOUT = 60000;
@@ -25,6 +26,10 @@ class MatchAllocations {
     if (lobby.playlist?.screen === 6) return "Versus-bots matches are not implemented";
     if (lobby.ballot.state !== "ready") return "Finish map voting first";
     if (lobby.members.size < (force ? 1 : this.matchmaking.minimumPlayers(lobby))) return "Not enough players";
+    if (!force && !this.matchmaking.fillsWithBots(lobby)) {
+      const party = lobby.members.values().next().value.partyId;
+      if (party && [...lobby.members.values()].every(member => member.partyId === party)) return "Waiting for an opposing player";
+    }
     const catalog = this.matchmaking.catalog(lobby.build);
     const map = catalog.maps.find(m => m.key === lobby.map);
     if (!map.loading?.spawns[lobby.mode]) return "Loading data for this map and mode has not been reconstructed";
@@ -47,6 +52,10 @@ class MatchAllocations {
     if (this.running.size >= maker.limit) throw Error("Match limit reached");
     const now = this.clock(), matchId = randomUUID(), instance = `match_${matchId}`;
     const members = [...lobby.members.values()];
+    const placements = placeTeams(members, lobby.capacity);
+    if (!placements) throw Error("The roster cannot fit without splitting a party");
+    const rosterTeamSizes = [0, 0];
+    for (const { team } of placements) rosterTeamSizes[team]++;
     // Complete every credential and placement before publishing any assignment.
     const pending = members.map((member, index) => {
       const session = this.issuedTokens.get(member.authentication);
@@ -58,13 +67,42 @@ class MatchAllocations {
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
-        rosterSize: members.length, team: index % 2, slot: Math.floor(index / 2) };
+        rosterSize: members.length, rosterTeamSizes, ...placements[index] };
+      const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
-        expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement }, response: matchAssignment(ticket, gameInfo) };
+        partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
     });
+    const partyFollowers = new Map();
+    for (const item of pending) {
+      const { member, value } = item;
+      if (!member.follower) continue;
+      const send = member.follower.prepare(value, member.partyId);
+      if (!member.partyId) {
+        item.send = send;
+        continue;
+      }
+      if (!partyFollowers.has(member.partyId)) partyFollowers.set(member.partyId, []);
+      partyFollowers.get(member.partyId).push(send);
+    }
+    for (const item of pending) {
+      const { member, value } = item;
+      if (member.follower) continue;
+      const grant = member.partyId && randomUUID();
+      if (grant) value.partyHandoff = {
+        party: value.partyGuid, grant, login: member.authentication, expires: now + LOAD_TIMEOUT,
+        followers: partyFollowers.get(member.partyId),
+      };
+      const response = matchAssignment(value.ticket, value.gameInfo, grant);
+      item.send = () => member.channel.push(response);
+    }
+    for (const member of members) if (member.partyId &&
+      !maker.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, lobby.build))
+      throw Error("Party roster changed before allocation");
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
       capacity: lobby.capacity, playlist: lobby.playlist.name, players: pending.map(({ member, value }) => ({
         gameSession: member.gameSession, profile: member.profile, name: member.name,
+        partyId: member.partyId,
+        partyGroup: member.partyGroup,
         team: value.match.team, slot: value.match.slot, state: "loading", expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
       })) };
     this.running.set(matchId, record);
@@ -74,7 +112,7 @@ class MatchAllocations {
       maker.members.delete(member.gameSession);
       delete member.channel.queueMember;
     }
-    for (const { member, response } of pending) member.channel.push(response);
+    for (const { send } of pending) send?.();
     return this.view(record);
   }
 
@@ -110,14 +148,35 @@ class MatchAllocations {
     this.prune();
     const record = this.running.get(id);
     if (!record) throw Error("Unknown active match");
-    const handoffs = record.players.filter(p => this.matches.get(p.gameSession)?.match?.id === id)
-      .map(p => prepareMenuReturn(p.profile, { matchKey: this.key, matches: new Map([[p.gameSession, this.matches.get(p.gameSession)]]), groupChannels: this.groupChannels, gameServer: this.gameServer }));
+    const returned = this.returnPlayers(record, record.players);
+    this.running.delete(id);
+    return { id, returned };
+  }
+
+  returnParty(gameSession) {
+    this.prune();
+    const id = this.matches.get(gameSession)?.match?.id;
+    const record = this.running.get(id);
+    const player = record?.players.find(p => p.gameSession === gameSession);
+    if (!player) return null;
+    const party = player.partyId && this.matchmaking.readParty(player.partyId, record.build);
+    if (party?.groupId !== player.partyGroup || !party?.members.includes(player.profile) || party.members.length === 1)
+      return { id, returned: this.returnPlayers(record, [player]) };
+    if (party.leader !== player.profile) throw Error("Only the party leader can return with the party");
+    const selected = record.players.filter(p => p.partyId === player.partyId && party.members.includes(p.profile));
+    return { id, returned: this.returnPlayers(record, selected) };
+  }
+
+  returnPlayers(record, players) {
+    const handoffs = players.filter(p => this.matches.get(p.gameSession)?.match?.id === record.id)
+      .map(p => prepareMenuReturn(p.profile, { matchKey: this.key,
+        matches: new Map([[p.gameSession, this.matches.get(p.gameSession)]]),
+        groupChannels: this.groupChannels, gameServer: this.gameServer, playerParty: this.matchmaking.playerParty }));
     for (const { games, channel, response } of handoffs) {
       for (const game of games) this.matches.delete(game);
-      channel.push(response);
+      pushMenuReturn(channel, response);
     }
-    this.running.delete(id);
-    return { id, returned: handoffs.length };
+    return handoffs.length;
   }
 
   prune() {

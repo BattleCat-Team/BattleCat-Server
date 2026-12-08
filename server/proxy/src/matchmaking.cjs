@@ -5,12 +5,14 @@ const { packet, varint } = require("./wire.cjs");
 const { CATALOGS, nativeGuid, playableModes } = require("./match-catalog.cjs");
 
 const { Ballot, candidates } = require("./ballot.cjs");
+const { placeTeams } = require("./team-placement.cjs");
 
 const playerCount = count => packet(2, varint(count));
 const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
-  constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt }) {
+  constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt,
+    readParty, playerParty, canQueue = () => true, findFollower }) {
     this.limit = limit;
     this.bots = bots;
     this.lobbyMs = lobbyMs;
@@ -21,12 +23,20 @@ class Matchmaking {
     this.watchers = new Map();
     this.lobbies = new Map();
     this.members = new Map();
+    this.readParty = readParty;
+    this.playerParty = playerParty;
+    this.canQueue = canQueue;
+    this.findFollower = findFollower;
   }
 
   /// Players a lobby needs before its match can start; bots fill the rest where the build has them.
   minimumPlayers(lobby) {
-    if (this.bots && lobby.playlist?.screen !== 6 && this.catalog(lobby.build).playerBots) return 1;
+    if (this.fillsWithBots(lobby)) return 1;
     return lobby.playlist?.minimumPlayers ?? 2;
+  }
+
+  fillsWithBots(lobby) {
+    return this.bots && lobby.playlist?.screen !== 6 && this.catalog(lobby.build).playerBots;
   }
 
   catalog(build) {
@@ -59,7 +69,7 @@ class Matchmaking {
 
   join(channel, authentication, playlists, authenticationToken) {
     this.prune();
-    const claims = authentication.claims, catalog = this.catalog(claims.appBuildId);
+    const claims = authentication.claims;
     const search = playlists.map(p => p.id.toString("hex")).sort();
     const existing = this.members.get(claims.gameSessionId);
     if (existing) {
@@ -67,25 +77,73 @@ class Matchmaking {
       if (JSON.stringify(existing.search) !== JSON.stringify(search)) throw Error("Close the current search before changing playlists");
       return playerCount(this.lobbies.get(existing.lobby).members.size);
     }
-    const offered = this.playlists.forBuild(claims.appBuildId).filter(p => p.enabled && p.playable);
+    if (channel.queueMember) throw Error("Close the current search first");
+    return this.reserve([{ channel, authentication, authenticationToken }], playlists, channel);
+  }
+
+  joinParty(party, channel, authentication, playlists, authenticationToken) {
+    this.prune();
+    const { appBuildId: build, profileId: profile, gameSessionId } = authentication.claims;
+    if (!party.members.includes(profile) || party.members.length < 2) throw Error("Invalid party roster");
+    if (profile !== party.leader) throw Error("Only the party leader can start matchmaking");
+    if (!this.partyIsCurrent(party.id, party.groupId, party.revision, build)) throw Error("Party roster changed");
+    if (!this.canQueue(authenticationToken, gameSessionId)) throw Error("The player is unavailable");
+    const playlistKey = playlists.map(p => p.id.toString("hex")).sort().join(",");
+    const queued = this.members.get(gameSessionId);
+    if (queued?.partyGroup === party.groupId && queued.channel === channel && queued.search.join(",") === playlistKey)
+      return playerCount(this.lobbies.get(queued.lobby).members.size);
+    if (channel.queueMember || this.members.has(gameSessionId)) throw Error("Player is already queued");
+    const entries = party.members.map(id => {
+      if (id === profile) return { channel, authentication, authenticationToken };
+      // Followers never search; they only hear about the match once it is allocated.
+      const follower = this.findFollower?.(id, build);
+      if (!follower) throw Error("A party member is unavailable");
+      return { channel: { push() {} }, authentication: follower.authentication,
+        authenticationToken: follower.authenticationToken, follower };
+    });
+    return this.reserve(entries, playlists, channel, party);
+  }
+
+  partyIsCurrent(id, groupId, revision, build) {
+    const party = this.readParty?.(id, build);
+    return party?.groupId === groupId && party?.revision === revision;
+  }
+
+  reserve(entries, playlists, except, party) {
+    const build = entries[0].authentication.claims.appBuildId;
+    const catalog = this.catalog(build);
+    const search = playlists.map(p => p.id.toString("hex")).sort();
+    const offered = this.playlists.forBuild(build).filter(p => p.enabled && p.playable && (!party || p.screen !== 6));
     const selected = playlists.map(playlist => offered.find(p => nativeGuid(p.id).equals(playlist.id)));
     if (!selected.length || selected.some(p => !p) || new Set(selected).size !== selected.length)
       throw Error("Unsupported playlists");
     const playable = lobby => playableModes(catalog, catalog.maps.find(m => m.key === lobby.map)).includes(lobby.mode);
     const accepts = lobby => lobby.playlist ? selected.some(p => p.id === lobby.playlist.id && p.revision === lobby.playlist.revision) :
       playable(lobby) && selected.some(p => p.screen !== 6 && p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
-    if ([...this.members.values()].some(member => member.build === claims.appBuildId && member.profile === claims.profileId))
+    const profiles = new Set(entries.map(entry => entry.authentication.claims.profileId));
+    if (profiles.size !== entries.length || [...this.members.values()].some(member => profiles.has(member.profile)))
       throw Error("Profile is already queued");
-    if (this.members.size >= this.limit) throw Error("Queued player limit reached");
-    let lobby = [...this.lobbies.values()].find(lobby => lobby.build === claims.appBuildId &&
-      accepts(lobby) && lobby.members.size < lobby.capacity);
+    if (this.members.size + entries.length > this.limit) throw Error("Queued player limit reached");
+    const members = entries.map(({ channel, authentication, authenticationToken, follower }) => {
+      const claims = authentication.claims;
+      const expires = authentication.expires;
+      if (claims.appBuildId !== build || expires <= this.clock() || channel.queueMember ||
+          this.members.has(claims.gameSessionId) || (party && !this.canQueue(authenticationToken, claims.gameSessionId)))
+        throw Error("A party member is unavailable");
+      return { channel, follower, search, build, gameSession: claims.gameSessionId, profile: claims.profileId,
+        name: claims.nameOnPlatform, expires, authentication: authenticationToken,
+        ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
+    });
+    let lobby = [...this.lobbies.values()].find(lobby => lobby.build === build &&
+      accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
     if (!lobby) {
-      const playlist = selected[0];
-      const pool = this.pool(claims.appBuildId, playlist.maps, playlist.modes);
+      const playlist = selected.find(p => placeTeams(members, p.maximumPlayers));
+      if (!playlist) throw Error("The party does not fit the selected playlists");
+      const pool = this.pool(build, playlist.maps, playlist.modes);
       const choices = candidates(pool, this.choose);
       if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
       const { map, mode } = choices[0];
-      lobby = this.create(claims.appBuildId, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices });
+      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices });
     }
     if (!lobby.playlist) {
       lobby.playlist = selected.find(p => p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
@@ -94,14 +152,15 @@ class Matchmaking {
       const choice = pool.find(p => p.map === lobby.map && p.mode === lobby.mode);
       lobby.ballot = new Ballot([choice], pool, this.choose);
     }
-    const member = { channel, lobby: lobby.id, search, build: claims.appBuildId, gameSession: claims.gameSessionId, profile: claims.profileId,
-      name: claims.nameOnPlatform, expires: authentication.expires, authentication: authenticationToken };
-    lobby.members.set(member.gameSession, member);
-    this.members.set(member.gameSession, member);
-    channel.queueMember = member;
+    for (const member of members) {
+      member.lobby = lobby.id;
+      lobby.members.set(member.gameSession, member);
+      this.members.set(member.gameSession, member);
+      member.channel.queueMember = member;
+    }
     if (lobby.ballot.state === "waiting" && lobby.playlist?.screen !== 6 && lobby.members.size >= this.minimumPlayers(lobby))
       lobby.ballot.start(this.clock(), this.votingMs);
-    this.notify(lobby, channel);
+    this.notify(lobby, except);
     return playerCount(lobby.members.size);
   }
 
@@ -118,12 +177,16 @@ class Matchmaking {
   leave(channel) {
     const member = channel.queueMember;
     if (!member || this.members.get(member.gameSession) !== member) return;
-    delete channel.queueMember;
-    this.members.delete(member.gameSession);
     const lobby = this.lobbies.get(member.lobby);
-    lobby.members.delete(member.gameSession);
-    lobby.ballot.votes.delete(member.gameSession);
-    this.publish(member.gameSession, null);
+    const leaving = member.partyId ? [...lobby.members.values()].filter(peer => peer.partyId === member.partyId) : [member];
+    for (const peer of leaving) {
+      delete peer.channel.queueMember;
+      this.members.delete(peer.gameSession);
+      lobby.members.delete(peer.gameSession);
+      lobby.ballot.votes.delete(peer.gameSession);
+      this.publish(peer.gameSession, null);
+      if (peer !== member) peer.channel.push(unavailable());
+    }
     if (!lobby.members.size && lobby.automatic) this.lobbies.delete(lobby.id);
     else {
       if (!lobby.members.size) {
@@ -142,6 +205,7 @@ class Matchmaking {
     if (!lobby) throw Error("Unknown lobby");
     const plan = this.plan(lobby.build, mode, map, capacity);
     if (capacity < lobby.members.size) throw Error("Capacity is smaller than the current roster");
+    if (!placeTeams([...lobby.members.values()], capacity)) throw Error("The roster cannot fit without splitting a party");
     if (lobby.playlist && capacity < lobby.playlist.minimumPlayers) throw Error("Capacity is smaller than the playlist's minimum player count");
     if (lobby.playlist?.screen === 6 && capacity > 6) throw Error("A versus-bots lobby holds at most six human players");
     if (lobby.playlist?.screen === 6 && (!lobby.playlist.maps.includes(map) || !lobby.playlist.modes.includes(mode)))
@@ -183,7 +247,12 @@ class Matchmaking {
   prune() {
     const now = this.clock();
     for (const lobby of this.lobbies.values()) if (lobby.expires <= now) this.cancel(lobby.id);
-    for (const member of this.members.values()) if (member.expires <= now) {
+    for (const member of this.members.values()) {
+      const current = member.partyId
+        ? this.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, member.build) &&
+          this.canQueue(member.authentication, member.gameSession) && member.follower?.connected() !== false
+        : !this.playerParty?.(member.profile, member.build);
+      if (current && member.expires > now) continue;
       this.leave(member.channel);
       member.channel.push(unavailable());
     }
@@ -260,7 +329,8 @@ class Matchmaking {
     return { id: lobby.id, build: lobby.build, ...lobby.ballot.snapshot(this.clock()), ready: lobby.ballot.state === "ready" && lobby.members.size >= minimumPlayers,
       minimumPlayers, playlist: lobby.playlist?.name ?? null, mode: lobby.mode, map: lobby.map,
       capacity: lobby.capacity, automatic: lobby.automatic, expires: lobby.expires,
-      players: [...lobby.members.values()].map(member => ({ profile: member.profile, name: member.name })) };
+      players: [...lobby.members.values()].map(member => ({ profile: member.profile, name: member.name,
+        ...(member.partyId ? { partyId: member.partyId, partyRevision: member.partyRevision } : {}) })) };
   }
 
   snapshot() {

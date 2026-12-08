@@ -40,6 +40,7 @@ export const SDK_CLIENT_URLS = {
   spacesRichPresences: `${HTTP_BASE}/spaces/{spaceId}/richPresences`,
   profilesParties: `${HTTP_BASE}/profiles/{profileId}/parties`,
   spacesParties: `${HTTP_BASE}/spaces/{spaceId}/parties`,
+  spacesPartiesPartyIdMembersProfileId: `${HTTP_BASE}/spaces/{spaceId}/parties/{partyId}/members/{profileId}`,
   personaProfile: `${HTTP_BASE}/profiles/{profileId}/persona`,
   personaSpace: `${HTTP_BASE}/spaces/{spaceId}/persona`,
   news: `${HTTP_BASE}/news`,
@@ -82,6 +83,15 @@ const FEATURE_SWITCHES = {
   webSocketClient: true,
 };
 
+// The SDK subscribes to the types set to true here and drops every other pushed notification.
+const NOTIFICATION_TYPES = Object.fromEntries([
+  "FRIENDS_STATUS_CHANGED",
+  "PARTY_MEMBER_ADDED", "PARTY_MEMBER_REMOVED", "PARTY_MEMBER_UPDATED", "PARTY_PARTY_OWNER_UPDATED", "PARTY_PARTY_UPDATED",
+  "PARTY_PARTY_LOCKSTATE_UPDATED",
+  "PARTY_INVITATION_SENT", "PARTY_INVITATION_ACCEPTED", "PARTY_INVITATION_DECLINED",
+  "PARTY_INVITATION_CANCELLED", "PARTY_INVITATION_EXPIRED",
+].map((type) => [type, true]));
+
 const APPLICATION_GROUPS = {
   // An empty Battlecat space ID prevents environment resolution.
   "us-staging": { spaceId: ubi.SPACE_ID },
@@ -123,6 +133,7 @@ const APPLICATION_GROUPS = {
 };
 
 const SPACE_GROUPS = {
+  "us-sdkClientNotificationsInternal": NOTIFICATION_TYPES,
   "us-sdkClientFeaturesSwitches": FEATURE_SWITCHES,
   "us-GlobalSpaceConfig": { friendsSpaceId: ubi.SPACE_ID, spaceId: ubi.SPACE_ID },
   // A missing playCasual switch disables casual playlists; debug and lock switches stay absent.

@@ -184,6 +184,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         mode: config.mode.clone(),
         capacity: config.capacity,
         roster_size: 1,
+        roster_team_sizes: None,
         team: 0,
         slot: 0,
     })?;

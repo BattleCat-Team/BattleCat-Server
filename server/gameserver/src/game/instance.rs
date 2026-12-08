@@ -4846,16 +4846,16 @@ impl Instance {
         self.fill_bots(build, plan);
     }
 
-    /// Fills `plan.roster_size..plan.capacity` with bots for `build`.
+    /// Fills the slots that the matchmaker left open.
     fn fill_bots(&mut self, build: &'static crate::build::Build, plan: super::match_world::Plan) {
         let Some(difficulty) = self.instances.bots else { return };
         if !super::bots::supported(build) { return; }
         let mut roster = super::bots::Roster::default();
         self.roam = Some(super::bots::LazyRoam::start(build, plan));
-        // Players fill roster places in order, alternating Alpha and Bravo.
-        let played = |team: usize| (0..plan.roster_size).any(|index| index % 2 == team);
-        for index in plan.roster_size..plan.capacity {
-            match super::bots::member(build, plan, index, difficulty, !played(index % 2), &mut roster, self.log.clone()) {
+        // Older proxy assignments used alternating teams.
+        let humans = plan.roster_team_sizes.unwrap_or([plan.roster_size.div_ceil(2), plan.roster_size / 2]);
+        for index in (0..plan.capacity).filter(|index| index / 2 >= humans[index % 2]) {
+            match super::bots::member(build, plan, index, difficulty, humans[index % 2] == 0, &mut roster, self.log.clone()) {
                 Ok(mut member) => {
                     self.log.event("bot-joined", json!({"instance": self.id, "conn": member.conn(), "team": member.team,
                         "name": member.admission.player.name}));
@@ -5334,7 +5334,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
-            mode: "escort".into(), capacity: 4, roster_size: 1, team: 0, slot: 0,
+            mode: "escort".into(), capacity: 4, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let log = log("escort-checkpoint-bots");
         let mut member = match_member(1, plan, &log);
@@ -5392,7 +5392,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
-            mode: "escort".into(), capacity: 4, roster_size: 3, team: 0, slot: 1,
+            mode: "escort".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
         let log = log("late-escort-checkpoint");
         let mut member = match_member(1, plan, &log);
@@ -5475,7 +5475,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 10 }, match_world::Placement {
             id: "00000000-0000-0000-0000-00000000000a".into(), map: "mayday".into(),
-            mode: "hot-shot".into(), capacity: 4, roster_size: 3, team: 0, slot: 1,
+            mode: "hot-shot".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
         let log = log("late-hot-shot");
         let mut member = match_member(1, plan, &log);
@@ -5560,6 +5560,30 @@ mod tests {
         assert!(bot.stats.damage > 0, "the bot hit the player");
         assert_eq!(bot.gameplay.as_ref().unwrap().rejected_shots, 0);
         assert!(bot.gameplay.as_ref().unwrap().rejected_hits.is_empty(), "{:?}", bot.gameplay.as_ref().unwrap().rejected_hits);
+    }
+
+    #[tokio::test]
+    async fn bots_leave_every_party_slot_free_before_the_followers_join() {
+        use super::super::match_world;
+        let build = crate::build::season3();
+        let log = log("bot-party-slots");
+        let plan = match_world::Plan { roster_size: 2, roster_team_sizes: Some([2, 0]),
+            ..match_world::test_plan(build, 1, 0, 0, 4) };
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block)
+            .with_bots(Some(super::super::bots::Difficulty::Medium.into())));
+        let (outgoing, _queue) = channel(4096);
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None,
+            members: vec![Seat { member: match_member(1, plan, &log), outgoing, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, weapon_drops: Default::default(), domination: None, occupy: None,
+            hot_shot: None, escort: None, tick: Duration::from_millis(33), status, log, instances };
+        instance.add_bots();
+        let slots: Vec<_> = instance.members[1..].iter().map(|seat| {
+            let plan = seat.member.match_plan().unwrap();
+            (plan.team, plan.slot)
+        }).collect();
+        assert_eq!(slots, [(team::Team::Bravo, 0), (team::Team::Bravo, 1)]);
     }
 
     #[tokio::test]
@@ -5663,7 +5687,7 @@ mod tests {
         let log = log("one-life-respawn");
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 2, roster_size: 2, team: 0, slot: 0,
+            mode: "team-elimination".into(), capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let mut member = match_member(1, plan, &log);
         member.bootstrap().unwrap();
@@ -5738,7 +5762,7 @@ mod tests {
         let log = log("one-life-bot");
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 4, roster_size: 3, team: 0, slot: 0,
+            mode: "team-elimination".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let bravo = match_world::Plan { team: team::Team::Bravo, spawn: plan.round_spawn(false, 0), ..plan };
         let bot = bots::member(build, plan, 3, bots::Difficulty::Medium, false, &mut bots::Roster::default(), log.clone()).unwrap();

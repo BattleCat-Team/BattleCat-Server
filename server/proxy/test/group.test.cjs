@@ -362,3 +362,14 @@ test("reject malformed hello and unauthenticated operations", () => {
     /unauthenticated/,
   );
 });
+test("a leader's party messages are answered with the party GUID", () => {
+  const channel = {}, session = { expires: Date.now() + 60000, claims: {} };
+  handleGroup(0, hello(), channel, new Map([["local-test", session]]));
+  const party = guid("11111111-2222-3333-4444-555555555555");
+  for (const [opcode, reply] of [[51, 52], [2, 3]]) {
+    const r = new Reader(handleGroup(opcode, party, channel, new Map()).response);
+    r.number();
+    assert.equal(r.number(), reply);
+    assert.deepEqual(r.bytes(16), party);
+  }
+});

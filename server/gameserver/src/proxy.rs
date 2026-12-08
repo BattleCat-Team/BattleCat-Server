@@ -35,6 +35,10 @@ impl Proxy {
         self.ask(&format!("menu {profile}")).await.map(drop)
     }
 
+    pub async fn return_with_party(&self, game_session: &str, profile: &str) -> anyhow::Result<()> {
+        self.ask(&format!("menu-party {game_session} {profile}")).await.map(drop)
+    }
+
     pub async fn admit(&self, authentication: &str, player: &crate::tickets::Player, build: &str) -> anyhow::Result<Admission> {
         let admitted: Admission = serde_json::from_str(&self.ask(&format!("admit {authentication} {} {build}", player.profile)).await?)
             .context("invalid admission answer from the proxy")?;

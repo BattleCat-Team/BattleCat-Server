@@ -85,6 +85,9 @@
     <None Include="src\settings.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\team-placement.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\tickets.cjs">
       <Filter>src</Filter>
     </None>

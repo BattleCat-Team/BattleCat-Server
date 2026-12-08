@@ -18,6 +18,12 @@ function player({ identity }) {
   return identity;
 }
 
+function preferences([, profileId], request) {
+  if (player(request).userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+  return ok({ crossPlayEnabled: ubi.CROSSPLAY_ENABLED, lastModifiedAt: ubi.ubiTime() });
+}
+
 // The native parser requires all three collection fields.
 const EVENT_DEFINITIONS = {
   attributes: [
@@ -38,6 +44,69 @@ const EVENT_CONFIG = {
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const PROFILE_ID = new RegExp(`^${UUID}$`, "u");
 const COMMUNICATION_CONSENT = "8212886d-abfa-49fb-b95f-169122881030";
+
+function requestedProfiles(url, ...keys) {
+  const ids = keys.flatMap(key => url.searchParams.getAll(key)).flatMap(value => value.split(","));
+  if (ids.length > 100 || !ids.every(id => PROFILE_ID.test(id)))
+    throw new AuthError(400, "invalid_profiles", "Expected a list of profile IDs.");
+  return new Set(ids.map(id => id.toLowerCase()));
+}
+
+function profiles(_, request, auth) {
+  player(request);
+  const kind = auth.mode === "open" ? "open" : "account";
+  const profiles = [];
+  for (const id of requestedProfiles(request.url, "profileId", "userId")) {
+    const account = auth.findAccount(id);
+    if (account && !account.banned && account.kind === kind) profiles.push({
+      profileId: id, userId: id, platformType: "uplay", idOnPlatform: id, nameOnPlatform: account.username,
+    });
+  }
+  return ok({ profiles });
+}
+
+function onlineStatuses(_, request, auth) {
+  const { userId } = player(request);
+  const ids = requestedProfiles(request.url, "userIds");
+  const visible = new Set([userId]);
+  for (const { id, accepted } of auth.relationships(userId)) if (accepted) visible.add(id);
+  const onlineStatuses = [];
+  for (const id of ids) if (visible.has(id)) {
+    const connections = auth.gameConnections(id);
+    onlineStatuses.push({ userId: id, onlineStatus: connections.length ? "online" : "offline", manuallySet: false, connections });
+  }
+  return ok({ onlineStatuses }, { "cache-control": "no-store" });
+}
+
+function friends([, profileId], request, auth) {
+  const { userId } = player(request);
+  if (userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+  return ok({ friends: auth.relationships(userId).map(({ id, requesterId, accepted, lastModifiedAt }) => ({
+    pid: id,
+    state: accepted ? "Friends" : requesterId === userId ? "PendingSentInvite" : "PendingReceivedInvite",
+    lastModified: ubi.ubiTime(lastModifiedAt),
+  })) }, { "cache-control": "no-store" });
+}
+
+function sendFriendInvites([, profileId], request, auth) {
+  const { userId } = player(request);
+  if (userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+  let payload;
+  try { payload = typeof request.body === "object" && !Buffer.isBuffer(request.body) ? request.body : JSON.parse(String(request.body ?? "")); }
+  catch { throw new AuthError(400, "invalid_body", "Expected a JSON request body."); }
+  const list = payload?.friends;
+  if (!Array.isArray(list) || list.length > 50 || !list.every((id) => typeof id === "string" && PROFILE_ID.test(id)))
+    throw new AuthError(400, "invalid_friends", "Expected a list of profile IDs.");
+  const failures = [];
+  for (const raw of list) {
+    const target = raw.toLowerCase();
+    const err = auth.changeFriendship(userId, target, "send");
+    if (err) failures.push({ pid: target, errorCode: 1000, message: err });
+  }
+  return ok({ failures }, { "cache-control": "no-store" });
+}
 
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
@@ -61,7 +130,14 @@ const ROUTES = [
     const { name } = player(request);
     return ok({ userId, profileId: userId, username: name, nameOnPlatform: name, country: "US", preferredLanguage: "en-US" });
   }],
-  ["GET", /\/profiles\/[^/]+\/friends$/u, () => ok({ friends: [] })],
+  ["GET", /^\/v3\/profiles$/u, profiles],
+  ["GET", /^\/v\d+\/users\/onlineStatuses$/u, onlineStatuses],
+  ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), friends],
+  ["POST", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), sendFriendInvites],
+  // Social actions stay disabled in the client until the standard preferences request completes.
+  ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
+  ["PUT", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
+  ["DELETE", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
   ["GET", /^\/v2\/consents\/acceptances$/u, (_, request, auth) => {
     player(request);
     const { searchParams } = request.url;

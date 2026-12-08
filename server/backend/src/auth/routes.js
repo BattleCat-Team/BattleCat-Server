@@ -4,7 +4,7 @@ export function isAuthPath(pathname) {
   return pathname === "/revival/v1/auth" || pathname.startsWith("/revival/v1/auth/");
 }
 
-function bearer(headers) {
+export function bearer(headers) {
   const match = /^Bearer ([A-Za-z0-9._-]{1,4096})$/u.exec(headers.authorization ?? "");
   if (!match) throw new AuthError(401, "invalid_session", "Please sign in.");
   return match[1];

@@ -1,11 +1,15 @@
 "use strict";
-// Solo Practice matchmaking issues a signed ticket for the client build.
+// Matchmaking requests carry an authenticated participant grant for the client build.
 const { Reader, packet, nativeUuid } = require("../wire.cjs");
 const { localGameInfo, resolveGameServer, matchAssignment } = require("./group.cjs");
 const { issueTicket, ticketPlayer, verifyTicket } = require("../tickets.cjs");
 const { findBuild } = require("../../../backend/src/build-policy.cjs");
 
 const PRACTICE_PLAYLIST = Buffer.from("0200000000000000314c415649564552", "hex");
+const NO_GROUP = Buffer.alloc(16);
+const uuidFields = /^(.{8})(.{4})(.{4})(.{4})(.{12})$/u;
+const uuidText = bytes => nativeUuid(bytes.toString("hex").replace(uuidFields, "$1-$2-$3-$4-$5"))
+  .toString("hex").replace(uuidFields, "$1-$2-$3-$4-$5");
 
 function lease(reader) {
   const token = reader.string(0x8000);
@@ -68,14 +72,18 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
   }
   const build = authentication.claims.appBuildId;
   const request = parseMatchRequest(body, build);
-  // Solo practice authenticates with the login and signed game ticket, not the native auxiliary lease.
-  if (request.participants.length !== 1 || !request.groupId.equals(Buffer.alloc(16)) || !request.playlists.length) {
+  const grouped = !request.groupId.equals(NO_GROUP);
+  const practice = request.playlists.length === 1 && request.playlists[0].id.equals(PRACTICE_PLAYLIST);
+  if (!request.participants.length || !request.playlists.length ||
+      (practice && (grouped || request.participants.length !== 1))) {
     return { event: "match-request-rejected", fields: { reason: "unsupported-playlist-or-party" }, response: packet(1, Buffer.from([5])) };
   }
-  const participant = request.participants[0];
-  if (!participant.token.remaining || !verifyTicket(key, participant.token.token, "mm", build, request.authentication.token))
+  const self = practice ? null : Buffer.from(authentication.claims.userId);
+  // A party leader lists every member, normally without a group ID.
+  const participant = practice ? request.participants[0]
+    : request.participants.find(p => p.identityType === 2 && p.identity.equals(self));
+  if (!participant?.token.remaining || !verifyTicket(key, participant.token.token, "mm", build, request.authentication.token))
     return { event: "match-request-rejected", fields: { reason: "invalid-matchmaking-token" }, response: packet(1, Buffer.from([1])) };
-  const practice = request.playlists.length === 1 && request.playlists[0].id.equals(PRACTICE_PLAYLIST);
   if (!practice) {
     // The native map/mode fields are per-request values the client always sends (the mode slot
     // carries the requester's profile GUID, not a chosen game mode), so matchmaking is driven by
@@ -89,10 +97,24 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
     // The typed participant ID repeats the platform identity advertised by auth;
     // the signed matchmaking grant binds the actual player to this login.
     if (!matchmaking || participant.identityType !== 2 ||
-        !participant.identity.equals(Buffer.from(authentication.claims.userId)))
+        !participant.identity.equals(self))
       return { event: "match-request-rejected", fields: { reason: "invalid-queue-identity" }, response: packet(1, Buffer.from([1])) };
     try {
-      const response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token);
+      let response;
+      const party = grouped ? matchmaking.readParty?.(uuidText(request.groupId), build)
+        : matchmaking.playerParty?.(authentication.claims.profileId, build);
+      if (grouped || request.participants.length > 1) {
+        const seen = new Set();
+        if (!party || !request.participants.every(p => {
+          const id = p.identity.toString("ascii");
+          if (p.identityType !== 2 || !p.identity.equals(Buffer.from(id)) || !party.members.includes(id) || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        }) || (seen.size > 1 && seen.size !== party.members.length)) throw Error("Invalid party participants");
+      }
+      if (party?.members.length > 1)
+        response = matchmaking.joinParty(party, channel, authentication, request.playlists, request.authentication.token);
+      else response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token);
       channel.matchSession = authentication;
       return { event: "match-queued", fields: { build, profile: authentication.claims.profileId }, response };
     } catch (error) {

@@ -10,6 +10,7 @@ import { createEntityService } from "./ubiservices/entities.js";
 import { createStoreService } from "./ubiservices/store.js";
 import { createInventory } from "./inventory.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
+import { handleSocialRequest, isSocialPath } from "./social.js";
 
 class RequestTooLargeError extends Error {
   constructor(limit) {
@@ -33,6 +34,7 @@ const PLACEHOLDER_AVATAR_PNG = Buffer.from(
 );
 
 const SESSION_PATH = /^\/v[23]\/profiles\/sessions$/u;
+const PRIVATE_GAME_PATH = /\/(?:friends|accessTokens|parties\/invitations|parties\/[^/]+\/members(?:\/[^/]+)?)$/u;
 const GAME_PATH = /^\/v\d+\//u;
 const AUTH_BODY_LIMIT = 8192;
 
@@ -81,9 +83,8 @@ function discovery(config, auth) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }) }) {
   const startedAt = Date.now();
-  const partyService = createPartyService();
   const newsService = createNewsService(config, logger);
   const entityService = createEntityService(auth);
   const storeService = createStoreService(config, auth && createInventory(auth, config));
@@ -95,7 +96,7 @@ export function createRequestHandler({ config, logger, auth }) {
     // spin; notification acknowledgements must be immediate or the SDK abandons them.
     if (!isConnection && config.responseLatencyMs > 0) await new Promise((resolve) => setTimeout(resolve, config.responseLatencyMs));
     const result = newsService.match(method, url, headers, identity) ??
-      partyService(method, url, identity?.userId, body) ??
+      partyService(method, url, identity?.userId, body, identity?.appBuildId) ??
       entityService(method, url, identity, body) ??
       storeService(method, url, identity) ??
       ubiservicesResponse(context, auth);
@@ -118,10 +119,15 @@ export function createRequestHandler({ config, logger, auth }) {
       logger.info("account.request_completed", { requestId, method, path: url.pathname, status: result.status });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }
+    if (isSocialPath(url.pathname)) {
+      const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
+      const result = handleSocialRequest({ method, url, headers, body, auth, parties: partyService });
+      return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
+    }
     const gamePath = GAME_PATH.test(url.pathname);
     // Drain the request before replying so WinHTTP does not close during response consumption.
     const body = await readBody(request, config.maxBodyBytes);
-    const secret = SESSION_PATH.test(url.pathname) || /\/accessTokens$/u.test(url.pathname);
+    const secret = SESSION_PATH.test(url.pathname) || PRIVATE_GAME_PATH.test(url.pathname);
     logger.info("request.received", {
       requestId, method, path: url.pathname,
       query: secret ? {} : Object.fromEntries(url.searchParams),
@@ -170,7 +176,8 @@ export function createRequestHandler({ config, logger, auth }) {
     try {
       const result = await route(request, url, method, requestId);
       const written = write(response, result.status, result.body, result.headers);
-      const secret = SESSION_PATH.test(url.pathname) || isAuthPath(url.pathname) || /\/accessTokens$/u.test(url.pathname);
+      const secret = SESSION_PATH.test(url.pathname) || isAuthPath(url.pathname) || isSocialPath(url.pathname) ||
+        PRIVATE_GAME_PATH.test(url.pathname);
       logger.info("request.completed", {
         ...fields,
         status: response.statusCode,
@@ -185,7 +192,7 @@ export function createRequestHandler({ config, logger, auth }) {
       if (error instanceof AuthError) {
         write(response, error.status, { error: error.code, message: error.message }, {
           ...(error.retryAfter ? { "retry-after": String(error.retryAfter) } : {}),
-          ...(isAuthPath(url.pathname) ? { "cache-control": "no-store" } : {}),
+          ...(isAuthPath(url.pathname) || isSocialPath(url.pathname) ? { "cache-control": "no-store" } : {}),
         });
         logger.warn("account.request_rejected", { requestId, status: error.status, reason: error.code });
         return;

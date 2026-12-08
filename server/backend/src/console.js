@@ -2,11 +2,13 @@
 import net from "node:net";
 import { createInventory } from "./inventory.js";
 import { createProgression } from "./progression.js";
+import { socialSnapshot } from "./social.js";
 
 const HELP = [
   "help | players",
   "debug-profile <name>: creates an open-mode debug profile and completes first boot",
   "session <sessionId> <profile> <appBuildId>: checks whether an admitted game session is still authorized",
+  "social-state <profile> <appBuildId>: shows the party roster and social requests for a player",
   "summary <profile>: per store item category, the player's items, all items and whether everyone owns it",
   "grant <profile> <category> | revoke <profile> <category>: the category's items in the player's inventory",
   "reset <profile>: empties the player's inventory, equipped cosmetics, custom loadouts and progression",
@@ -52,7 +54,7 @@ function argumentsOf(line, count) {
   return args;
 }
 
-export function createConsole({ address, auth, config, logger }) {
+export function createConsole({ address, auth, config, logger, partyService }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
@@ -70,6 +72,11 @@ export function createConsole({ address, auth, config, logger }) {
     help: () => HELP,
     players: () => inventory.players(),
     session: (sessionId, profile, build) => (auth.checkGameSession(sessionId, profile, build), {}),
+    "social-state": (profile, build) => {
+      if (!partyService || !auth.findAccount(profile) || !auth.activeBuilds().includes(build))
+        throw new Error("Unknown profile or build");
+      return socialSnapshot(auth, partyService, profile, build);
+    },
     summary: (profile) => inventory.summary(profile),
     grant: (profile, category) => (inventory.grant(profile, category), {}),
     revoke: (profile, category) => (inventory.revoke(profile, category), {}),

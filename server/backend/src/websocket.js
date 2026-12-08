@@ -3,6 +3,7 @@ import https from "node:https";
 import { createHash, randomUUID } from "node:crypto";
 import ubi from "./ubi.cjs";
 import { NATIVE_BACKEND_ORIGIN } from "./endpoints.js";
+import { gameToken } from "./auth/game-routes.js";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const upgradedSockets = new WeakMap();
@@ -77,7 +78,7 @@ function drainFrames(buffer, maxBytes) {
   return { frames, rest: buffer.subarray(offset) };
 }
 
-export function createWebSocketServer({ config, logger }) {
+export function createWebSocketServer({ config, logger, auth }) {
   const server = https.createServer({
     cert: fs.readFileSync(config.tlsCert),
     key: fs.readFileSync(config.tlsKey),
@@ -85,6 +86,11 @@ export function createWebSocketServer({ config, logger }) {
   });
   const sockets = new Set();
   upgradedSockets.set(server, sockets);
+  // Private notifications go only to connections that presented that player's game ticket.
+  const players = new Map();
+  server.notify = (profileId, notificationType, content, metadata) => {
+    for (const send of players.get(profileId) ?? []) send(notificationType, content, metadata);
+  };
 
   server.on("request", (req, res) => {
     res.writeHead(426, { "content-type": "text/plain" });
@@ -174,14 +180,15 @@ export function createWebSocketServer({ config, logger }) {
     };
     // Two startup stages consume connection info separately; resend with a new sequence number.
     let seq = 0;
+    const notify = (notificationType, content, { sourceProfileId = profileId ?? connectionId, datePosted = iso7(0) } = {}) =>
+      sendJson({ sequenceNumber: ++seq, notificationType, sourceApplicationId: applicationId,
+        sourceProfileId, spaceId: SPACE_ID, datePosted, content });
+    let profileId;
+    try { profileId = auth?.gameIdentity(gameToken(req.headers)).userId; }
+    catch (error) { logger.warn("ws.unauthenticated", { connId, code: error.code }); }
+    if (profileId) players.set(profileId, (players.get(profileId) ?? new Set()).add(notify));
     const pushEstablished = () => {
-      seq += 1;
-      sendJson({
-        sequenceNumber: seq,
-        notificationType: "US_CONNECTION_ESTABLISHED",
-        datePosted: iso7(0),
-        content: connectionContent,
-      });
+      notify("US_CONNECTION_ESTABLISHED", connectionContent);
       if (seq <= 3) logger.info("ws.sent_connection_established", { connId, connectionId, seq });
     };
     const initialMessageTimer = setImmediate(pushEstablished);
@@ -232,6 +239,7 @@ export function createWebSocketServer({ config, logger }) {
 
     socket.on("close", () => {
       sockets.delete(socket);
+      players.get(profileId)?.delete(notify);
       buffered = Buffer.alloc(0);
       clearImmediate(initialMessageTimer);
       clearInterval(pingTimer);

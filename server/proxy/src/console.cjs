@@ -19,6 +19,7 @@ const HELP = [
   "match-stop <match>: returns its players to the menu",
   "match-cancel <lobby>: ends a waiting lobby and cancels its players' searches",
   "menu <profile>: sends the player from their Practice world back to the menu",
+  "menu-party <gameSession> <profile>: returns the admitted party leader and their match teammates to the menu",
   "admit <authentication> <profile> <appBuildId>: verifies a game-server join and returns its backend session",
 ];
 const MAX_LINE = 1024;
@@ -83,10 +84,14 @@ function createConsole({ address, state, settings, log }) {
       return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform,
         match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
     }
-    if (verb === "menu" && args.length === 1) {
-      const result = returnToMenu(args[0], { matchKey: settings.matchKey, matches: state.matches,
-        groupChannels: state.groupChannels, gameServer: settings.gameServer });
-      log("console-menu", { profile: args[0], ...result });
+    if ((verb === "menu" && args.length === 1) || (verb === "menu-party" && args.length === 2)) {
+      const profile = args.at(-1);
+      if (verb === "menu-party" && state.matches.get(args[0])?.profile !== profile)
+        throw Error("No active assignment for this player");
+      const party = verb === "menu-party" ? state.allocations.returnParty(args[0]) : null;
+      const result = party ?? returnToMenu(profile, { matchKey: settings.matchKey, matches: state.matches,
+        groupChannels: state.groupChannels, gameServer: settings.gameServer, playerParty: state.matchmaking?.playerParty });
+      log("console-menu", { profile, ...result });
       return result;
     }
     throw Error(`unknown command ${JSON.stringify(line.trim())}; see help`);
