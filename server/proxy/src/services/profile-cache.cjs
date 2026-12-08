@@ -1,6 +1,7 @@
 "use strict";
 // profile_cache_front service: the client subscribes to the platform identity of each player it
 // shows and keeps that player's profile record (name, identity) in its profile cache.
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Reader, varint, string, packet, nativeUuid } = require("../wire.cjs");
@@ -61,10 +62,18 @@ function botName(id) {
   return BOT_NAMES[parseInt(suffix.slice(0, 4), 16)];
 }
 
+/// Matches server/backend/src/social.js: Ubisoft Connect friends are keyed by a user ID distinct
+/// from their profile ID so friend entries do not shadow match entries.
+function connectUserId(profile) {
+  const hex = crypto.createHash("sha256").update(`ubisoft-connect-user:${profile}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 function sessionOf(issuedTokens, userId) {
   const now = Date.now();
   for (const session of issuedTokens.values())
-    if (session && session.expires > now && session.claims.userId === userId) return session;
+    if (session && session.expires > now &&
+      (session.claims.userId === userId || connectUserId(session.claims.userId) === userId)) return session;
   return undefined;
 }
 
@@ -76,7 +85,11 @@ function refreshProfilePresence(channels, groupData) {
   for (const { profileCacheSession: session, publishedGroupData } of channels) {
     if (session.expires <= now || !publishedGroupData) continue;
     const id = session.claims.userId;
-    if (publishedGroupData === groupData.get(id)) records.set(id, profileRecord(session.claims, publishedGroupData));
+    if (publishedGroupData === groupData.get(id)) {
+      records.set(id, profileRecord(session.claims, publishedGroupData));
+      const friendId = connectUserId(id);
+      records.set(friendId, profileRecord({ ...session.claims, userId: friendId }, publishedGroupData));
+    }
   }
   for (const channel of channels) {
     if (channel.profileCacheSession.expires <= now) continue;
@@ -141,10 +154,11 @@ function handleProfileCache(opcode, body, channel, issuedTokens, { channels = ne
     channel.subscriptions.add(id);
     const session = sessionOf(issuedTokens, id);
     if (session) {
-      const data = groupData.get(id);
+      const data = groupData.get(session.claims.userId);
       const publishing = data && [...channels].some(source => source.publishedGroupData === data &&
         source.profileCacheSession.expires > Date.now());
-      return { event: "profile-cache-profile-sent", fields: {}, response: profileRecord(session.claims, publishing ? data : undefined) };
+      return { event: "profile-cache-profile-sent", fields: {},
+        response: profileRecord({ ...session.claims, userId: id }, publishing ? data : undefined) };
     }
     const bot = botName(id);
     if (bot) return { event: "profile-cache-bot-sent", fields: {}, response: profileRecord({ userId: id, profileId: id, nameOnPlatform: bot }) };
@@ -162,14 +176,16 @@ function handleProfileCache(opcode, body, channel, issuedTokens, { channels = ne
     channel.publishedGroupData = data;
     groupData.set(claims.userId, data);
     const record = profileRecord(claims, data);
+    const friendId = connectUserId(claims.userId);
+    const friendRecord = profileRecord({ ...claims, userId: friendId }, data);
     let subscribers = 0;
-    for (const other of channels) if (other.subscriptions.has(claims.userId)) {
-      other.push(record);
-      subscribers++;
+    for (const other of channels) {
+      if (other.subscriptions.has(claims.userId)) { other.push(record); subscribers++; }
+      if (other.subscriptions.has(friendId)) { other.push(friendRecord); subscribers++; }
     }
     return { event: "profile-cache-group-data", fields: { bytes: data.length, subscribers } };
   }
   return { event: "profile-cache-operation-ignored", fields: { opcode, bytes: body.length } };
 }
 
-module.exports = { handleProfileCache, profileRecord, refreshProfilePresence };
+module.exports = { connectUserId, handleProfileCache, profileRecord, refreshProfilePresence };

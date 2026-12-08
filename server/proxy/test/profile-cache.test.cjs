@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { Reader, varint, string, nativeUuid } = require("../src/wire.cjs");
-const { handleProfileCache, refreshProfilePresence } = require("../src/services/profile-cache.cjs");
+const { connectUserId, handleProfileCache, refreshProfilePresence } = require("../src/services/profile-cache.cjs");
 
 const other = { userId: "aef80c8a-7ea8-4740-bfe8-0cf0726f48f7", profileId: "aef80c8a-7ea8-4740-bfe8-0cf0726f48f7", nameOnPlatform: "XDefiantPlayer" };
 const own = { userId: "20f3c2fe-215b-49d9-8d15-78aa2e611ea3", profileId: "20f3c2fe-215b-49d9-8d15-78aa2e611ea3", nameOnPlatform: "Alpha" };
@@ -98,4 +98,28 @@ test("published group data reaches subscribers' records", () => {
   state.channels.delete(publisher);
   refreshProfilePresence(state.channels, state.groupData);
   assert.equal(pushed.length, 2, "a disconnected publisher no longer refreshes presence");
+});
+
+test("Ubisoft Connect friend user IDs resolve to the player's profile record and live group data", () => {
+  const issued = tokens(), state = { channels: new Set(), groupData: new Map() };
+  const friendId = connectUserId(other.userId);
+  const pushed = [];
+  const watcher = { push: (record) => pushed.push(record) }, publisher = { push: () => assert.fail("not subscribed") };
+  handleProfileCache(0, hello("own"), watcher, issued, state);
+  handleProfileCache(0, hello("other"), publisher, issued, state);
+  const initial = handleProfileCache(1, subscribe(friendId), watcher, issued, state);
+  assert.equal(initial.event, "profile-cache-profile-sent");
+  const frame = new Reader(initial.response);
+  frame.number();
+  assert.equal(frame.number(), 2);
+  assert.equal(frame.number(), 0);
+  assert.deepEqual([frame.number(), frame.string(61)], [2, friendId]);
+  assert.equal(frame.string(63), other.profileId);
+  const zeros = (length) => Buffer.alloc(length);
+  const published = Buffer.concat([zeros(5), varint(0), zeros(32), zeros(3), varint(2), string(other.userId), varint(0), zeros(32), varint(0), varint(7)]);
+  handleProfileCache(3, published, publisher, issued, state);
+  assert.equal(pushed.length, 1);
+  assert.deepEqual(pushed[0].subarray(-published.length), published);
+  refreshProfilePresence(state.channels, state.groupData);
+  assert.equal(pushed.length, 2);
 });
