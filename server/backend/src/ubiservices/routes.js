@@ -88,6 +88,25 @@ function friends([, profileId], request, auth) {
   })) }, { "cache-control": "no-store" });
 }
 
+function sendFriendInvites([, profileId], request, auth) {
+  const { userId } = player(request);
+  if (userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+  let payload;
+  try { payload = typeof request.body === "object" && !Buffer.isBuffer(request.body) ? request.body : JSON.parse(String(request.body ?? "")); }
+  catch { throw new AuthError(400, "invalid_body", "Expected a JSON request body."); }
+  const list = payload?.friends;
+  if (!Array.isArray(list) || list.length > 50 || !list.every((id) => typeof id === "string" && PROFILE_ID.test(id)))
+    throw new AuthError(400, "invalid_friends", "Expected a list of profile IDs.");
+  const failures = [];
+  for (const raw of list) {
+    const target = raw.toLowerCase();
+    const err = auth.changeFriendship(userId, target, "send");
+    if (err) failures.push({ pid: target, errorCode: 1000, message: err });
+  }
+  return ok({ failures }, { "cache-control": "no-store" });
+}
+
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
   ["GET", /\/applications\/[^/]+\/parameters$/u, (_, { url }) => ok(applicationParameters(groups(url)))],
@@ -113,6 +132,7 @@ const ROUTES = [
   ["GET", /^\/v3\/profiles$/u, profiles],
   ["GET", /^\/v\d+\/users\/onlineStatuses$/u, onlineStatuses],
   ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), friends],
+  ["POST", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), sendFriendInvites],
   // Social actions stay disabled in the client until the standard preferences request completes.
   ["GET", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
   ["PUT", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],

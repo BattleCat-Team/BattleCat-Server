@@ -138,6 +138,13 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   assert.equal((await a.action("friends", "send", b.id)).status, 204);
   assert.equal((await a.action("friends", "cancel", b.id)).status, 204);
   assert.deepEqual((await b.snapshot()).data.requests, []);
+  // Native POST /v2/profiles/{id}/friends sends a friend request from in-game Player Options.
+  const invited = await a.native(nativeFriends(a), { body: { friends: [b.id], spaceId: ubi.SPACE_ID } });
+  assert.equal(invited.status, 200);
+  assert.deepEqual(invited.data, { failures: [] });
+  assert.deepEqual((await b.snapshot()).data.requests, [{ id: a.id, username: a.name, direction: "incoming" }]);
+  assert.equal((await a.native(nativeFriends(b), { body: { friends: [a.id] } })).status, 403);
+  assert.equal((await b.action("friends", "decline", a.id)).status, 204);
 });
 
 test("party invite acceptance moves a solo roster and keeps a private canonical party", async t => {
