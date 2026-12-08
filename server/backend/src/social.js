@@ -31,11 +31,18 @@ export function isSocialPath(pathname) {
   return pathname === PREFIX || pathname.startsWith(PREFIX + "/");
 }
 
+// The Ubisoft Connect friend list names accounts by user ID, which must differ from the profile ID: the client
+// files that list under the same identity type as match players, and a shared value hides the player in a match.
+export function connectUserId(profile) {
+  const hex = createHash("sha256").update(`ubisoft-connect-user:${profile}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export function socialSnapshot(auth, parties, profile, build) {
   const { party, invites } = parties.snapshot(profile, ubi.SPACE_ID, build);
   const friends = [], requests = [];
   for (const { id, username, requesterId, accepted } of auth.relationships(profile)) {
-    if (accepted) friends.push({ id, username, online: auth.activeBuilds().some(b => auth.isPlaying(id, b)),
+    if (accepted) friends.push({ id, userId: connectUserId(id), username, online: auth.activeBuilds().some(b => auth.isPlaying(id, b)),
       sameBuild: auth.isPlaying(id, build) });
     else requests.push({ id, username, direction: requesterId === profile ? "outgoing" : "incoming" });
   }
@@ -87,7 +94,9 @@ export function handleSocialRequest({ auth, parties, method, url, headers, body 
     const result = parties.action(user.id, ubi.SPACE_ID, build, operation, id);
     return result.body?.error ? error(result.status, result.body.error) : result;
   }
-  const failure = auth.changeFriendship(user.id, id, operation);
+  // UPC_FriendRemove names the friend by the user ID it was listed under.
+  const target = auth.relationships(user.id).find(other => connectUserId(other.id) === id)?.id ?? id;
+  const failure = auth.changeFriendship(user.id, target, operation);
   if (failure) return error(failure.endsWith("_not_found") ? 404 : 409, failure);
   return { status: 204, body: null };
 }

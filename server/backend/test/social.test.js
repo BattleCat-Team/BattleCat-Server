@@ -9,6 +9,7 @@ import { openAccountStore } from "../src/auth/store.js";
 import { createLogger } from "../src/logger.js";
 import { createPartyService } from "../src/parties.js";
 import { close, createBackendServer, listen } from "../src/server.js";
+import { connectUserId } from "../src/social.js";
 import ubi from "../src/ubi.cjs";
 
 const SEASON_3 = "main_1963", SEASON_2 = "s02_65";
@@ -116,7 +117,8 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   f.advance(1000);
   assert.equal((await b.action("friends", "accept", a.id)).status, 204);
   assert.deepEqual((await a.native(nativeFriends(a))).data.friends, [friend]);
-  assert.deepEqual((await a.snapshot()).data.friends, [{ id: b.id, username: b.name, online: true, sameBuild: true }]);
+  assert.deepEqual((await a.snapshot()).data.friends, [{ id: b.id, userId: connectUserId(b.id), username: b.name, online: true, sameBuild: true }]);
+  assert.notEqual(connectUserId(b.id), b.id);
   const reopened = openAccountStore(f.directory);
   try { assert.equal(reopened.relationships(b.id)[0].accepted, 1); }
   finally { reopened.close(); }
@@ -128,7 +130,7 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   assert.deepEqual(f.transitions.slice(3), [a, b, c].map(({ id }) => ({ id, online: false })));
   assert.equal((await a.snapshot()).data.friends[0].online, false);
   assert.deepEqual(await presence(a), [status(a, "offline"), status(b, "offline")]);
-  assert.equal((await a.action("friends", "remove", b.id)).status, 204);
+  assert.equal((await a.action("friends", "remove", connectUserId(b.id))).status, 204);
   assert.deepEqual((await b.snapshot()).data.friends, []);
   assert.deepEqual((await b.native(nativeFriends(b))).data, { friends: [] });
   assert.equal((await a.action("friends", "send", b.id)).status, 204);
