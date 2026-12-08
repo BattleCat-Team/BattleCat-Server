@@ -11,7 +11,7 @@ const body = o => Buffer.from(JSON.stringify(o));
 test("party lifecycle keeps its owner, client object, members and grant consistent", () => {
   const service = createPartyService();
   const created = service("POST", url(`/v1/spaces/${space}/parties`), owner,
-    body({ ownerProfileId: owner, obj: { mode: "local" }, options: { crossPlayEnabled: true } }));
+    body({ ownerProfileId: owner, obj: { mode: "local" }, options: {} }));
   assert.equal(created.status, 200);
   const party = created.body;
   assert.deepEqual(party.obj, { mode: "local" });
@@ -91,6 +91,7 @@ test("party actions push complete notifications to the affected players", () => 
   const [sent] = take("PARTY_INVITATION_SENT");
   assert.equal(sent.to, other);
   assert.equal(sent.content.inviterProfileId, owner);
+  assert.equal(sent.content.crossPlayEnabled, true);
   service.action(other, space, "build", "accept", service.snapshot(other, space, "build").invites[0].id);
   const accepted = take("PARTY_INVITATION_ACCEPTED");
   assert.deepEqual(accepted.map(message => message.to), [owner, other]);
@@ -172,4 +173,37 @@ test("a self delete leaves a shared party only when no create follows", () => {
   service("DELETE", url(`/v1/spaces/${space}/parties/${partyId}/members/${owner}`), owner, undefined, "build");
   time += 60_000;
   assert.equal(size(), 1);
+});
+
+test("the successor can queue after the leader leaves and rejoins", () => {
+  let time = 1_000_000;
+  const build = "build";
+  const auth = { isPlaying: () => true, publishPartyRoster: () => {}, removePartyRoster: () => {},
+    relationships: id => [{ id: id === owner ? other : owner, accepted: true }] };
+  const service = createPartyService({ auth, now: () => time });
+  const snapshot = profile => service.snapshot(profile, space, build);
+  const action = (profile, operation, id) => service.action(profile, space, build, operation, id);
+  const join = (leader, guest) => {
+    assert.equal(action(leader, "invite", guest).status, 204);
+    assert.equal(action(guest, "accept", snapshot(guest).invites[0].id).status, 204);
+  };
+  action(owner, "create");
+  join(owner, other);
+  const { partyId, revision: cachedRevision } = snapshot(other).party;
+  const path = `/v1/spaces/${space}/parties/${partyId}`;
+  const queue = (profile, revision) => service("PUT", url(path), profile,
+    body({ ownerProfileId: profile, revision, obj: { wantsMatchmaking: true } }), build);
+
+  assert.equal(queue(owner, cachedRevision).status, 200);
+  assert.equal(service("DELETE", url(`${path}/members/${owner}`), owner, undefined, build).status, 200);
+  time += 6_000;
+  assert.equal(snapshot(other).party.ownerProfileId, other);
+  join(other, owner);
+  assert.deepEqual(snapshot(other).party.members, [other, owner]);
+  assert.equal(queue(owner, cachedRevision).status, 403);
+  const queued = queue(other, cachedRevision);
+  assert.equal(queued.status, 200);
+  assert.equal(queued.body.obj.wantsMatchmaking, true);
+  assert.equal(queue(other, cachedRevision).status, 409);
+  assert.equal(queue(other, String(Number(queued.body.revision) + 1)).status, 409);
 });

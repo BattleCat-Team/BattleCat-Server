@@ -18,10 +18,9 @@ function player({ identity }) {
   return identity;
 }
 
-// Cross-play stays on: BattleCat has only PC clients, so there is no choice to store.
 function preferences(_, request) {
   player(request);
-  return ok({ crossPlayEnabled: true, lastModifiedAt: ubi.ubiTime() });
+  return ok({ crossPlayEnabled: ubi.CROSSPLAY_ENABLED, lastModifiedAt: ubi.ubiTime() });
 }
 
 // The native parser requires all three collection fields.
@@ -44,6 +43,39 @@ const EVENT_CONFIG = {
 const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const PROFILE_ID = new RegExp(`^${UUID}$`, "u");
 const COMMUNICATION_CONSENT = "8212886d-abfa-49fb-b95f-169122881030";
+
+function requestedProfiles(url, ...keys) {
+  const ids = keys.flatMap(key => url.searchParams.getAll(key)).flatMap(value => value.split(","));
+  if (ids.length > 100 || !ids.every(id => PROFILE_ID.test(id)))
+    throw new AuthError(400, "invalid_profiles", "Expected a list of profile IDs.");
+  return new Set(ids.map(id => id.toLowerCase()));
+}
+
+function profiles(_, request, auth) {
+  player(request);
+  const kind = auth.mode === "open" ? "open" : "account";
+  const profiles = [];
+  for (const id of requestedProfiles(request.url, "profileId", "userId")) {
+    const account = auth.findAccount(id);
+    if (account && !account.banned && account.kind === kind) profiles.push({
+      profileId: id, userId: id, platformType: "uplay", idOnPlatform: id, nameOnPlatform: account.username,
+    });
+  }
+  return ok({ profiles });
+}
+
+function onlineStatuses(_, request, auth) {
+  const { userId } = player(request);
+  const ids = requestedProfiles(request.url, "userIds");
+  const visible = new Set([userId]);
+  for (const { id, accepted } of auth.relationships(userId)) if (accepted) visible.add(id);
+  const onlineStatuses = [];
+  for (const id of ids) if (visible.has(id)) {
+    const connections = auth.gameConnections(id);
+    onlineStatuses.push({ userId: id, onlineStatus: connections.length ? "online" : "offline", manuallySet: false, connections });
+  }
+  return ok({ onlineStatuses }, { "cache-control": "no-store" });
+}
 
 function friends([, profileId], request, auth) {
   const { userId } = player(request);
@@ -78,6 +110,8 @@ const ROUTES = [
     const { name } = player(request);
     return ok({ userId, profileId: userId, username: name, nameOnPlatform: name, country: "US", preferredLanguage: "en-US" });
   }],
+  ["GET", /^\/v3\/profiles$/u, profiles],
+  ["GET", /^\/v\d+\/users\/onlineStatuses$/u, onlineStatuses],
   ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), friends],
   // Social actions stay disabled in the client until the standard preferences request completes.
   ["GET", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],

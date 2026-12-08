@@ -6,24 +6,35 @@ import { close, createBackendServer, listen } from "./server.js";
 import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websocket.js";
 import { createConsole } from "./console.js";
 import { createPartyService } from "./parties.js";
+import ubi from "./ubi.cjs";
 
 const config = loadConfig();
 const logger = createLogger({ filePath: config.logFile, level: config.logLevel });
+let wsServer = null;
 const auth = createAuthService({ directory: config.authDataDirectory,
   mode: config.authMode, allowedBuilds: config.allowedBuilds,
-  registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds });
-let wsServer = null;
+  registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds,
+  presenceChanged(profileId, online, time) {
+    const content = { friendProfileId: profileId, lastModifiedAt: ubi.ubiTime(time),
+      onlineStatus: online ? "online" : "offline", previousOnlineStatus: online ? "offline" : "online" };
+    for (const { id, accepted } of auth.relationships(profileId))
+      if (accepted) wsServer?.notify(id, "FRIENDS_STATUS_CHANGED", content,
+        { sourceProfileId: profileId, datePosted: content.lastModifiedAt });
+  },
+});
 const partyService = createPartyService({ auth, notify: (...message) => wsServer?.notify(...message) });
 const server = createBackendServer({ config, logger, auth, partyService });
 wsServer = config.useTls ? createWebSocketServer({ config, logger, auth }) : null;
 const backendConsole = config.consoleAddress ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService }) : null;
 const partyTimer = setInterval(partyService.prune, 1000).unref();
+const presenceTimer = setInterval(auth.pruneGamePresence, 5000).unref();
 
 let shuttingDown = false;
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(partyTimer);
+  clearInterval(presenceTimer);
   logger.info("server.stopping", { signal });
   const forcedExit = setTimeout(() => process.exit(1), 10_000).unref();
   try {

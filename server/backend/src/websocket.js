@@ -88,8 +88,8 @@ export function createWebSocketServer({ config, logger, auth }) {
   upgradedSockets.set(server, sockets);
   // Private notifications go only to connections that presented that player's game ticket.
   const players = new Map();
-  server.notify = (profileId, notificationType, content) => {
-    for (const send of players.get(profileId) ?? []) send(notificationType, content);
+  server.notify = (profileId, notificationType, content, metadata) => {
+    for (const send of players.get(profileId) ?? []) send(notificationType, content, metadata);
   };
 
   server.on("request", (req, res) => {
@@ -180,9 +180,9 @@ export function createWebSocketServer({ config, logger, auth }) {
     };
     // Two startup stages consume connection info separately; resend with a new sequence number.
     let seq = 0;
-    const notify = (notificationType, content) =>
+    const notify = (notificationType, content, { sourceProfileId = profileId ?? connectionId, datePosted = iso7(0) } = {}) =>
       sendJson({ sequenceNumber: ++seq, notificationType, sourceApplicationId: applicationId,
-        sourceProfileId: profileId ?? connectionId, spaceId: SPACE_ID, datePosted: iso7(0), content });
+        sourceProfileId, spaceId: SPACE_ID, datePosted, content });
     let profileId;
     try { profileId = auth?.gameIdentity(gameToken(req.headers)).userId; }
     catch (error) { logger.warn("ws.unauthenticated", { connId, code: error.code }); }

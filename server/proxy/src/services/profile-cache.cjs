@@ -12,8 +12,13 @@ const BOT_NAMES = [...BOTS.allies.names, ...BOTS.heroes.map((hero) => hero.name)
 /// Uplay, the typed identity kind of every player.
 const UPLAY = 2;
 const MAX_SUBSCRIPTIONS = 256;
-/// The record's flags: 1 adds the details blob with the displayed name, 8 the record's own name.
+/// Opcode 3 bodies below this size are not group data, which alone holds four UUIDs.
+const MIN_GROUP_DATA = 64;
+/// The record's flags: 1 adds the details blob with the displayed name, 2 the group data the player
+/// publishes about itself, 8 the record's own name. The client uses that name as the player's
+/// profile ID in party requests such as Make Leader; displayed names come from the details.
 const DETAILS = 1;
+const GROUP_DATA = 2;
 const RECORD_NAME = 8;
 
 function typedId(id) {
@@ -32,8 +37,8 @@ function blobString(value) {
 /// the displayed name at details +32 and an alternative at +208; the second string (+120, user
 /// record +304) is the gamer tag other players' kill feed and death screen show (1ca3710). The
 /// other strings stay empty.
-function profileRecord({ userId, profileId, nameOnPlatform }) {
-  // The record's own name holds fewer than 64 bytes.
+function profileRecord({ userId, profileId, nameOnPlatform }, groupData) {
+  // Displayed names stay below 64 bytes.
   let name = nameOnPlatform;
   while (Buffer.byteLength(name) > 63) name = name.slice(0, -1);
   const zero = Buffer.alloc(4);
@@ -43,7 +48,8 @@ function profileRecord({ userId, profileId, nameOnPlatform }) {
     zero, blobString(""), blobString(""),
   ]);
   return packet(2, Buffer.concat([
-    varint(0), typedId(userId), string(name), varint(DETAILS | RECORD_NAME), varint(details.length), details,
+    varint(0), typedId(userId), string(profileId), varint(DETAILS | RECORD_NAME | (groupData ? GROUP_DATA : 0)),
+    varint(details.length), details, groupData ?? Buffer.alloc(0),
   ]));
 }
 
@@ -62,9 +68,52 @@ function sessionOf(issuedTokens, userId) {
   return undefined;
 }
 
+// The client expires the in-game presence bit 22 seconds after the last record.
+// Refresh from connected publishers, including players idling in the menu.
+function refreshProfilePresence(channels, groupData) {
+  const now = Date.now();
+  const records = new Map();
+  for (const { profileCacheSession: session, publishedGroupData } of channels) {
+    if (session.expires <= now || !publishedGroupData) continue;
+    const id = session.claims.userId;
+    if (publishedGroupData === groupData.get(id)) records.set(id, profileRecord(session.claims, publishedGroupData));
+  }
+  for (const channel of channels) {
+    if (channel.profileCacheSession.expires <= now) continue;
+    for (const id of channel.subscriptions) {
+      const record = records.get(id);
+      if (record) channel.push(record);
+    }
+  }
+}
+
+/// A peer drops its whole channel on a malformed record, so walk the native layout (2c9a910)
+/// before relaying, and refuse another player's identity.
+function checkGroupData(body, userId) {
+  const r = new Reader(body);
+  const identity = () => [r.number(255), r.bytes(r.number(61)).toString("ascii")];
+  // Group hash, two token fingerprints, gear grade and flags.
+  for (let i = 0; i < 5; i++) r.number(Number.MAX_SAFE_INTEGER);
+  const activity = r.number(6);
+  if (activity) r.bytes(16);
+  if (activity === 1) { r.number(); r.number(); }
+  r.bytes(32); // Patch and specialization.
+  r.number(); // Group bits.
+  r.number(); // Matchmaking data, then its uint64.
+  for (let i = 0; r.bytes(1)[0] & 0x80; i++) if (i === 9) throw Error("Invalid group data");
+  const [kind, id] = identity();
+  // A client that has not resolved its first-party identity yet publishes an empty one.
+  if (id && (kind !== UPLAY || id !== userId)) throw Error("Group data names another player");
+  for (let count = r.number(64); count; count--) identity();
+  r.bytes(32); // Playlist and player card.
+  r.bytes(16 * r.number(64)); // Badges.
+  r.number(); // Prestige level.
+  r.done();
+}
+
 /// Opcode 0 authenticates the channel; opcode 1 subscribes to (or drops) a typed identity.
-/// Local data (3) and profile token updates (4) need no answer.
-function handleProfileCache(opcode, body, channel, issuedTokens) {
+/// Opcode 3 publishes the player's group data, which peers need before they treat the player as arrived. Profile token updates (4) need no answer.
+function handleProfileCache(opcode, body, channel, issuedTokens, { channels = new Set(), groupData = new Map() } = {}) {
   const r = new Reader(body);
   if (opcode === 0) {
     const token = r.string(1023), remaining = r.number(Number.MAX_SAFE_INTEGER);
@@ -73,7 +122,9 @@ function handleProfileCache(opcode, body, channel, issuedTokens) {
     const session = issuedTokens.get(token);
     if (!session || session.expires <= Date.now() || !remaining) throw Error("Invalid profile cache session");
     channel.profileCacheSession = session;
+    channel.publishedGroupData = undefined;
     channel.subscriptions = new Set();
+    channels.add(channel);
     return { event: "profile-cache-hello-accepted", fields: { remaining, flags, flags2 } };
   }
   if (!channel.profileCacheSession || channel.profileCacheSession.expires <= Date.now())
@@ -89,12 +140,36 @@ function handleProfileCache(opcode, body, channel, issuedTokens) {
     if (!channel.subscriptions.has(id) && channel.subscriptions.size >= MAX_SUBSCRIPTIONS) throw Error("Profile cache subscription limit");
     channel.subscriptions.add(id);
     const session = sessionOf(issuedTokens, id);
-    if (session) return { event: "profile-cache-profile-sent", fields: {}, response: profileRecord(session.claims) };
+    if (session) {
+      const data = groupData.get(id);
+      const publishing = data && [...channels].some(source => source.publishedGroupData === data &&
+        source.profileCacheSession.expires > Date.now());
+      return { event: "profile-cache-profile-sent", fields: {}, response: profileRecord(session.claims, publishing ? data : undefined) };
+    }
     const bot = botName(id);
     if (bot) return { event: "profile-cache-bot-sent", fields: {}, response: profileRecord({ userId: id, profileId: id, nameOnPlatform: bot }) };
     return { event: "profile-cache-profile-unknown", fields: {} };
   }
+  if (opcode === 3 && body.length >= MIN_GROUP_DATA) {
+    const { claims } = channel.profileCacheSession;
+    checkGroupData(body, claims.userId);
+    const previous = groupData.get(claims.userId);
+    if (previous?.equals(body)) {
+      channel.publishedGroupData = previous;
+      return undefined;
+    }
+    const data = Buffer.from(body);
+    channel.publishedGroupData = data;
+    groupData.set(claims.userId, data);
+    const record = profileRecord(claims, data);
+    let subscribers = 0;
+    for (const other of channels) if (other.subscriptions.has(claims.userId)) {
+      other.push(record);
+      subscribers++;
+    }
+    return { event: "profile-cache-group-data", fields: { bytes: data.length, subscribers } };
+  }
   return { event: "profile-cache-operation-ignored", fields: { opcode, bytes: body.length } };
 }
 
-module.exports = { handleProfileCache, profileRecord };
+module.exports = { handleProfileCache, profileRecord, refreshProfilePresence };

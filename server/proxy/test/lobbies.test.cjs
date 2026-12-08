@@ -225,7 +225,7 @@ test("closing a native service channel or its socket removes its queue membershi
     socket.write = () => true;
     socket.destroy = () => { socket.destroyed = true; socket.emit("close"); };
     const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000 });
-    const state = { issuedTokens: new Map([["A".repeat(43), authentication]]), matches: new Map(), groupChannels: new Set(), matchmaking };
+    const state = { issuedTokens: new Map([["A".repeat(43), authentication]]), matches: new Map(), groupChannels: new Set(), profileChannels: new Set(), matchmaking };
     const errors = [];
     serveMain(socket, { state, settings: { matchKey: key }, log: (event, fields) => {
       if (event.endsWith("error")) errors.push(fields);

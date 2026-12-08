@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import ubi from "./ubi.cjs";
 
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const PARTY_TTL = 3_600_000;
@@ -99,12 +100,15 @@ export function createPartyService({
     // Matchmaking reservations follow the roster; the leader's party data changes must not cancel them.
     const rosterRevision = record.rosterRevision +
       (leader === record.party.ownerProfileId && !membershipChanged ? 0 : 1);
-    // Owner notifications update the client in place and carry no party revision.
-    // Member notifications trigger a refetch and native PUT returns the new revision.
+    // Roster notifications refresh members without returning the party revision.
     const revision = data !== undefined || membershipChanged
       ? String(Number(record.party.revision) + 1) : record.party.revision;
+    // A successor may still hold a revision from before the previous owner's writes.
+    // Once the current owner writes, reject revisions older than that write.
+    const minOwnerRevision = leader !== record.party.ownerProfileId ? 1
+      : data !== undefined ? Number(revision) : record.minOwnerRevision;
     if (Object.hasOwn(obj, "ownerPlatformId")) obj.ownerPlatformId = `Uplay:${leader}`;
-    save({ ...record, rosterRevision, members, tokens, registrations, party: { ...record.party, obj, ownerProfileId: leader,
+    save({ ...record, rosterRevision, minOwnerRevision, members, tokens, registrations, party: { ...record.party, obj, ownerProfileId: leader,
       lastModifiedAt: new Date(time).toISOString(), revision } }, previous);
     for (const [id, invite] of invites) if (invite.partyId === record.party.partyId &&
       invite.state === "pending" && invite.from !== leader) withdraw(id, invite);
@@ -195,10 +199,10 @@ export function createPartyService({
         createdAt: new Date(time).toISOString(), lastModifiedAt: new Date(time).toISOString(),
         // The native parser expects a string, not a JSON number.
         lockState: "Unlocked", expiresAt: new Date(deadline).toISOString(), revision: "1",
-        crossPlayEnabled: input.options?.crossPlayEnabled === true,
+        crossPlayEnabled: ubi.CROSSPLAY_ENABLED,
       };
       save({ party, deadline, build, members: new Map([[owner, newMember(time)]]),
-        tokens: new Map(), registrations: new Map(), managed: false, rosterRevision: 1 });
+        tokens: new Map(), registrations: new Map(), managed: false, rosterRevision: 1, minOwnerRevision: 1 });
       return { status: 200, body: party };
     }
     if (list && method === "GET") {
@@ -275,7 +279,10 @@ export function createPartyService({
     // The leader shares matchmaking state through obj and hands over leadership through ownerProfileId.
     if (method === "PUT" && !byId[2]) {
       if (record.party.ownerProfileId !== profileId) return error(403, "party_owner_required");
-      if (input.revision !== record.party.revision) return error(409, "party_revision_conflict");
+      const { revision } = input;
+      if (typeof revision !== "string" || !/^[1-9]\d*$/u.test(revision) ||
+          Number(revision) < record.minOwnerRevision || Number(revision) > Number(record.party.revision))
+        return error(409, "party_revision_conflict");
       const leader = input.ownerProfileId ?? profileId;
       if (!record.members.has(leader)) return error(404, "party_member_not_found");
       if (input.obj !== undefined && (!input.obj || typeof input.obj !== "object" || Array.isArray(input.obj)))

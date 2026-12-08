@@ -5,6 +5,8 @@ import tickets from "./tickets.cjs";
 import buildPolicy from "../build-policy.cjs";
 import ubi from "../ubi.cjs";
 
+const GAME_PRESENCE_SECONDS = 90;
+
 export class AuthError extends Error {
   constructor(status, code, message, retryAfter) {
     super(message);
@@ -31,7 +33,7 @@ function userInfo(account) {
 }
 
 export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, sessionSeconds = 86400,
-  now = () => Math.floor(Date.now() / 1000) }) {
+  now = () => Math.floor(Date.now() / 1000), presenceChanged = () => {} }) {
   if (!["open", "accounts"].includes(mode)) throw new Error("Server mode must be 'open' or 'accounts'");
   if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds < 60 || sessionSeconds > 604800)
     throw new Error("Session lifetime must be between 60 seconds and seven days");
@@ -49,6 +51,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   catch (error) { store.close(); throw error; }
   const attempts = new Map();
   const gamePresence = new Map();
+  const activeGame = (game, time) => game.until > time && store.findSession(game.sessionId, time);
   let hashing = 0, closed = false, drained, closePromise;
 
   function throttle(address, username = "") {
@@ -254,15 +257,33 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const account = store.findSession(sessionId, time);
       if (!account || account.id !== profileId || account.kind !== (mode === "open" ? "open" : "account"))
         throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
-      const id = `${profileId}/${appBuildId}`;
-      if (!gamePresence.has(id)) for (const [key, game] of gamePresence)
-        if (game.until <= time) gamePresence.delete(key);
-      gamePresence.set(id, { sessionId, until: time + 90 });
+      let games = gamePresence.get(profileId);
+      if (!games) gamePresence.set(profileId, games = new Map());
+      const appeared = games.size === 0;
+      const previous = games.get(appBuildId);
+      const startedAt = previous?.sessionId === sessionId && previous.until > time ? previous.startedAt : time;
+      games.set(appBuildId, { sessionId, startedAt, updatedAt: time, until: time + GAME_PRESENCE_SECONDS });
+      if (appeared) presenceChanged(profileId, true, time * 1000);
     },
     isPlaying(profileId, build) {
-      const game = gamePresence.get(`${profileId}/${build}`);
+      const game = gamePresence.get(profileId)?.get(build);
+      return !!(game && activeGame(game, now()));
+    },
+    gameConnections(profileId) {
       const time = now();
-      return !!game && game.until > time && !!store.findSession(game.sessionId, time);
+      return [...(gamePresence.get(profileId)?.values() ?? [])].filter(game => activeGame(game, time))
+        .map(game => ({ applicationId: ubi.APP_ID, stagingSpaceId: ubi.SPACE_ID, connectionProfileId: profileId,
+          createdAt: ubi.ubiTime(game.startedAt * 1000), lastModifiedAt: ubi.ubiTime(game.updatedAt * 1000) }));
+    },
+    pruneGamePresence() {
+      const time = now();
+      for (const [profileId, games] of gamePresence) {
+        for (const [build, game] of games) if (!activeGame(game, time)) games.delete(build);
+        if (!games.size) {
+          gamePresence.delete(profileId);
+          presenceChanged(profileId, false, time * 1000);
+        }
+      }
     },
     activeBuilds: () => builds,
     searchPlayers: (profileId, query) => store.searchPlayers(profileId, mode === "open" ? "open" : "account", query),

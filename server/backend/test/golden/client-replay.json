@@ -404,6 +404,7 @@
           },
           "us-sdkClientNotificationsInternal": {
             "fields": {
+              "FRIENDS_STATUS_CHANGED": true,
               "PARTY_MEMBER_ADDED": true,
               "PARTY_MEMBER_REMOVED": true,
               "PARTY_MEMBER_UPDATED": true,
@@ -824,7 +825,7 @@
         "lockState": "Unlocked",
         "expiresAt": "<time>",
         "revision": "1",
-        "crossPlayEnabled": false
+        "crossPlayEnabled": true
       }
     },
     {
@@ -845,7 +846,7 @@
         "lockState": "Unlocked",
         "expiresAt": "<time>",
         "revision": "1",
-        "crossPlayEnabled": false
+        "crossPlayEnabled": true
       }
     },
     {
@@ -868,7 +869,7 @@
             "lockState": "Unlocked",
             "expiresAt": "<time>",
             "revision": "1",
-            "crossPlayEnabled": false
+            "crossPlayEnabled": true
           }
         ]
       }
@@ -1336,6 +1337,7 @@
           },
           "us-sdkClientNotificationsInternal": {
             "fields": {
+              "FRIENDS_STATUS_CHANGED": true,
               "PARTY_MEMBER_ADDED": true,
               "PARTY_MEMBER_REMOVED": true,
               "PARTY_MEMBER_UPDATED": true,
@@ -1765,7 +1767,7 @@
         "lockState": "Unlocked",
         "expiresAt": "<time>",
         "revision": "1",
-        "crossPlayEnabled": false
+        "crossPlayEnabled": true
       }
     },
     {
@@ -1786,7 +1788,7 @@
         "lockState": "Unlocked",
         "expiresAt": "<time>",
         "revision": "1",
-        "crossPlayEnabled": false
+        "crossPlayEnabled": true
       }
     },
     {
@@ -1809,7 +1811,7 @@
             "lockState": "Unlocked",
             "expiresAt": "<time>",
             "revision": "1",
-            "crossPlayEnabled": false
+            "crossPlayEnabled": true
           }
         ]
       }

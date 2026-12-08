@@ -45,7 +45,8 @@ const HANDLERS = Object.freeze({
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
   },
   profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
-  profile_cache_front: (opcode, body, channel, { state }) => handleProfileCache(opcode, body, channel, state.issuedTokens),
+  profile_cache_front: (opcode, body, channel, { state }) => handleProfileCache(opcode, body, channel, state.issuedTokens,
+    { channels: state.profileChannels, groupData: state.groupData }),
   messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, state.issuedTokens),
   server_list: (opcode, body, channel, { settings, state }) =>
     handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
@@ -61,6 +62,7 @@ function serveMain(socket, context) {
   socket.on("close", () => {
     for (const opened of channels.values()) {
       state.groupChannels.delete(opened);
+      state.profileChannels.delete(opened);
       state.matchmaking?.leave(opened);
       state.chat?.close(opened);
     }
@@ -121,7 +123,8 @@ function serveMain(socket, context) {
     if (accepted) {
       const opened = { requestId, name, service, channel, pending: Buffer.alloc(0) };
       channels.set(channel, opened);
-      if (name === "pvp_match" || name === "chat") opened.push = response => {
+      if (name === "pvp_match" || name === "chat" || name === "profile_cache_front") opened.push = response => {
+        if (name === "profile_cache_front" && socket.writableNeedDrain) return;
         write(packet(MESSAGE.data, Buffer.concat([varint(channel), varint(response.length), response])));
       };
       if (name === "group") {
@@ -165,6 +168,7 @@ function serveMain(socket, context) {
       state.chat?.close(opened);
     }
     state.groupChannels.delete(channels.get(channel));
+    state.profileChannels.delete(channels.get(channel));
     channels.delete(channel);
     log("channel-closed", { port, id, channel, name: opened?.name });
   };

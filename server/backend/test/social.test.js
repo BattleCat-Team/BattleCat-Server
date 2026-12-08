@@ -16,7 +16,9 @@ const SEASON_3 = "main_1963", SEASON_2 = "s02_65";
 async function setup(t, mode = "open") {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-social-"));
   let time = Date.now();
-  const auth = createAuthService({ directory, mode, now: () => Math.floor(time / 1000) });
+  const transitions = [];
+  const auth = createAuthService({ directory, mode, now: () => Math.floor(time / 1000),
+    presenceChanged: (id, online) => transitions.push({ id, online }) });
   const authority = createGameAuthority(directory, () => Math.floor(time / 1000));
   const parties = createPartyService({ auth, now: () => time, localPartyId: "11111111-1111-1111-1111-111111111111" });
   const logger = createLogger({ consoleOutput: false });
@@ -54,7 +56,7 @@ async function setup(t, mode = "open") {
     });
     return { id: login.user.id, name, token: login.accessToken, native, createParty, start, snapshot, action };
   }
-  return { player, request, authority, directory, advance(ms) { time += ms; } };
+  return { player, request, authority, directory, transitions, prune: auth.pruneGamePresence, advance(ms) { time += ms; } };
 }
 
 for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are private, directional and durable`, async t => {
@@ -63,9 +65,32 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   assert.equal((await f.request("/revival/v1/social/snapshot")).status, 401);
   const search = await f.request("/revival/v1/social/search?q=be", { token: a.token });
   assert.deepEqual(search.data.players.map(p => p.username), ["Beta", "Betsy"]);
+  assert.equal((await f.request(`/v3/profiles?profileId=${b.id}`)).status, 401);
+  assert.equal((await a.native("/v3/profiles?userId=invalid")).status, 400);
+  const nativeProfile = { profileId: b.id, userId: b.id, platformType: "uplay", idOnPlatform: b.id, nameOnPlatform: b.name };
+  for (const selector of ["profileId", "userId"]) {
+    const lookup = await a.native(`/v3/profiles?${selector}=${b.id.toUpperCase()},${b.id}`);
+    assert.equal(lookup.status, 200);
+    assert.deepEqual(lookup.data, { profiles: [nativeProfile] });
+  }
   const empty = await a.snapshot();
   assert.equal((await a.snapshot({ "if-none-match": empty.etag })).status, 304);
   assert.equal((await a.action("friends", "send", b.id)).status, 204);
+  const statuses = player => player.native(`/v1/users/onlineStatuses?userIds=${a.id},${b.id},${c.id}`);
+  const status = (player, onlineStatus) => ({ userId: player.id, onlineStatus });
+  const presence = async player => {
+    const response = await statuses(player);
+    assert.equal(response.status, 200);
+    return response.data.onlineStatuses.map(({ userId, onlineStatus, manuallySet, connections }) => {
+      assert.equal(manuallySet, false);
+      if (onlineStatus === "online") {
+        assert.deepEqual(connections.map(connection => [connection.applicationId, connection.connectionProfileId,
+          connection.stagingSpaceId]), [[ubi.APP_ID, userId, ubi.SPACE_ID]]);
+      } else assert.deepEqual(connections, []);
+      return { userId, onlineStatus };
+    });
+  };
+  assert.deepEqual(await presence(a), [status(a, "online")]);
   const nativeFriends = player => `/v3/profiles/${player.id}/friends?spaceId=${ubi.SPACE_ID}`;
   assert.equal((await f.request(nativeFriends(a))).status, 401);
   assert.equal((await c.native(nativeFriends(a))).status, 403);
@@ -84,6 +109,8 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   assert.deepEqual((await b.snapshot()).data.requests, [{ id: a.id, username: a.name, direction: "incoming" }]);
   f.advance(1000);
   assert.equal((await b.action("friends", "accept", a.id)).status, 204);
+  assert.deepEqual(await presence(a), [status(a, "online"), status(b, "online")]);
+  assert.deepEqual(await presence(c), [status(c, "online")]);
   const [friend] = (await a.native(nativeFriends(a))).data.friends;
   assert.deepEqual(friend, { pid: b.id, state: "Friends", lastModified: ubi.ubiTime(Date.parse(outgoing.lastModified) + 1000) });
   f.advance(1000);
@@ -93,8 +120,14 @@ for (const mode of ["open", "accounts"]) test(`${mode}: friend requests are priv
   const reopened = openAccountStore(f.directory);
   try { assert.equal(reopened.relationships(b.id)[0].accepted, 1); }
   finally { reopened.close(); }
+  b.start();
+  assert.deepEqual(f.transitions, [a, b, c].map(({ id }) => ({ id, online: true })));
   f.advance(90_001);
+  f.prune();
+  f.prune();
+  assert.deepEqual(f.transitions.slice(3), [a, b, c].map(({ id }) => ({ id, online: false })));
   assert.equal((await a.snapshot()).data.friends[0].online, false);
+  assert.deepEqual(await presence(a), [status(a, "offline"), status(b, "offline")]);
   assert.equal((await a.action("friends", "remove", b.id)).status, 204);
   assert.deepEqual((await b.snapshot()).data.friends, []);
   assert.deepEqual((await b.native(nativeFriends(b))).data, { friends: [] });
@@ -109,6 +142,9 @@ test("party invite acceptance moves a solo roster and keeps a private canonical 
   const f = await setup(t);
   const a = await f.player("Alpha"), b = await f.player("Beta"), c = await f.player("Gamma", SEASON_2);
   const created = (await a.createParty()).data, solo = (await b.createParty()).data;
+  const preferences = await a.native(`/v1/profiles/${a.id}/preferences/standard`);
+  assert.equal(preferences.status, 200);
+  assert.equal(created.crossPlayEnabled, preferences.data.crossPlayEnabled);
   assert.notEqual(created.partyId, solo.partyId);
   assert.equal((await b.createParty()).data.partyId, solo.partyId);
   for (const friend of [b, c]) {
@@ -128,7 +164,7 @@ test("party invite acceptance moves a solo roster and keeps a private canonical 
   const [nativeInvite] = (await b.native(nativeInvites(b))).data.invitations;
   assert.deepEqual(nativeInvite, { partyId: created.partyId, inviterProfileId: a.id, inviteeProfileId: b.id,
     obj: {}, createdAt: nativeInvite.createdAt, lastModifiedAt: nativeInvite.createdAt,
-    expiresAt: nativeInvite.expiresAt, crossPlayEnabled: false, isFirstPartyInvitation: false });
+    expiresAt: nativeInvite.expiresAt, crossPlayEnabled: created.crossPlayEnabled, isFirstPartyInvitation: false });
   assert.equal(Date.parse(nativeInvite.expiresAt) - Date.parse(nativeInvite.createdAt), 120_000);
   assert.deepEqual((await c.snapshot()).data.invites, []);
   assert.equal((await c.action("party", "accept", invite.id)).status, 404);
