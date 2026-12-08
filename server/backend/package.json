@@ -12,5 +12,9 @@
     "dev": "node --watch src/main.js",
     "test": "node --test \"test/*.test.js\"",
     "check": "node ../check-syntax.cjs src"
+  },
+  "optionalDependencies": {
+    "mongodb": "^6.12.0",
+    "redis": "^4.7.0"
   }
 }

@@ -159,7 +159,7 @@ const LANE_CELL: f32 = 4.;
 const LANE_PENALTY: f32 = 1.5;
 const LANE_FREE_NEAR_BOT: f32 = 8.;
 const LANE_FREE_NEAR_OBJECTIVE: f32 = 12.;
-const ROUTE_REFRESH_MS: u64 = 1000;
+const ROUTE_REFRESH_MS: u64 = 1500;
 const STUCK_MS: u64 = 2500;
 
 /// The bot's currently ready abilities, ultimate, gadget and active utility state.
@@ -637,6 +637,8 @@ pub struct Brain {
     teleport_asked_at: u64,
     /// The hit camera shake playing on the view: its start, amplitude and shake.
     flinch: Option<(u64, f32, CameraShake)>,
+    /// Cached line-of-sight results per enemy connection: `(visible, checked_at_ms)`.
+    sight_cache: std::collections::HashMap<usize, (bool, u64)>,
 }
 
 impl Brain {
@@ -660,7 +662,7 @@ impl Brain {
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, purifier_firing: false, purifier_sent_at: 0,
             killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_firing: false, aiming: false,
-            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None }
+            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, sight_cache: std::collections::HashMap::new() }
     }
 
     /// A hit shakes the view as a player's camera: `shake` at `amplitude` from `now`, restarting any shake playing.
@@ -668,6 +670,23 @@ impl Brain {
     /// controller does not chase it.
     pub fn flinch(&mut self, now: u64, amplitude: f32, shake: CameraShake) {
         self.flinch = (amplitude > 0.).then_some((now, amplitude, shake));
+    }
+
+    /// Returns a cached line-of-sight result for `enemy` while younger than `ttl_ms`, otherwise
+    /// evaluates `check` and caches the result.
+    pub fn cached_sight(&mut self, enemy: usize, now: u64, ttl_ms: u64, check: impl FnOnce() -> bool) -> bool {
+        if let Some(&(visible, checked_at)) = self.sight_cache.get(&enemy)
+            && now >= checked_at && now - checked_at < ttl_ms
+        {
+            return visible;
+        }
+        let visible = check();
+        self.sight_cache.insert(enemy, (visible, now));
+        visible
+    }
+
+    pub fn clear_sight_cache(&mut self) {
+        self.sight_cache.clear();
     }
 
     #[cfg(test)]
@@ -1738,7 +1757,7 @@ impl Brain {
                     };
                     let keeps_sight = |goal: [f32; 3]| {
                         !in_forbidden(world.forbidden_zones, goal, 0.8)
-                            && world.collision.is_none_or(|c| c.obstacle(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT)).is_none())
+                            && world.collision.is_none_or(|c| !c.blocked(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT), crate::game::collision::Query::Sight))
                     };
                     let mut goal = if keeps_sight(strafe_goal(self.strafe, strafe_dist)) {
                         strafe_goal(self.strafe, strafe_dist)

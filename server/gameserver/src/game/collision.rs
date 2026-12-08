@@ -46,7 +46,9 @@ pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: usize) -> 
     views.get(opened).or(views.last())
 }
 
+#[inline(always)]
 fn sub(a: Vec3, b: Vec3) -> Vec3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+#[inline(always)]
 fn add(a: Vec3, b: Vec3) -> Vec3 { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
 
 /// Our map collision file: magic, quantization origin and step, vertex and triangle counts, u16 vertices,
@@ -102,7 +104,9 @@ fn in_door(door: &CheckpointDoor, point: Vec3) -> bool {
     (-0.3..=length + 0.3).contains(&along) && across.abs() <= 1.4
         && (door.floor - 1.2..=door.floor + door.height + 0.5).contains(&point[1])
 }
+#[inline(always)]
 fn dot(a: Vec3, b: Vec3) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+#[inline(always)]
 fn cross(a: Vec3, b: Vec3) -> Vec3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 
 /// The thickest slab sight and hit checks treat as a pane: logged glass is 6 cm, while spawn doors (8 cm and more)
@@ -137,11 +141,13 @@ impl Bounds {
     }
 
     /// Entry parameter of the segment `origin + t * direction` (t in [0, 1]), if it enters the box.
+    #[inline(always)]
     fn enter(&self, origin: Vec3, inverse: Vec3) -> Option<f32> {
         self.enter_range(origin, inverse, 0., 1.)
     }
 
     /// Entry parameter of the sub-segment `t in [lo_t, hi_t]`, if it enters the box.
+    #[inline(always)]
     fn enter_range(&self, origin: Vec3, inverse: Vec3, lo_t: f32, hi_t: f32) -> Option<f32> {
         let (mut near, mut far) = (lo_t, hi_t);
         for axis in 0..3 {
@@ -236,6 +242,7 @@ impl Collision {
         }
     }
 
+    #[inline(always)]
     fn stops(&self, triangle: &Triangle, query: Query) -> bool {
         (triangle.door == 0 || triangle.door > self.opened)
             && match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots }
@@ -396,24 +403,70 @@ impl Collision {
         crossings.iter().any(|&(at, entering)| !crossings.iter().any(|&(other, enters)| enters != entering && (other - at).abs() <= PANE))
     }
 
+    /// Nearest intersection parameter `t in (0, 1)` along `from -> to` matching `applies`,
+    /// found in a single front-to-back BVH traversal.
+    fn nearest_hit_t(&self, from: Vec3, to: Vec3, applies: impl Fn(&Triangle) -> bool) -> Option<f32> {
+        if self.shape.nodes.is_empty() { return None; }
+        let direction = sub(to, from);
+        let inverse = direction.map(|d| 1. / d);
+        let mut nearest = 1f32;
+        let mut found = false;
+        let mut stack = [(0u32, 0f32); MAX_DEPTH + 2];
+        let mut depth = 0usize;
+        if let Some(t) = self.shape.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
+            stack[0] = (0, t);
+            depth = 1;
+        }
+        while depth > 0 {
+            depth -= 1;
+            let (index, enter_t) = stack[depth];
+            if enter_t > nearest { continue; }
+            let node = &self.shape.nodes[index as usize];
+            if node.count > 0 {
+                for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    if !applies(triangle) { continue; }
+                    if let Some((hit, _)) = intersect_hit(triangle, from, direction) && hit < nearest {
+                        nearest = hit;
+                        found = true;
+                    }
+                }
+                continue;
+            }
+            let (left, right) = (index + 1, node.start);
+            let tl = self.shape.nodes[left as usize].bounds.enter_range(from, inverse, 0., nearest);
+            let tr = self.shape.nodes[right as usize].bounds.enter_range(from, inverse, 0., nearest);
+            match (tl, tr) {
+                (Some(tl), Some(tr)) => {
+                    if tl <= tr {
+                        stack[depth] = (right, tr);
+                        stack[depth + 1] = (left, tl);
+                    } else {
+                        stack[depth] = (left, tl);
+                        stack[depth + 1] = (right, tr);
+                    }
+                    depth += 2;
+                }
+                (Some(tl), None) => { stack[depth] = (left, tl); depth += 1; }
+                (None, Some(tr)) => { stack[depth] = (right, tr); depth += 1; }
+                (None, None) => {}
+            }
+        }
+        found.then_some(nearest)
+    }
+
     /// Locate the first blocking surface on a segment using the same material rules as sight and shots.
     pub fn impact(&self, from: Vec3, to: Vec3, query: Query) -> Option<Vec3> {
-        if !self.blocked(from, to, query) { return None; }
-        let (mut low, mut high) = (0., 1.);
-        for _ in 0..20 {
-            let middle = (low + high) * 0.5;
-            let point = std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * middle);
-            if self.blocked(from, point, query) { high = middle; } else { low = middle; }
-        }
-        Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * high))
+        let t = self.nearest_hit_t(from, to, |triangle| self.stops(triangle, query))?;
+        Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t))
     }
 
     /// Where a flying device first meets a surface. Some solid walls block only sight in the baked
     /// collision (Arena's climbing wall), so a device stops at either kind.
     pub fn obstacle(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
-        let distance = |point: &Vec3| dot(sub(*point, from), sub(*point, from));
-        [self.impact(from, to, Query::Sight), self.impact(from, to, Query::Shot)].into_iter().flatten()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        let t = self.nearest_hit_t(from, to, |triangle| {
+            (triangle.door == 0 || triangle.door > self.opened) && (triangle.blocks.sight || triangle.blocks.shots)
+        })?;
+        Some(std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * t))
     }
 
     /// Distances to the nearest surface (up to `reach`) along eight horizontal directions and straight up.
@@ -446,25 +499,51 @@ impl Collision {
 
     /// The nearest solid contact and its unit surface normal, for projectile ricochets.
     pub fn contact(&self, from: Vec3, to: Vec3, query: Query) -> Option<(Vec3, Vec3)> {
+        if self.shape.nodes.is_empty() { return None; }
         let direction = sub(to, from);
         let inverse = direction.map(|v| 1. / v);
         let mut nearest = 1.;
         let mut contact = None;
-        let mut stack = vec![0usize];
-        if self.shape.nodes.is_empty() { return None; }
-        while let Some(index) = stack.pop() {
-            let node = &self.shape.nodes[index];
-            if node.bounds.enter(from, inverse).is_none_or(|t| t > nearest) { continue; }
-            if node.count == 0 { stack.extend([index + 1, node.start as usize]); continue; }
-            for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
-                let applies = self.stops(triangle, query);
-                if !applies || !intersect(triangle, from, direction) { continue; }
-                let normal = cross(triangle.ab, triangle.ac);
-                let fraction = dot(sub(triangle.a, from), normal) / dot(direction, normal);
-                if fraction >= nearest { continue; }
-                nearest = fraction;
-                let length = dot(normal, normal).sqrt();
-                contact = Some((std::array::from_fn(|i| from[i] + fraction * direction[i]), normal.map(|v| v / length)));
+        let mut stack = [(0u32, 0f32); MAX_DEPTH + 2];
+        let mut depth = 0usize;
+        if let Some(t) = self.shape.nodes[0].bounds.enter_range(from, inverse, 0., 1.) {
+            stack[0] = (0, t);
+            depth = 1;
+        }
+        while depth > 0 {
+            depth -= 1;
+            let (index, enter_t) = stack[depth];
+            if enter_t > nearest { continue; }
+            let node = &self.shape.nodes[index as usize];
+            if node.count > 0 {
+                for triangle in &self.shape.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    if !self.stops(triangle, query) { continue; }
+                    let Some((fraction, _)) = intersect_hit(triangle, from, direction) else { continue; };
+                    if fraction >= nearest { continue; }
+                    nearest = fraction;
+                    let normal = cross(triangle.ab, triangle.ac);
+                    let length = dot(normal, normal).sqrt();
+                    contact = Some((std::array::from_fn(|i| from[i] + fraction * direction[i]), normal.map(|v| v / length)));
+                }
+                continue;
+            }
+            let (left, right) = (index + 1, node.start);
+            let tl = self.shape.nodes[left as usize].bounds.enter_range(from, inverse, 0., nearest);
+            let tr = self.shape.nodes[right as usize].bounds.enter_range(from, inverse, 0., nearest);
+            match (tl, tr) {
+                (Some(tl), Some(tr)) => {
+                    if tl <= tr {
+                        stack[depth] = (right, tr);
+                        stack[depth + 1] = (left, tl);
+                    } else {
+                        stack[depth] = (left, tl);
+                        stack[depth + 1] = (right, tr);
+                    }
+                    depth += 2;
+                }
+                (Some(tl), None) => { stack[depth] = (left, tl); depth += 1; }
+                (None, Some(tr)) => { stack[depth] = (right, tr); depth += 1; }
+                (None, None) => {}
             }
         }
         contact
@@ -472,11 +551,13 @@ impl Collision {
 }
 
 /// Möller–Trumbore, both faces; the segment's own end points are excluded.
+#[inline(always)]
 fn intersect(t: &Triangle, origin: Vec3, direction: Vec3) -> bool {
     intersect_hit(t, origin, direction).is_some()
 }
 
 /// Möller–Trumbore returning `(t, entering)` where `t in (0, 1)` and `entering` is true when entering the front face.
+#[inline(always)]
 fn intersect_hit(t: &Triangle, origin: Vec3, direction: Vec3) -> Option<(f32, bool)> {
     const EPSILON: f32 = 1e-9;
     let p = cross(direction, t.ac);

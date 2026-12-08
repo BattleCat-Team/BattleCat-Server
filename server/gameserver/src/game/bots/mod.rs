@@ -355,7 +355,7 @@ impl Member {
     fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
         forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], collision: Option<&Collision>,
         prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
-        let (build, now, team) = (self.build, self.server_clock(), self.team);
+        let (build, now, team, stagger_ms) = (self.build, self.server_clock(), self.team, (self.conn() as u64 % 3) * 33);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
         // A bot's client would finish each placement and spawn as soon as the server asks.
         gameplay.on_teleport_finished();
@@ -370,6 +370,9 @@ impl Member {
         let heading = brain.heading();
         let target_conn = brain.target_conn();
         let sonar_active = player.abilities.equipped.is_some_and(|skill| skill.detection().is_some());
+        if blinded || !player.alive() {
+            brain.clear_sight_cache();
+        }
         let enemies: Vec<Soldier> = others.iter().filter(|other| other.team.is_some() && other.team != team).map(|other| {
             let dx = other.position[0] - position[0];
             let dy = other.position[1] - position[1];
@@ -384,6 +387,14 @@ impl Member {
                 if diff < 0. { diff = -diff; }
                 diff <= 75. * std::f32::consts::PI / 180.
             };
+            let visible = if !blinded && player.alive() && other.alive && d2 <= 85. * 85. && (tracked || in_cone) {
+                let ttl_ms = if tracked || d2 <= 12. * 12. { 50 } else { 100 };
+                brain.cached_sight(other.conn, now + stagger_ms, ttl_ms, || {
+                    in_sight(position, other.position, brain::body_scale(other.crouched))
+                })
+            } else {
+                false
+            };
             Soldier {
                 conn: other.conn,
                 entity: self.remotes.get(&other.conn).and_then(Option::as_ref).map(|remote| remote.entity),
@@ -393,8 +404,7 @@ impl Member {
                 crouched: other.crouched,
                 shield_part: other.shield_part,
                 aegis: other.aegis,
-                in_sight: !blinded && player.alive() && other.alive && d2 <= 85. * 85. && (tracked || in_cone)
-                    && in_sight(position, other.position, brain::body_scale(other.crouched)),
+                in_sight: visible,
             }
         }).collect();
         // A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.

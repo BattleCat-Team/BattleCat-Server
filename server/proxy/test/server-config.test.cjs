@@ -67,6 +67,27 @@ test("match lobby lifetime comes from host settings and rejects invalid limits",
     assert.throws(() => loadServerConfig(root, { XD_MATCH_LOBBY_MINUTES: value }));
 });
 
+test("BotXpMultiplier defaults to the original 0.25 VS Bots multiplier and validates 0.0..=1.0", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).botXpMultiplier, 0.25);
+  assert.equal(loadServerConfig(directory(t, "[Matches]\nBotXpMultiplier=0.5\n"), {}).botXpMultiplier, 0.5);
+  assert.equal(loadServerConfig(directory(t, ""), { XD_MATCH_BOT_XP_MULTIPLIER: "0" }).botXpMultiplier, 0);
+  assert.equal(loadServerConfig(directory(t, ""), { XD_MATCH_BOT_XP_MULTIPLIER: "1.0" }).botXpMultiplier, 1);
+  for (const value of ["-0.1", "1.01", "2", "half", ""])
+    assert.throws(() => loadServerConfig(directory(t, ""), { XD_MATCH_BOT_XP_MULTIPLIER: value }));
+});
+
+test("[Federation] defaults to standalone and validates central/node settings", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).federation.role, "standalone");
+  const central = loadServerConfig(directory(t, "[Federation]\nRole=central\nMongoURL=mongodb://mongo:27017\nRedisURL=redis://redis:6379\n"), {});
+  assert.equal(central.federation.role, "central");
+  assert.equal(central.federation.mongoUrl, "mongodb://mongo:27017");
+  assert.equal(central.federation.redisUrl, "redis://redis:6379");
+  assert.throws(() => loadServerConfig(directory(t, "[Federation]\nRole=node\n"), {}));
+  const node = loadServerConfig(directory(t, "[Federation]\nRole=node\nCentralURL=https://central.example\nNodeKey=bc_node_abc\n"), {});
+  assert.equal(node.federation.role, "node");
+  assert.equal(node.federation.centralUrl, "https://central.example");
+});
+
 test("each season uses its own default port and host/environment overrides", t => {
   for (const [season, port] of [[2, 20002], [3, 20003]]) {
     const current = directory(t, `Season${season}Port=23002\n`);

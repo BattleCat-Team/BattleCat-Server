@@ -26,6 +26,8 @@ pub struct Config {
     pub hit_checks: HitChecks,
     /// Bots fill open match slots using this difficulty preset.
     pub bots: Option<crate::game::bots::Preset>,
+    /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
+    pub bot_xp_multiplier: f32,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -54,6 +56,7 @@ impl Config {
             tick_rate: whole(text("XD_GAMESERVER_TICK_RATE").as_deref(), "XD_GAMESERVER_TICK_RATE", 1, 128)? as u32,
             hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
             bots: bots(text("XD_MATCH_BOTS").as_deref())?,
+            bot_xp_multiplier: bot_xp_multiplier(text("XD_MATCH_BOT_XP_MULTIPLIER").as_deref())?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
@@ -85,6 +88,13 @@ fn bots(text: Option<&str>) -> anyhow::Result<Option<crate::game::bots::Preset>>
         Some("random") => Ok(Some(Preset::Random)),
         _ => anyhow::bail!("XD_MATCH_BOTS must be Off, Weak, Medium, Strong or Random; start the server with Start-Server.bat"),
     }
+}
+
+fn bot_xp_multiplier(text: Option<&str>) -> anyhow::Result<f32> {
+    let Some(text) = text else { return Ok(0.25); };
+    let value = text.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .with_context(|| format!("XD_MATCH_BOT_XP_MULTIPLIER must be a number from 0.0 to 1.0 (got {text})"))?;
+    Ok(value)
 }
 
 fn proxy_address(text: Option<&str>) -> anyhow::Result<SocketAddr> {

@@ -11,6 +11,7 @@ import { createStoreService } from "./ubiservices/store.js";
 import { createInventory } from "./inventory.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 import { handleSocialRequest, isSocialPath } from "./social.js";
+import { createFederationRouter, isFederationPath } from "./federation/routes.js";
 
 class RequestTooLargeError extends Error {
   constructor(limit) {
@@ -83,11 +84,14 @@ function discovery(config, auth) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }) }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), federationStore = null, antiExploit = null }) {
   const startedAt = Date.now();
   const newsService = createNewsService(config, logger);
   const entityService = createEntityService(auth);
   const storeService = createStoreService(config, auth && createInventory(auth, config));
+  const handleFederation = federationStore && antiExploit
+    ? createFederationRouter({ config, auth, federationStore, antiExploit, logger })
+    : null;
 
   async function ubiservices(context) {
     const { method, url, headers, body, identity } = context;
@@ -119,6 +123,12 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
       logger.info("account.request_completed", { requestId, method, path: url.pathname, status: result.status });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }
+    if (isFederationPath(url.pathname)) {
+      const body = await readBody(request, config.maxBodyBytes);
+      if (!handleFederation) return { status: 404, body: { error: "federation_disabled" } };
+      const result = await handleFederation({ method, url, headers, body });
+      return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
+    }
     if (isSocialPath(url.pathname)) {
       const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
       const result = handleSocialRequest({ method, url, headers, body, auth, parties: partyService });
@@ -141,6 +151,9 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     }
     if (method === "GET" && url.pathname === "/healthz")
       return { status: 200, body: { status: "ok", service: "battlecat-backend",
+        federationRole: config.federation?.role ?? "standalone",
+        mongoConnected: Boolean(federationStore?.mongoEnabled),
+        redisConnected: Boolean(federationStore?.redisEnabled),
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) } };
     if (method === "GET" && url.pathname === "/readyz") return { status: 200, body: { status: "ready" } };
     if (method === "GET" && String(headers.host ?? "").startsWith("avatars.ubisoft.com") && url.pathname.endsWith(".png"))
