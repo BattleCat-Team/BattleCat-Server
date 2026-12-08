@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { createPartyService } from "../src/parties.js";
 
 const owner = "c0d3c0d3-c0d3-c0d3-c0d3-c0d3c0d3c0d3";
@@ -131,6 +131,14 @@ test("party actions push complete notifications to the affected players", () => 
   assert.equal(removed.content.removerProfileId, other);
   assert.equal(removed.content.removedProfileId, owner);
   assert.ok(removed.content.removedAt);
+  // The kicked client is told it joined its next party.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const next = service("POST", url(`/v1/spaces/${space}/parties`), owner, body({}), "build").body;
+  mock.timers.tick(1000);
+  mock.timers.reset();
+  const [added] = take("PARTY_MEMBER_ADDED");
+  assert.equal(added.to, owner);
+  assert.equal(added.content.partyId, next.partyId);
 });
 
 test("only the leader locks a party and members are told", () => {

@@ -53,6 +53,8 @@ export function createPartyService({
     forget(record);
   }
 
+  const kicked = new Set();
+
   function forget(record) {
     parties.delete(record.party.partyId);
     for (const [id, invite] of invites) if (invite.partyId === record.party.partyId) withdraw(id, invite);
@@ -116,6 +118,7 @@ export function createPartyService({
   }
 
   function leave(record, profileId, time, remover = profileId) {
+    if (remover !== profileId) kicked.add(profileId);
     const members = new Map(record.members);
     members.delete(profileId);
     if (!members.size) destroy(record);
@@ -203,6 +206,9 @@ export function createPartyService({
       };
       save({ party, deadline, build, members: new Map([[owner, newMember(time)]]),
         tokens: new Map(), registrations: new Map(), managed: false, rosterRevision: 1, minOwnerRevision: 1 });
+      // A kicked client creates its next party but keeps showing the old roster until told it joined.
+      if (kicked.delete(owner)) setTimeout(() => notify(owner, "PARTY_MEMBER_ADDED",
+        { partyId: party.partyId, groupId: party.groupId, profileId: owner, addedAt: party.createdAt }), 1000);
       return { status: 200, body: party };
     }
     if (list && method === "GET") {
