@@ -1469,6 +1469,12 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.label("HTTPS address (optional)");
             ui.add(egui::TextEdit::singleline(&mut form.public_url).desired_width(280.0).hint_text("https://example.org"));
             ui.end_row();
+            ui.label("Discord link (optional)");
+            ui.add(egui::TextEdit::singleline(&mut form.discord_url).desired_width(280.0).hint_text("https://discord.gg/..."));
+            ui.end_row();
+            ui.label("GitHub link (optional)");
+            ui.add(egui::TextEdit::singleline(&mut form.github_url).desired_width(280.0).hint_text("https://github.com/..."));
+            ui.end_row();
         });
     });
     card(ui, |ui| {

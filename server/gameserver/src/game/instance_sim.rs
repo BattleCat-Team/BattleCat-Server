@@ -64,6 +64,8 @@ const TICK_STEP: Duration = Duration::from_millis(33);
 /// Grouping metric for Escort: a bot this far from the payload travels; a teammate this close travels with it.
 const CLUMP_AWAY: f32 = 15.;
 const CLUMP_RADIUS: f32 = 5.;
+/// Grouping metric for every mode: a living bot with at least two living teammates this close moves in a group of three or more.
+const GROUP_RADIUS: f32 = 10.;
 
 #[derive(Debug, Clone)]
 pub struct SimConfig {
@@ -106,6 +108,9 @@ pub struct MatchReport {
     /// Half-second samples of living bots.
     pub alive_samples: u64,
     pub clumped_samples: u64,
+    /// Half-second samples of living bots in any mode, and how many of them had two living teammates within `GROUP_RADIUS`.
+    pub group_samples: u64,
+    pub grouped_samples: u64,
     /// Times a living soldier stood inside an unreached checkpoint's closed doorway (each entry counted once).
     pub closed_door_entries: u64,
     pub tick_mean_us: f64,
@@ -253,6 +258,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut domination_captures = Vec::new();
 
     let (mut travel_samples, mut clumped_samples, mut alive_samples) = (0u64, 0u64, 0u64);
+    let (mut group_samples, mut grouped_samples) = (0u64, 0u64);
     let mut closed_door_entries = 0u64;
     let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut last_state = None;
@@ -345,6 +351,18 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                     if away.iter().enumerate().any(|(other, &(t, p))| other != index && t == team && distance(p, at) < CLUMP_RADIUS) {
                         clumped_samples += 1;
                     }
+                }
+            }
+            if in_game_ticks.is_multiple_of(15) {
+                let living: Vec<_> = instance.members.iter().filter_map(|seat| {
+                    let player = &seat.member.gameplay.as_ref()?.player;
+                    player.alive().then_some((seat.member.team, player.position.position))
+                }).collect();
+                for (index, &(team, at)) in living.iter().enumerate() {
+                    group_samples += 1;
+                    let near = living.iter().enumerate()
+                        .filter(|&(other, &(t, p))| other != index && t == team && distance(p, at) < GROUP_RADIUS).count();
+                    if near >= 2 { grouped_samples += 1; }
                 }
             }
             if let Some(escort) = &instance.escort && let Some(current_round) = escort_rounds.last_mut() {
@@ -455,6 +473,8 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         travel_samples,
         alive_samples,
         clumped_samples,
+        group_samples,
+        grouped_samples,
         closed_door_entries,
         tick_mean_us,
         tick_p95_us,
@@ -485,6 +505,10 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
         }
         if !r.escort_rounds.is_empty() {
             println!("  closed checkpoint doors entered: {}", r.closed_door_entries);
+        }
+        if r.group_samples > 0 {
+            println!("  in a group of three or more: {:.1}% of {} living samples (two teammates within {GROUP_RADIUS} m)",
+                100. * r.grouped_samples as f64 / r.group_samples as f64, r.group_samples);
         }
         if r.travel_samples > 0 {
             println!("  clumped while travelling: {:.1}% of {} samples (teammate within {CLUMP_RADIUS} m, both over {CLUMP_AWAY} m from the payload)",

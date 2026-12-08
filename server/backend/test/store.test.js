@@ -500,7 +500,9 @@ test("the console answers one command per line on loopback", async (t) => {
   assert.match(await ask("grant"), /^error grant takes 2 arguments/u);
   assert.match(await ask("drop everything"), /^error unknown command/u);
   assert.match(await ask("delete nobody"), /^error no player nobody/u);
-  const complete = await ask(`match-complete ${profile} {"xpGained":100,${" ".repeat(17000)}"kills":1}`);
+  const complete = await ask(`match-complete ${profile} {"xpGained":100,${" ".repeat(17000)}"kills":1,"deaths":0,"assists":0,"score":0,"damage":0,`
+    + `"playtimeSeconds":60,"won":false,"lost":false,"mvp":false,"factionPlaytime":{},"weaponXp":{},"statDeltas":{},`
+    + `"characterXp":{},"lastMatchResult":{}}`);
   assert.match(complete, /^ok /u, "match results can exceed the ordinary command limit");
   assert.equal(JSON.parse(complete.slice(3)).xpAfter, 100);
   assert.throws(() => createConsole({ address: "0.0.0.0:20098", auth, config: {}, logger }), /loopback/u);

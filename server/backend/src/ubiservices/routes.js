@@ -18,8 +18,9 @@ function player({ identity }) {
   return identity;
 }
 
-function preferences(_, request) {
-  player(request);
+function preferences([, profileId], request) {
+  if (player(request).userId !== profileId.toLowerCase())
+    throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
   return ok({ crossPlayEnabled: ubi.CROSSPLAY_ENABLED, lastModifiedAt: ubi.ubiTime() });
 }
 
@@ -134,9 +135,9 @@ const ROUTES = [
   ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), friends],
   ["POST", new RegExp(`^/v\\d+/profiles/(${UUID})/friends$`, "u"), sendFriendInvites],
   // Social actions stay disabled in the client until the standard preferences request completes.
-  ["GET", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
-  ["PUT", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
-  ["DELETE", /\/profiles\/[^/]+\/preferences\/standard$/u, preferences],
+  ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
+  ["PUT", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
+  ["DELETE", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
   ["GET", /^\/v2\/consents\/acceptances$/u, (_, request, auth) => {
     player(request);
     const { searchParams } = request.url;
@@ -178,6 +179,11 @@ const ROUTES = [
       // Season 3 accepts the computed grant with an empty policy history.
       reasons: [],
     }])) });
+  }],
+  ["GET", new RegExp(`^/v1/profiles/(${UUID})/playerPreferences/standard$`, "u"), ([, profileId], request) => {
+    if (player(request).userId !== profileId.toLowerCase())
+      throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
+    return ok({ crossPlayEnabled: true, lastModifiedAt: ubi.ubiTime() });
   }],
   // Fabricated populations trigger a notification join that never completes; return none.
   ["GET", /\/populations?$/u, () => ok({ populations: [] })],

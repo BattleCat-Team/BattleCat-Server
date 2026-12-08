@@ -101,7 +101,7 @@ The panel's Match card sets the time left (`timeleft`) and scores (`score <sessi
 
 **Looks.** Names, looks, loadouts and difficulty (`data/content/bots.json`) follow the original Versus Bots data. Allies ("BattleCat Bot n") wear the factions' Epic or Legendary outfits, at most two per look and team. A team without players gets the six faction heroes ("Robo Kaptan" …) with their own loadouts, minus their blocked ability. The behaviour is a scripted reconstruction of `bhv_bot`.
 
-**Roles.** In objective modes each (re)spawn gives a bot the role its team lacks most, leaning on its personality:
+**Roles.** Each (re)spawn gives a bot the role its team lacks most, leaning on its personality:
 
 | Role | Share | Behaviour |
 | --- | --- | --- |
@@ -110,7 +110,7 @@ The panel's Match card sets the time left (`timeleft`) and scores (`score <sessi
 | Flank | 20 % | Stages 18-38 m off its own line, then moves in |
 | Hunt | 15 % | Looks for enemies anywhere |
 
-Flankers and hunters within 40 m defend an objective the enemy captures. Bots claim their roam goals and avoid each other's claims, so they spread out; in a fight each closes in from its own angle.
+Flankers and hunters within 40 m defend an objective the enemy captures. Without objectives (Team Deathmatch) an Objective bot patrols, an Anchor holds 12-30 m from the enemy nearest its team, facing it, and a Flank bot stages off its line to a random enemy before closing on it; every roaming route avoids the ground cells its teammates' routes cross. Bots claim their roam goals and avoid each other's claims, so they spread out; in a fight each closes in from its own angle.
 
 **Movement.**
 
@@ -128,6 +128,8 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Bots cl
 - Bots fire `mySprintShootDelayMS` after their last sprinting record. The firing gate measures from the intended aim, error included, so an imprecise bot fires and misses rather than holding fire.
 - Rounds leave inside the weapon's hip-fire spread (`combat.json` `hipFire`). The client's spread (`sub_7FF72D897970`) is lerp(`mySpreadMin`, `mySpreadMax`, blend) + clamp((speed − `myMovementSpreadThreshold`) / `myMovementModifierSpeedCap`, 0, 1) × `myMovementModifier`, in degrees; the blend grows over `myTimeToMinAccuracyMS` while a round was fired within `mySpreadIncreaseTimeMS` and recovers over `myTimeToMaxAccuracyMS`. How the client draws a round inside the cone is not established: bots treat the angle as the half angle, weighted toward the centre unless the spread is uniform.
 - A reloading bot sends the client's own reload report (agent state bit 4 with clip and reserve), from which observers animate it.
+- A newly seen enemy is noticed after the profile's perception delay and fired at after its reaction plus a hesitation that cautious personalities draw out; a fought enemy back in sight after 300 ms needs the reacquire delay again. Turning follows the profile's spring, damper and top angular velocity.
+- A melee swing waits for the same reaction and needs the target within range, 1.2 m of height and 18°/22°/26° (Weak/Medium/Strong) of the bot's facing.
 - Combat abilities wait for an enemy the bot sees, saw moments ago or is shot by; scans and cloaks may count enemies it only expects nearby.
 
 Bots shoot hitscan rounds from the hip; they do not aim down sights.

@@ -7,6 +7,14 @@ import { openAccountStore } from "../src/auth/store.js";
 import { createInventory } from "../src/inventory.js";
 import { createProgression, playerLevelFromXp, weaponLevelFromXp, prestigeLevelFromXp, prestigeXpForLevel, isTrackableWeapon, computeSkillRating, dailyPeriod, drawDailies } from "../src/progression.js";
 
+/// A complete match-complete payload as the game server sends it, with `fields` replaced.
+const match = (fields) => JSON.stringify({
+  xpGained: 0, kills: 0, deaths: 0, assists: 0, headshots: 0, score: 0, damage: 0, healing: 0, captures: 0, bestStreak: 0,
+  playtimeSeconds: 0, won: false, lost: false, mvp: false, factionPlaytime: {}, weaponXp: {}, statDeltas: {}, characterXp: {},
+  lastMatchResult: {}, ...fields,
+});
+
+
 test("player and weapon XP curves match game assets", () => {
   // BattleCatXP: 4000 + 1000 * level per level (5000 for lv1->2, 6000 for lv2->3)
   assert.equal(playerLevelFromXp(0), 1);
@@ -55,11 +63,13 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
       revokeItems: (id, stores) => store.revokeItems(id, stores),
       challengeState: (id) => store.challengeState(id),
       saveChallengeState: (id, state) => store.saveChallengeState(id, state),
+      prestigeState: (id) => store.prestigeState(id),
+      savePrestigeState: (id, state) => store.savePrestigeState(id, state),
     };
     const prog = createProgression(auth);
     const acr = "6ACD23B05EDFC45A000330FD32B42D10";
 
-    const result = prog.recordMatch(user.id, JSON.stringify({
+    const result = prog.recordMatch(user.id, match({
       xpGained: 6500,
       kills: 15,
       deaths: 5,
@@ -102,7 +112,7 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
 
     // Badge statDeltas unlock tier 1 badge when crossing threshold (Big Head: 10 headshots)
     const bigHeadStat = "7CDDB1A866FEF0560002C4CB44242739";
-    const badgeResult = prog.recordMatch(user.id, JSON.stringify({
+    const badgeResult = prog.recordMatch(user.id, match({
       xpGained: 500,
       kills: 10,
       deaths: 2,
@@ -163,20 +173,22 @@ test("daily challenges grant XP; legacy groups unlock by statistic or opted-in X
   const store = openAccountStore(dir);
   try {
     const user = store.openProfile("ChallengeTester", Math.floor(Date.now() / 1000));
-    const auth = new Proxy(store, { get: (target, key) => key === "findAccount" ? (id) => target.findById(id)
-      : key === "saveLastMatchResult" ? (id, json) => target.saveLastMatchResult(id, json, 0) : target[key] });
+    const auth = Object.create(store, {
+      findAccount: { value: (id) => store.findById(id) },
+      saveLastMatchResult: { value: (id, json) => store.saveLastMatchResult(id, json, 0) },
+    });
     const prog = createProgression(auth);
     const [easy] = prog.get(user.id).dailyChallenges;
     const stat = JSON.parse(store.challengeState(user.id)).daily.challenges[0].statUid;
-    const daily = prog.recordMatch(user.id, JSON.stringify({ xpGained: 100, statDeltas: { [stat]: easy.threshold } }));
+    const daily = prog.recordMatch(user.id, match({ xpGained: 100, statDeltas: { [stat]: easy.threshold } }));
     assert.equal(daily.dailyXp, 5000);
     assert.equal(daily.xpAfter, 5100);
     assert.ok(daily.progression.dailyChallenges[0].completed);
-    assert.equal(prog.recordMatch(user.id, JSON.stringify({ statDeltas: { [stat]: easy.threshold } })).dailyXp, 0);
+    assert.equal(prog.recordMatch(user.id, match({ statDeltas: { [stat]: easy.threshold } })).dailyXp, 0);
 
     const statGroup = JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url)))
       .legacyChallenges.find(({ optIn, rewardStoreUids }) => !optIn && rewardStoreUids.length);
-    const unlocked = prog.recordMatch(user.id, JSON.stringify({ statDeltas: { [statGroup.statUid]: statGroup.threshold } }));
+    const unlocked = prog.recordMatch(user.id, match({ statDeltas: { [statGroup.statUid]: statGroup.threshold } }));
     assert.ok(statGroup.rewardStoreUids.every((uid) => unlocked.newlyUnlocked.includes(uid)));
 
     const xpGroup = JSON.parse(fs.readFileSync(new URL("../../../data/content/progression.json", import.meta.url)))
@@ -267,7 +279,7 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     assert.throws(() => prog.grantWeaponXp(user.id, frag, "1500"));
     store.saveWeaponProgressions(user.id, [{ weapon_uid: turret, xp: 3000, level: 3 }]);
     assert.equal(prog.get(user.id).weapons[turret], undefined, "legacy non-weapon rows are filtered out");
-    prog.recordMatch(user.id, JSON.stringify({ xpGained: 100, weaponXp: { [turret]: 500, [acr]: 1500 } }));
+    prog.recordMatch(user.id, match({ xpGained: 100, weaponXp: { [turret]: 500, [acr]: 1500 } }));
     assert.equal(prog.get(user.id).weapons[turret], undefined);
     assert.equal(prog.get(user.id).weapons[acr].level, 2);
 

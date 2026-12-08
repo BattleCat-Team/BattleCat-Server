@@ -155,6 +155,23 @@ test("the SDK can read the local communication setting for its signed-in profile
   assert.equal((await fetch(url.replace(game.user.id, other), { headers: signedIn })).status, 403);
 });
 
+test("social actions can load the standard player preferences of the signed-in profile", async () => {
+  const scope = `${baseUrl}/v2/spaces/local-space/parameters?parameterGroups=us-sdkClientUrls`;
+  const { parameters } = await (await fetch(scope)).json();
+  assert.equal(parameters["us-sdkClientUrls"].fields.profilesPlayerPreferencesStandard,
+    "https://{env}public-ubiservices.ubi.com/{version}/profiles/{profileId}/playerPreferences/standard");
+
+  const url = `${baseUrl}/v1/profiles/${game.user.id}/playerPreferences/standard?spaceId=local-space`;
+  const response = await fetch(url, { headers: signedIn });
+  assert.equal(response.status, 200);
+  const preferences = await response.json();
+  assert.equal(preferences.crossPlayEnabled, true);
+  assert.match(preferences.lastModifiedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/u);
+  assert.equal((await fetch(url)).status, 401);
+  const other = "244fefdf-9ea5-4399-b632-5ba9edacd810";
+  assert.equal((await fetch(url.replace(game.user.id, other), { headers: signedIn })).status, 403);
+});
+
 test("chat recipients can resolve communication consent for the sender's local profile", async () => {
   const scope = `${baseUrl}/v2/spaces/local-space/parameters?parameterGroups=us-sdkClientUrls`;
   const { parameters } = await (await fetch(scope)).json();
