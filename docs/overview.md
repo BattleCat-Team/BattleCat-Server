@@ -76,6 +76,8 @@ Encodings whose structure differs branch on the codec family (`Codec::Season2` /
 
 **Data packs.** Map collision (`.bccol`) and navigation (`.bcnav`) are baked from each build's game files and stay out of this repository. They are published as releases of the data repository named in `data/data-packs.json`; every file is stored once (`<sha256>.z`) and each build version has a manifest. The panel's Data packs page downloads, verifies and installs them into `data/<kind>/<build>/`. The services start only builds whose installed files match their manifest. `python tools/package_data.py <build folder> <version>` prepares a new pack.
 
+**Logs.** The BattleCat parts inside the game write one file per game start to `<game folder>\logs\game <start time> (<process>).log`; the last 20 are kept. Lines marked `!!` are problems. `BATTLECAT_DEBUG_LOG_DETAILS=1` adds technical lines (marked `.`), such as code addresses and which platform functions the game uses (the launcher only forwards `BATTLECAT_DEBUG_*` switches to the game). The launcher keeps its own `launcher.log` in `%LOCALAPPDATA%\BattleCat`.
+
 ## Tests
 
 `tools/test.ps1` runs every suite. Golden files freeze the wire output of the game server, proxy and backend; regenerate them with `XD_UPDATE_GOLDEN=1` only for an intended protocol change.

@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { redactHeaders } from "./logger.js";
 import { createPartyService } from "./parties.js";
 import { AuthError } from "./auth/service.js";
@@ -11,6 +15,25 @@ import { createStoreService } from "./ubiservices/store.js";
 import { createInventory } from "./inventory.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 import { handleSocialRequest, isSocialPath } from "./social.js";
+
+// The commit the server was built from, shown by the in-game overlay so players can see the
+// infrastructure version. Packaged servers carry a stamp written at build time; running from the
+// source tree reads it from git; the package version is the last resort.
+function resolveVersion() {
+  try {
+    return readFileSync(new URL("../build-commit.txt", import.meta.url), "utf8").trim();
+  } catch { /* not a packaged server */ }
+  try {
+    const repo = fileURLToPath(new URL("../../..", import.meta.url));
+    const commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+    const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }).trim();
+    return commit + (dirty ? "-dirty" : "");
+  } catch { /* git unavailable */ }
+  try {
+    return createRequire(import.meta.url)("../package.json").version;
+  } catch { return ""; }
+}
+const backendVersion = resolveVersion();
 
 class RequestTooLargeError extends Error {
   constructor(limit) {
@@ -73,7 +96,7 @@ function describeBody(buffer, includeText) {
 function discovery(config, auth) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
-    protocol: "xdefiant-revival", protocolVersion: 1, name: config.serverName ?? "BattleCat", ...auth.info(),
+    protocol: "xdefiant-revival", protocolVersion: 1, ...(backendVersion && { version: backendVersion }), name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",

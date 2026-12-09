@@ -51,6 +51,7 @@ function normalize(value, key = "") {
   if (typeof value === "string") {
     if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value)) return STABLE_UUIDS.has(value) ? value : "<uuid>";
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value)) return "<time>";
+    if (key === "version") return "<version>";
     if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(value)) return "<ticket>";
     if (["accessToken", "sessionKey"].includes(key)) return "<token>";
     // The catalog payload is checked by its sha256 and md5 (test/store.test.js covers its items).

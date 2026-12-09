@@ -8,6 +8,7 @@
       "body": {
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
+        "version": "<version>",
         "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
@@ -941,6 +942,7 @@
       "body": {
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
+        "version": "<version>",
         "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
