@@ -113,6 +113,8 @@ pub struct Instances {
     bots: Option<super::bots::Preset>,
     /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
     bot_xp_multiplier: f32,
+    /// Lets bullets pass through teammates' bodies to hit enemies behind them.
+    collision_improvements: bool,
     /// Backend console client for persisting match progression (None in headless/unit tests).
     backend: Option<crate::backend::Backend>,
     /// Keep all-bot instances alive without human connections (used by the match simulator).
@@ -142,7 +144,7 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, backend: None, headless: false,
+        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true, backend: None, headless: false,
             next: AtomicU64::new(1), running: Mutex::new(HashMap::new()) }
     }
 
@@ -153,6 +155,11 @@ impl Instances {
 
     pub fn with_bot_xp_multiplier(mut self, multiplier: f32) -> Self {
         self.bot_xp_multiplier = multiplier.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn with_collision_improvements(mut self, enabled: bool) -> Self {
+        self.collision_improvements = enabled;
         self
     }
 
@@ -1566,6 +1573,7 @@ impl Instance {
             let direct = ray.hits.iter().find_map(|hit| victims.iter()
                 .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed)));
             let Some((hit, victim, hard_headed)) = direct else {
+                if !self.instances.collision_improvements { continue; }
                 // If the client's raycast stopped on a teammate's body, continue the ray past the teammate
                 // to check for enemies behind them (respecting walls, hostile Mag Barriers, Aegis and shields).
                 let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else { continue; };

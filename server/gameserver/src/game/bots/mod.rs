@@ -86,11 +86,10 @@ pub struct Roster {
     snipers: [usize; 2],
 }
 
-/// What a bot plays: its name index and look, and the ability it may not choose.
+/// What a bot plays: its name index and look.
 struct Pick {
     name: usize,
     look: &'static content::BotLook,
-    blocked_ability: Option<Id>,
 }
 
 impl Roster {
@@ -140,7 +139,7 @@ impl Roster {
             self.heroes[team].push(index);
             self.names.push(name);
             let hero = &bots.heroes[index];
-            return Ok(Pick { name, look: &hero.look, blocked_ability: hero.blocked_ability });
+            return Ok(Pick { name, look: &hero.look });
         }
         let looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
@@ -148,7 +147,7 @@ impl Roster {
         let look = looks[brain.pick(looks.len())];
         self.looks[team].push(look);
         self.names.push(name);
-        Ok(Pick { name, look: &allies.profiles[look], blocked_ability: None })
+        Ok(Pick { name, look: &allies.profiles[look] })
     }
 }
 
@@ -181,7 +180,8 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     member.on_player_ready(now).context("a new bot is ready")?;
 
     let abilities: Vec<Id> = content::get().faction(look.faction).context("bot faction")?.abilities.iter().copied()
-        .filter(|&ability| Some(ability) != pick.blocked_ability).collect();
+        .filter(|ability| build.ability_mechanics.contains(ability)).collect();
+    anyhow::ensure!(!abilities.is_empty(), "bot faction {} has no supported ability", look.faction);
     let ability = abilities[brain.pick(abilities.len())];
     let loadout = bot_loadout(build, bots, difficulty, &plan, team, roster, &mut brain);
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
@@ -520,8 +520,9 @@ impl Member {
                 brain::BotCommand::Aim(aiming) => {
                     events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::aim_report(super::world::LOCAL_PLAYER, *aiming)));
                 }
-                brain::BotCommand::Firing(firing) => {
-                    events.push(event(AGENT_STREAM, build.events.health_snapshot, super::agent_state::firing_report(super::world::LOCAL_PLAYER, *firing)));
+                brain::BotCommand::Windup { previous, current } => {
+                    events.push(event(AGENT_STREAM, build.events.health_snapshot,
+                        super::agent_state::windup_report(super::world::LOCAL_PLAYER, *previous, *current)));
                 }
                 _ => {}
             }
@@ -536,7 +537,7 @@ impl Member {
         }
         for command in commands {
             match command {
-                brain::BotCommand::Aim(_) | brain::BotCommand::Firing(_) => {}
+                brain::BotCommand::Aim(_) | brain::BotCommand::Windup { .. } => {}
                 brain::BotCommand::NodeFinished { instance, node } => {
                     if let Some(opcode) = build.events.skill_node_finished {
                         events.push(event(AGENT_STREAM, opcode, record::node_finished(instance, node)));

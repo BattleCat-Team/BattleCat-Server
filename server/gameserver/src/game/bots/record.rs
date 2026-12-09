@@ -51,6 +51,7 @@ pub struct Record {
 pub enum Action {
     Locomotion { sequence: u32, kind: i32 },
     Weapon(WeaponUse),
+    WeaponWindup { sequence: u32, item: Id, item_type: Id, elapsed_ms: i32 },
     Navigation { sequence: u32, mantle: Option<Mantle> },
     Throw(BotThrow),
     Equip { item: Id, sequence: u32 },
@@ -121,6 +122,7 @@ pub struct WeaponUse {
     pub item_type: Id,
     pub ammo: Ammo,
     pub pellets: Vec<Contact>,
+    pub windup_ms: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,6 +187,13 @@ pub fn batch(build: &Build, records: &[Record], inventory: &Inventory) -> Vec<u8
                     w.u16(build.actions.weapon);
                     write_weapon(&mut w, weapon);
                 }
+                Action::WeaponWindup { sequence, item, item_type, elapsed_ms } => {
+                    w.u16(build.actions.weapon);
+                    write_weapon_header(&mut w, *sequence, *item, *item_type);
+                    w.uint(0);
+                    w.uint(0);
+                    write_weapon_tail(&mut w, *elapsed_ms);
+                }
                 Action::Navigation { sequence, mantle } => {
                     w.u16(build.actions.navigation);
                     write_navigation(&mut w, *sequence, mantle.as_ref());
@@ -220,12 +229,16 @@ pub fn batch(build: &Build, records: &[Record], inventory: &Inventory) -> Vec<u8
     w.into_bytes()
 }
 
-fn write_weapon(w: &mut Writer, weapon: &WeaponUse) {
-    w.uint(weapon.sequence);
+fn write_weapon_header(w: &mut Writer, sequence: u32, item: Id, item_type: Id) {
+    w.uint(sequence);
     w.raw_id(LOCAL_PLAYER);
-    w.raw_id(weapon.item);
-    w.raw_id(weapon.item_type);
+    w.raw_id(item);
+    w.raw_id(item_type);
     w.int(0);
+}
+
+fn write_weapon(w: &mut Writer, weapon: &WeaponUse) {
+    write_weapon_header(w, weapon.sequence, weapon.item, weapon.item_type);
     w.uint(1);
     let Ammo { kind, counter, clip, reserve } = weapon.ammo;
     w.int(kind);
@@ -235,11 +248,16 @@ fn write_weapon(w: &mut Writer, weapon: &WeaponUse) {
     w.uint(u32::try_from(weapon.pellets.len()).expect("a round has few pellets"));
     for (index, contact) in weapon.pellets.iter().enumerate() {
         // Only a round's first pellet carries the muzzle and clock.
-        write_contact(w, contact, index == 0);
+        let weapon_type = (index == 0 && weapon.windup_ms > 0).then_some(weapon.item_type);
+        write_contact(w, contact, index == 0, weapon_type);
     }
+    write_weapon_tail(w, weapon.windup_ms);
+}
+
+fn write_weapon_tail(w: &mut Writer, windup_ms: i32) {
     w.boolean(false);
     w.boolean(false);
-    w.int(0);
+    w.int(windup_ms);
 }
 
 /// NavigationAction (see `actions::NavigationAction::read`): a mantle start carries its path, the end an empty one.
@@ -380,8 +398,8 @@ pub fn validate_targets(instance: Id, node: i32, entity: Id, position: [f32; 3],
     w.into_bytes()
 }
 
-fn write_contact(w: &mut Writer, contact: &Contact, first: bool) {
-    let mut flags = NO_WEAPON;
+fn write_contact(w: &mut Writer, contact: &Contact, first: bool, weapon_type: Option<Id>) {
+    let mut flags = if weapon_type.is_none() { NO_WEAPON } else { 0 };
     if !first { flags |= NO_ORIGIN; }
     if contact.hit.is_some() { flags |= HIT | CHARACTER | PART; }
     w.u64(flags);
@@ -392,6 +410,11 @@ fn write_contact(w: &mut Writer, contact: &Contact, first: bool) {
     for value in contact.end { w.float(value); }
     w.uint(0); // No additions to the action's ID table: the hit names its IDs directly.
     w.byte(contact.counter);
+    if let Some(weapon_type) = weapon_type {
+        w.raw_id(weapon_type);
+        w.int(0);
+        w.int(0);
+    }
     if let Some(hit) = contact.hit {
         let [x, y, z] = hit.local;
         let distance = (x * x + y * y + z * z).sqrt();
@@ -422,7 +445,7 @@ mod tests {
         let miss = Contact { hit: None, end: [1.5, 1.2, 12.], counter: 8, ..contact };
         let item = Id { low: 0x105, high: 0x0000_0001_0000_0000 };
         let weapon = WeaponUse { sequence: 4, item, item_type: Id { low: 9, high: 10 },
-            ammo: Ammo { kind: FIRE, counter: 2, clip: 29, reserve: 0 }, pellets: vec![contact, miss] };
+            ammo: Ammo { kind: FIRE, counter: 2, clip: 29, reserve: 0 }, pellets: vec![contact, miss], windup_ms: 0 };
         let _ = build;
         Record { sequence: 12, clock: 1000, stick: [0, 3157, 0, 32767], heading: 1., pitch: -2000, offset: [0.5, 0., -1.],
             state: 2, actions: vec![Action::Locomotion { sequence: 3, kind: 7 }, Action::Weapon(weapon)] }

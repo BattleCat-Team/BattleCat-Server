@@ -84,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
     let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate, config.hit_checks)
         .with_bots(config.bots)
         .with_bot_xp_multiplier(config.bot_xp_multiplier)
+        .with_collision_improvements(config.collision_improvements)
         .with_backend(backend.clone()));
     let server = Arc::new(Server { instances, backend, proxy: proxy::Proxy::new(config.proxy), config,
         log: EventLog::open(&log_dir)?, sessions: Default::default(),

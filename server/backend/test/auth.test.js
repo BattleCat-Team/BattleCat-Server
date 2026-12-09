@@ -443,10 +443,11 @@ test("the existing account database migrates without losing account IDs or passw
 });
 
 test("backend discovery selects the access mode and protected accounts reach the game with their own session", async t => {
-  const open = await httpsFixture(t, { mode: "open" });
+  const open = await httpsFixture(t, { mode: "open", config: { collisionImprovements: true } });
   const info = await open.request("/revival/v1/server");
   assert.equal(info.status, 200);
   assert.equal(info.body.protocol, "xdefiant-revival");
+  assert.equal(info.body.collisionImprovements, true);
   assert.deepEqual(info.body.authentication, { mode: "open", methods: ["name"], registrationEnabled: false });
   assert.equal(info.body.discordUrl, undefined);
   assert.equal(info.body.githubUrl, undefined);
@@ -456,8 +457,9 @@ test("backend discovery selects the access mode and protected accounts reach the
   assert.equal(connected.body.serverId, info.body.serverId);
   assert.equal((await open.request("/session", { token: connected.body.accessToken })).status, 200);
   const links = { discordUrl: "https://discord.gg/battlecat", githubUrl: "https://github.com/BattleCat-Team/BattleCat" };
-  const accounts = await httpsFixture(t, { mode: "accounts", config: links });
-  const { discordUrl, githubUrl } = (await accounts.request("/revival/v1/server")).body;
+  const accounts = await httpsFixture(t, { mode: "accounts", config: { ...links, collisionImprovements: false } });
+  const { discordUrl, githubUrl, collisionImprovements } = (await accounts.request("/revival/v1/server")).body;
+  assert.equal(collisionImprovements, false);
   assert.deepEqual({ discordUrl, githubUrl }, links);
   assert.equal((await accounts.request("/connect", { method: "POST", body: { username: "Friend" } })).status, 403);
   assert.equal((await accounts.request("/register", { method: "POST", body: { username: "Protected", password } })).status, 201);

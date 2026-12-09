@@ -75,6 +75,7 @@ function discovery(config, auth) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
     protocol: "xdefiant-revival", protocolVersion: 1, name: config.serverName ?? "BattleCat", ...auth.info(),
+    collisionImprovements: config.collisionImprovements,
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",

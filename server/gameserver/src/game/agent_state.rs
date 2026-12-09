@@ -7,13 +7,14 @@ use crate::{build::Build, wire::{Id, IdTable, Reader, Writer}};
 
 const AIMING: u32 = 0x1;
 const FIRING: u32 = 0x2;
+const WINDING_UP: u32 = 0x800;
 const RELOADING: u32 = 4;
 /// S2 holds it while a melee swing plays; observers animate the swing from it (S3 reports no such bit).
 const MELEE_SWING: u32 = 0x4000;
 /// S3 reports each melee swing as this lone report field with one byte; observers animate the swing from it.
 const MELEE_SWING_FIELD: u64 = 0x1000_0000_0000;
 const IMPULSES: u32 = RELOADING | 0x1000_0000;
-const RELAYED_BITS: u32 = AIMING | FIRING | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x2000 | MELEE_SWING | 0x1_0000
+const RELAYED_BITS: u32 = AIMING | FIRING | RELOADING | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | WINDING_UP | 0x2000 | MELEE_SWING | 0x1_0000
     | 0x8_0000 | 0x20_0000 | 0x40_0000 | 0x100_0000 | 0x200_0000 | 0x400_0000 | 0x1000_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,17 +105,16 @@ pub fn aim_report(player: Id, aiming: bool) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// The report a client sends as it holds or releases the fire trigger (agent state bit 2, `sub_7FF72D890880`),
-/// along with the draw impulse (`0x10000000`) when starting so observers' weapon usage has a nonzero draw timer
-/// and drives `IsFiring` / `IsTriggerDown` visuals (such as Killstar's continuous laser beam).
-pub fn firing_report(player: Id, firing: bool) -> Vec<u8> {
+/// Killstar reports the trigger and wind-up separately: the trigger is released before spin-down completes.
+pub fn windup_report(player: Id, previous: (bool, bool), current: (bool, bool)) -> Vec<u8> {
     let mut w = Writer::default();
     w.raw_id(player);
     w.byte(2);
     w.u64(1);
-    let mask = if firing { FIRING | 0x1000_0000 } else { FIRING };
-    w.uint(mask);
-    w.uint(if firing { mask } else { 0 });
+    let bits = |(trigger, windup)| u32::from(trigger) * FIRING | u32::from(windup) * WINDING_UP;
+    let changed = bits(previous) ^ bits(current);
+    w.uint(changed);
+    w.uint(bits(current) & changed);
     w.into_bytes()
 }
 
@@ -314,5 +314,8 @@ mod tests {
         assert!(!state.is_aiming());
         assert_eq!(aim_report(LOCAL_PLAYER, true), captured("02010101"));
         assert_eq!(aim_report(LOCAL_PLAYER, false), captured("02010100"));
+        assert_eq!(windup_report(LOCAL_PLAYER, (false, false), (true, true)), captured("020182108210"));
+        assert_eq!(windup_report(LOCAL_PLAYER, (true, true), (false, true)), captured("02010200"));
+        assert_eq!(windup_report(LOCAL_PLAYER, (false, true), (false, false)), captured("0201801000"));
     }
 }

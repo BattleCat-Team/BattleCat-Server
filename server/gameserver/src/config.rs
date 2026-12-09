@@ -28,6 +28,8 @@ pub struct Config {
     pub bots: Option<crate::game::bots::Preset>,
     /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
     pub bot_xp_multiplier: f32,
+    /// Lets bullets pass through teammates' bodies to hit enemies behind them.
+    pub collision_improvements: bool,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -57,6 +59,7 @@ impl Config {
             hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
             bots: bots(text("XD_MATCH_BOTS").as_deref())?,
             bot_xp_multiplier: bot_xp_multiplier(text("XD_MATCH_BOT_XP_MULTIPLIER").as_deref())?,
+            collision_improvements: bool_flag(text("XD_COLLISION_IMPROVEMENTS").as_deref(), "XD_COLLISION_IMPROVEMENTS", true)?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
@@ -95,6 +98,15 @@ fn bot_xp_multiplier(text: Option<&str>) -> anyhow::Result<f32> {
     let value = text.parse::<f32>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
         .with_context(|| format!("XD_MATCH_BOT_XP_MULTIPLIER must be a number from 0.0 to 1.0 (got {text})"))?;
     Ok(value)
+}
+
+fn bool_flag(text: Option<&str>, name: &str, default: bool) -> anyhow::Result<bool> {
+    match text.map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(default),
+        Some("true" | "1") => Ok(true),
+        Some("false" | "0") => Ok(false),
+        Some(other) => anyhow::bail!("{name} must be true or false (got {other})"),
+    }
 }
 
 fn proxy_address(text: Option<&str>) -> anyhow::Result<SocketAddr> {
@@ -202,5 +214,16 @@ mod tests {
         assert!(super::matchmaking_key(None).is_err());
         assert!(super::matchmaking_key(Some("11")).is_err());
         assert!(super::matchmaking_key(Some(&"zz".repeat(32))).is_err());
+    }
+
+    #[test]
+    fn bool_flag_defaults_and_validates() {
+        assert!(super::bool_flag(None, "XD_COLLISION_IMPROVEMENTS", true).unwrap());
+        assert!(!super::bool_flag(None, "XD_COLLISION_IMPROVEMENTS", false).unwrap());
+        assert!(super::bool_flag(Some("true"), "XD_COLLISION_IMPROVEMENTS", false).unwrap());
+        assert!(super::bool_flag(Some("1"), "XD_COLLISION_IMPROVEMENTS", false).unwrap());
+        assert!(!super::bool_flag(Some("FALSE"), "XD_COLLISION_IMPROVEMENTS", true).unwrap());
+        assert!(!super::bool_flag(Some("0"), "XD_COLLISION_IMPROVEMENTS", true).unwrap());
+        assert!(super::bool_flag(Some("yes"), "XD_COLLISION_IMPROVEMENTS", true).is_err());
     }
 }

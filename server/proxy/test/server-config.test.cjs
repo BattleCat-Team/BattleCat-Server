@@ -76,6 +76,15 @@ test("BotXpMultiplier defaults to the original 0.25 VS Bots multiplier and valid
     assert.throws(() => loadServerConfig(directory(t, ""), { XD_MATCH_BOT_XP_MULTIPLIER: value }));
 });
 
+test("CollisionImprovements defaults to true and validates true/false", t => {
+  assert.equal(loadServerConfig(directory(t, ""), {}).collisionImprovements, true);
+  assert.equal(loadServerConfig(directory(t, "[Matches]\nCollisionImprovements=false\n"), {}).collisionImprovements, false);
+  assert.equal(loadServerConfig(directory(t, ""), { XD_COLLISION_IMPROVEMENTS: "0" }).collisionImprovements, false);
+  assert.equal(loadServerConfig(directory(t, ""), { XD_COLLISION_IMPROVEMENTS: "1" }).collisionImprovements, true);
+  for (const value of ["yes", "maybe", ""])
+    assert.throws(() => loadServerConfig(directory(t, ""), { XD_COLLISION_IMPROVEMENTS: value }));
+});
+
 test("[Federation] defaults to standalone and validates central/node settings", t => {
   assert.equal(loadServerConfig(directory(t, ""), {}).federation.role, "standalone");
   const central = loadServerConfig(directory(t, "[Federation]\nRole=central\nMongoURL=mongodb://mongo:27017\nRedisURL=redis://redis:6379\n"), {});

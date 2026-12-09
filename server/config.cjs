@@ -97,6 +97,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const botXpMultiplier = Number(botXpText);
   if (!/^\d+(?:\.\d+)?$/.test(botXpText) || !Number.isFinite(botXpMultiplier) || botXpMultiplier < 0 || botXpMultiplier > 1)
     throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
+  const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -195,6 +196,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     useTls: true,
     federation,
     botXpMultiplier,
+    collisionImprovements,
   });
   const logging = Object.freeze({
     proxyCapture: flag("ProxyCapture", "XD_PROXY_CAPTURE", false),
@@ -202,7 +204,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, federation, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, collisionImprovements, federation, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -272,6 +274,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MATCH_LOBBY_MINUTES: String(settings.lobbyMinutes),
     XD_MATCH_BOTS: settings.bots,
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
+    XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
     XD_FEDERATION_ROLE: settings.federation.role,
     XD_MONGO_URL: settings.federation.mongoUrl,
     XD_MONGO_DATABASE: settings.federation.mongoDatabase,

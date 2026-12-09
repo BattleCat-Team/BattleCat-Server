@@ -1162,7 +1162,6 @@ pub struct BotHero {
     #[serde(flatten)]
     pub look: BotLook,
     pub loadout: Id,
-    pub blocked_ability: Option<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1472,8 +1471,6 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
     }
     for hero in &bots.heroes {
         anyhow::ensure!(preset(&hero.loadout), "bot hero {}'s loadout is not a preset loadout", hero.look.name);
-        anyhow::ensure!(factions[&hero.look.faction].abilities.iter().any(|&ability| Some(ability) != hero.blocked_ability),
-            "bot hero {} has no ability left", hero.look.name);
     }
     anyhow::ensure!(bots.allies.names.len() + bots.heroes.len() <= 0x1_0000, "bots need at most 65536 names");
     let content = Content {
