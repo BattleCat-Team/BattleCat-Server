@@ -24,6 +24,8 @@
 3. The game connects to the proxy, which hands it a signed ticket for the game server of its build.
 4. The game joins the **menu world** on the game server; in XDefiant even the main menu is a game-server world. Practice and matches are new joins into other worlds.
 
+The launcher reads `collisionImprovements` from `/revival/v1/server` each time it starts the game. With this setting enabled, the Season 3 client hooks the character contact callback so friendly players pass through immediately without push delay and enemy players physically collide. Older servers without this field, servers with `CollisionImprovements=false`, and builds without a verified hook site retain retail movement collision.
+
 ## The game server
 
 Layers, from bytes to gameplay:

@@ -10,6 +10,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const values = Object.create(null);
   const unlockValues = Object.create(null);
   const developerValues = Object.create(null);
+  const federationValues = Object.create(null);
   let section = "";
   if (fs.existsSync(filename)) {
     for (const raw of fs.readFileSync(filename, "utf8").split(/\r?\n/)) {
@@ -22,6 +23,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       if (section.startsWith("playlist ")) continue;
       if (section === "unlocks") unlockValues[key] = setting;
       else if (section === "developer") developerValues[key.toLowerCase()] = setting;
+      else if (section === "federation") federationValues[key.toLowerCase()] = setting;
       else values[key.toLowerCase()] = setting;
     }
   }
@@ -91,6 +93,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const lobbyMinutes = whole("LobbyMinutes", "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440);
   const bots = String(value("Bots", "XD_MATCH_BOTS", "Random")).toLowerCase();
   if (!["off", "weak", "medium", "strong", "random"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium', 'Strong' or 'Random'");
+  const botXpText = String(value("BotXpMultiplier", "XD_MATCH_BOT_XP_MULTIPLIER", "0.25"));
+  const botXpMultiplier = Number(botXpText);
+  if (!/^\d+(?:\.\d+)?$/.test(botXpText) || !Number.isFinite(botXpMultiplier) || botXpMultiplier < 0 || botXpMultiplier > 1)
+    throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
+  const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -111,6 +118,40 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     return setting.toLowerCase() === "true";
   };
   const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
+  const fedValue = (name, env, fallback) => environment[env] ?? federationValues[name.toLowerCase()] ?? fallback;
+  const fedWhole = (name, env, fallback, min, max) => {
+    const text = String(fedValue(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`[Federation] ${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const federationRole = String(fedValue("Role", "XD_FEDERATION_ROLE", "standalone")).toLowerCase();
+  if (!["standalone", "central", "node"].includes(federationRole))
+    throw new Error("[Federation] Role must be 'standalone', 'central' or 'node'");
+  const centralUrl = String(fedValue("CentralURL", "XD_CENTRAL_URL", "")).trim();
+  if (centralUrl) {
+    const parsed = URL.canParse(centralUrl) ? new URL(centralUrl) : null;
+    if (!parsed || !["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password)
+      throw new Error("[Federation] CentralURL must be an HTTP(S) URL without credentials");
+  }
+  const nodeKey = String(fedValue("NodeKey", "XD_NODE_KEY", "")).trim();
+  if (federationRole === "node" && (!centralUrl || !nodeKey))
+    throw new Error("[Federation] Role=node requires both CentralURL and NodeKey");
+  const federation = Object.freeze({
+    role: federationRole,
+    mongoUrl: String(fedValue("MongoURL", "XD_MONGO_URL", "")).trim(),
+    mongoDatabase: String(fedValue("MongoDatabase", "XD_MONGO_DATABASE", "battlecat")).trim() || "battlecat",
+    redisUrl: String(fedValue("RedisURL", "XD_REDIS_URL", "")).trim(),
+    centralUrl: centralUrl.replace(/\/+$/, ""),
+    nodeKey,
+    antiExploit: Object.freeze({
+      maxXpPerMinute: fedWhole("MaxXpPerMinute", "XD_MAX_XP_PER_MINUTE", 1500, 100, 100_000),
+      maxMatchXp: fedWhole("MaxMatchXp", "XD_MAX_MATCH_XP", 25000, 500, 1_000_000),
+      maxWeaponXpPerMatch: fedWhole("MaxWeaponXpPerMatch", "XD_MAX_WEAPON_XP_PER_MATCH", 15000, 500, 1_000_000),
+      maxHourlyXp: fedWhole("MaxHourlyXp", "XD_MAX_HOURLY_XP", 60000, 1000, 5_000_000),
+      minMatchSeconds: fedWhole("MinMatchSeconds", "XD_MIN_MATCH_SECONDS", 30, 0, 3600),
+    }),
+  });
   const name = value("Name", "SERVER_NAME", "BattleCat");
   const wsPort = port("WebSocketPort", "WS_PORT", 8443);
   const keyStorePort = port("KeyStorePort", "XD_KEY_STORE_PORT", 11000);
@@ -153,6 +194,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     logResponseBodies: flag("ResponseBodies", "LOG_RESPONSE_BODIES", true),
     consoleAddress: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
     useTls: true,
+    federation,
+    botXpMultiplier,
+    collisionImprovements,
   });
   const logging = Object.freeze({
     proxyCapture: flag("ProxyCapture", "XD_PROXY_CAPTURE", false),
@@ -160,7 +204,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, collisionImprovements, federation, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -229,6 +273,19 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MATCH_VOTING_SECONDS: String(settings.votingSeconds),
     XD_MATCH_LOBBY_MINUTES: String(settings.lobbyMinutes),
     XD_MATCH_BOTS: settings.bots,
+    XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
+    XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
+    XD_FEDERATION_ROLE: settings.federation.role,
+    XD_MONGO_URL: settings.federation.mongoUrl,
+    XD_MONGO_DATABASE: settings.federation.mongoDatabase,
+    XD_REDIS_URL: settings.federation.redisUrl,
+    XD_CENTRAL_URL: settings.federation.centralUrl,
+    XD_NODE_KEY: settings.federation.nodeKey,
+    XD_MAX_XP_PER_MINUTE: String(settings.federation.antiExploit.maxXpPerMinute),
+    XD_MAX_MATCH_XP: String(settings.federation.antiExploit.maxMatchXp),
+    XD_MAX_WEAPON_XP_PER_MATCH: String(settings.federation.antiExploit.maxWeaponXpPerMatch),
+    XD_MAX_HOURLY_XP: String(settings.federation.antiExploit.maxHourlyXp),
+    XD_MIN_MATCH_SECONDS: String(settings.federation.antiExploit.minMatchSeconds),
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),

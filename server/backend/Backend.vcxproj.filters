@@ -10,6 +10,9 @@
     <Filter Include="src\auth">
       <UniqueIdentifier>{F3D92D30-6A60-59CF-8444-AF0B12631C79}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\federation">
+      <UniqueIdentifier>{5665851D-B596-564D-A1E9-78D3438C60A7}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\ubiservices">
       <UniqueIdentifier>{1601909F-BF94-5CF5-BB6D-F54BF9AC052C}</UniqueIdentifier>
     </Filter>
@@ -55,6 +58,18 @@
     </None>
     <None Include="src\endpoints.js">
       <Filter>src</Filter>
+    </None>
+    <None Include="src\federation\anti-exploit.js">
+      <Filter>src\federation</Filter>
+    </None>
+    <None Include="src\federation\client.js">
+      <Filter>src\federation</Filter>
+    </None>
+    <None Include="src\federation\routes.js">
+      <Filter>src\federation</Filter>
+    </None>
+    <None Include="src\federation\store.js">
+      <Filter>src\federation</Filter>
     </None>
     <None Include="src\inventory.js">
       <Filter>src</Filter>
@@ -117,6 +132,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\entities.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\federation.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\game-auth.test.js">

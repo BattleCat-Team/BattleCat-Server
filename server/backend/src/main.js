@@ -6,6 +6,9 @@ import { close, createBackendServer, listen } from "./server.js";
 import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websocket.js";
 import { createConsole } from "./console.js";
 import { createPartyService } from "./parties.js";
+import { createFederationStore } from "./federation/store.js";
+import { createAntiExploit } from "./federation/anti-exploit.js";
+import { createFederationClient } from "./federation/client.js";
 import ubi from "./ubi.cjs";
 
 const config = loadConfig();
@@ -23,9 +26,31 @@ const auth = createAuthService({ directory: config.authDataDirectory,
   },
 });
 const partyService = createPartyService({ auth, notify: (...message) => wsServer?.notify(...message) });
-const server = createBackendServer({ config, logger, auth, partyService });
+const federationRole = config.federation?.role ?? "standalone";
+const federationStore = federationRole === "central"
+  ? await createFederationStore({ directory: config.authDataDirectory, federation: config.federation, logger })
+  : null;
+if (federationStore) await federationStore.hydrateProgression(auth);
+const antiExploit = federationStore
+  ? createAntiExploit({ limits: config.federation.antiExploit, redis: federationStore.redis })
+  : null;
+const federationClient = federationRole === "node"
+  ? createFederationClient({
+      centralUrl: config.federation.centralUrl,
+      nodeKey: config.federation.nodeKey,
+      publicAddress: config.publicAddress,
+      allowedBuilds: config.allowedBuilds,
+      botXpMultiplier: config.botXpMultiplier,
+      unlocks: config.unlocks,
+      logger,
+    })
+  : null;
+if (federationClient) federationClient.startHeartbeats();
+const server = createBackendServer({ config, logger, auth, partyService, federationStore, antiExploit });
 wsServer = config.useTls ? createWebSocketServer({ config, logger, auth }) : null;
-const backendConsole = config.consoleAddress ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService }) : null;
+const backendConsole = config.consoleAddress
+  ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService, federationStore, federationClient })
+  : null;
 const partyTimer = setInterval(partyService.prune, 1000).unref();
 const presenceTimer = setInterval(auth.pruneGamePresence, 5000).unref();
 
@@ -41,6 +66,8 @@ async function shutdown(signal) {
     await close(server);
     if (wsServer) await closeWebSocket(wsServer);
     if (backendConsole) await new Promise((resolve) => backendConsole.server.close(resolve));
+    if (federationClient) federationClient.close();
+    if (federationStore) await federationStore.close();
     await auth.close();
     await logger.close();
     clearTimeout(forcedExit);

@@ -5,7 +5,7 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::build::{CameraShake, CombatBonus, HipFire, MeleeCombat, WeaponCombat};
-use crate::content::{self, BotDifficulty, Detonation, FieldEffect, GrenadeEffect, Mechanic, Spawn, TargetPart};
+use crate::content::{self, BotDifficulty, Detonation, FieldEffect, GrenadeEffect, Mechanic, Spawn, TargetPart, WeaponGroup};
 use crate::wire::Id;
 
 use super::super::collision::{Collision, Query};
@@ -90,8 +90,8 @@ const SOLDIER_HEIGHT: f32 = 1.8;
 const SOLDIER_RADIUS: f32 = 0.35;
 /// Phantom Aegis dome radius (metres) around the bearer's torso.
 const AEGIS_RADIUS: f32 = 3.0;
-/// Killstar wind-up duration (`myWindUpMaxTime 0.5` in `player_weapon_ultimate_ultra009_weapon.mweapon`).
-const KILLSTAR_WINDUP_MS: u64 = 500;
+/// Killstar's 0.5 s wind-up after the native duration multiplier, measured from its weapon actions.
+const KILLSTAR_WINDUP_MS: u64 = 675;
 /// The most a melee target's feet lie above or below the bot's.
 const MELEE_HEIGHT: f32 = 1.2;
 /// A fought target out of sight this long is reacted to anew when it shows again.
@@ -159,7 +159,7 @@ const LANE_CELL: f32 = 4.;
 const LANE_PENALTY: f32 = 1.5;
 const LANE_FREE_NEAR_BOT: f32 = 8.;
 const LANE_FREE_NEAR_OBJECTIVE: f32 = 12.;
-const ROUTE_REFRESH_MS: u64 = 1000;
+const ROUTE_REFRESH_MS: u64 = 1500;
 const STUCK_MS: u64 = 2500;
 
 /// The bot's currently ready abilities, ultimate, gadget and active utility state.
@@ -239,8 +239,7 @@ pub enum BotCommand {
     ValidateTargets { instance: Id, node: i32, entity: Id, position: [f32; 3], camera: [f32; 3] },
     /// Starts or stops aiming down sights (the agent report's state bit).
     Aim(bool),
-    /// Holds or releases the fire trigger (agent state bit 2, driving observers' `IsFiring` beam visuals).
-    Firing(bool),
+    Windup { previous: (bool, bool), current: (bool, bool) },
     /// A network-synced graph listener firing, such as Flash Shield's `ShootPressed`.
     NodeFinished { instance: Id, node: i32 },
 }
@@ -491,7 +490,7 @@ struct Target {
     /// The aim error in radians as heading and pitch, and when the bot picks another.
     error: [f32; 2],
     error_until: u64,
-    head: bool,
+    aim_height: f32,
     shooting: bool,
     /// The reaction and hesitation before the first round.
     ready_at: u64,
@@ -625,11 +624,12 @@ pub struct Brain {
     /// Active Purifier flamethrower switch state and last direction refresh.
     purifier_firing: bool,
     purifier_sent_at: u64,
-    /// Killstar wind-up progress (0..=KILLSTAR_WINDUP_MS), last tick clock, cooldown pause, and reported trigger state.
+    /// Killstar wind-up progress (0..=KILLSTAR_WINDUP_MS), last tick clock and cooldown pause.
     killstar_windup_ms: u64,
     killstar_updated_at: u64,
     killstar_cooling: bool,
-    killstar_firing: bool,
+    /// Last reported trigger and wind-up flags.
+    killstar_fire_state: (bool, bool),
     /// Whether the bot last reported aiming down sights.
     aiming: bool,
     /// The running ultimate's graph instance and when the bot last asked it for a teleport target.
@@ -637,6 +637,8 @@ pub struct Brain {
     teleport_asked_at: u64,
     /// The hit camera shake playing on the view: its start, amplitude and shake.
     flinch: Option<(u64, f32, CameraShake)>,
+    /// Cached line-of-sight results per enemy connection: `(visible, checked_at_ms)`.
+    sight_cache: std::collections::HashMap<usize, (bool, u64)>,
 }
 
 impl Brain {
@@ -659,8 +661,8 @@ impl Brain {
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, purifier_firing: false, purifier_sent_at: 0,
-            killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_firing: false, aiming: false,
-            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None }
+            killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_fire_state: (false, false), aiming: false,
+            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, sight_cache: std::collections::HashMap::new() }
     }
 
     /// A hit shakes the view as a player's camera: `shake` at `amplitude` from `now`, restarting any shake playing.
@@ -668,6 +670,23 @@ impl Brain {
     /// controller does not chase it.
     pub fn flinch(&mut self, now: u64, amplitude: f32, shake: CameraShake) {
         self.flinch = (amplitude > 0.).then_some((now, amplitude, shake));
+    }
+
+    /// Returns a cached line-of-sight result for `enemy` while younger than `ttl_ms`, otherwise
+    /// evaluates `check` and caches the result.
+    pub fn cached_sight(&mut self, enemy: usize, now: u64, ttl_ms: u64, check: impl FnOnce() -> bool) -> bool {
+        if let Some(&(visible, checked_at)) = self.sight_cache.get(&enemy)
+            && now >= checked_at && now - checked_at < ttl_ms
+        {
+            return visible;
+        }
+        let visible = check();
+        self.sight_cache.insert(enemy, (visible, now));
+        visible
+    }
+
+    pub fn clear_sight_cache(&mut self) {
+        self.sight_cache.clear();
     }
 
     #[cfg(test)]
@@ -806,7 +825,7 @@ impl Brain {
             self.killstar_windup_ms = 0;
             self.killstar_updated_at = 0;
             self.killstar_cooling = false;
-            self.killstar_firing = false;
+            self.killstar_fire_state = (false, false);
             // A respawn clears the server's aiming flag too.
             self.aiming = false;
             self.flinch = None;
@@ -1103,7 +1122,7 @@ impl Brain {
             let nearest = world.enemies.iter().filter(|soldier| noticed(soldier)).copied()
                 .min_by(|a, b| distance(eye, a.position).total_cmp(&distance(eye, b.position)));
             match (attacker.copied().or(nearest), device) {
-                (Some(soldier), _) if !device_first(&soldier) => self.engage(soldier, now),
+                (Some(soldier), _) if !device_first(&soldier) => self.engage(soldier, me),
                 (_, Some((aim, _))) if self.target.is_none() => self.engage_device(aim, now),
                 _ => {}
             }
@@ -1119,7 +1138,7 @@ impl Brain {
                 });
             let fought = world.enemies.iter().find(|soldier| soldier.conn == current.conn).copied();
             if let Some(soldier) = urgent_attacker.or(close_threat) {
-                self.engage(soldier, now);
+                self.engage(soldier, me);
             } else if let Some((aim, _)) = device.filter(|_| fought.is_some_and(|soldier| device_first(&soldier))) {
                 self.engage_device(aim, now);
             }
@@ -1136,8 +1155,9 @@ impl Brain {
         self.plan_route(me, world, roam);
     }
 
-    fn engage(&mut self, soldier: Soldier, now: u64) {
+    fn engage(&mut self, soldier: Soldier, me: &Me) {
         self.sprinting = false;
+        let now = me.now;
         let difficulty = self.difficulty;
         let range = distance(self.position, soldier.position);
         let head_chance = match self.tier {
@@ -1145,12 +1165,20 @@ impl Brain {
             super::Difficulty::Medium => difficulty.head_aim.min(0.10),
             super::Difficulty::Strong => difficulty.head_aim.min(0.18),
         };
-        let head = range >= difficulty.min_range_for_headshot && self.random.chance(head_chance);
+        let marksman = me.weapon.as_ref().is_some_and(|weapon| is_marksman(weapon.item_type));
+        let head_chance = if marksman { head_chance * 0.25 } else { head_chance };
+        let aim_height = if range >= difficulty.min_range_for_headshot && self.random.chance(head_chance) {
+            HEAD_HEIGHT
+        } else if marksman {
+            0.95
+        } else {
+            CHEST_HEIGHT
+        };
         let delay = self.reaction();
         self.flank = (self.random.unit() * 2. - 1.) * FLANK_ANGLE;
         self.target = Some(Target { conn: soldier.conn, since: now, seen_at: now, position: soldier.position,
             crouched: soldier.crouched, velocity: [0.; 3],
-            error: [0.; 2], error_until: now, head, shooting: false, ready_at: now + (delay * 1000.) as u64, device: false });
+            error: [0.; 2], error_until: now, aim_height, shooting: false, ready_at: now + (delay * 1000.) as u64, device: false });
         self.path.clear();
         self.routed_at = 0;
     }
@@ -1166,7 +1194,7 @@ impl Brain {
         let delay = self.reaction();
         self.sprinting = false;
         self.target = Some(Target { conn: usize::MAX, since: now, seen_at: now, position: aim, crouched: false, velocity: [0.; 3],
-            error: [0.; 2], error_until: now, head: false, shooting: false, ready_at: now + (delay * 1000.) as u64, device: true });
+            error: [0.; 2], error_until: now, aim_height: 0., shooting: false, ready_at: now + (delay * 1000.) as u64, device: true });
         self.path.clear();
         self.routed_at = 0;
     }
@@ -1176,13 +1204,13 @@ impl Brain {
         world.collision.is_none_or(|c| !c.blocked(eye, aim, Query::Sight) && !c.blocked(eye, aim, Query::Shot))
     }
 
-    /// Where the bot's aim should rest: the target's head or chest, led gently by its movement.
+    /// Where the bot's aim should rest, with a short lead for the target's movement.
     fn aim_point(&self, target: &Target) -> [f32; 3] {
         if target.device { return target.position; }
         let range = distance(self.position, target.position);
         // Short lead scaled down at close range so bots track strafing humans instead of overshooting.
         let lead = self.difficulty.anticipation.clamp(0., 0.14) * (range / 12.).clamp(0.15, 1.0);
-        let height = (if target.head { HEAD_HEIGHT } else { CHEST_HEIGHT }) * body_scale(target.crouched);
+        let height = target.aim_height * body_scale(target.crouched);
         std::array::from_fn(|axis| target.position[axis] + target.velocity[axis] * lead + if axis == 1 { height } else { 0. })
     }
 
@@ -1738,7 +1766,7 @@ impl Brain {
                     };
                     let keeps_sight = |goal: [f32; 3]| {
                         !in_forbidden(world.forbidden_zones, goal, 0.8)
-                            && world.collision.is_none_or(|c| c.obstacle(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT)).is_none())
+                            && world.collision.is_none_or(|c| !c.blocked(above(goal, EYE_HEIGHT), above(target.position, EYE_HEIGHT), crate::game::collision::Query::Sight))
                     };
                     let mut goal = if keeps_sight(strafe_goal(self.strafe, strafe_dist)) {
                         strafe_goal(self.strafe, strafe_dist)
@@ -2219,6 +2247,7 @@ impl Brain {
         }
         let shotgun = weapon.combat.bullets_per_round > 1;
         let sniper = is_sniper(weapon.combat);
+        let marksman = is_marksman(weapon.item_type);
         // Shotguns are ineffective past their medium dropoff; close the gap instead of sniping.
         if shotgun && range > weapon.combat.ranges[1] { return; }
         // Snipers cannot shoot accurately while running, sprinting, jumping or sliding; slow down and scope in first
@@ -2299,6 +2328,7 @@ impl Brain {
         } else {
             spread_angle(&spread, self.spread_blend, speed) * 0.78
         };
+        let cone = if marksman { cone * 1.65 } else { cone };
         let view = self.view(clock);
         let max_range = weapon.combat.max_range.unwrap_or(SHOT_RANGE);
         let total_pellets = weapon.combat.bullets_per_round.max(1);
@@ -2321,7 +2351,7 @@ impl Brain {
                 }
             } else {
                 // Each pellet leaves at a random direction inside the cone, towards its centre unless the spread is uniform.
-                let along = (if spread.uniform || shotgun { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
+                let along = (if spread.uniform || shotgun || marksman { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
                 let around = self.random.unit() * TAU;
                 (along, around)
             };
@@ -2341,7 +2371,8 @@ impl Brain {
         self.weapon_sequence += 1;
         self.ammo_counter = self.ammo_counter.wrapping_add(1);
         ammo.counter = self.ammo_counter;
-        self.actions.push(Action::Weapon(WeaponUse { sequence: self.weapon_sequence, item, item_type, ammo, pellets }));
+        self.actions.push(Action::Weapon(WeaponUse { sequence: self.weapon_sequence, item, item_type, ammo, pellets,
+            windup_ms: self.killstar_windup_ms as i32 }));
     }
 
     /// Evaluates Purifier continuous fire and difficulty-scaled tactical use of ultimates, abilities and gadgets.
@@ -2450,9 +2481,10 @@ impl Brain {
     }
 
     fn set_killstar_firing(&mut self, firing: bool) {
-        if self.killstar_firing == firing { return; }
-        self.killstar_firing = firing;
-        self.commands.push(BotCommand::Firing(firing));
+        let current = (firing, firing || self.killstar_windup_ms > 0);
+        if self.killstar_fire_state == current { return; }
+        let previous = std::mem::replace(&mut self.killstar_fire_state, current);
+        self.commands.push(BotCommand::Windup { previous, current });
     }
 
     fn handle_skill_weapon(&mut self, me: &Me, world: &World) {
@@ -2465,8 +2497,7 @@ impl Brain {
         let dt_ms = if self.killstar_updated_at == 0 { 0 } else { me.now.saturating_sub(self.killstar_updated_at).min(200) };
         self.killstar_updated_at = me.now;
         let Some(target) = self.target.filter(|target| target.seen_at == me.now) else {
-            self.killstar_windup_ms = self.killstar_windup_ms.saturating_sub(dt_ms);
-            self.set_killstar_firing(false);
+            if weapon.health_ammo { self.update_killstar_windup(weapon, false, dt_ms); }
             return;
         };
         let origin = above(self.position, EYE_HEIGHT);
@@ -2487,17 +2518,13 @@ impl Brain {
             } else if self.killstar_cooling && me.health_ratio >= 0.72 {
                 self.killstar_cooling = false;
             }
-            if !self.killstar_cooling && aimed {
-                self.killstar_windup_ms = (self.killstar_windup_ms + dt_ms).min(KILLSTAR_WINDUP_MS);
-            } else {
-                self.killstar_windup_ms = self.killstar_windup_ms.saturating_sub(dt_ms);
-            }
-            let firing = !self.killstar_cooling && aimed && self.killstar_windup_ms >= KILLSTAR_WINDUP_MS;
-            self.set_killstar_firing(firing);
-            if !firing {
+            let trigger = !self.killstar_cooling && aimed;
+            self.update_killstar_windup(weapon, trigger, dt_ms);
+            if !trigger || self.killstar_windup_ms < KILLSTAR_WINDUP_MS {
                 return;
             }
         } else {
+            self.killstar_windup_ms = 0;
             self.set_killstar_firing(false);
         }
         if me.now < self.next_round || !aimed { return; }
@@ -2587,7 +2614,30 @@ impl Brain {
         let contact = Contact { origin, clock: me.now * 2, end, counter: self.pellet_counter, tail: self.contact_tail, hit };
         self.next_round = me.now + weapon.interval_ms;
         let clip = (weapon.clip - i32::from(weapon.projectile.is_some() || weapon.flame.is_some() || weapon.hitscan)).max(0);
-        self.weapon_action(weapon.item, weapon.item_type, Ammo { kind: record::FIRE, counter: 0, clip, reserve: 0 }, vec![contact]);
+        let contacts = if weapon.health_ammo {
+            // Killstar's native ray starts with a clear segment, then carries the impact as a continuation.
+            let first = Contact { end: lerp(origin, end, 0.5), hit: None, ..contact };
+            self.contact_tail += 1;
+            vec![first, Contact { tail: self.contact_tail, ..contact }]
+        } else {
+            vec![contact]
+        };
+        self.weapon_action(weapon.item, weapon.item_type, Ammo { kind: record::FIRE, counter: 0, clip, reserve: 0 }, contacts);
+    }
+
+    fn update_killstar_windup(&mut self, weapon: SkillWeapon, trigger: bool, dt_ms: u64) {
+        let previous = self.killstar_windup_ms;
+        self.killstar_windup_ms = if trigger {
+            (previous + dt_ms).min(KILLSTAR_WINDUP_MS)
+        } else {
+            previous.saturating_sub(dt_ms)
+        };
+        self.set_killstar_firing(trigger);
+        if self.killstar_windup_ms > 0 || previous > 0 {
+            self.weapon_sequence += 1;
+            self.actions.push(Action::WeaponWindup { sequence: self.weapon_sequence, item: weapon.item,
+                item_type: weapon.item_type, elapsed_ms: self.killstar_windup_ms as i32 });
+        }
     }
 
     /// Manages Cleaner Purifier flamethrower firing when active.
@@ -2753,7 +2803,8 @@ impl Brain {
                     // Firebomb: close-range burst around self.
                     enemies_within(6.8) >= 1
                 } else if thrown.direct_damage.is_some() {
-                    visible_enemy.is_some_and(|e| distance(floor_pos, e.position) <= 20.)
+                    self.target.is_some_and(|target| target.shooting && !target.device
+                        && target.seen_at == me.now && distance(floor_pos, target.position) <= 20.)
                 } else {
                     enemies_within(8.) >= 1
                 };
@@ -2873,7 +2924,7 @@ impl Brain {
                     .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)));
                 let Some(device) = candidate else { return false };
                 let Some(entity) = device.entity else { return false };
-                if !self.random.chance(chance) { return false; }
+                if !forced && !self.random.chance(chance) { return false; }
                 let instance = self.fresh_client_id(me.conn);
                 self.commands.push(BotCommand::SkillStart {
                     scripts: [hijack.equip_script, hijack.equip_script, Id::NULL],
@@ -3108,10 +3159,9 @@ impl Brain {
                         _ => None,
                     };
                     if let Some(direct) = direct {
-                        if let Some(hit) = self.aim_blade(&mut throw, direct, world) {
-                            impact = Some((me.now + hit.elapsed_ms as u64, hit));
-                            self.actions.push(Action::Throw(throw));
-                        }
+                        impact = self.aim_blade(&mut throw, direct, world)
+                            .map(|hit| (me.now + hit.elapsed_ms as u64, hit));
+                        self.actions.push(Action::Throw(throw));
                     } else if let Some(grenade) = projectile {
                         if let Some((landing, direction, flight_ms)) = gadget_trajectory(throw.origin, throw.landing, world) {
                             throw.landing = landing;
@@ -3158,26 +3208,56 @@ impl Brain {
         }
     }
 
-    fn aim_blade(&self, throw: &mut BotThrow, direct: content::DirectDamage, world: &World) -> Option<record::BotImpact> {
-        let enemy = world.enemies.iter().filter(|enemy| enemy.alive && enemy.in_sight && enemy.entity.is_some())
-            .min_by(|a, b| distance(throw.origin, a.position).total_cmp(&distance(throw.origin, b.position)))?;
-        let target = above(enemy.position, CHEST_HEIGHT * body_scale(enemy.crouched));
-        let mut direction = sub(target, throw.origin);
-        let range = dot(direction, direction).sqrt();
-        if !(0.1..=20.).contains(&range) { return None; }
-        let seconds = range / direct.speed;
-        direction[1] += 0.5 * 9.81 * direct.mass * seconds * seconds;
-        let length = dot(direction, direction).sqrt();
-        throw.direction = direction.map(|axis| axis / length);
-        let elapsed_ms = (seconds * 1000.).ceil() as i64;
-        // The impact report arrives on the next bot tick. Leave room for that tick before
-        // the normal trajectory handover would consume a miss.
-        throw.flight_ms = elapsed_ms + 100;
-        throw.landing = super::super::skills::ballistic::throw_position(
-            throw.origin, throw.direction, direct.speed, direct.mass, elapsed_ms as u64);
-        Some(record::BotImpact { sequence: throw.sequence, entity: enemy.entity?, position: throw.landing,
-            started_at: throw.started_at, elapsed_ms })
+    fn aim_blade(&mut self, throw: &mut BotThrow, direct: content::DirectDamage, world: &World) -> Option<record::BotImpact> {
+        let [heading, pitch] = self.view((throw.started_at / 2) as u64);
+        let spread = match self.tier {
+            super::Difficulty::Weak => 15_f32,
+            super::Difficulty::Medium => 12_f32,
+            super::Difficulty::Strong => 9_f32,
+        };
+        let offset = self.random.unit().sqrt() * spread.to_radians();
+        let roll = self.random.unit() * TAU;
+        let heading = heading + offset * roll.cos();
+        let pitch = pitch + offset * roll.sin();
+        throw.direction = [heading.sin() * pitch.cos(), pitch.sin(), heading.cos() * pitch.cos()];
+        let end_ms = (20. / direct.speed * 1000.).ceil() as u64;
+        let position = |ms| super::super::skills::ballistic::throw_position(
+            throw.origin, throw.direction, direct.speed, direct.mass, ms);
+        let mut from = throw.origin;
+        for ms in (10..end_ms + 10).step_by(10).map(|ms| ms.min(end_ms)) {
+            let end = position(ms);
+            let length = distance(from, end);
+            let direction = sub(end, from).map(|axis| axis / length);
+            let wall = world.collision.and_then(|c| c.obstacle(from, end));
+            let stop = wall.map_or(length, |hit| distance(from, hit));
+            let hit = world.enemies.iter().filter(|enemy| enemy.alive).filter_map(|enemy| {
+                let entity = enemy.entity?;
+                let along = cylinder_hit(from, direction, enemy.position, SOLDIER_HEIGHT * body_scale(enemy.crouched))?;
+                (along < stop).then_some((along, entity))
+            }).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((along, entity)) = hit {
+                throw.landing = std::array::from_fn(|axis| from[axis] + direction[axis] * along);
+                let elapsed_ms = ms as i64 - ((length - along) / direct.speed * 1000.).round() as i64;
+                // Leave time for the matching impact report to arrive on a later bot tick.
+                throw.flight_ms = elapsed_ms + 100;
+                return Some(record::BotImpact { sequence: throw.sequence, entity, position: throw.landing,
+                    started_at: throw.started_at, elapsed_ms });
+            }
+            if let Some(wall) = wall {
+                throw.landing = wall;
+                throw.flight_ms = ms as i64;
+                return None;
+            }
+            from = end;
+        }
+        throw.landing = from;
+        throw.flight_ms = end_ms as i64;
+        None
     }
+}
+
+fn is_marksman(item_type: Id) -> bool {
+    content::get().weapon_group(item_type) == Some(WeaponGroup::Rifle)
 }
 
 /// The ground cell of `p` for lane bookkeeping.
@@ -3700,6 +3780,50 @@ mod tests {
     }
 
     #[test]
+    fn every_bot_factions_ability_has_a_build_and_brain_path() {
+        let content = content::get();
+        let build = crate::build::season3();
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+        let roam = Roam::new(Vec::new(), Ledges::default());
+        let devices = [HostileDevice { entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 5.], aim: None, threatening: false }];
+        for look in content.bots.allies.profiles.iter().chain(content.bots.heroes.iter().map(|hero| &hero.look)) {
+            for &ability in &content.faction(look.faction).unwrap().abilities {
+                assert!(build.ability_mechanics.contains(&ability), "{} lacks {}", look.name, ability.to_guid());
+                let player = Me { hostile_devices: devices.to_vec(),
+                    kit: BotKit { ability: Some((Id { low: 1, high: 2 }, ability)), ..BotKit::default() }, ..me(1000) };
+                let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
+                assert!(brain.try_ability(&player, &world, &roam, [0.; 3], false, 0., true),
+                    "{} cannot use {}", look.name, ability.to_guid());
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_shuriken_throw_can_miss_an_enemy_it_is_looking_at() {
+        let shuriken = Id::from_guid("E514ACF964F528D800063CA415DE0130").unwrap();
+        let item = Id { low: 1, high: 2 };
+        let player = Me { kit: BotKit { ability: Some((item, shuriken)), ..BotKit::default() }, ..me(1000) };
+        let Some(Mechanic::ThrownScript(script)) = content::get().ability(shuriken).unwrap().mechanic else { panic!("Shuriken"); };
+        let enemy = Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 15.], heading: PI,
+            alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[],
+            collision: None, navigation: None };
+        let roam = Roam::new(Vec::new(), Ledges::default());
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
+        assert!(brain.try_ability(&player, &world, &roam, [0.; 3], false, 0., true));
+        let Some(ThrowState::Windup { throw, .. }) = &brain.throw_state else { panic!("a drawn blade"); };
+        let throw = throw.clone();
+        let direct = script.direct_damage.unwrap();
+        assert_eq!(direct.damage, 100.);
+        for (range, expected) in [(6., 15..65), (15., 3..35)] {
+            let enemies = [Soldier { position: [0., 0., range], ..enemy }];
+            let world = World { enemies: &enemies, ..world };
+            let hits = (0..100).filter(|_| brain.aim_blade(&mut throw.clone(), direct, &world).is_some()).count();
+            assert!(expected.contains(&hits), "hits on a stationary enemy at {range} m: {hits}/100");
+        }
+    }
+
+    #[test]
     fn a_medium_bot_draws_and_throws_a_flashbang_within_its_fuse_limit() {
         let flashbang = Id::from_guid("5C421F5C5FCDF5BA0002D89095A8DA37").unwrap();
         let Some(Mechanic::ThrownImpact(grenade)) = content::get().ability(flashbang).unwrap().mechanic else {
@@ -3876,7 +4000,7 @@ mod tests {
         let world = World { enemies: &enemy, ..empty };
         let now = 1000 + tick * 33;
         brain.target = Some(Target { conn: 2, since: 0, seen_at: now, position: enemy[0].position, crouched: false, velocity: [0.; 3],
-            error: [0.; 2], error_until: u64::MAX, head: false, shooting: true, ready_at: 0, device: false });
+            error: [0.; 2], error_until: u64::MAX, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false });
         let mut mantling = true;
         let (mut during, mut after) = (false, false);
         for tick in tick + 1..tick + 120 {
@@ -4053,7 +4177,7 @@ mod tests {
         let world = World { enemies: &[crouched], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: Some(&collision), navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
         let target = Target { conn: 2, since: 0, seen_at: 0, position: crouched.position, crouched: true, velocity: [0.; 3], error: [0.; 2],
-            error_until: 0, head: true, shooting: true, ready_at: 0, device: false };
+            error_until: 0, aim_height: HEAD_HEIGHT, shooting: true, ready_at: 0, device: false };
         let brain = Brain::new(super::super::Difficulty::Medium, 1);
         assert!(brain.aim_point(&target)[1] < 1.4, "the crouched head lies below the roof");
         // A round at the standing head height passes over the roof and the crouched soldier.
@@ -4074,7 +4198,7 @@ mod tests {
         let outside = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: 0., alive: true, crouched: false,
             shield_part: None, aegis: false, in_sight: true };
         let target = Target { conn: 2, since: 0, seen_at: 0, position: outside.position, crouched: false, velocity: [0.; 3], error: [0.; 2],
-            error_until: 0, head: false, shooting: true, ready_at: 0, device: false };
+            error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
         let barriers = [spawn];
         let world = World { enemies: &[outside], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &barriers, collision: None, navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
@@ -4232,7 +4356,7 @@ mod tests {
         let shield_id = Id { low: 0x1234, high: 0x5678 };
         let eye = [0., EYE_HEIGHT, 0.];
         let target = Target { conn: 2, since: 0, seen_at: 0, position: [0., 0., 10.], crouched: false, velocity: [0.; 3],
-            error: [0.; 2], error_until: 0, head: false, shooting: true, ready_at: 0, device: false };
+            error: [0.; 2], error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
         let [heading, pitch] = angles(eye, [0., CHEST_HEIGHT, 10.]);
         // Aegis dome blocks shots fired from outside the 3 m radius.
         let aegis_enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
@@ -4475,22 +4599,35 @@ mod tests {
             }
         }
         assert!(equipped, "Killstar activation must equip the Killstar weapon so observers see it and its beam");
-        // Firing Killstar must wait through the 500 ms wind-up before emitting rounds.
+        // Firing Killstar must report its wind-up before emitting rounds.
         let mut brain = Brain::new(super::super::Difficulty::Strong, 23);
         let sw = SkillWeapon { item: skill_item, item_type: killstar, clip: 9999, projectile: None, flame: None, health_ammo: true, hitscan: false, interval_ms: 60 };
         let mut first_shot_at = None;
-        for tick in 0..30u64 {
+        let mut trigger_at = None;
+        let mut saw_windup = false;
+        for tick in 0..45u64 {
             let now = 1000 + tick * 33;
             let m = Me { team: Some(Team::Alpha), health_ratio: 1.0,
                 kit: BotKit { skill_weapon: Some(sw), blocks_fire: true, holsters_primary: true, ..BotKit::default() }, ..me(now) };
             let records = brain.think(&m, &world, &mut roam);
-            if records.iter().flat_map(|r| &r.actions).any(|a| matches!(a, Action::Weapon(w) if w.item == skill_item && !w.pellets.is_empty())) {
+            if brain.take_commands().iter().any(|cmd| matches!(cmd, BotCommand::Windup { current: (true, true), .. })) {
+                trigger_at.get_or_insert(now);
+            }
+            saw_windup |= records.iter().flat_map(|r| &r.actions).any(|a| matches!(a,
+                Action::WeaponWindup { item, elapsed_ms, .. } if *item == skill_item && *elapsed_ms > 0));
+            if let Some(shot) = records.iter().flat_map(|r| &r.actions).find_map(|action| match action {
+                Action::Weapon(shot) if shot.item == skill_item && !shot.pellets.is_empty() => Some(shot),
+                _ => None,
+            }) {
+                assert_eq!(shot.windup_ms, KILLSTAR_WINDUP_MS as i32);
                 first_shot_at = Some(now);
                 break;
             }
         }
         let first = first_shot_at.expect("Killstar should fire after wind-up");
-        assert!(first >= 1500, "Killstar fired at {first} ms before its 500 ms wind-up finished");
+        assert!(saw_windup, "observers receive the weapon's wind-up progress");
+        assert!(first >= 1000 + KILLSTAR_WINDUP_MS, "Killstar fired at {first} ms before its wind-up finished");
+        assert!(trigger_at.is_some_and(|trigger| first - trigger >= KILLSTAR_WINDUP_MS - 33));
         // At low health, the bot pauses Killstar firing to let it cool down instead of slamming into overheat.
         let low_hp = Me { team: Some(Team::Alpha), health_ratio: 0.15,
             kit: BotKit { skill_weapon: Some(sw), blocks_fire: true, holsters_primary: true, ..BotKit::default() }, ..me(first + 100) };
@@ -4951,6 +5088,48 @@ mod arena_tests {
         let gap4 = shot_times[4] - shot_times[3];
         assert!(gap1 <= 96 && gap2 <= 96 && gap4 <= 96, "intra-burst gaps should match ~60ms (1000 RPM): {shot_times:?}");
         assert!(burst_pause >= 200, "post-burst pause should match ~218ms (275 RPM), not full-auto: {shot_times:?}");
+    }
+
+    #[test]
+    fn marksman_bots_miss_more_and_land_fewer_headshots_at_the_authored_cadence() {
+        let mk20 = Id::from_guid("6ACD23B05EDFEACD000331C139446B47").unwrap();
+        let m16 = Id::from_guid("6ACD23B05E44B0A5000813F7AE5F5875").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&mk20];
+        assert!(is_marksman(mk20) && !is_marksman(m16));
+        let interval = (60_000. / combat.rpm).ceil() as u64;
+        let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: PI,
+            alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[],
+            collision: None, navigation: None };
+        let sample = |item_type| {
+            let mut hits = 0;
+            let mut heads = 0;
+            let head_part = super::super::super::damage_feedback::body_part(part_at(HEAD_HEIGHT));
+            // Hold the ballistics constant to measure the effect of the bot's weapon-group aim policy.
+            for seed in 1..=256 {
+                let mut weapon = Held { item: Id { low: 3, high: 1 }, item_type, clip: 10, reserve: 90, capacity: 10,
+                    combat, bonus: CombatBonus::default() };
+                let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+                brain.engage(enemy, &Me { weapon: Some(weapon.clone()), ..tests::me(1000) });
+                let target = brain.target.unwrap();
+                brain.decided_at = target.seen_at;
+                [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
+                for clock in [target.ready_at, target.ready_at + interval] {
+                    brain.handle_weapon(&mut weapon, clock, 0.016, 0., &world);
+                    let Some(Action::Weapon(round)) = brain.actions.pop() else { panic!("expected a round at {clock}"); };
+                    assert_eq!(brain.next_round, clock + interval);
+                    if let Some(hit) = round.pellets[0].hit {
+                        hits += 1;
+                        heads += usize::from(hit.part == head_part);
+                    }
+                }
+            }
+            (hits, heads)
+        };
+        let (baseline_hits, baseline_heads) = sample(m16);
+        let (marksman_hits, marksman_heads) = sample(mk20);
+        assert!(marksman_hits > 0 && marksman_hits * 4 < baseline_hits * 3, "hits {marksman_hits}/{baseline_hits}");
+        assert!(marksman_heads * 2 < baseline_heads, "headshots {marksman_heads}/{baseline_heads}");
     }
 
     #[test]

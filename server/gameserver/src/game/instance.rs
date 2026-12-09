@@ -81,6 +81,18 @@ const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
 
+fn scale_xp_i32(amount: i32, factor: f32) -> i32 {
+    if amount <= 0 || factor <= 0.0 { return 0; }
+    if factor >= 1.0 { return amount; }
+    ((amount as f32) * factor).round() as i32
+}
+
+fn scale_xp_u32(amount: u32, factor: f32) -> u32 {
+    if amount == 0 || factor <= 0.0 { return 0; }
+    if factor >= 1.0 { return amount; }
+    ((amount as f32) * factor).round() as u32
+}
+
 /// What an instance handles, from its members' connections.
 pub enum Input {
     Lobby { conn: usize, snapshot: Option<super::lobby::Snapshot> },
@@ -99,6 +111,10 @@ pub struct Instances {
     hit_checks: HitChecks,
     /// Fill a match's open slots with bots using this difficulty preset.
     bots: Option<super::bots::Preset>,
+    /// XP multiplier for kills/assists against bots (0.0 to 1.0); match/objective XP scales by bot ratio.
+    bot_xp_multiplier: f32,
+    /// Lets bullets pass through teammates' bodies to hit enemies behind them.
+    collision_improvements: bool,
     /// Backend console client for persisting match progression (None in headless/unit tests).
     backend: Option<crate::backend::Backend>,
     /// Keep all-bot instances alive without human connections (used by the match simulator).
@@ -128,12 +144,22 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, backend: None, headless: false, next: AtomicU64::new(1),
-            running: Mutex::new(HashMap::new()) }
+        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true, backend: None, headless: false,
+            next: AtomicU64::new(1), running: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_bots(mut self, bots: Option<super::bots::Preset>) -> Self {
         self.bots = bots;
+        self
+    }
+
+    pub fn with_bot_xp_multiplier(mut self, multiplier: f32) -> Self {
+        self.bot_xp_multiplier = multiplier.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn with_collision_improvements(mut self, enabled: bool) -> Self {
+        self.collision_improvements = enabled;
         self
     }
 
@@ -880,13 +906,14 @@ impl Instance {
         let cfg = super::progression::config();
         let backend = self.instances.backend.clone();
         let log = self.log.clone();
-        for seat in &mut self.members {
+        let match_factors: Vec<f32> = self.members.iter().map(|seat| self.match_xp_factor(seat.member.team)).collect();
+        for (seat, match_factor) in self.members.iter_mut().zip(match_factors) {
             let member = &mut seat.member;
             let Some(plan) = member.match_plan().filter(|_| member.ready) else { continue; };
             let won = member.team.is_some_and(|t| winners.contains(&t));
             let lost = !winners.is_empty() && !won;
-            let end_bonus = (cfg.player_xp.match_completion_bonus
-                + if won { cfg.player_xp.match_win_bonus } else { 0 }).max(0);
+            let end_bonus = scale_xp_i32((cfg.player_xp.match_completion_bonus
+                + if won { cfg.player_xp.match_win_bonus } else { 0 }).max(0), match_factor);
             let bonus_frames = member.award_player_xp(end_bonus);
             let xp_before = member.match_start_xp;
             let level_before = member.match_start_level;
@@ -1546,6 +1573,7 @@ impl Instance {
             let direct = ray.hits.iter().find_map(|hit| victims.iter()
                 .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed)));
             let Some((hit, victim, hard_headed)) = direct else {
+                if !self.instances.collision_improvements { continue; }
                 // If the client's raycast stopped on a teammate's body, continue the ray past the teammate
                 // to check for enemies behind them (respecting walls, hostile Mag Barriers, Aegis and shields).
                 let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else { continue; };
@@ -1943,6 +1971,8 @@ impl Instance {
             }).or_else(|| self.hot_shot.as_ref()?.hot_shot().filter(|&(conn, _)| conn == victim_conn)
                 .map(|_| score_feedback::ObjectiveBonus::HotShot))
         } else { None };
+        let victim_is_bot = self.members[victim].member.brain.is_some();
+        let kill_xp_factor = if victim_is_bot { self.instances.bot_xp_multiplier } else { 1.0 };
         let member = &mut self.members[shooter].member;
         member.stats.damage += health_lost;
         for (stat, amount) in super::progression::damage_challenge_stats(weapon, hit.melee, victim_affected, health_lost.max(0) as u32) {
@@ -2018,7 +2048,7 @@ impl Instance {
             if streak > 0 {
                 frames.extend(score_feedback::pvp_stat_update(member.build, &mut member.ids, score_feedback::KILLS_WITHOUT_DYING, streak as u32));
             }
-            frames.extend(member.award_player_xp(kill_score));
+            frames.extend(member.award_player_xp(scale_xp_i32(kill_score, kill_xp_factor)));
             let firearm_shot = !hit.melee && !burn && crate::content::get().weapon_group(weapon).is_some();
             let kill = super::progression::Kill { weapon, melee: hit.melee, headshot: hit.part == TargetPart::Head,
                 range: firearm_shot.then(|| distance(hit.origin, hit.impact)), aiming, streak,
@@ -2041,7 +2071,7 @@ impl Instance {
                 ])
             } else { (0, Vec::new()) };
             frames.extend(medals);
-            frames.extend(member.award_weapon_xp(weapon, wxp_gained + medal_xp));
+            frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(wxp_gained + medal_xp, kill_xp_factor)));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -2204,6 +2234,8 @@ impl Instance {
     /// A member who helped kill a player another member killed: a Kill Assist counts as a kill in the Kill popup,
     /// a Damage Assist has its own.
     fn credit_assist(&mut self, conn: usize, victim_conn: usize, kill_assist: bool) {
+        let victim_is_bot = self.members.iter().any(|s| s.member.conn() == victim_conn && s.member.brain.is_some());
+        let xp_factor = if victim_is_bot { self.instances.bot_xp_multiplier } else { 1.0 };
         let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
         let member = &mut seat.member;
         let now = member.server_clock();
@@ -2221,9 +2253,9 @@ impl Instance {
         let mut frames = popup.add(member.build, record, now, &member.ids);
         let event = if kill_assist { super::abilities::ChargeEvent::KillAssist } else { super::abilities::ChargeEvent::DamageAssist };
         frames.extend(gameplay.player.abilities.add_charge(member.build, &gameplay.player.inventory, event, &member.ids));
-        frames.extend(member.award_player_xp(assist_score));
+        frames.extend(member.award_player_xp(scale_xp_i32(assist_score, xp_factor)));
         if let Some(weapon) = assist_weapon {
-            frames.extend(member.award_weapon_xp(weapon, assist_xp));
+            frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(assist_xp, xp_factor)));
         }
         seat.send(("player-assist", frames), &self.log);
     }
@@ -2251,6 +2283,16 @@ impl Instance {
     /// Healing or blocking by `conn` for `other` (the teammate healed, the enemy blocked): each completed interval
     /// scores a record that names `other`, with the type's Savior bonus when `savior`.
     fn credit_support(&mut self, conn: usize, kind: score_feedback::Kind, other: usize, amount: f32, savior: bool) {
+        let xp_factor = if kind == score_feedback::Kind::Blocking {
+            if self.members.iter().any(|s| s.member.conn() == other && s.member.brain.is_some()) {
+                self.instances.bot_xp_multiplier
+            } else {
+                1.0
+            }
+        } else {
+            let team = self.members.iter().find(|s| s.member.conn() == conn).and_then(|s| s.member.team);
+            self.match_xp_factor(team)
+        };
         let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
         let member = &mut seat.member;
         if kind == score_feedback::Kind::Blocking {
@@ -2265,13 +2307,15 @@ impl Instance {
         let (score, mut frames) = popup.accumulate(member.build, other, amount, record, now, &member.ids);
         if score == 0 { return; }
         member.stats.score += score;
-        frames.extend(member.award_player_xp(score));
+        frames.extend(member.award_player_xp(scale_xp_i32(score, xp_factor)));
         seat.send(("support-score", frames), &self.log);
         self.sync_match_roster(false);
     }
 
     /// Objective score event (Capturing, Clearing, Captured, Cleared, Assist, Contesting, Re-Capturing).
     fn credit_objective(&mut self, conn: usize, kind: score_feedback::Kind, target: Id) {
+        let team = self.members.iter().find(|s| s.member.conn() == conn).and_then(|s| s.member.team);
+        let xp_factor = self.match_xp_factor(team);
         let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) else { return; };
         let member = &mut seat.member;
         let now = member.server_clock();
@@ -2290,11 +2334,25 @@ impl Instance {
         };
         let mut frames = super::events::announce(member.build, &mut member.ids, &[target]);
         frames.extend(popup.add(member.build, record, now, &member.ids));
-        frames.extend(member.award_player_xp(points));
+        frames.extend(member.award_player_xp(scale_xp_i32(points, xp_factor)));
         if let Some(weapon) = obj_weapon {
-            frames.extend(member.award_weapon_xp(weapon, points.max(0) as u32));
+            frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(points.max(0) as u32, xp_factor)));
         }
         seat.send(("objective-score", frames), &self.log);
+    }
+
+    /// Scales match-wide and objective XP by the ratio of bot opponents: 1.0 with all human opponents,
+    /// `bot_xp_multiplier` with all bot opponents, linearly interpolated in mixed lobbies.
+    fn match_xp_factor(&self, team: Option<super::team::Team>) -> f32 {
+        let (mut total, mut bots) = (0usize, 0usize);
+        for seat in &self.members {
+            if team.is_some() && seat.member.team == team { continue; }
+            total += 1;
+            if seat.member.brain.is_some() { bots += 1; }
+        }
+        if total == 0 || bots == 0 { return 1.0; }
+        let bot_ratio = bots as f32 / total as f32;
+        (1.0 - bot_ratio) + bot_ratio * self.instances.bot_xp_multiplier
     }
 
     fn later_round(&self) -> bool {
@@ -4914,7 +4972,9 @@ impl Instance {
         let spawn_barriers: Vec<_> = enemy_spawn_zones.iter().flatten().cloned().collect();
         // Closed checkpoint doors: routes go around them and no bot steps through.
         let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones(crate::game::time::now())).unwrap_or_default();
-        for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
+        if !closed_doors.is_empty() {
+            for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
+        }
         if let Some(roam) = self.roam.as_mut() { roam.get().set_doors(closed_doors); }
         let headless = self.instances.headless;
         // Attack/defend defenders move only during the countdown; InGame makes every bot active anyway.
@@ -4922,19 +4982,23 @@ impl Instance {
             flow.current(crate::game::time::now()).state == super::match_info::GameModeState::PlayerPreparation);
         let prep_defender = self.escort.as_ref().filter(|e| preparing && e.preparation_started()).map(|e| e.attacker().opponent())
             .or_else(|| self.zone_control.as_ref().filter(|z| preparing && z.preparation_started()).map(|z| z.attacker().opponent()));
+        // Precompute hostile barriers per team and map collision once per tick instead of per bot.
+        let hostile_barriers_by_team: [Vec<_>; 2] = [
+            barriers.iter().filter(|&&(dt, _)| dt.is_some() && dt != Some(team::Team::Alpha)).map(|&(_, d)| d).collect(),
+            barriers.iter().filter(|&&(dt, _)| dt.is_some() && dt != Some(team::Team::Bravo)).map(|&(_, d)| d).collect(),
+        ];
+        let match_collision = self.members.first().and_then(|s| s.member.match_plan().and_then(|plan| collision::for_map(s.member.build, plan.map, opened)));
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }
             let team = seat.member.team;
             let prep_move = team.is_some() && team == prep_defender;
-            let hostile_barriers: Vec<_> = barriers.iter()
-                .filter(|&&(device_team, _)| device_team.is_some() && device_team != team)
-                .map(|&(_, device)| device).collect();
+            let hostile_barriers = team.map_or(&[][..], |t| &hostile_barriers_by_team[t as usize]);
             let forbidden = team.map_or(&[][..], |t| &enemy_spawn_zones[t as usize]);
-            let collision = seat.member.match_plan().and_then(|plan| collision::for_map(seat.member.build, plan.map, opened));
+            let collision = match_collision;
             let roam = self.roam.as_mut().expect("bots roam their match").get();
             let mut timing = headless.then(sim::BotTiming::start);
-            let events = seat.member.bot_input(&snapshots, &hostile_barriers, &devices, forbidden, &spawn_barriers, collision, prep_move,
+            let events = seat.member.bot_input(&snapshots, hostile_barriers, &devices, forbidden, &spawn_barriers, collision, prep_move,
                 |from, to, scale| {
                     let check = || collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale));
                     match &timing { Some(timing) => timing.sight(check), None => check() }

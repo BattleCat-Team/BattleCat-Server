@@ -1,0 +1,80 @@
+services:
+  battlecat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: battlecat-server
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-443}:443/tcp"
+      - "${WS_PORT:-8443}:8443/tcp"
+      - "${KEY_STORE_PORT:-11000}:11000/tcp"
+      - "${PROXY_LIST_PORT:-11001}:11001/tcp"
+      - "${PROXY_PORT:-11005}:11005/tcp"
+      - "${PROXY_PING_PORT:-11006}:11006/udp"
+      - "${SEASON2_PORT:-20002}:20002/udp"
+      - "${SEASON3_PORT:-20003}:20003/udp"
+    environment:
+      SERVER_NAME: "${SERVER_NAME:-BattleCat}"
+      AUTH_MODE: "${AUTH_MODE:-open}"
+      XD_LISTEN_ADDRESS: "0.0.0.0"
+      XD_PUBLIC_ADDRESS: "${XD_PUBLIC_ADDRESS:-127.0.0.1}"
+      PUBLIC_BACKEND_URL: "${PUBLIC_BACKEND_URL:-}"
+      XD_ALLOWED_BUILDS: "${XD_ALLOWED_BUILDS:-all}"
+      XD_MATCH_BOTS: "${XD_MATCH_BOTS:-Random}"
+      XD_MATCH_BOT_XP_MULTIPLIER: "${XD_MATCH_BOT_XP_MULTIPLIER:-0.25}"
+      XD_COLLISION_IMPROVEMENTS: "${XD_COLLISION_IMPROVEMENTS:-true}"
+      XD_GAMESERVER_MAX_WORLDS: "${XD_GAMESERVER_MAX_WORLDS:-256}"
+      XD_GAMESERVER_TICK_RATE: "${XD_GAMESERVER_TICK_RATE:-30}"
+      XD_GAMESERVER_HIT_CHECKS: "${XD_GAMESERVER_HIT_CHECKS:-Block}"
+      XD_FEDERATION_ROLE: "${XD_FEDERATION_ROLE:-standalone}"
+      XD_MONGO_URL: "${XD_MONGO_URL:-}"
+      XD_MONGO_DATABASE: "${XD_MONGO_DATABASE:-battlecat}"
+      XD_REDIS_URL: "${XD_REDIS_URL:-}"
+      XD_CENTRAL_URL: "${XD_CENTRAL_URL:-}"
+      XD_NODE_KEY: "${XD_NODE_KEY:-}"
+      XD_CENTRAL_INSECURE_TLS: "${XD_CENTRAL_INSECURE_TLS:-0}"
+      XD_MAX_XP_PER_MINUTE: "${XD_MAX_XP_PER_MINUTE:-1500}"
+      XD_MAX_MATCH_XP: "${XD_MAX_MATCH_XP:-25000}"
+      XD_MAX_WEAPON_XP_PER_MATCH: "${XD_MAX_WEAPON_XP_PER_MATCH:-15000}"
+      XD_MAX_HOURLY_XP: "${XD_MAX_HOURLY_XP:-60000}"
+      XD_MIN_MATCH_SECONDS: "${XD_MIN_MATCH_SECONDS:-30}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    volumes:
+      - ./data:/app/data:ro
+      - ./server/certs:/app/server/certs
+      - battlecat_data:/app/server/backend/data
+      - battlecat_logs:/app/server/logs
+
+  mongo:
+    image: mongo:7
+    container_name: battlecat-mongo
+    profiles: ["central"]
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: battlecat-redis
+    profiles: ["central"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  battlecat_data:
+  battlecat_logs:
+  mongo_data:
+  redis_data:

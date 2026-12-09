@@ -347,6 +347,7 @@
     ]
   },
   "native": {
+    "playerCollisionTeamCheck": null,
     "eventRegistry": "0x71d0f30",
     "worldInfoSerializer": "0x213d200",
     "worldInfoReset": "0x213e800",

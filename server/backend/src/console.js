@@ -29,6 +29,10 @@ const HELP = [
   "prestige-unlock <profile> <item UID>: spends one Prestige Token to unlock a prestige-locked weapon or gadget",
   "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
   "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
+  "node-create <name>: (central) creates an interconnected node and prints its one-time NodeKey",
+  "node-list: (central) lists registered interconnected nodes and their status",
+  "node-revoke <nodeId> | node-restore <nodeId>: (central) immediately revokes or restores a node key",
+  "node-audit <nodeId|all>: (central) shows recent anti-XP-exploit anomalies",
   "The last argument takes the rest of the line.",
 ];
 const MAX_LINE = 16384;
@@ -54,12 +58,17 @@ function argumentsOf(line, count) {
   return args;
 }
 
-export function createConsole({ address, auth, config, logger, partyService }) {
+export function createConsole({ address, auth, config, logger, partyService, federationStore = null, federationClient = null }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
   const inventory = createInventory(auth, config);
   const progression = createProgression(auth, inventory);
+  const syncMongo = (profile) => federationStore?.syncPlayerProgression(auth, profile);
+  const requireCentral = () => {
+    if (!federationStore) throw new Error("node management commands require [Federation] Role=central");
+    return federationStore;
+  };
   const commands = {
     "debug-profile": (name) => {
       const user = auth.debugProfile(name);
@@ -71,7 +80,15 @@ export function createConsole({ address, auth, config, logger, partyService }) {
     },
     help: () => HELP,
     players: () => inventory.players(),
-    session: (sessionId, profile, build) => (auth.checkGameSession(sessionId, profile, build), {}),
+    session: async (sessionId, profile, build) => {
+      if (federationClient) {
+        const res = await federationClient.verifySession(sessionId, profile, build);
+        if (!res.valid) throw new Error(res.message || "invalid_session");
+        return {};
+      }
+      auth.checkGameSession(sessionId, profile, build);
+      return {};
+    },
     "social-state": (profile, build) => {
       if (!partyService || !auth.findAccount(profile) || !auth.activeBuilds().includes(build))
         throw new Error("Unknown profile or build");
@@ -84,21 +101,52 @@ export function createConsole({ address, auth, config, logger, partyService }) {
     delete: (profile) => (inventory.remove(profile), {}),
     ban: (profile) => (inventory.ban(profile, true), {}),
     unban: (profile) => (inventory.ban(profile, false), {}),
-    player: (profile, build) => inventory.player(profile, build),
+    player: async (profile, build) => {
+      if (federationClient) {
+        const snap = await federationClient.fetchPlayerSnapshot(profile, build);
+        return snap.player;
+      }
+      return inventory.player(profile, build);
+    },
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
     "select-loadout": (profile, build, kind, value) => (inventory.selectLoadout(profile, build, kind, value), {}),
-    progression: (profile, build) => progression.get(profile, build),
-    "match-complete": (profile, json) => progression.recordMatch(profile, json),
-    "grant-xp": (profile, amount) => progression.grantXp(profile, amount),
-    "legacy-opt-in": (profile, group) => progression.legacyOptIn(profile, group),
-    "relock-challenges": (profile) => progression.relockChallenges(profile),
-    "grant-weapon-xp": (profile, weaponUid, amount) => progression.grantWeaponXp(profile, weaponUid, amount),
-    "grant-character-xp": (profile, character, amount) => progression.grantCharacterXp(profile, character, amount),
-    "prestige-start": (profile, build) => progression.startPrestige(profile, build),
-    "prestige-unlock": (profile, itemUid) => progression.unlockPrestigeGear(profile, itemUid),
-    "grant-prestige-xp": (profile, amount) => progression.grantPrestigeXp(profile, amount),
-    "reset-progression": (profile, spec) => progression.reset(profile, spec),
+    progression: async (profile, build) => {
+      if (federationClient) {
+        const snap = await federationClient.fetchPlayerSnapshot(profile, build);
+        return snap.progression;
+      }
+      return progression.get(profile, build);
+    },
+    "match-complete": async (profile, json) => {
+      if (federationClient) {
+        const parsed = JSON.parse(json);
+        const res = await federationClient.reportMatch({
+          profileId: profile,
+          matchId: parsed?.lastMatchResult?.matchId ?? "",
+          match: parsed,
+          requireNonce: false,
+        });
+        return res.delta;
+      }
+      const delta = progression.recordMatch(profile, json);
+      syncMongo(profile);
+      return delta;
+    },
+    "grant-xp": (profile, amount) => { const r = progression.grantXp(profile, amount); syncMongo(profile); return r; },
+    "legacy-opt-in": (profile, group) => { const r = progression.legacyOptIn(profile, group); syncMongo(profile); return r; },
+    "relock-challenges": (profile) => { const r = progression.relockChallenges(profile); syncMongo(profile); return r; },
+    "grant-weapon-xp": (profile, weaponUid, amount) => { const r = progression.grantWeaponXp(profile, weaponUid, amount); syncMongo(profile); return r; },
+    "grant-character-xp": (profile, character, amount) => { const r = progression.grantCharacterXp(profile, character, amount); syncMongo(profile); return r; },
+    "prestige-start": (profile, build) => { const r = progression.startPrestige(profile, build); syncMongo(profile); return r; },
+    "prestige-unlock": (profile, itemUid) => { const r = progression.unlockPrestigeGear(profile, itemUid); syncMongo(profile); return r; },
+    "grant-prestige-xp": (profile, amount) => { const r = progression.grantPrestigeXp(profile, amount); syncMongo(profile); return r; },
+    "reset-progression": (profile, spec) => { const r = progression.reset(profile, spec); syncMongo(profile); return r; },
+    "node-create": (name) => requireCentral().createNode(name),
+    "node-list": () => requireCentral().listNodes(),
+    "node-revoke": (nodeId) => requireCentral().revokeNode(nodeId),
+    "node-restore": (nodeId) => requireCentral().restoreNode(nodeId),
+    "node-audit": (nodeId) => requireCentral().auditAnomalies(nodeId === "all" ? null : nodeId),
   };
 
   function run(line) {
@@ -114,6 +162,7 @@ export function createConsole({ address, auth, config, logger, partyService }) {
 
   const server = net.createServer((socket) => {
     let buffer = "";
+    let chain = Promise.resolve();
     socket.setEncoding("utf8");
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk) => {
@@ -124,10 +173,13 @@ export function createConsole({ address, auth, config, logger, partyService }) {
         // A web page can reach loopback ports; its HTTP request must not run the body's lines as commands.
         if (HTTP_REQUEST.test(line)) { socket.destroy(); return; }
         buffer = buffer.slice(end + 1);
-        let answer;
-        try { answer = `ok ${JSON.stringify(run(line))}\n`; }
-        catch (error) { answer = `error ${error.message}\n`; }
-        socket.write(answer);
+        chain = chain.then(async () => {
+          if (socket.destroyed) return;
+          let answer;
+          try { answer = `ok ${JSON.stringify(await run(line))}\n`; }
+          catch (error) { answer = `error ${error.message}\n`; }
+          if (!socket.destroyed) socket.write(answer);
+        });
       }
       if (exceedsLineLimit(buffer)) socket.destroy();
     });
