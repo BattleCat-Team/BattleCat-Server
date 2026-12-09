@@ -60,13 +60,16 @@ test("anti-exploit blocks replay attacks and clamps excessive or short-match XP"
 
 test("federation store creates, authenticates, revokes, restores, and auto-quarantines nodes", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-fed-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
   const store = await createFederationStore({
     directory: dir,
     federation: { role: "central", mongoUrl: "", redisUrl: "", mongoDatabase: "battlecat" },
   });
-  t.after(() => store.close());
+  // Close the database before removing its directory; on Windows the WAL -shm mapping lingers a
+  // moment after close, so retry the removal until the OS releases it (otherwise EPERM).
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
 
   const created = store.createNode("EU-Frankfurt-1");
   assert.ok(created.key.startsWith("bc_node_"));
