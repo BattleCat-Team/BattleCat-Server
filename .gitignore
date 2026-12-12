@@ -47,6 +47,7 @@ certs/
 /out/
 /output/
 /data/navigation/
+/data/packs/
 /vs2026/build/
 /vs2026/x64/
 **/build-*/

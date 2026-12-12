@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -10,7 +11,12 @@ use std::thread;
 
 use eframe::egui;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const SCRIPTS: [&str; 2] = ["Start-Server.bat", "start_services.bat"];
+#[cfg(not(windows))]
+const SCRIPTS: [&str; 2] = ["Start-Server.sh", "start_services.sh"];
 const OUTPUT_LINES: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,13 +40,25 @@ impl Services {
     }
 
     pub fn start(&mut self, server: &Path, ctx: &egui::Context) -> Result<(), String> {
-        // A package has Start-Server.bat; a source checkout's server folder has start_services.bat.
-        let script = ["Start-Server.bat", "start_services.bat"].iter().map(|name| server.join(name)).find(|path| path.is_file())
+        // A package has Start-Server.bat/.sh; a source checkout's server folder has start_services.bat/.sh.
+        let script = SCRIPTS.iter().map(|name| server.join(name)).find(|path| path.is_file())
             .ok_or_else(|| format!("no start script in {}", server.display()))?;
-        let mut child = Command::new("cmd").arg("/d").arg("/c").arg(&script).current_dir(server)
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd");
+            command.arg("/d").arg("/c").arg(&script).creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.arg(&script);
+            command
+        };
+        let mut child = command.current_dir(server)
             .env("BATTLECAT_NO_PAUSE", "1").env("BATTLECAT_STOP_ON_STDIN_END", "1")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW).spawn().map_err(|error| format!("{}: {error}", script.display()))?;
+            .spawn().map_err(|error| format!("{}: {error}", script.display()))?;
         self.output.lock().expect("service output").clear();
         forward(child.stdout.take().expect("piped stdout"), self.output.clone(), ctx.clone());
         forward(child.stderr.take().expect("piped stderr"), self.output.clone(), ctx.clone());

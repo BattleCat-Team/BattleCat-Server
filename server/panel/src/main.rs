@@ -1,5 +1,5 @@
 //! BattleCat server panel. Buttons and the Advanced console use the same admin commands.
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod admin;
 mod app;

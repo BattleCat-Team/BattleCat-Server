@@ -1773,23 +1773,57 @@ fn duration(seconds: u64) -> String {
 }
 
 fn clock() -> String {
-    #[repr(C)]
-    #[derive(Default)]
-    struct SystemTime {
-        year: u16,
-        month: u16,
-        day_of_week: u16,
-        day: u16,
-        hour: u16,
-        minute: u16,
-        second: u16,
-        milliseconds: u16,
-    }
-    unsafe extern "system" {
-        fn GetLocalTime(time: *mut SystemTime);
-    }
-    let mut time = SystemTime::default();
-    // SAFETY: GetLocalTime only writes the SYSTEMTIME it is given.
-    unsafe { GetLocalTime(&mut time) };
-    format!("{:02}:{:02}:{:02}", time.hour, time.minute, time.second)
+    #[cfg(windows)]
+    let (hour, minute, second) = {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(time: *mut SystemTime);
+        }
+        let mut time = SystemTime::default();
+        // SAFETY: GetLocalTime only writes the SYSTEMTIME it is given.
+        unsafe { GetLocalTime(&mut time) };
+        (time.hour, time.minute, time.second)
+    };
+    #[cfg(not(windows))]
+    let (hour, minute, second) = {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Tm {
+            sec: i32,
+            min: i32,
+            hour: i32,
+            mday: i32,
+            mon: i32,
+            year: i32,
+            wday: i32,
+            yday: i32,
+            isdst: i32,
+            gmtoff: i64,
+            zone: *const u8,
+        }
+        unsafe extern "C" {
+            fn time(timer: *mut i64) -> i64;
+            fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        }
+        let mut now = 0i64;
+        let mut tm = Tm::default();
+        // SAFETY: time/localtime_r only touch the buffers given to them.
+        unsafe {
+            time(&mut now);
+            localtime_r(&now, &mut tm);
+        }
+        (tm.hour as u16, tm.min as u16, tm.sec as u16)
+    };
+    format!("{:02}:{:02}:{:02}", hour, minute, second)
 }
