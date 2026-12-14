@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PASSWORD_LENGTH, hashPassword, validPassword, verifyPassword } from "./passwords.js";
+import { createDiscordOAuth } from "./discord.js";
 import { openAccountStore } from "./store.js";
 import tickets from "./tickets.cjs";
 import buildPolicy from "../build-policy.cjs";
@@ -33,10 +34,14 @@ function userInfo(account) {
 }
 
 export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, sessionSeconds = 86400,
+  discord = null, discordFetch = globalThis.fetch,
   now = () => Math.floor(Date.now() / 1000), presenceChanged = () => {} }) {
-  if (!["open", "accounts"].includes(mode)) throw new Error("Server mode must be 'open' or 'accounts'");
+  if (!["open", "accounts", "discord"].includes(mode)) throw new Error("Server mode must be 'open', 'accounts' or 'discord'");
   if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds < 60 || sessionSeconds > 604800)
     throw new Error("Session lifetime must be between 60 seconds and seven days");
+  const discordOAuth = mode === "discord"
+    ? createDiscordOAuth({ config: discord ?? {}, AuthError, now, fetchImpl: discordFetch })
+    : null;
   const builds = buildPolicy.parseAllowedBuilds(allowedBuilds);
   const store = openAccountStore(directory);
   let issuer;
@@ -103,7 +108,12 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   }
 
   function requireAccounts() {
-    if (mode !== "accounts") throw new AuthError(409, "mode_mismatch", "This server uses free profiles. Connect with a player name.");
+    if (mode === "open") throw new AuthError(409, "mode_mismatch", "This server uses free profiles. Connect with a player name.");
+    if (mode !== "accounts") throw new AuthError(409, "mode_mismatch", "This server requires Discord sign-in.");
+  }
+
+  function requireDiscord() {
+    if (mode !== "discord") throw new AuthError(409, "mode_mismatch", "This server does not use Discord sign-in.");
   }
 
   function startSession(account) {
@@ -118,7 +128,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
 
   function openProfile(username, address) {
     if (closed) throw new Error("Account service is closed");
-    if (mode !== "open") throw new AuthError(403, "authentication_required", "This server requires account authentication.");
+    if (mode !== "open") throw new AuthError(403, "authentication_required",
+      mode === "discord" ? "This server requires Discord authentication." : "This server requires account authentication.");
     if (address !== undefined) throttle(address);
     if (typeof username !== "string" || !username.isWellFormed())
       throw new AuthError(400, "invalid_username", "Choose a player name.");
@@ -134,10 +145,32 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     publicKey: issuer.publicPem,
     mode,
     info() {
-      return { serverId: state.serverId, allowedBuilds: builds, authentication: { mode, methods: mode === "open" ? ["name"] : ["session", "password"],
+      const methods = mode === "open" ? ["name"]
+        : mode === "discord" ? ["session", "discord"]
+        : ["session", "password"];
+      return { serverId: state.serverId, allowedBuilds: builds, authentication: { mode, methods,
         registrationEnabled: mode === "accounts" && registrationEnabled } };
     },
     connect(username, address) { return startSession(openProfile(username, address)); },
+    discordStart(address) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      if (address !== undefined) throttle(address);
+      return discordOAuth.startFlow();
+    },
+    async discordExchange(code, oauthState, address) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      if (address !== undefined) throttle(address);
+      const { discordId, username } = await discordOAuth.exchangeCode(code, oauthState);
+      if (closed) throw new Error("Account service is closed");
+      if (store.currentEpoch() !== state.epoch)
+        throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
+      const account = store.upsertDiscordAccount(discordId, username, now());
+      if (!account || account.banned)
+        throw new AuthError(403, "account_unavailable", "This account is unavailable.");
+      return startSession(account);
+    },
     // Loopback debug setup creates no login session and consumes no public login budget.
     debugProfile(username) { return userInfo(openProfile(username)); },
     async register(username, password, address) {

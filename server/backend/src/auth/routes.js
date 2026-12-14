@@ -31,13 +31,22 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     return { status: 200, body: auth.userName(bearer(headers), user[1]) };
   }
   const methods = { "/connect": "POST", "/register": "POST", "/login": "POST", "/session": "GET", "/logout": "POST",
-    "/logout-all": "POST", "/password": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST" };
+    "/logout-all": "POST", "/password": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST",
+    "/discord/start": "POST", "/discord/exchange": "POST" };
   if (!Object.hasOwn(methods, route)) return { status: 404, body: { error: "route_not_found" } };
   if (methods[route] !== method) return { status: 405, headers: { allow: methods[route] }, body: { error: "method_not_allowed" } };
   if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
   if (route === "/connect") {
     const { username } = jsonBody(body, headers, ["username"]);
     return { status: 200, body: auth.connect(username, address) };
+  }
+  if (route === "/discord/start") {
+    jsonBody(body, headers, []);
+    return { status: 200, body: auth.discordStart(address) };
+  }
+  if (route === "/discord/exchange") {
+    const { code, state } = jsonBody(body, headers, ["code", "state"]);
+    return { status: 200, body: await auth.discordExchange(code, state, address) };
   }
   if (route === "/register" || route === "/login") {
     const { username, password } = jsonBody(body, headers, ["username", "password"]);

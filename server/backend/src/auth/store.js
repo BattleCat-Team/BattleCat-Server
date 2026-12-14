@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 10) throw new Error("The account database was created by a newer server version");
+    if (version > 11) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -169,6 +169,13 @@ export function openAccountStore(directory) {
       db.prepare("UPDATE friendships SET last_modified_at = ?").run(Date.now());
       db.exec("PRAGMA user_version = 10");
     }
+    if (version < 11) {
+      db.exec(`CREATE TABLE IF NOT EXISTS discord_links (
+          discord_id TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE
+        ) STRICT;
+        PRAGMA user_version = 11;`);
+    }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -266,6 +273,29 @@ export function openAccountStore(directory) {
           (id, username, username_key, password_hash, created_at, kind) VALUES (?, ?, ?, '', ?, 'open')`)
           .run(randomUUID(), username, key, now);
         return byName.get(key);
+      },
+      upsertDiscordAccount(discordId, preferredUsername, now) {
+        return transaction(() => {
+          const linked = db.prepare("SELECT account_id FROM discord_links WHERE discord_id = ?").get(discordId);
+          if (linked) return byId.get(linked.account_id);
+          const id = randomUUID();
+          const suffix = discordId.slice(-4);
+          let username = preferredUsername;
+          let key = `account/${username.toLowerCase()}`;
+          if (byName.get(key)) {
+            username = `${preferredUsername}_${suffix}`;
+            key = `account/${username.toLowerCase()}`;
+          }
+          for (let attempt = 0; byName.get(key); attempt += 1) {
+            username = `${preferredUsername}_${suffix}_${attempt + 1}`;
+            key = `account/${username.toLowerCase()}`;
+          }
+          db.prepare(`INSERT INTO accounts
+            (id, username, username_key, password_hash, created_at, kind) VALUES (?, ?, ?, '', ?, 'account')`)
+            .run(id, username, key, now);
+          db.prepare("INSERT INTO discord_links (discord_id, account_id) VALUES (?, ?)").run(discordId, id);
+          return byId.get(id);
+        });
       },
       configureMode(mode, now) {
         return transaction(() => {

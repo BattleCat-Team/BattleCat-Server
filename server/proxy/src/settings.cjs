@@ -37,7 +37,7 @@ function loadSettings(env = process.env) {
   };
   gameServerEndpoint(fallbackGameServer);
   const authMode = env.AUTH_MODE || "open";
-  if (!["open", "accounts"].includes(authMode)) throw Error("AUTH_MODE must be 'open' or 'accounts'");
+  if (!["open", "accounts", "discord"].includes(authMode)) throw Error("AUTH_MODE must be 'open', 'accounts' or 'discord'");
   return Object.freeze({
     listenAddress: env.XD_LISTEN_ADDRESS || "127.0.0.1",
     publicAddress: env.XD_PUBLIC_ADDRESS || "127.0.0.1",

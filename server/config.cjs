@@ -11,6 +11,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const unlockValues = Object.create(null);
   const developerValues = Object.create(null);
   const federationValues = Object.create(null);
+  const discordValues = Object.create(null);
   let section = "";
   if (fs.existsSync(filename)) {
     for (const raw of fs.readFileSync(filename, "utf8").split(/\r?\n/)) {
@@ -24,6 +25,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       if (section === "unlocks") unlockValues[key] = setting;
       else if (section === "developer") developerValues[key.toLowerCase()] = setting;
       else if (section === "federation") federationValues[key.toLowerCase()] = setting;
+      else if (section === "discord") discordValues[key.toLowerCase()] = setting;
       else values[key.toLowerCase()] = setting;
     }
   }
@@ -46,7 +48,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     return setting === "true" || setting === "1";
   };
   const mode = value("Mode", "AUTH_MODE", "open");
-  if (!["open", "accounts"].includes(mode)) throw new Error("Mode must be 'open' or 'accounts'");
+  if (!["open", "accounts", "discord"].includes(mode)) throw new Error("Mode must be 'open', 'accounts' or 'discord'");
   const listenAddress = value("ListenAddress", "XD_LISTEN_ADDRESS", "127.0.0.1");
   const publicAddress = value("PublicAddress", "XD_PUBLIC_ADDRESS", "127.0.0.1");
   if (!net.isIPv4(listenAddress)) throw new Error("ListenAddress must be an IPv4 bind address");
@@ -175,6 +177,30 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const logDirectory = path.resolve(directory, value("LogDirectory", "XD_LOG_DIR", "logs"));
   const logLevel = value("Level", "LOG_LEVEL", "info");
   if (!["debug", "info", "warn", "error"].includes(logLevel)) throw new Error("Level must be debug, info, warn or error");
+  const discordValue = (name, env, fallback) => environment[env] ?? discordValues[name.toLowerCase()] ?? fallback;
+  const rawDiscordRoles = String(discordValue("RoleIDs", "DISCORD_ROLE_IDS", environment.DISCORD_ROLE_ID ?? "")).trim();
+  const discordRoleIds = Object.freeze([...new Set(rawDiscordRoles.split(",").map(id => id.trim()).filter(Boolean))]);
+  const discordRedirectUri = String(discordValue("RedirectURI", "DISCORD_REDIRECT_URI", "http://127.0.0.1:48291/callback")).trim() || "http://127.0.0.1:48291/callback";
+  const discord = Object.freeze({
+    clientId: String(discordValue("ClientID", "DISCORD_CLIENT_ID", "")).trim(),
+    clientSecret: String(discordValue("ClientSecret", "DISCORD_CLIENT_SECRET", "")).trim(),
+    guildId: String(discordValue("GuildID", "DISCORD_GUILD_ID", "")).trim(),
+    roleIds: discordRoleIds,
+    redirectUri: discordRedirectUri,
+  });
+  if (mode === "discord") {
+    if (!discord.clientId) throw new Error("[Discord] ClientID is required when Mode=discord");
+    if (!discord.clientSecret) throw new Error("[Discord] ClientSecret is required when Mode=discord");
+    if (!/^\d{17,22}$/u.test(discord.guildId)) throw new Error("[Discord] GuildID must be a Discord server ID (snowflake)");
+    for (const roleId of discord.roleIds) {
+      if (!/^\d{17,22}$/u.test(roleId)) throw new Error(`[Discord] Invalid role ID in RoleIDs: ${roleId}`);
+    }
+    const parsedRedirect = URL.canParse(discord.redirectUri) ? new URL(discord.redirectUri) : null;
+    const loopback = parsedRedirect?.protocol === "http:" && parsedRedirect.hostname === "127.0.0.1" && Boolean(parsedRedirect.port);
+    const secure = parsedRedirect?.protocol === "https:";
+    if (!parsedRedirect || (!loopback && !secure) || parsedRedirect.username || parsedRedirect.password || parsedRedirect.search || parsedRedirect.hash)
+      throw new Error("[Discord] RedirectURI must be http://127.0.0.1:<port>/<path> or an HTTPS URL without credentials or query");
+  }
   const backend = Object.freeze({
     host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks,
     unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name, discordUrl, githubUrl,
@@ -195,6 +221,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     consoleAddress: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
     useTls: true,
     federation,
+    discord,
     botXpMultiplier,
     collisionImprovements,
   });
@@ -204,7 +231,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, collisionImprovements, federation, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, collisionImprovements, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -228,6 +255,11 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     PORT: String(settings.backendPort),
     WS_PORT: String(settings.wsPort),
     AUTH_MODE: settings.mode,
+    DISCORD_CLIENT_ID: settings.discord.clientId,
+    DISCORD_CLIENT_SECRET: settings.discord.clientSecret,
+    DISCORD_GUILD_ID: settings.discord.guildId,
+    DISCORD_ROLE_IDS: settings.discord.roleIds.join(","),
+    DISCORD_REDIRECT_URI: settings.discord.redirectUri,
     XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
     XD_UNLOCKS: settings.unlocks.join(","),
     XD_UNRELEASED_STORE_ITEMS: String(settings.developer.unreleasedStoreItems),
