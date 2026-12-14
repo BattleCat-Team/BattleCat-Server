@@ -980,8 +980,9 @@ impl Member {
         Some((label, reply))
     }
 
-    /// Why the player may not select a loadout: it uses gear an active Prestige track locks, or an
-    /// unearned challenge reward. Such loadouts are still shown so the player keeps the setup.
+    /// Why the player may not select a loadout: a custom loadout uses gear an active Prestige track
+    /// locks, or an unearned challenge reward. Preset loadouts remain usable even when they include
+    /// locked gear, matching the original server.
     fn loadout_lock(&self, loadout: loadout::LoadoutId) -> Option<&'static str> {
         let prestige = &self.player.progression.prestige;
         let (primary, secondary, gadget, items) = match loadout {
@@ -993,12 +994,7 @@ impl Member {
                     .chain([l.skill, l.gadget]).collect();
                 (l.primary.item, l.secondary.item, Some(l.gadget), items)
             }
-            loadout::LoadoutId::Preset(id) => {
-                let preset = crate::content::get().loadouts.iter().find(|l| l.id == id)?;
-                let items = [Some(preset.primary.item_type), Some(preset.secondary.item_type), preset.gadget].into_iter().flatten().collect();
-                (preset.primary.item_type, preset.secondary.item_type, preset.gadget, items)
-            }
-            loadout::LoadoutId::Admin => return None,
+            loadout::LoadoutId::Preset(_) | loadout::LoadoutId::Admin => return None,
         };
         if prestige.is_prestiging && (prestige.is_locked(primary) || prestige.is_locked(secondary) || gadget.is_some_and(|g| prestige.is_locked(g))) {
             return Some("loadout contains prestige-locked gear");
@@ -1119,6 +1115,15 @@ mod tests {
         assert_eq!(member.custom_loadout(1).loadout.secondary.item, locked, "the loadout is still sent");
         assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(1)), Some("loadout contains a locked challenge reward"));
         assert_eq!(member.loadout_lock(loadout::LoadoutId::Custom(0)), None);
+        // Preset loadouts containing locked weapons or gadgets remain selectable.
+        let preset = &crate::content::get().loadouts[0];
+        let mut preset_player = PlayerData::default();
+        preset_player.challenge_locked.insert(preset.primary.item_type);
+        if let Some(gadget) = preset.gadget { preset_player.challenge_locked.insert(gadget); }
+        preset_player.progression.prestige.is_prestiging = true;
+        let preset_member = Member::new(build, world, IdTable::default(), Admission::new(&[0; 32], &build.app_build_id, "test-auth"),
+            EventLog::open(&folder).unwrap(), 2, practice::Settings::default(), preset_player, playlists::defaults(build));
+        assert_eq!(preset_member.loadout_lock(loadout::LoadoutId::Preset(preset.id)), None);
     }
 
     #[test]

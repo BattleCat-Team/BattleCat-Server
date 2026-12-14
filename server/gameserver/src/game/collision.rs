@@ -758,6 +758,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the installed data packs"]
+    fn dumbo_b_point_container_and_side_route_cars_block_sight_and_shots() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision/season3/brooklyn.bccol");
+        let world = Collision::new(read_triangles(&std::fs::read(&path).unwrap()).unwrap());
+        // Domination B-point shipping container walls (previously rotated flat onto the floor).
+        for z in [1690.0f32, 1691.5, 1693.0] {
+            for y in [1.0f32, 1.5, 2.0] {
+                assert!(world.blocked([1546.0, y, z], [1558.0, y, z], Query::Sight),
+                    "B-point shipping container must block sight at y={y}, z={z}");
+                assert!(world.blocked([1546.0, y, z], [1558.0, y, z], Query::Shot),
+                    "B-point shipping container must block shots at y={y}, z={z}");
+            }
+        }
+        // Side-route vehicles (previously omitted because their collision lives in .mcompoundnode).
+        for (name, x, y, z) in [
+            ("taxi_west", 1509.5f32, 1.0f32, 1658.5f32),
+            ("fireengine", 1530.0, 1.0, 1656.4),
+            ("suv_south", 1538.1, 1.0, 1649.4),
+            ("suv_north", 1538.5, 1.0, 1721.7),
+            ("taxi_south", 1559.6, 1.0, 1650.7),
+            ("light_truck", 1597.5, 1.0, 1633.3),
+        ] {
+            assert!(world.blocked([x - 4.0, y, z], [x + 4.0, y, z], Query::Sight),
+                "Dumbo {name} at ({x}, {y}, {z}) must block sight");
+            assert!(world.blocked([x - 4.0, y, z], [x + 4.0, y, z], Query::Shot),
+                "Dumbo {name} at ({x}, {y}, {z}) must block shots");
+        }
+    }
+
+    #[test]
     fn the_hierarchy_finds_the_same_hits_as_testing_every_triangle() {
         // A deterministic field of small triangles.
         let mut seed = 12345u32;

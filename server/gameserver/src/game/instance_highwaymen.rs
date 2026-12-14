@@ -1,9 +1,121 @@
 use super::*;
 use super::super::skills::ballistic::{distance, soldier};
 
+/// A hostile defensive barrier (Mag Barrier) or Aegis dome intercepted along a segment.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DefenseHit {
+    Barrier { owner: usize, fraction: f32, distance: f32, point: [f32; 3] },
+    Aegis { owner: usize, fraction: f32, distance: f32, point: [f32; 3] },
+}
+
+impl DefenseHit {
+    pub(super) fn fraction(&self) -> f32 {
+        match *self {
+            Self::Barrier { fraction, .. } | Self::Aegis { fraction, .. } => fraction,
+        }
+    }
+
+    pub(super) fn distance(&self) -> f32 {
+        match *self {
+            Self::Barrier { distance, .. } | Self::Aegis { distance, .. } => distance,
+        }
+    }
+
+    pub(super) fn point(&self) -> [f32; 3] {
+        match *self {
+            Self::Barrier { point, .. } | Self::Aegis { point, .. } => point,
+        }
+    }
+}
+
+/// Ray-sphere entry intersection for a segment `from -> to` starting strictly outside the sphere.
+/// Returns `(fraction, distance, point)` when the segment enters the sphere.
+fn segment_enters_sphere(from: [f32; 3], to: [f32; 3], center: [f32; 3], radius: f32) -> Option<(f32, f32, [f32; 3])> {
+    let oc = [from[0] - center[0], from[1] - center[1], from[2] - center[2]];
+    let c = oc[0] * oc[0] + oc[1] * oc[1] + oc[2] * oc[2] - radius * radius;
+    if c <= 0. { return None; } // Shots originating inside the dome pass out freely.
+    let seg = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let len = (seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2]).sqrt();
+    if len <= 1e-6 { return None; }
+    let dir = [seg[0] / len, seg[1] / len, seg[2] / len];
+    let b = oc[0] * dir[0] + oc[1] * dir[1] + oc[2] * dir[2];
+    let disc = b * b - c;
+    if disc < 0. { return None; }
+    let t = -b - disc.sqrt();
+    if t <= 0. || t > len { return None; }
+    let fraction = t / len;
+    let point = [from[0] + seg[0] * fraction, from[1] + seg[1] * fraction, from[2] + seg[2] * fraction];
+    Some((fraction, t, point))
+}
+
 impl Instance {
+    /// Whether `player`'s raised handheld shield (Blitz Shield / GSK Flash Shield) faces `origin`.
+    pub(super) fn shield_blocks_origin(player: &super::super::player::Player, origin: [f32; 3]) -> bool {
+        if player.abilities.shield_part().is_none() { return false; }
+        let feet = player.position.position;
+        let to_source = [origin[0] - feet[0], origin[2] - feet[2]];
+        let len = to_source[0].hypot(to_source[1]).max(1e-4);
+        let hdg = player.position.angle;
+        (hdg.sin() * to_source[0] + hdg.cos() * to_source[1]) / len > 0.15
+    }
+
+    /// Credits Blocking support score when a raised handheld shield absorbs a hit.
+    pub(super) fn credit_shield_block(&mut self, source: usize, victim: usize, amount: f32) {
+        if amount <= 0. { return; }
+        let source_conn = self.members[source].member.conn();
+        let savior = self.saved_teammate(victim, source_conn);
+        self.credit_support(self.members[victim].member.conn(), score_feedback::Kind::Blocking, source_conn, amount, savior);
+    }
+
+    /// Finds the earliest hostile Mag Barrier or Aegis dome crossed by `from -> to`.
+    pub(super) fn segment_defense_hit(&self, team: Option<team::Team>, ignore_owner: Option<usize>, from: [f32; 3], to: [f32; 3]) -> Option<DefenseHit> {
+        let team = team?;
+        let mut best: Option<DefenseHit> = None;
+        let mut consider = |hit: DefenseHit| {
+            if best.is_none_or(|prev| hit.fraction() < prev.fraction()) {
+                best = Some(hit);
+            }
+        };
+        for (index, seat) in self.members.iter().enumerate() {
+            if ignore_owner == Some(index) { continue; }
+            let Some(gameplay) = &seat.member.gameplay else { continue; };
+            let player = &gameplay.player;
+            if let Some(device) = player.abilities.deployment
+                && device.blocking()
+                && device.team(seat.member.team).is_some_and(|device_team| device_team != team)
+                && let Some((fraction, dist)) = device.hit_segment(from, to)
+            {
+                let point = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * fraction);
+                consider(DefenseHit::Barrier { owner: index, fraction, distance: dist, point });
+            }
+            if player.alive()
+                && seat.member.team.is_some_and(|dome_team| dome_team != team)
+                && player.abilities.equipped.and_then(|e| e.object()).is_some()
+            {
+                let center = above(player.position.position, 1.0);
+                if let Some((fraction, dist, point)) = segment_enters_sphere(from, to, center, AEGIS_DOME_RADIUS) {
+                    consider(DefenseHit::Aegis { owner: index, fraction, distance: dist, point });
+                }
+            }
+        }
+        best
+    }
+
+    pub(super) fn damage_defense_hit(&mut self, source: usize, hit: DefenseHit, amount: f32, weapon: Id) {
+        if amount <= 0. { return; }
+        match hit {
+            DefenseHit::Barrier { owner, .. } => self.damage_deployment(source, owner, amount, weapon),
+            DefenseHit::Aegis { owner, .. } => self.damage_skill_object(source, owner, amount, weapon),
+        }
+    }
+
     pub(super) fn turrets(&mut self) {
         let opened = self.opened_checkpoints();
+        let smoke_clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
+            let (build, now) = (seat.member.build, seat.member.server_clock());
+            let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
+            clouds.into_iter().map(move |(at, item, _)| (at, build.smoke_clouds[&item]))
+        }).collect();
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
             let now = member.server_clock();
@@ -25,7 +137,9 @@ impl Instance {
                 // in front of the body must not hide a soldier whose head stands in the open.
                 let map = collision?;
                 let impact = [BODY_HEIGHT, EYE_HEIGHT, 0.6].into_iter().map(|height| above(player.position.position, height))
-                    .find(|&point| !map.blocked(origin, point, Query::Sight) && !map.blocked(origin, point, Query::Shot))?;
+                    .find(|&point| !map.blocked(origin, point, Query::Sight)
+                        && !map.blocked(origin, point, Query::Shot)
+                        && !smoke_clouds.iter().any(|&(at, cloud)| cloud.hides(at, origin, point)))?;
                 let range = distance(origin, impact);
                 (range <= turret.range).then_some((index, impact, range))
             }).min_by(|a, b| a.2.total_cmp(&b.2));
@@ -54,21 +168,26 @@ impl Instance {
             let Some(deployment) = self.members[owner].member.gameplay.as_mut().and_then(|g| g.player.abilities.deployment.as_mut()) else { continue; };
             let Some(end) = ray.filter(|_| deployment.take_turret_shot(now)) else { continue; };
             if collision.is_some_and(|map| map.blocked(origin, end, Query::Shot)) { continue; }
-            // A hostile blocking device (Mag Barrier) stops the round before the soldier behind it.
-            let barrier = self.members.iter().enumerate().filter_map(|(index, seat)| {
-                let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
-                if index == owner || !device.blocking() || device.team(seat.member.team).is_none_or(|device_team| Some(device_team) == team) { return None; }
-                device.hit_segment(origin, end).map(|(fraction, distance)| (index, fraction, distance))
-            }).min_by(|a, b| a.1.total_cmp(&b.1));
+            // A hostile Mag Barrier or Aegis dome stops the round before the soldier behind it.
+            let defense = self.segment_defense_hit(team, Some(owner), origin, end);
             let soldier_hit = target.and_then(|(victim, impact, range)| {
                 soldier(origin, end, self.members[victim].member.gameplay.as_ref().expect("target").player.position.position, super::super::skills::turret::BODY_MARGIN)
                     .map(|fraction| (victim, impact, range, fraction))
             });
-            match (barrier, soldier_hit) {
-                (Some((index, fraction, distance)), hit) if hit.is_none_or(|(.., soldier_fraction)| fraction < soldier_fraction) =>
-                    self.damage_deployment(source, index, turret.damage_at(distance), weapon),
-                (_, Some((victim, impact, range, _))) => self.damage_player(source, victim, weapon, PlayerHit {
-                    origin, impact, part: TargetPart::Body, amount: turret.damage_at(range), rewind: 0, melee: false, hard_headed: false }),
+            match (defense, soldier_hit) {
+                (Some(hit), soldier) if soldier.is_none_or(|(.., soldier_fraction)| hit.fraction() < soldier_fraction) =>
+                    self.damage_defense_hit(source, hit, turret.damage_at(hit.distance()), weapon),
+                (_, Some((victim, impact, range, _))) => {
+                    let amount = turret.damage_at(range);
+                    let blocked = self.members[victim].member.gameplay.as_ref()
+                        .is_some_and(|g| Self::shield_blocks_origin(&g.player, origin));
+                    if blocked {
+                        self.credit_shield_block(source, victim, amount);
+                    } else {
+                        self.damage_player(source, victim, weapon, PlayerHit {
+                            origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
+                    }
+                }
                 _ => {}
             }
         }
@@ -91,7 +210,11 @@ impl Instance {
                     let from = flight.position;
                     let to = flight.advance(now);
                     let wall = collision.and_then(|map| map.contact(from, to, Query::Shot));
-                    let end = wall.map_or(to, |(point, _)| point);
+                    let mut end = wall.map_or(to, |(point, _)| point);
+                    let defense = self.segment_defense_hit(team, None, from, end);
+                    if let Some(hit) = defense {
+                        end = hit.point();
+                    }
                     if blast && self.ads_catch_segment(source, from, end, collision) {
                         finished = true;
                         break;
@@ -109,8 +232,19 @@ impl Instance {
                         let impact = std::array::from_fn(|i| from[i] + (end[i] - from[i]) * fraction);
                         flight.position = impact;
                         flight.hit.push((conn, life));
+                        let amount = flight.damage();
+                        let blocked = self.members[victim].member.gameplay.as_ref()
+                            .is_some_and(|g| Self::shield_blocks_origin(&g.player, from));
+                        if blocked {
+                            self.credit_shield_block(source, victim, amount);
+                            if blast {
+                                if flight.armed() { self.projectile_blast(source, &flight, Some(victim), collision); }
+                            }
+                            finished = true;
+                            break;
+                        }
                         self.damage_player(source, victim, flight.weapon, PlayerHit { origin: flight.origin, impact,
-                            part: TargetPart::Body, amount: flight.damage(), rewind: 0, melee: false, hard_headed: false });
+                            part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
                         if blast {
                             if flight.armed() { self.projectile_blast(source, &flight, Some(victim), collision); }
                             finished = true;
@@ -119,7 +253,11 @@ impl Instance {
                     }
                     if finished { break; }
                     flight.position = end;
-                    if let Some((point, normal)) = wall {
+                    if let Some(hit) = defense {
+                        self.damage_defense_hit(source, hit, flight.damage(), flight.weapon);
+                        if blast && flight.armed() { self.projectile_blast(source, &flight, None, collision); }
+                        finished = true;
+                    } else if let Some((point, normal)) = wall {
                         if blast && flight.armed() { self.projectile_blast(source, &flight, None, collision); }
                         finished = !flight.bounce(point, normal);
                     } else if length == 0. { finished = true; }
@@ -245,8 +383,17 @@ impl Instance {
                     if let Some((victim, _)) = grenade.stuck.and_then(|hit| hit.victim)
                         && let Some(victim) = self.members.iter().position(|seat| seat.member.conn() == victim)
                         && self.members[victim].member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive()) {
-                        self.damage_player(source, victim, weapon, PlayerHit { origin: grenade.origin, impact: grenade.position(),
-                            part: TargetPart::Body, amount: direct.damage, rewind: 0, melee: false, hard_headed: false });
+                        let team = self.members[source].member.team;
+                        let impact = grenade.position();
+                        if let Some(hit) = self.segment_defense_hit(team, None, grenade.origin, impact) {
+                            self.damage_defense_hit(source, hit, direct.damage, weapon);
+                        } else if self.members[victim].member.gameplay.as_ref()
+                            .is_some_and(|g| Self::shield_blocks_origin(&g.player, grenade.origin)) {
+                            self.credit_shield_block(source, victim, direct.damage);
+                        } else {
+                            self.damage_player(source, victim, weapon, PlayerHit { origin: grenade.origin, impact,
+                                part: TargetPart::Body, amount: direct.damage, rewind: 0, melee: false, hard_headed: false });
+                        }
                     }
                     continue;
                 }
@@ -461,7 +608,9 @@ impl Instance {
         // A shot mine's graph (`MineDestroyed`) deals its full damage, crouched or not.
         let spares_crouched = mine.filter(|_| grenade.is_some_and(|grenade| grenade.shot_by.is_none()));
         let hurts_source = grenade.is_some() && mine.is_none();
+        let stuck_victim = grenade.and_then(|g| g.stuck).and_then(|s| s.victim).map(|(conn, _)| conn);
         let team = self.members[source].member.team;
+        let mut shield_blocks = Vec::new();
         let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
             if index == source && !hurts_source || direct == Some(index) || team.is_none() || seat.member.team.is_none()
                 || index != source && seat.member.team == team { return None; }
@@ -471,13 +620,35 @@ impl Instance {
             let nearest = [feet[0], origin[1].clamp(feet[1], feet[1] + SOLDIER_HEIGHT), feet[2]];
             let damage = blast.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.));
             let damage = match spares_crouched { Some(mine) if player.crouched && damage > 0. => mine.crouched_damage, _ => damage };
-            // The mine's damage group gives nothing to a soldier whose raised shield faces it.
-            let damage = if mine.is_some() && player.abilities.shield_part().is_some() && faces(player.position.angle, feet, origin) { 0. } else { damage };
-            (player.alive() && damage > 0. && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot) && !map.blocked(origin, impact, Query::Sight)))
-                .then_some((index, impact, damage))
+            if !player.alive() || damage <= 0.
+                || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot) || map.blocked(origin, impact, Query::Sight))
+                || (index != source && self.segment_defense_hit(team, None, origin, impact).is_some()) {
+                return None;
+            }
+            // A raised handheld shield facing a non-stuck frontal blast absorbs it.
+            if stuck_victim != Some(seat.member.conn()) && index != source && Self::shield_blocks_origin(player, origin) {
+                shield_blocks.push((index, damage));
+                return None;
+            }
+            Some((index, impact, damage))
         }).collect();
         for (victim, impact, amount) in victims {
             self.damage_player(source, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount, rewind: 0, melee: false, hard_headed: false });
+        }
+        for (victim, amount) in shield_blocks {
+            self.credit_shield_block(source, victim, amount);
+        }
+        for owner in 0..self.members.len() {
+            let Some(center) = self.members[owner].member.gameplay.as_ref().and_then(|g| {
+                (g.player.alive()
+                    && self.members[owner].member.team.is_some_and(|t| Some(t) != team)
+                    && g.player.abilities.equipped.and_then(|e| e.object()).is_some())
+                    .then(|| above(g.player.position.position, 1.0))
+            }) else { continue; };
+            let surface_dist = (distance(origin, center) - AEGIS_DOME_RADIUS).max(0.);
+            let amount = blast.damage(surface_dist);
+            if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, center, Query::Shot)) { continue; }
+            self.damage_skill_object(source, owner, amount, weapon);
         }
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
@@ -513,11 +684,6 @@ impl Instance {
             }
         }
     }
-}
-
-/// Whether a soldier with `heading` at `feet` faces `point` (the mine graph's forward · direction >= 0).
-fn faces(heading: f32, feet: [f32; 3], point: [f32; 3]) -> bool {
-    heading.sin() * (point[0] - feet[0]) + heading.cos() * (point[2] - feet[2]) >= 0.
 }
 
 /// The distance from `point` to the segment `from`..`to`.
@@ -556,7 +722,7 @@ fn smoke_status(build: &crate::build::Build, ids: &mut crate::wire::IdTable, inv
 
 #[cfg(test)]
 mod tests {
-    use super::segment_distance;
+    use super::{segment_distance, segment_enters_sphere, Instance};
 
     #[test]
     fn a_bullet_path_passes_a_point_at_its_closest_approach() {
@@ -564,5 +730,36 @@ mod tests {
         // Beyond either end the nearest point is that end.
         assert_eq!(segment_distance([12., 0., 0.], [0., 0., 0.], [10., 0., 0.]), 2.);
         assert_eq!(segment_distance([1., 1., 1.], [1., 1., 1.], [1., 1., 1.]), 0.);
+    }
+
+    #[test]
+    fn aegis_dome_intercepts_incoming_rays_from_outside_and_lets_outgoing_rays_pass() {
+        let center = [10., 1., 0.];
+        let hit = segment_enters_sphere([0., 1., 0.], [10., 1., 0.], center, 3.).expect("outside ray enters dome");
+        assert!((hit.1 - 7.).abs() < 1e-3);
+        assert!((hit.0 - 0.7).abs() < 1e-3);
+        assert!(segment_enters_sphere([9., 1., 0.], [20., 1., 0.], center, 3.).is_none(), "origin inside dome passes out");
+        assert!(segment_enters_sphere([0., 1., 0.], [6., 1., 0.], center, 3.).is_none(), "short ray stops before dome");
+        assert!(segment_enters_sphere([0., 1., 5.], [20., 1., 5.], center, 3.).is_none(), "miss");
+    }
+
+    #[test]
+    fn blitz_shield_blocks_frontal_turret_origin_only() {
+        let mut player = super::super::super::player::Player::new(None, std::collections::HashMap::new());
+        player.position.position = [10., 0., 0.];
+        player.position.angle = -std::f32::consts::FRAC_PI_2; // facing -X toward [0, 0, 0]
+        // No shield raised -> not blocked.
+        assert!(!Instance::shield_blocks_origin(&player, [0., 1., 0.]));
+        // Raise Blitz Shield.
+        let (blitz, field) = crate::content::get().factions.values().flat_map(|f| f.abilities.iter().copied()).find_map(|id| match crate::content::get().ability(id)?.mechanic {
+            Some(crate::content::Mechanic::DeployedField(field))
+                if matches!(field.effect, crate::content::FieldEffect::Shield { .. }) => Some((id, field)),
+            _ => None,
+        }).expect("Blitz Shield");
+        player.abilities.ability_field = Some(super::super::super::skills::Field::accepted(
+            blitz, field, super::Id { low: 0x555, high: 1 }, [10., 0., 0.], 1000,
+        ));
+        assert!(Instance::shield_blocks_origin(&player, [0., 1., 0.]), "frontal turret shot is blocked");
+        assert!(!Instance::shield_blocks_origin(&player, [20., 1., 0.]), "flanking shot from behind passes");
     }
 }

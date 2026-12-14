@@ -67,7 +67,13 @@ pub(super) struct ActiveGrenade {
 
 impl ActiveGrenade {
     pub(super) fn is_catchable(&self, now: u64) -> bool {
-        self.grenade.self_status.is_none() && (self.impact.is_none() || now < self.grenade.explode_at)
+        self.grenade.self_status.is_none()
+            && self.grenade.pulse.is_none()
+            && (self.impact.is_none()
+                || (now < self.grenade.explode_at
+                    && self.grenade.area_heal.is_none()
+                    && self.grenade.firebomb.is_none()
+                    && !matches!(self.grenade.effect, crate::content::GrenadeEffect::Mine(_))))
     }
 
     pub(super) fn flight_segment(&self, prev_now: u64, now: u64) -> ([f32; 3], [f32; 3]) {
@@ -175,7 +181,7 @@ pub struct Abilities {
     fire_credit: Option<u64>,
     pub(super) field: Option<Field>,
     /// The running ability whose deployment its user's client starts, such as a held shield.
-    ability_field: Option<Field>,
+    pub(super) ability_field: Option<Field>,
     pending_shock_punch: Option<(Id, Id, content::ShockPunch)>,
     pub(super) status: Option<UserStatus>,
     /// An ended ultimate whose skill object goes with the client's next weapon change.

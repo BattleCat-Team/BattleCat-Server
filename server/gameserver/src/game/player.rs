@@ -321,7 +321,8 @@ impl Player {
     pub fn select(&mut self, build: &Build, loadout: LoadoutId, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         let contents = self.resolve(build, loadout).context("loadout has unsupported weapons or gadget")?;
         if self.loadout == Some(loadout) && self.loadout_contents.as_ref() == Some(&contents) { return Ok(None); }
-        let granted = self.grant(build, &contents, ids)?;
+        let preset = matches!(loadout, LoadoutId::Preset(_) | LoadoutId::Admin);
+        let granted = self.grant(build, &contents, preset, ids)?;
         self.loadout = Some(loadout);
         self.respawn_loadout = None;
         Ok(Some(granted))
@@ -340,7 +341,8 @@ impl Player {
         let mut frames = match self.respawn_loadout {
             Some(loadout) => {
                 let contents = self.resolve(build, loadout).context("loadout has unsupported weapons or gadget")?;
-                let frames = self.grant(build, &contents, ids)?;
+                let preset = matches!(loadout, LoadoutId::Preset(_) | LoadoutId::Admin);
+                let frames = self.grant(build, &contents, preset, ids)?;
                 self.loadout = Some(loadout);
                 self.respawn_loadout = None;
                 frames
@@ -503,8 +505,8 @@ impl Player {
         })
     }
 
-    fn grant(&mut self, build: &Build, loadout: &content::Loadout, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
-        let granted = self.inventory.grant(build, LOCAL_PLAYER, loadout, ids)?;
+    fn grant(&mut self, build: &Build, loadout: &content::Loadout, preset: bool, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+        let granted = self.inventory.grant_with_flags(build, LOCAL_PLAYER, loadout, super::inventory::ItemFlags { preset, borrowed: false }, ids)?;
         self.loadout_contents = Some(loadout.clone());
         let mut frames = self.abilities.stop_ultimate(build, ids);
         frames.extend(self.abilities.discard_placed(build, ids));

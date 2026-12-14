@@ -1514,9 +1514,14 @@ impl Instance {
                 &[(metadata, super::events::MetaValue::Int(count))], &member.ids);
             self.members[index].send(("ads-blocked", frames), &self.log);
         }
-        let target = self.members[ads_owner].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
-        self.members[ads_owner].member.count_stat(super::progression::challenge_stat::ADS_INTERCEPTIONS, 1);
-        self.credit_score_event(ads_owner, score_feedback::Kind::GrenadeDefuse, None, target, None, "ads-defuse");
+        let creditee = self.members[ads_owner].member.gameplay.as_ref()
+            .and_then(|g| g.player.abilities.deployment)
+            .and_then(|d| d.taken_by())
+            .and_then(|(conn, _)| self.members.iter().position(|seat| seat.member.conn() == conn))
+            .unwrap_or(ads_owner);
+        let target = self.members[creditee].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
+        self.members[creditee].member.count_stat(super::progression::challenge_stat::ADS_INTERCEPTIONS, 1);
+        self.credit_score_event(creditee, score_feedback::Kind::GrenadeDefuse, None, target, None, "ads-defuse");
     }
 
     fn credit_score_event(&mut self, receiver: usize, kind: score_feedback::Kind, charge: Option<super::abilities::ChargeEvent>,
@@ -3926,7 +3931,8 @@ impl Instance {
                 let player = &seat.member.gameplay.as_ref()?.player;
                 let impact = above(player.position.position, BODY_HEIGHT);
                 if !player.alive() || distance(origin, impact) > area.radius
-                    || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot)) { return None; }
+                    || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot))
+                    || self.segment_defense_hit(team, None, origin, impact).is_some() { return None; }
                 if is_bot {
                     let dx = impact[0] - origin[0];
                     let dz = impact[2] - origin[2];
@@ -3972,7 +3978,8 @@ impl Instance {
                 let player = &seat.member.gameplay.as_ref()?.player;
                 let impact = above(player.position.position, BODY_HEIGHT);
                 (player.alive() && in_cone(origin, direction, impact, flame.radius as f32, flame.angle_degrees as f32)
-                    && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot)))
+                    && collision.is_none_or(|map| !map.blocked(origin, impact, Query::Shot))
+                    && self.segment_defense_hit(team, None, origin, impact).is_none())
                     .then_some((index, impact))
             }).collect();
             for (victim, impact) in victims {
@@ -4011,7 +4018,9 @@ impl Instance {
                     if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                     let player = &seat.member.gameplay.as_ref()?.player;
                     let at = player.position.position;
-                    if !player.alive() || collision.is_some_and(|map| map.blocked(origin, above(at, BODY_HEIGHT), Query::Shot)) { return None; }
+                    if !player.alive()
+                        || collision.is_some_and(|map| map.blocked(origin, above(at, BODY_HEIGHT), Query::Shot))
+                        || self.segment_defense_hit(team, None, origin, above(at, BODY_HEIGHT)).is_some() { return None; }
                     let damage = if blast { explosion.damage(distance(origin, at)) } else { 0. };
                     let burning = patches.iter().any(|&patch| distance(patch, at) <= fire.patch_radius);
                     (damage > 0. || burning).then_some((index, at, damage, burning))

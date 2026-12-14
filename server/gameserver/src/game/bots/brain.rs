@@ -249,6 +249,9 @@ pub struct SkillWeapon {
     pub item: Id,
     pub item_type: Id,
     pub clip: i32,
+    pub reserve: i32,
+    pub capacity: i32,
+    pub reload_ms: u64,
     pub projectile: Option<content::ProjectileWeapon>,
     pub flame: Option<content::Flame>,
     pub health_ammo: bool,
@@ -598,6 +601,7 @@ pub struct Brain {
     /// A reload that started: the clip and reserve before it, for the report that animates it for observers.
     reload_started: Option<(i32, i32)>,
     reload_until: Option<u64>,
+    skill_reload_until: Option<u64>,
     strafe: f32,
     strafe_until: u64,
     paused_until: u64,
@@ -657,7 +661,7 @@ impl Brain {
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             spotted: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
             sniper_aim_since: None, shotgun_aim_since: None, spread_blend: 0., last_round: 0,
-            sprinted_at: 0, reload_started: None, reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
+            sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, purifier_firing: false, purifier_sent_at: 0,
@@ -930,7 +934,8 @@ impl Brain {
             // A soldier mantling or dropping holds its weapon down, as clients do.
             let traversing = was_traversing || !self.traverse.is_empty();
             let can_use_weapon = !throwing && !traversing && !restoring_weapon && clock >= self.weapon_ready_at
-                && (!me.kit.blocks_fire || self.reload_until.is_some());
+                && (!me.kit.blocks_fire || self.reload_until.is_some())
+                && (me.kit.flash_shield.is_none() || self.aiming);
             let target_visible = self.target.is_some_and(|t| t.seen_at == self.decided_at);
             let target_range = self.target.map_or(0., |t| distance(above(self.position, EYE_HEIGHT), t.position));
             // Track sniper & shotgun ADS stance so they slow down, scope/ADS in before firing, and show ADS to observers.
@@ -2492,8 +2497,25 @@ impl Brain {
             self.killstar_windup_ms = 0;
             self.killstar_updated_at = me.now;
             self.set_killstar_firing(false);
+            self.skill_reload_until = None;
             return;
         };
+        if let Some(until) = self.skill_reload_until {
+            if me.now < until { return; }
+            self.skill_reload_until = None;
+            let loaded = (weapon.capacity - weapon.clip).min(weapon.reserve);
+            if loaded > 0 {
+                self.weapon_action(weapon.item, weapon.item_type,
+                    Ammo { kind: record::RELOAD, counter: 0, clip: weapon.clip + loaded, reserve: weapon.reserve - loaded }, Vec::new());
+            }
+            return;
+        }
+        if weapon.clip <= 0 && !weapon.health_ammo {
+            if weapon.hitscan && weapon.reserve > 0 {
+                self.skill_reload_until = Some(me.now + weapon.reload_ms);
+            }
+            return;
+        }
         let dt_ms = if self.killstar_updated_at == 0 { 0 } else { me.now.saturating_sub(self.killstar_updated_at).min(200) };
         self.killstar_updated_at = me.now;
         let Some(target) = self.target.filter(|target| target.seen_at == me.now) else {
@@ -2622,7 +2644,7 @@ impl Brain {
         } else {
             vec![contact]
         };
-        self.weapon_action(weapon.item, weapon.item_type, Ammo { kind: record::FIRE, counter: 0, clip, reserve: 0 }, contacts);
+        self.weapon_action(weapon.item, weapon.item_type, Ammo { kind: record::FIRE, counter: 0, clip, reserve: weapon.reserve }, contacts);
     }
 
     fn update_killstar_windup(&mut self, weapon: SkillWeapon, trigger: bool, dt_ms: u64) {
@@ -2730,6 +2752,8 @@ impl Brain {
         self.ultimate_instance = instance;
         if matches!(mechanic, Mechanic::EquippedTimed(_)) {
             self.equip(item);
+            // Prevent firing the previously held weapon on the activation tick before the server applies SkillStart.
+            self.weapon_ready_at = self.weapon_ready_at.max(me.now + 350);
         }
         if let Mechanic::DeployedField(field) = mechanic && field.spawn_position.is_some() {
             let facing = [self.heading.sin(), 0., self.heading.cos()];
@@ -4601,7 +4625,7 @@ mod tests {
         assert!(equipped, "Killstar activation must equip the Killstar weapon so observers see it and its beam");
         // Firing Killstar must report its wind-up before emitting rounds.
         let mut brain = Brain::new(super::super::Difficulty::Strong, 23);
-        let sw = SkillWeapon { item: skill_item, item_type: killstar, clip: 9999, projectile: None, flame: None, health_ammo: true, hitscan: false, interval_ms: 60 };
+        let sw = SkillWeapon { item: skill_item, item_type: killstar, clip: 9999, reserve: 0, capacity: 9999, reload_ms: 1500, projectile: None, flame: None, health_ammo: true, hitscan: false, interval_ms: 60 };
         let mut first_shot_at = None;
         let mut trigger_at = None;
         let mut saw_windup = false;
@@ -4665,17 +4689,26 @@ mod tests {
         let skill_item = Id { low: 88, high: 1 };
         let combat = &build.combat.weapons[&sonar];
         let interval_ms = (60_000. / combat.rpm).ceil() as u64;
-        let sw = SkillWeapon { item: skill_item, item_type: sonar, clip: 12, projectile: None, flame: None, health_ammo: false, hitscan: true, interval_ms };
+        let sw = SkillWeapon { item: skill_item, item_type: sonar, clip: 10, reserve: 40, capacity: 10, reload_ms: 1630, projectile: None, flame: None, health_ammo: false, hitscan: true, interval_ms };
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
         let (mut shots, mut aimed) = (0, false);
+        for build in crate::build::all() {
+            let combat = build.combat.weapons.get(&sonar).expect("Sonar Goggles 5.7 combat entry");
+            assert_eq!(combat.damage, [120., 90., 75.], "{} Sonar Goggles damage bands", build.name);
+        }
         for tick in 0..40u64 {
             let now = 1000 + tick * 33;
             let m = Me { team: Some(Team::Alpha), kit: BotKit { skill_weapon: Some(sw), blocks_fire: true, holsters_primary: true, sonar_active: true, ..BotKit::default() }, ..me(now) };
             for record in brain.think(&m, &world, &mut roam) {
-                shots += record.actions.iter().filter(|a| matches!(a, Action::Weapon(w) if w.item == skill_item && !w.pellets.is_empty())).count();
+                for action in &record.actions {
+                    if let Action::Weapon(w) = action && w.item == skill_item && !w.pellets.is_empty() {
+                        assert_eq!(w.ammo.reserve, 40, "firing Sonar Goggles must preserve reserve ammo");
+                        shots += 1;
+                    }
+                }
             }
             for cmd in brain.take_commands() {
                 if matches!(cmd, BotCommand::Aim(true)) { aimed = true; }
@@ -4683,6 +4716,19 @@ mod tests {
         }
         assert!(shots > 0, "Sonar Goggles bot must fire its 5.7 pistol");
         assert!(aimed, "Sonar Goggles bot must report ADS while engaging");
+        // Empty clip with reserve triggers reload.
+        let empty = SkillWeapon { clip: 0, ..sw };
+        let mut reloaded = false;
+        for tick in 0..60u64 {
+            let now = 3000 + tick * 33;
+            let m = Me { team: Some(Team::Alpha), kit: BotKit { skill_weapon: Some(empty), blocks_fire: true, holsters_primary: true, sonar_active: true, ..BotKit::default() }, ..me(now) };
+            for record in brain.think(&m, &world, &mut roam) {
+                if record.actions.iter().any(|a| matches!(a, Action::Weapon(w) if w.item == skill_item && w.ammo.kind == record::RELOAD && w.ammo.clip == 10 && w.ammo.reserve == 30)) {
+                    reloaded = true;
+                }
+            }
+        }
+        assert!(reloaded, "Sonar Goggles bot must reload when clip empties with reserve remaining");
     }
 
     #[test]
@@ -4691,7 +4737,7 @@ mod tests {
         let m79 = Id::from_guid("D67852696024474E0002D00AF381C1B0").unwrap();
         let skill_item = Id { low: 77, high: 1 };
         let projectile = build.projectile_weapons[&m79];
-        let sw = SkillWeapon { item: skill_item, item_type: m79, clip: 2, projectile: Some(projectile), flame: None, health_ammo: false, hitscan: false, interval_ms: projectile.interval_ms };
+        let sw = SkillWeapon { item: skill_item, item_type: m79, clip: 2, reserve: 0, capacity: 2, reload_ms: 1500, projectile: Some(projectile), flame: None, health_ammo: false, hitscan: false, interval_ms: projectile.interval_ms };
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true }];
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());

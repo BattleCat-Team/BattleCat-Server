@@ -43,7 +43,9 @@ impl Instance {
                     if side.is_none() || seat.member.team.is_none() || seat.member.team == side { return None; }
                     let player = &seat.member.gameplay.as_ref()?.player;
                     let impact = above(player.position.position, BODY_HEIGHT);
-                    if !player.alive() || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot)) { return None; }
+                    if !player.alive()
+                        || collision.is_some_and(|map| map.blocked(origin, impact, Query::Shot))
+                        || self.segment_defense_hit(side, None, origin, impact).is_some() { return None; }
                     let amount = config.blast.damage(distance(origin, impact));
                     (amount > 0.).then_some((victim, impact, amount))
                 }).collect();

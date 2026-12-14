@@ -433,10 +433,12 @@ impl Member {
             if fire_status || player.abilities.locked(now) || !skill.can_fire(now, 0.) { return None; }
             let (item, item_type) = player.inventory.skill_items()?.into_iter().find(|(item, _)| *item == skill.item)?;
             let (ammo, _) = player.inventory.weapon(item)?;
-            if ammo.clip <= 0 { return None; }
             let (projectile, flame) = (skill.projectile(), skill.flame());
             let health_ammo = skill.health_ammo().is_some();
             let hitscan = projectile.is_none() && flame.is_none() && !health_ammo && build.combat.weapons.contains_key(&item_type);
+            if ammo.clip <= 0 && !(hitscan && ammo.reserve > 0) { return None; }
+            let capacity = content::get().ammo(item_type).map_or(ammo.clip.max(1), |a| a.clip);
+            let reload_ms = build.combat.weapons.get(&item_type).map_or(1630, |w| w.empty_reload_ms.or(w.reload_ms).unwrap_or(1630).max(1000));
             let interval_ms = if let Some(projectile) = projectile {
                 projectile.interval_ms
             } else if let Some(flame) = flame {
@@ -446,8 +448,9 @@ impl Member {
             } else {
                 return None;
             };
-            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, projectile, flame, health_ammo, hitscan, interval_ms })
+            Some(brain::SkillWeapon { item, item_type, clip: ammo.clip, reserve: ammo.reserve, capacity, reload_ms, projectile, flame, health_ammo, hitscan, interval_ms })
         });
+        let flash_sidearm = player.abilities.flash_shield_active(now) && player.inventory.sidearm_weapon().is_some();
         let kit = brain::BotKit {
             ability: player.abilities.ability_ready(build, &player.inventory, now),
             ultimate: player.abilities.ultimate_ready(build, &player.inventory, now),
@@ -456,7 +459,7 @@ impl Member {
             area_weapon,
             cloaked: player.abilities.is_cloaked(now),
             sonar_active,
-            blocks_fire: player.abilities.blocks_gun_fire(now) || fire_status,
+            blocks_fire: (player.abilities.blocks_gun_fire(now) && !flash_sidearm) || fire_status,
             speed_scale: player.abilities.bot_speed_scale(now),
             holsters_primary: player.abilities.holsters_primary(now),
             skill_weapon,

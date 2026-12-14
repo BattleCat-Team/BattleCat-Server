@@ -185,6 +185,11 @@ impl Inventory {
 
     /// Grant the new loadout before removing old items; equip the primary last.
     pub fn grant(&mut self, build: &Build, agent: Id, loadout: &Loadout, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+        self.grant_with_flags(build, agent, loadout, ItemFlags::default(), ids)
+    }
+
+    /// Grant the new loadout with per-item ownership/prestige bypass flags (e.g. preset loadouts).
+    pub(super) fn grant_with_flags(&mut self, build: &Build, agent: Id, loadout: &Loadout, flags: ItemFlags, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
         let events = &build.events;
         let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
         let add = Route { codec: build.codec, delimiter: add, agent };
@@ -193,14 +198,14 @@ impl Inventory {
         // unplaced attachment would silently be missing.
         let fitted = [Fitted::new(&loadout.primary, PRIMARY_SLOT)?, Fitted::new(&loadout.secondary, SECONDARY_SLOT)?];
         let [primary, secondary] = fitted.map(|fitted| (Item {
-            instance: self.instance(), item_type: fitted.item_type, slot: fitted.slot }, fitted));
+            instance: self.instance(), item_type: fitted.item_type, slot: fitted.slot, flags }, fitted));
         let attach = |inventory: &mut Self, fitted: &Fitted| -> Vec<Modifier> {
             fitted.modifiers.iter().map(|&(item_type, socket)|
-                Modifier { instance: inventory.instance(), item_type, socket, pouch: 0 }).collect()
+                Modifier { instance: inventory.instance(), item_type, socket, pouch: 0, flags }).collect()
         };
         let primary_mods = attach(self, &primary.1);
         let secondary_mods = attach(self, &secondary.1);
-        let gadget = loadout.gadget.map(|item_type| Item { instance: self.instance(), item_type, slot: GADGET_SLOT });
+        let gadget = loadout.gadget.map(|item_type| Item { instance: self.instance(), item_type, slot: GADGET_SLOT, flags });
         let mut wanted = vec![agent];
         for (item, mods) in [(&primary.0, &primary_mods), (&secondary.0, &secondary_mods)] {
             wanted.extend([item.item_type, item.instance]);
@@ -247,11 +252,11 @@ impl Inventory {
         let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
         let add = Route { codec: build.codec, delimiter: add, agent };
         let equip = Route { codec: build.codec, delimiter: equip, agent };
-        let skills = [Item { instance: self.instance(), item_type: ability, slot: ABILITY_SLOT },
-                      Item { instance: self.instance(), item_type: ultimate, slot: ULTIMATE_SLOT }];
+        let skills = [Item::new(self.instance(), ability, ABILITY_SLOT),
+                      Item::new(self.instance(), ultimate, ULTIMATE_SLOT)];
         let modules = skills.map(|item| build.ability_equipment.get(&item.item_type).map(|equipment| equipment.module)
             .or_else(|| content::get().ability(item.item_type).and_then(|ability| ability.module)).map(|module| Modifier {
-            instance: self.instance(), item_type: module.id, socket: module.socket, pouch: 4,
+            instance: self.instance(), item_type: module.id, socket: module.socket, pouch: 4, flags: ItemFlags::default(),
         }));
         let wanted: Vec<Id> = skills.iter().flat_map(|item| [item.item_type, item.instance])
             .chain(modules.iter().flatten().flat_map(|module| [module.item_type, module.instance])).collect();
@@ -274,7 +279,7 @@ impl Inventory {
         };
         let old_sidearm = self.granted_sidearm.take();
         if let Some((item_type, ammo)) = new_sidearm {
-            let sidearm = Item { instance: self.instance(), item_type, slot: SIGNATURE_SLOT };
+            let sidearm = Item::new(self.instance(), item_type, SIGNATURE_SLOT);
             frames.extend(events::announce(build, ids, &[sidearm.item_type, sidearm.instance]));
             frames.extend(add_item(add, self.sequence(), &sidearm, &[], u16::try_from(SIGNATURE_SLOT).expect("signature slot"), ids));
             frames.extend(equip_item(equip, self.sequence(), &sidearm, &[], EQUIP_WEAPON, ids));
@@ -306,7 +311,7 @@ impl Inventory {
         }
         let events = &build.events;
         let (add, equip, destroy) = (events.inventory_add, events.inventory_equip, events.inventory_destroy);
-        let item = Item { instance: self.instance(), item_type, slot: -1 };
+        let item = Item::new(self.instance(), item_type, -1);
         let mut frames = events::announce(build, ids, &[agent, item.item_type, item.instance]);
         frames.extend(add_item(Route { codec: build.codec, delimiter: add, agent }, self.sequence(), &item, &[], 1, ids));
         frames.extend(equip_item(Route { codec: build.codec, delimiter: equip, agent }, self.sequence(), &item, &[], EQUIP_ITEM, ids));
@@ -418,9 +423,9 @@ impl Inventory {
         if !request.c4_swap || request.slot != GADGET_SLOT { return None; }
         let (add, equip, destroy) = (build.events.inventory_add, build.events.inventory_equip, build.events.inventory_destroy);
         let route = |delimiter| Route { codec: build.codec, delimiter, agent };
-        if request.item_type == detonator && self.gadget.is_some_and(|item| item.item_type == c4) {
+        if request.item_type == detonator && let Some(c4_item) = self.gadget.filter(|item| item.item_type == c4) {
             let instance = self.instance();
-            let item = Item { instance, item_type: detonator, slot: GADGET_SLOT };
+            let item = Item { instance, item_type: detonator, slot: GADGET_SLOT, flags: c4_item.flags };
             let ammo = content::get().ammo(detonator)?;
             let mut frames = events::announce(build, ids, &[detonator, item.instance]);
             frames.extend(add_item(route(add), self.sequence(), &item, &[], u16::try_from(GADGET_SLOT).expect("gadget slot"), ids));
@@ -539,7 +544,7 @@ impl Inventory {
     /// Draws the granted shield sidearm: no client graph equips it, and the shield graph cancels
     /// itself when the held weapon is anything else.
     pub fn activate_sidearm(&mut self, build: &Build, agent: Id, item_type: Id, ammo: Ammo, ids: &IdTable) -> Vec<u8> {
-        let item = self.granted_sidearm.unwrap_or(Item { instance: Id::NULL, item_type, slot: SIGNATURE_SLOT });
+        let item = self.granted_sidearm.unwrap_or(Item::new(Id::NULL, item_type, SIGNATURE_SLOT));
         self.sidearm = Some(Weapon::new(build, item, ammo, Vec::new()));
         if item.instance == Id::NULL { return Vec::new(); }
         let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
@@ -642,9 +647,10 @@ impl Inventory {
         let Some(mut dropped) = old.dropped() else { return Ok(None) };
         let fitted = Fitted::new(&incoming.loadout, old.item.slot)?;
         let agent = super::world::LOCAL_PLAYER;
-        let item = Item { instance, item_type: fitted.item_type, slot: fitted.slot };
+        let borrowed = ItemFlags { preset: false, borrowed: true };
+        let item = Item { instance, item_type: fitted.item_type, slot: fitted.slot, flags: borrowed };
         let modifiers: Vec<_> = fitted.modifiers.iter().map(|&(item_type, socket)|
-            Modifier { instance: self.instance(), item_type, socket, pouch: 0 }).collect();
+            Modifier { instance: self.instance(), item_type, socket, pouch: 0, flags: borrowed }).collect();
         let wanted: Vec<_> = [agent, item.instance, item.item_type].into_iter()
             .chain(modifiers.iter().flat_map(|modifier| [modifier.instance, modifier.item_type])).collect();
         let mut frames = events::announce(build, ids, &wanted);
@@ -729,7 +735,7 @@ impl Weapon {
 pub(super) fn grant_npc_weapon(build: &Build, agent: Id, instance: Id, item_type: Id, ids: &IdTable) -> Vec<u8> {
     let add = Route { codec: build.codec, delimiter: build.events.inventory_add, agent };
     let equip = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
-    let item = Item { instance, item_type, slot: PRIMARY_SLOT };
+    let item = Item::new(instance, item_type, PRIMARY_SLOT);
     let mut frames = add_item(add, 1, &item, &[], 0, ids);
     frames.extend(equip_item(equip, 2, &item, &[], EQUIP_WEAPON, ids));
     frames
@@ -763,11 +769,28 @@ pub struct HeldWeapon {
     pub capacity: i32,
 }
 
+/// Native `ItemProperties` trailing flags copied into `item + 0xC0`:
+/// - `preset` (`props + 34` -> bit `0x10`): preset/temporary loadout item
+/// - `borrowed` (`props + 35` -> bit `0x08`): picked-up/dropped weapon
+/// The client bypasses store ownership, Prestige, and level gates when either bit is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct ItemFlags {
+    pub preset: bool,
+    pub borrowed: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Item {
     instance: Id,
     item_type: Id,
     slot: i32,
+    flags: ItemFlags,
+}
+
+impl Item {
+    fn new(instance: Id, item_type: Id, slot: i32) -> Self {
+        Self { instance, item_type, slot, flags: ItemFlags::default() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -776,17 +799,22 @@ pub(super) struct Modifier {
     item_type: Id,
     socket: i32,
     pouch: i32,
+    flags: ItemFlags,
 }
 
 /// Item base: IDs, native default properties (17deff0), then the signed inventory pouch.
-fn write_item_base(w: &mut Writer, instance: Id, item_type: Id, pouch: i32) {
+fn write_item_base(w: &mut Writer, instance: Id, item_type: Id, pouch: i32, flags: ItemFlags) {
     w.id(instance);
     w.id(item_type);
-    write_item_properties(w);
+    write_item_properties_with_flags(w, flags);
     w.int(pouch); // +40 InventoryItemPouchType.
 }
 
 pub(super) fn write_item_properties(w: &mut Writer) {
+    write_item_properties_with_flags(w, ItemFlags::default());
+}
+
+fn write_item_properties_with_flags(w: &mut Writer, flags: ItemFlags) {
     // Properties 18ba460: four raw bytes, +16 = 1, +20, +24 = -1, two bytes, +28 = 17, two flags.
     w.raw(&[0; 4]);
     w.uint(1);
@@ -795,8 +823,8 @@ pub(super) fn write_item_properties(w: &mut Writer) {
     w.byte(0);
     w.byte(0);
     w.int(17);
-    w.boolean(false);
-    w.boolean(false);
+    w.boolean(flags.preset);
+    w.boolean(flags.borrowed);
 }
 
 /// Item 168da40 with its attachments (modifier items 168d960: base, socket +88, nested list).
@@ -806,18 +834,18 @@ fn write_item(w: &mut Writer, item: &Item, modifiers: &[Modifier], codec: Codec)
 }
 
 pub(super) fn write_skill_selection(w: &mut Writer, instance: Id, item_type: Id, module: Option<Modifier>, codec: Codec) {
-    let item = Item { instance, item_type, slot: -1 };
+    let item = Item::new(instance, item_type, -1);
     let pouch = if instance == Id::NULL { 0 } else { SKILL_POUCH };
     write_item_in_pouch(w, &item, module.as_slice(), codec, pouch);
 }
 
 fn write_item_in_pouch(w: &mut Writer, item: &Item, modifiers: &[Modifier], codec: Codec, pouch: i32) {
-    write_item_base(w, item.instance, item.item_type, pouch);
+    write_item_base(w, item.instance, item.item_type, pouch, item.flags);
     w.int(0); // +88 category flags
     w.int(item.slot); // +92
     w.uint(u32::try_from(modifiers.len()).expect("modifier count")); // +96
     for modifier in modifiers {
-        write_item_base(w, modifier.instance, modifier.item_type, modifier.pouch);
+        write_item_base(w, modifier.instance, modifier.item_type, modifier.pouch, modifier.flags);
         w.int(modifier.socket);
         w.uint(0); // Nested modifiers.
     }
@@ -1130,7 +1158,7 @@ mod tests {
         let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let instance = Id::from_guid("00000000000000020000000100000000").unwrap();
         ids.add(&[m4a1, instance]);
-        let item = Item { instance, item_type: m4a1, slot: 1 }; // Original one-shot fixture, before the HUD correction.
+        let item = Item::new(instance, m4a1, 1); // Original one-shot fixture, before the HUD correction.
         let add = Message::parse(&add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_000, &item, &[], 1, &ids)).unwrap();
         assert_eq!(hex::encode(&add.body), "0200a08d0608020000010706000000000100010000220000000200000000");
         let equip = Message::parse(&equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_001, &item, &[], EQUIP_ITEM, &ids)).unwrap();
@@ -1140,8 +1168,8 @@ mod tests {
     #[test]
     fn initial_weapon_selection_matches_both_native_codecs() {
         let mut ids = table();
-        let item = Item { instance: instance(2),
-            item_type: Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap(), slot: PRIMARY_SLOT };
+        let item = Item::new(instance(2),
+            Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap(), PRIMARY_SLOT);
         ids.add(&[item.item_type, item.instance]);
         for (build, expected) in [
             (season2(), fixture!("season2-initial-weapon-equip-raw")),
@@ -1156,7 +1184,7 @@ mod tests {
     #[test]
     fn gadget_registration_matches_both_native_codecs_without_drawing_it() {
         let mut ids = table();
-        let item = Item { instance: instance(2), item_type: preset(ASSAULT).gadget.unwrap(), slot: GADGET_SLOT };
+        let item = Item::new(instance(2), preset(ASSAULT).gadget.unwrap(), GADGET_SLOT);
         ids.add(&[item.item_type, item.instance]);
         for (build, expected) in [
             (season2(), fixture!("season2-gadget-equip-raw")),
@@ -1287,9 +1315,9 @@ mod tests {
         let mut ids = table();
         ids.add(&(6..21).map(|low| Id { low, high: 0x77 }).collect::<Vec<_>>());
         let at = |index: u64| Id { low: index, high: 0x77 };
-        let item = Item { instance: at(10), item_type: at(6), slot: 2 };
+        let item = Item::new(at(10), at(6), 2);
         let modifiers: Vec<_> = (0..5).map(|socket| Modifier {
-            instance: at(16 + socket as u64), item_type: at(11 + socket as u64), socket, pouch: 0 }).collect();
+            instance: at(16 + socket as u64), item_type: at(11 + socket as u64), socket, pouch: 0, flags: ItemFlags::default() }).collect();
         let equip = Message::parse(&equip_item(Route { codec: Codec::Season2, delimiter: 536, agent: LOCAL_PLAYER }, 100_014, &item, &modifiers, EQUIP_ITEM, &ids)).unwrap();
         assert_eq!(hex::encode(&equip.body), concat!("0200ae8d060200020a06000000000100010000220000000405100b0000",
             "0000010001000022000000110c00000000010001000022000200120d00000000010001000022000400130e000000000100",
@@ -1303,8 +1331,8 @@ mod tests {
         let [ability, ultimate] = ["2736EF8C5DA75D6200032CAD1A5EE460", "EBE060C25ED6282300033CB8C360A908"]
             .map(|guid| Id::from_guid(guid).unwrap());
         ids.add(&[ability, ultimate, instance(0xA100), instance(0xA101)]);
-        let skills = [Item { instance: instance(0xA100), item_type: ability, slot: ABILITY_SLOT },
-                      Item { instance: instance(0xA101), item_type: ultimate, slot: ULTIMATE_SLOT }];
+        let skills = [Item::new(instance(0xA100), ability, ABILITY_SLOT),
+                      Item::new(instance(0xA101), ultimate, ULTIMATE_SLOT)];
         // Independently encoded and decoded by both original clients: pouch 5 is ZigZag 0x0a.
         for (build, expected) in [(season2(), fixture!("season2-skill-inventory")),
                                   (season3(), fixture!("season3-skill-inventory"))] {
@@ -1324,8 +1352,8 @@ mod tests {
         let module_type = Id::from_guid("2736EF8C5E72F0EF00032251AC422885").unwrap();
         let mut ids = table();
         ids.add(&[ability, instance(0x10e), module_type, instance(0x10f)]);
-        let item = Item { instance: instance(0x10e), item_type: ability, slot: ABILITY_SLOT };
-        let module = Modifier { instance: instance(0x10f), item_type: module_type, socket: 0, pouch: 4 };
+        let item = Item::new(instance(0x10e), ability, ABILITY_SLOT);
+        let module = Modifier { instance: instance(0x10f), item_type: module_type, socket: 0, pouch: 4, flags: ItemFlags::default() };
         for (build, inventory, selection) in [
             (season2(), fixture!("season2-skill-module-inventory"), fixture!("season2-skill-module-selection")),
             (season3(), fixture!("season3-skill-module-inventory"), fixture!("season3-skill-module-selection")),
@@ -1836,15 +1864,15 @@ mod tests {
         assert_eq!(opcodes, [23, 533, 533, 533, 536, 536, 536, 14]);
         // Weapon instances first, then attachments and the stowed gadget; select the
         // sidearm before the primary, so the client draws the primary last.
-        let primary = Item { instance: instance(0x100), item_type: assault.primary.item_type, slot: 0 };
-        let secondary = Item { instance: instance(0x101), item_type: assault.secondary.item_type, slot: 2 };
+        let primary = Item::new(instance(0x100), assault.primary.item_type, 0);
+        let secondary = Item::new(instance(0x101), assault.secondary.item_type, 2);
         let attached = |weapon: &LoadoutWeapon, first: u64, sockets: &[i32]| -> Vec<Modifier> {
             weapon.modifiers.iter().zip(sockets).zip(first..)
-                .map(|((&item_type, &socket), low)| Modifier { instance: instance(low), item_type, socket, pouch: 0 }).collect()
+                .map(|((&item_type, &socket), low)| Modifier { instance: instance(low), item_type, socket, pouch: 0, flags: ItemFlags::default() }).collect()
         };
         let primary_mods = attached(&assault.primary, 0x102, &[0, 1, 4, 2, 5]);
         let secondary_mods = attached(&assault.secondary, 0x107, &[6, 3, 1]);
-        let gadget = Item { instance: instance(0x10a), item_type: assault.gadget.unwrap(), slot: GADGET_SLOT };
+        let gadget = Item::new(instance(0x10a), assault.gadget.unwrap(), GADGET_SLOT);
         let mut expected = add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_000, &primary, &primary_mods, 1, &ids);
         expected.extend(add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_001, &secondary, &secondary_mods, 2, &ids));
         expected.extend(add_item(Route { codec: Codec::Season2, delimiter: 533, agent: LOCAL_PLAYER }, 100_002, &gadget, &[], 5, &ids));
@@ -1895,7 +1923,7 @@ mod tests {
         let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let instance = Id::from_guid("00000000000000020000000100000000").unwrap();
         ids.add(&[m4a1, instance]);
-        let item = Item { instance, item_type: m4a1, slot: 2 };
+        let item = Item::new(instance, m4a1, 2);
         let add = Message::parse(&add_item(Route { codec: Codec::Season3, delimiter: 538, agent: LOCAL_PLAYER }, 100_001, &item, &[], 1, &ids)).unwrap();
         assert_eq!(hex::encode(&add.body), "02a18d060802000001070600000000010001000022000000040000");
         let equip = Message::parse(&equip_item(Route { codec: Codec::Season3, delimiter: 541, agent: LOCAL_PLAYER }, 100_001, &item, &[], EQUIP_ITEM, &ids)).unwrap();
@@ -1979,5 +2007,39 @@ mod tests {
         assert_eq!(inventory.held_weapon().unwrap().ammo.reserve, start - 10);
         inventory.take_rounds(group, 10_000);
         assert_eq!(inventory.held_weapon().unwrap().ammo.reserve, start);
+    }
+
+    #[test]
+    fn preset_loadout_sets_item_properties_bypass_flag_without_affecting_custom() {
+        let assault = preset(ASSAULT);
+        let mut custom_ids = table();
+        let mut custom_inv = Inventory::default();
+        let custom_frames = custom_inv.grant(season3(), LOCAL_PLAYER, assault, &mut custom_ids).unwrap();
+
+        let mut preset_ids = table();
+        let mut preset_inv = Inventory::default();
+        let preset_flags = ItemFlags { preset: true, borrowed: false };
+        let preset_frames = preset_inv.grant_with_flags(season3(), LOCAL_PLAYER, assault, preset_flags, &mut preset_ids).unwrap();
+
+        assert_ne!(custom_frames, preset_frames, "preset grant must set the native ItemProperties bypass flag");
+        assert!(preset_inv.weapons.iter().flatten().all(|w| w.item.flags == preset_flags
+            && w.modifiers.iter().all(|m| m.flags == preset_flags)));
+        assert_eq!(preset_inv.gadget.unwrap().flags, preset_flags);
+        assert!(custom_inv.weapons.iter().flatten().all(|w| w.item.flags == ItemFlags::default()));
+        assert_eq!(custom_inv.gadget.unwrap().flags, ItemFlags::default());
+
+        // Verify the exact bit layout in write_item_properties_with_flags:
+        // trailing two booleans pack into one bit-packed byte (bit 0 = preset, bit 1 = borrowed).
+        let encode = |flags| {
+            let mut w = Writer::with_ids(&preset_ids);
+            write_item_properties_with_flags(&mut w, flags);
+            Message::parse(&w.into_message(1)).unwrap().body
+        };
+        let default_bytes = encode(ItemFlags::default());
+        let preset_bytes = encode(ItemFlags { preset: true, borrowed: false });
+        let borrowed_bytes = encode(ItemFlags { preset: false, borrowed: true });
+        assert_eq!(default_bytes.last(), Some(&0x00));
+        assert_eq!(preset_bytes.last(), Some(&0x01));
+        assert_eq!(borrowed_bytes.last(), Some(&0x02));
     }
 }
