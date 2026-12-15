@@ -14,7 +14,7 @@ if [[ ! -x "$BINARY" ]]; then
 fi
 if [[ ! -x "$BINARY" ]]; then
   echo "Building the game server (first time)..."
-  command -v cargo >/dev/null || { echo "Rust (cargo) was not found. Install Rust or run ./Build.sh first." >&2; exit 1; }
+  command -v cargo >/dev/null || { echo "Rust (cargo) was not found. Install Rust (stable) and run ./Start-Server.sh again." >&2; exit 1; }
   cargo build --release --manifest-path "$ROOT/server/gameserver/Cargo.toml"
   mkdir -p "$(dirname "$BINARY")"
   cp "$ROOT/server/gameserver/target/release/battlecat-gameserver" "$BINARY.tmp.$$"

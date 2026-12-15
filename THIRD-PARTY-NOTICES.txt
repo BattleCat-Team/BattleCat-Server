@@ -1,0 +1,16 @@
+BattleCat server third-party notices
+
+The BattleCat server is built with the following third-party software. Their
+license texts and copyright notices are kept unchanged.
+
+quinn-proto 0.11.19
+  Modified for compatibility with XDefiant.
+  License: MIT or Apache-2.0, see server/gameserver/vendor/quinn-proto/LICENSE-MIT
+  and LICENSE-APACHE
+
+All other Rust crates and their exact versions are listed in
+server/gameserver/Cargo.lock and server/panel/Cargo.lock. The Node.js
+dependencies are listed in server/backend/package-lock.json and
+server/proxy/package-lock.json.
+
+BattleCat's own code has no license yet.

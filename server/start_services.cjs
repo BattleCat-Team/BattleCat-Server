@@ -79,7 +79,7 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
 (async () => {
   if (!fs.existsSync(gameServerBinary))
     throw new Error(
-      `Game server is missing. Double-click Build.bat in ${root} first.`,
+      `Game server is missing. Build BattleCat.sln (Release|x64) in ${root} first.`,
     );
   for (const { build, reason } of unservedBuilds)
     console.log(`${build} is not served: ${reason}. Install it on the panel's Data packs page.`);

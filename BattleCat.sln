@@ -1,0 +1,63 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.0.0.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Project files", "Project files", "{C9D22310-8C9D-4D27-BB3C-1AA55B54F015}"
+	ProjectSection(SolutionItems) = preProject
+		README.md = README.md
+	EndProjectSection
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "server", "server", "{85E3E435-FF46-50C3-B4F8-E92EA415B7F2}"
+	ProjectSection(SolutionItems) = preProject
+		server\config.cjs = server\config.cjs
+		server\server.ini = server\server.ini
+		server\prepare-services.cjs = server\prepare-services.cjs
+		server\start_services.cjs = server\start_services.cjs
+		server\start_services.bat = server\start_services.bat
+	EndProjectSection
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "GameServer", "server\gameserver\GameServer.vcxproj", "{02A5BA0B-43BD-4D39-966B-ABEA4E33B786}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ServerPanel", "server\panel\ServerPanel.vcxproj", "{56C47D29-2AAD-4735-9C06-338CCAC0594C}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Backend", "server\backend\Backend.vcxproj", "{52914F78-9137-4DAC-9D42-1129F63C25EA}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Proxy", "server\proxy\Proxy.vcxproj", "{DD060B0D-B106-4598-8C1B-60D781A84499}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{02A5BA0B-43BD-4D39-966B-ABEA4E33B786}.Debug|x64.ActiveCfg = Debug|x64
+		{02A5BA0B-43BD-4D39-966B-ABEA4E33B786}.Debug|x64.Build.0 = Debug|x64
+		{02A5BA0B-43BD-4D39-966B-ABEA4E33B786}.Release|x64.ActiveCfg = Release|x64
+		{02A5BA0B-43BD-4D39-966B-ABEA4E33B786}.Release|x64.Build.0 = Release|x64
+		{56C47D29-2AAD-4735-9C06-338CCAC0594C}.Debug|x64.ActiveCfg = Debug|x64
+		{56C47D29-2AAD-4735-9C06-338CCAC0594C}.Debug|x64.Build.0 = Debug|x64
+		{56C47D29-2AAD-4735-9C06-338CCAC0594C}.Release|x64.ActiveCfg = Release|x64
+		{56C47D29-2AAD-4735-9C06-338CCAC0594C}.Release|x64.Build.0 = Release|x64
+		{52914F78-9137-4DAC-9D42-1129F63C25EA}.Debug|x64.ActiveCfg = Debug|x64
+		{52914F78-9137-4DAC-9D42-1129F63C25EA}.Debug|x64.Build.0 = Debug|x64
+		{52914F78-9137-4DAC-9D42-1129F63C25EA}.Release|x64.ActiveCfg = Release|x64
+		{52914F78-9137-4DAC-9D42-1129F63C25EA}.Release|x64.Build.0 = Release|x64
+		{DD060B0D-B106-4598-8C1B-60D781A84499}.Debug|x64.ActiveCfg = Debug|x64
+		{DD060B0D-B106-4598-8C1B-60D781A84499}.Debug|x64.Build.0 = Debug|x64
+		{DD060B0D-B106-4598-8C1B-60D781A84499}.Release|x64.ActiveCfg = Release|x64
+		{DD060B0D-B106-4598-8C1B-60D781A84499}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{02A5BA0B-43BD-4D39-966B-ABEA4E33B786} = {85E3E435-FF46-50C3-B4F8-E92EA415B7F2}
+		{56C47D29-2AAD-4735-9C06-338CCAC0594C} = {85E3E435-FF46-50C3-B4F8-E92EA415B7F2}
+		{52914F78-9137-4DAC-9D42-1129F63C25EA} = {85E3E435-FF46-50C3-B4F8-E92EA415B7F2}
+		{DD060B0D-B106-4598-8C1B-60D781A84499} = {85E3E435-FF46-50C3-B4F8-E92EA415B7F2}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {6AD158D2-16A8-569C-8558-E387D43FE0C6}
+	EndGlobalSection
+EndGlobal

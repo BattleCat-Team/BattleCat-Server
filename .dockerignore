@@ -1,11 +1,6 @@
 .git
 build/
 output/
-client/
-msbuild/
-sdk/
-tests/
-third_party/
 data/
 server/certs/
 server/logs/
@@ -14,8 +9,6 @@ server/backend/data/
 server/backend/node_modules/
 server/proxy/node_modules/
 server/gameserver/target/
-tools/asset-studio/
-tools/debug_mcp/
 *.exe
 *.dll
 *.pdb
