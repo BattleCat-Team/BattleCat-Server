@@ -6,6 +6,7 @@ import https from "node:https";
 import { test } from "node:test";
 import { createRequire } from "node:module";
 import { createAuthService } from "../src/auth/service.js";
+import { sanitizeDisplayName } from "../src/auth/discord.js";
 import { createBackendServer, listen, close } from "../src/server.js";
 
 const require = createRequire(import.meta.url);
@@ -409,4 +410,19 @@ test("discord accounts keep avatar URLs, enforce max username changes, and block
   const user3 = await signInDiscord("code-u3");
   assert.equal(user3.status, 200);
   assert.match(user3.body.user.avatarUrl, /^https:\/\/cdn\.discordapp\.com\/embed\/avatars\/[0-5]\.png$/);
+});
+
+test("discord display names are sanitized to BattleCat username rules", () => {
+  const id = "555666777888999123";
+  const valid = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u;
+  assert.equal(sanitizeDisplayName("Cyber Altra", id), "Cyber_Altra");
+  assert.equal(sanitizeDisplayName("✨ Café  Player!!", id), "Cafe_Player");
+  assert.equal(sanitizeDisplayName(["🔥🔥🔥", "  ", "cyber.dev"], id), "cyber.dev");
+  assert.equal(sanitizeDisplayName(["🔥🔥🔥", "ab"], id), "Discord_999123");
+  const longName = sanitizeDisplayName("VeryLongDiscordDisplayNameWithExtraCharacters", id);
+  assert.equal(longName.length, 24);
+  assert.match(longName, valid);
+  for (const sample of ["Cyber Altra", "___foo---", "123", "!!!", "日本語"]) {
+    assert.match(sanitizeDisplayName(sample, id), valid);
+  }
 });

@@ -293,11 +293,13 @@ export function openAccountStore(directory) {
           let username = preferredUsername;
           let key = `account/${username.toLowerCase()}`;
           if (byName.get(key)) {
-            username = `${preferredUsername}_${suffix}`;
+            const tag = `_${suffix}`;
+            username = `${preferredUsername.slice(0, 24 - tag.length).replace(/[_.-]+$/u, "")}${tag}`;
             key = `account/${username.toLowerCase()}`;
           }
           for (let attempt = 0; byName.get(key); attempt += 1) {
-            username = `${preferredUsername}_${suffix}_${attempt + 1}`;
+            const tag = `_${suffix}_${attempt + 1}`;
+            username = `${preferredUsername.slice(0, 24 - tag.length).replace(/[_.-]+$/u, "")}${tag}`;
             key = `account/${username.toLowerCase()}`;
           }
           db.prepare(`INSERT INTO accounts

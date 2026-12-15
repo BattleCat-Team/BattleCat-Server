@@ -66,17 +66,25 @@ function base64url(buffer) {
   return buffer.toString("base64url");
 }
 
-function sanitizeDisplayName(raw, discordId) {
-  const cleaned = typeof raw === "string" && raw.isWellFormed()
-    ? raw.normalize("NFC").replace(/\p{Cc}/gu, "").trim()
-    : "";
-  const base = cleaned || `Discord_${discordId.slice(-6)}`;
-  let result = "";
-  for (const ch of base) {
-    if (Buffer.byteLength(result + ch, "utf8") > 48) break;
-    result += ch;
+const VALID_USERNAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u;
+
+export function sanitizeDisplayName(candidates, discordId) {
+  const list = Array.isArray(candidates) ? candidates : [candidates];
+  for (const raw of list) {
+    if (typeof raw !== "string" || !raw.isWellFormed()) continue;
+    const cleaned = raw
+      .normalize("NFKD")
+      .replace(/\p{Mn}/gu, "")
+      .trim()
+      .replace(/\s+/gu, "_")
+      .replace(/[^A-Za-z0-9_.-]/gu, "")
+      .replace(/_+/gu, "_")
+      .replace(/^[^A-Za-z0-9]+/u, "")
+      .slice(0, 24)
+      .replace(/[_.-]+$/u, "");
+    if (VALID_USERNAME.test(cleaned)) return cleaned;
   }
-  return result.trim() || `Discord_${discordId.slice(-6)}`;
+  return `Discord_${discordId.slice(-6)}`;
 }
 
 export function createDiscordOAuth({ config, AuthError, now = () => Math.floor(Date.now() / 1000), fetchImpl = globalThis.fetch }) {
@@ -173,7 +181,7 @@ export function createDiscordOAuth({ config, AuthError, now = () => Math.floor(D
 
     const memberJson = await verifyGuildMember(accessToken);
     const preferredName = sanitizeDisplayName(
-      memberJson.nick || userReply.json.global_name || userReply.json.username,
+      [memberJson.nick, userReply.json.global_name, userReply.json.username],
       discordId,
     );
     const avatarUrl = buildDiscordAvatarUrl(discordId, userReply.json, memberJson, settings.guildId);
