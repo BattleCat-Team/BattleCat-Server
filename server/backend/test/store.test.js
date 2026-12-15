@@ -428,9 +428,11 @@ test("renamed custom loadouts survive reopening the account database, separately
     assert.deepEqual(inventory.saveLoadout(profile, build, index, "edit", JSON.stringify(entry)), entry);
   }
   await auth.close();
-  // A version-5 profile predates per-weapon setups and social tables.
+  // A version-5 profile predates per-weapon setups, social tables and Discord accounts.
   const old = new DatabaseSync(path.join(directory, "accounts.sqlite"));
-  old.exec("DROP TABLE loadout_weapons; DROP TABLE friendships; DROP TABLE party_rosters; PRAGMA user_version = 5;");
+  old.exec(`DROP TABLE loadout_weapons; DROP TABLE friendships; DROP TABLE party_rosters; DROP TABLE discord_links;
+    ALTER TABLE accounts DROP COLUMN username_changes; ALTER TABLE accounts DROP COLUMN avatar_url;
+    ALTER TABLE sessions DROP COLUMN discord_access_token; PRAGMA user_version = 5;`);
   old.close();
   auth = createAuthService({ directory, mode: "open" });
   inventory = createInventory(auth, { unlocks: [] });
