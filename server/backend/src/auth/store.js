@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 11) throw new Error("The account database was created by a newer server version");
+    if (version > 12) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -176,6 +176,12 @@ export function openAccountStore(directory) {
         ) STRICT;
         PRAGMA user_version = 11;`);
     }
+    if (version < 12) {
+      db.exec(`ALTER TABLE accounts ADD COLUMN username_changes INTEGER NOT NULL DEFAULT 0 CHECK (username_changes >= 0);
+        ALTER TABLE accounts ADD COLUMN avatar_url TEXT;
+        ALTER TABLE sessions ADD COLUMN discord_access_token TEXT;
+        PRAGMA user_version = 12;`);
+    }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -187,7 +193,8 @@ export function openAccountStore(directory) {
     const byName = db.prepare("SELECT * FROM accounts WHERE username_key = ?");
     const byId = db.prepare("SELECT * FROM accounts WHERE id = ?");
     const activeSession = db.prepare(`SELECT s.id AS session_id, s.created_at AS session_created_at,
-      s.expires_at AS session_expires_at, a.* FROM sessions s JOIN accounts a ON a.id = s.user_id
+      s.expires_at AS session_expires_at, s.discord_access_token AS session_discord_access_token, a.*
+      FROM sessions s JOIN accounts a ON a.id = s.user_id
       WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0
         AND s.epoch = CAST((SELECT value FROM settings WHERE name = 'auth_epoch') AS INTEGER)`);
 
@@ -274,10 +281,13 @@ export function openAccountStore(directory) {
           .run(randomUUID(), username, key, now);
         return byName.get(key);
       },
-      upsertDiscordAccount(discordId, preferredUsername, now) {
+      upsertDiscordAccount(discordId, preferredUsername, avatarUrl, now) {
         return transaction(() => {
           const linked = db.prepare("SELECT account_id FROM discord_links WHERE discord_id = ?").get(discordId);
-          if (linked) return byId.get(linked.account_id);
+          if (linked) {
+            if (avatarUrl) db.prepare("UPDATE accounts SET avatar_url = ? WHERE id = ?").run(avatarUrl, linked.account_id);
+            return byId.get(linked.account_id);
+          }
           const id = randomUUID();
           const suffix = discordId.slice(-4);
           let username = preferredUsername;
@@ -291,10 +301,25 @@ export function openAccountStore(directory) {
             key = `account/${username.toLowerCase()}`;
           }
           db.prepare(`INSERT INTO accounts
-            (id, username, username_key, password_hash, created_at, kind) VALUES (?, ?, ?, '', ?, 'account')`)
-            .run(id, username, key, now);
+            (id, username, username_key, password_hash, created_at, kind, avatar_url) VALUES (?, ?, ?, '', ?, 'account', ?)`)
+            .run(id, username, key, now, avatarUrl ?? null);
           db.prepare("INSERT INTO discord_links (discord_id, account_id) VALUES (?, ?)").run(discordId, id);
           return byId.get(id);
+        });
+      },
+      hasDiscordLink: accountId => Boolean(db.prepare("SELECT 1 FROM discord_links WHERE account_id = ?").get(accountId)),
+      changeUsername(accountId, newUsername, maxChanges) {
+        return transaction(() => {
+          const account = byId.get(accountId);
+          if (!account || account.banned) return { error: "account_unavailable" };
+          if (account.username === newUsername) return { error: "username_unchanged" };
+          if (account.username_changes >= maxChanges) return { error: "username_change_limit" };
+          const key = `${account.kind}/${newUsername.toLowerCase()}`;
+          const existing = byName.get(key);
+          if (existing && existing.id !== accountId) return { error: "username_unavailable" };
+          db.prepare("UPDATE accounts SET username = ?, username_key = ?, username_changes = username_changes + 1 WHERE id = ?")
+            .run(newUsername, key, accountId);
+          return { account: byId.get(accountId) };
         });
       },
       configureMode(mode, now) {
@@ -317,7 +342,7 @@ export function openAccountStore(directory) {
         });
       },
       currentEpoch: () => Number(db.prepare("SELECT value FROM settings WHERE name = 'auth_epoch'").get()?.value),
-      createSession(accountId, passwordHash, now, expiresAt, mode, epoch) {
+      createSession(accountId, passwordHash, now, expiresAt, mode, epoch, discordAccessToken = null) {
         return transaction(() => {
           const account = byId.get(accountId);
           // Recheck after password hashing, which yields to password changes and bans.
@@ -328,18 +353,18 @@ export function openAccountStore(directory) {
           const existing = db.prepare(`SELECT id FROM sessions WHERE user_id = ?
             ORDER BY created_at DESC, rowid DESC`).all(accountId);
           for (const session of existing.slice(4))
-            db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, session.id);
+            db.prepare("UPDATE sessions SET revoked_at = ?, discord_access_token = NULL WHERE id = ?").run(now, session.id);
           const id = randomUUID();
-          db.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, epoch) VALUES (?, ?, ?, ?, ?)")
-            .run(id, accountId, now, expiresAt, epoch);
+          db.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, epoch, discord_access_token) VALUES (?, ?, ?, ?, ?, ?)")
+            .run(id, accountId, now, expiresAt, epoch, discordAccessToken);
           return { id, createdAt: now, expiresAt };
         });
       },
       findSession: (id, now) => activeSession.get(id, now),
       extendSession: (id, now, expiresAt) => db.prepare(`UPDATE sessions SET expires_at = MAX(expires_at, ?)
         WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`).run(expiresAt, id, now).changes === 1,
-      revokeSession: (id, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").run(now, id),
-      revokeAll: (accountId, now) => db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ?").run(now, accountId),
+      revokeSession: (id, now) => db.prepare("UPDATE sessions SET revoked_at = ?, discord_access_token = NULL WHERE id = ?").run(now, id),
+      revokeAll: (accountId, now) => db.prepare("UPDATE sessions SET revoked_at = ?, discord_access_token = NULL WHERE user_id = ?").run(now, accountId),
       changePassword(accountId, expectedHash, newHash, sessionId, now) {
         return transaction(() => {
           const session = activeSession.get(sessionId, now);

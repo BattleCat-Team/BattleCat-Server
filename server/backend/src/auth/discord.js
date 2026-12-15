@@ -2,10 +2,13 @@ import { createHash, randomBytes } from "node:crypto";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+const DISCORD_CDN_BASE = "https://cdn.discordapp.com";
 const DEFAULT_REDIRECT_URI = "http://127.0.0.1:48291/callback";
+const DEFAULT_MAX_USERNAME_CHANGES = 2;
 const STATE_TTL_SECONDS = 300;
 const MAX_PENDING_STATES = 4096;
 const DISCORD_SNOWFLAKE = /^\d{17,22}$/u;
+const DISCORD_AVATAR_HASH = /^[A-Za-z0-9_]{1,128}$/u;
 
 export function parseDiscordConfig(values = {}) {
   const clientId = String(values.clientId ?? "").trim();
@@ -16,8 +19,12 @@ export function parseDiscordConfig(values = {}) {
     ? values.roleIds.map(id => String(id).trim()).filter(Boolean)
     : String(values.roleIds ?? "").split(",").map(id => id.trim()).filter(Boolean);
   const roleIds = Object.freeze([...new Set(rawRoles)]);
+  const rawMaxChanges = values.maxUsernameChanges ?? DEFAULT_MAX_USERNAME_CHANGES;
+  const maxUsernameChanges = typeof rawMaxChanges === "number"
+    ? rawMaxChanges
+    : /^\d+$/.test(String(rawMaxChanges).trim()) ? Number(String(rawMaxChanges).trim()) : NaN;
 
-  return Object.freeze({ clientId, clientSecret, guildId, roleIds, redirectUri });
+  return Object.freeze({ clientId, clientSecret, guildId, roleIds, redirectUri, maxUsernameChanges });
 }
 
 export function validateDiscordConfig(discord) {
@@ -33,7 +40,26 @@ export function validateDiscordConfig(discord) {
   if (!parsed || (!loopback && !secure) || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error("[Discord] RedirectURI must be http://127.0.0.1:<port>/<path> or an HTTPS URL without credentials or query");
   }
+  if (!Number.isSafeInteger(discord.maxUsernameChanges) || discord.maxUsernameChanges < 0 || discord.maxUsernameChanges > 100) {
+    throw new Error("[Discord] MaxUsernameChanges must be a whole number from 0 to 100");
+  }
   return discord;
+}
+
+export function buildDiscordAvatarUrl(discordId, user, member, guildId) {
+  const memberAvatar = typeof member?.avatar === "string" && DISCORD_AVATAR_HASH.test(member.avatar) ? member.avatar : "";
+  if (memberAvatar) {
+    return `${DISCORD_CDN_BASE}/guilds/${guildId}/users/${discordId}/avatars/${memberAvatar}.png?size=256`;
+  }
+  const userAvatar = typeof user?.avatar === "string" && DISCORD_AVATAR_HASH.test(user.avatar) ? user.avatar : "";
+  if (userAvatar) {
+    return `${DISCORD_CDN_BASE}/avatars/${discordId}/${userAvatar}.png?size=256`;
+  }
+  const discriminator = typeof user?.discriminator === "string" ? user.discriminator : "";
+  const index = /^\d{1,4}$/u.test(discriminator) && discriminator !== "0"
+    ? Number(discriminator) % 5
+    : Number((BigInt(discordId) >> 22n) % 6n);
+  return `${DISCORD_CDN_BASE}/embed/avatars/${index}.png`;
 }
 
 function base64url(buffer) {
@@ -145,28 +171,38 @@ export function createDiscordOAuth({ config, AuthError, now = () => Math.floor(D
       throw new AuthError(502, "discord_unavailable", "Discord returned an invalid user profile.");
     }
 
+    const memberJson = await verifyGuildMember(accessToken);
+    const preferredName = sanitizeDisplayName(
+      memberJson.nick || userReply.json.global_name || userReply.json.username,
+      discordId,
+    );
+    const avatarUrl = buildDiscordAvatarUrl(discordId, userReply.json, memberJson, settings.guildId);
+    return { discordId, username: preferredName, avatarUrl, accessToken };
+  }
+
+  async function verifyGuildMember(accessToken) {
+    if (typeof accessToken !== "string" || !accessToken) {
+      throw new AuthError(401, "invalid_session", "Your Discord authorization expired. Please sign in again.");
+    }
     const memberReply = await discordRequest(
       `${DISCORD_API_BASE}/users/@me/guilds/${settings.guildId}/member`,
-      { method: "GET", headers: authHeaders },
+      { method: "GET", headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" } },
     );
+    if (memberReply.status === 401) {
+      throw new AuthError(401, "invalid_session", "Your Discord authorization expired. Please sign in again.");
+    }
     if (memberReply.status === 404 || memberReply.status === 403) {
       throw new AuthError(403, "discord_guild_required", "You must be a member of this server's Discord to play.");
     }
     if (!memberReply.ok || !Array.isArray(memberReply.json?.roles)) {
       throw new AuthError(502, "discord_unavailable", "Could not verify your Discord server membership. Please try again.");
     }
-
     const memberRoles = memberReply.json.roles;
     if (settings.roleIds.length > 0 && !settings.roleIds.some(role => memberRoles.includes(role))) {
       throw new AuthError(403, "discord_role_required", "You don't have access yet. Ask a moderator in the Discord server for the required role.");
     }
-
-    const preferredName = sanitizeDisplayName(
-      memberReply.json.nick || userReply.json.global_name || userReply.json.username,
-      discordId,
-    );
-    return { discordId, username: preferredName };
+    return memberReply.json;
   }
 
-  return Object.freeze({ startFlow, exchangeCode });
+  return Object.freeze({ startFlow, exchangeCode, verifyRole: verifyGuildMember, maxUsernameChanges: settings.maxUsernameChanges });
 }

@@ -30,7 +30,11 @@ function requireValidPassword(password) {
 }
 
 function userInfo(account) {
-  return { id: account.id, username: account.username };
+  return {
+    id: account.id,
+    username: account.username,
+    ...(account.avatar_url ? { avatarUrl: account.avatar_url } : {}),
+  };
 }
 
 export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, sessionSeconds = 86400,
@@ -116,14 +120,21 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     if (mode !== "discord") throw new AuthError(409, "mode_mismatch", "This server does not use Discord sign-in.");
   }
 
-  function startSession(account) {
+  function usernameChangeInfo(account) {
+    const max = discordOAuth.maxUsernameChanges;
+    const used = account.username_changes ?? 0;
+    return { used, max, remaining: Math.max(0, max - used) };
+  }
+
+  function startSession(account, discordAccessToken = null) {
     const time = now();
-    const session = store.createSession(account.id, account.password_hash, time, time + sessionSeconds, mode, state.epoch);
+    const session = store.createSession(account.id, account.password_hash, time, time + sessionSeconds, mode, state.epoch, discordAccessToken);
     if (!session) throw new AuthError(401, "invalid_session", "The server settings changed. Please reconnect.");
     const accessToken = issuer.issue({ sub: account.id, sid: session.id, iat: time, nbf: time,
       exp: session.expiresAt, serverId: state.serverId, mode, epoch: state.epoch }, "revival-api");
     return { accessToken, tokenType: "Bearer", expiresAt: new Date(session.expiresAt * 1000).toISOString(),
-      sessionId: session.id, serverId: state.serverId, mode, user: userInfo(account) };
+      sessionId: session.id, serverId: state.serverId, mode, user: userInfo(account),
+      ...(mode === "discord" ? { usernameChanges: usernameChangeInfo(account) } : {}) };
   }
 
   function openProfile(username, address) {
@@ -162,14 +173,14 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (closed) throw new Error("Account service is closed");
       requireDiscord();
       if (address !== undefined) throttle(address);
-      const { discordId, username } = await discordOAuth.exchangeCode(code, oauthState);
+      const { discordId, username, avatarUrl, accessToken } = await discordOAuth.exchangeCode(code, oauthState);
       if (closed) throw new Error("Account service is closed");
       if (store.currentEpoch() !== state.epoch)
         throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
-      const account = store.upsertDiscordAccount(discordId, username, now());
+      const account = store.upsertDiscordAccount(discordId, username, avatarUrl, now());
       if (!account || account.banned)
         throw new AuthError(403, "account_unavailable", "This account is unavailable.");
-      return startSession(account);
+      return startSession(account, accessToken);
     },
     // Loopback debug setup creates no login session and consumes no public login budget.
     debugProfile(username) { return userInfo(openProfile(username)); },
@@ -209,12 +220,62 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       authenticated(token);
       const account = store.findById(userId.toLowerCase());
       if (!account) throw new AuthError(404, "user_not_found", "This player does not exist.");
-      return { userId: account.id, name: account.username };
+      return { userId: account.id, name: account.username, ...(account.avatar_url ? { avatarUrl: account.avatar_url } : {}) };
     },
     session(token) {
       const { account, claims } = authenticated(token);
       return { user: userInfo(account), sessionId: claims.sid,
-        expiresAt: new Date(claims.exp * 1000).toISOString() };
+        expiresAt: new Date(claims.exp * 1000).toISOString(),
+        ...(mode === "discord" ? { usernameChanges: usernameChangeInfo(account) } : {}) };
+    },
+    async changeUsername(token, newUsername, address) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      const { account, claims } = authenticated(token);
+      if (!store.hasDiscordLink(account.id)) {
+        throw new AuthError(403, "discord_role_required", "You don't have access to change your username.");
+      }
+      if (address !== undefined) throttle(address, account.id);
+      if (typeof newUsername !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(newUsername)) {
+        throw new AuthError(400, "invalid_username", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
+      }
+      if (account.username === newUsername) {
+        throw new AuthError(400, "username_unchanged", "That is already your current username.");
+      }
+      if (discordOAuth.maxUsernameChanges === 0) {
+        throw new AuthError(403, "username_change_limit", "Username changes are disabled on this server.");
+      }
+      if ((account.username_changes ?? 0) >= discordOAuth.maxUsernameChanges) {
+        throw new AuthError(403, "username_change_limit", "You have reached the maximum number of username changes.");
+      }
+      try {
+        await discordOAuth.verifyRole(account.session_discord_access_token);
+      } catch (error) {
+        if (error instanceof AuthError && (error.code === "discord_role_required" || error.code === "discord_guild_required")) {
+          store.revokeAll(account.id, now());
+        } else if (error instanceof AuthError && error.code === "invalid_session") {
+          store.revokeSession(claims.sid, now());
+        }
+        throw error;
+      }
+      if (closed) throw new Error("Account service is closed");
+      if (store.currentEpoch() !== state.epoch) {
+        throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
+      }
+      const result = store.changeUsername(account.id, newUsername, discordOAuth.maxUsernameChanges);
+      if (result.error === "username_unchanged") {
+        throw new AuthError(400, "username_unchanged", "That is already your current username.");
+      }
+      if (result.error === "username_change_limit") {
+        throw new AuthError(403, "username_change_limit", "You have reached the maximum number of username changes.");
+      }
+      if (result.error === "username_unavailable") {
+        throw new AuthError(409, "username_unavailable", "That username is unavailable.");
+      }
+      if (result.error || !result.account) {
+        throw new AuthError(403, "account_unavailable", "This account is unavailable.");
+      }
+      return { user: userInfo(result.account), usernameChanges: usernameChangeInfo(result.account) };
     },
     logout(token, all = false) {
       const { account, claims } = authenticated(token);

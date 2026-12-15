@@ -31,7 +31,7 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     return { status: 200, body: auth.userName(bearer(headers), user[1]) };
   }
   const methods = { "/connect": "POST", "/register": "POST", "/login": "POST", "/session": "GET", "/logout": "POST",
-    "/logout-all": "POST", "/password": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST",
+    "/logout-all": "POST", "/password": "PUT", "/username": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST",
     "/discord/start": "POST", "/discord/exchange": "POST" };
   if (!Object.hasOwn(methods, route)) return { status: 404, body: { error: "route_not_found" } };
   if (methods[route] !== method) return { status: 405, headers: { allow: methods[route] }, body: { error: "method_not_allowed" } };
@@ -67,6 +67,10 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     const { currentPassword, newPassword } = jsonBody(body, headers, ["currentPassword", "newPassword"]);
     await auth.changePassword(token, currentPassword, newPassword, address);
     return { status: 204, body: null };
+  }
+  if (route === "/username") {
+    const { username } = jsonBody(body, headers, ["username"]);
+    return { status: 200, body: await auth.changeUsername(token, username, address) };
   }
   const { appBuildId } = jsonBody(body, headers, ["appBuildId"]);
   return { status: 200, body: auth.issueGameTicket(token, appBuildId) };

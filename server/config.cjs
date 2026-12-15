@@ -181,12 +181,18 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const rawDiscordRoles = String(discordValue("RoleIDs", "DISCORD_ROLE_IDS", environment.DISCORD_ROLE_ID ?? "")).trim();
   const discordRoleIds = Object.freeze([...new Set(rawDiscordRoles.split(",").map(id => id.trim()).filter(Boolean))]);
   const discordRedirectUri = String(discordValue("RedirectURI", "DISCORD_REDIRECT_URI", "http://127.0.0.1:48291/callback")).trim() || "http://127.0.0.1:48291/callback";
+  const discordMaxUsernameChangesText = String(discordValue("MaxUsernameChanges", "DISCORD_MAX_USERNAME_CHANGES", "2")).trim();
+  const discordMaxUsernameChanges = Number(discordMaxUsernameChangesText);
+  if (!/^\d+$/.test(discordMaxUsernameChangesText) || discordMaxUsernameChanges < 0 || discordMaxUsernameChanges > 100) {
+    throw new Error("[Discord] MaxUsernameChanges must be a whole number from 0 to 100");
+  }
   const discord = Object.freeze({
     clientId: String(discordValue("ClientID", "DISCORD_CLIENT_ID", "")).trim(),
     clientSecret: String(discordValue("ClientSecret", "DISCORD_CLIENT_SECRET", "")).trim(),
     guildId: String(discordValue("GuildID", "DISCORD_GUILD_ID", "")).trim(),
     roleIds: discordRoleIds,
     redirectUri: discordRedirectUri,
+    maxUsernameChanges: discordMaxUsernameChanges,
   });
   if (mode === "discord") {
     if (!discord.clientId) throw new Error("[Discord] ClientID is required when Mode=discord");
@@ -260,6 +266,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     DISCORD_GUILD_ID: settings.discord.guildId,
     DISCORD_ROLE_IDS: settings.discord.roleIds.join(","),
     DISCORD_REDIRECT_URI: settings.discord.redirectUri,
+    DISCORD_MAX_USERNAME_CHANGES: String(settings.discord.maxUsernameChanges),
     XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
     XD_UNLOCKS: settings.unlocks.join(","),
     XD_UNRELEASED_STORE_ITEMS: String(settings.developer.unreleasedStoreItems),
