@@ -17,6 +17,7 @@ let wsServer = null;
 const auth = createAuthService({ directory: config.authDataDirectory,
   mode: config.authMode, allowedBuilds: config.allowedBuilds,
   registrationEnabled: config.registrationEnabled, sessionSeconds: config.sessionSeconds,
+  discord: config.discord,
   presenceChanged(profileId, online, time) {
     const content = { friendProfileId: profileId, lastModifiedAt: ubi.ubiTime(time),
       onlineStatus: online ? "online" : "offline", previousOnlineStatus: online ? "offline" : "online" };

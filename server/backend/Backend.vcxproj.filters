@@ -1,174 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
-    <Filter Include="config">
-      <UniqueIdentifier>{C9C16400-5F2D-5D33-BF8A-0586A6F7C9C5}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="src">
-      <UniqueIdentifier>{619BD5C7-6A50-5DE7-9C9D-2D229EC1C7C2}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="src\auth">
-      <UniqueIdentifier>{F3D92D30-6A60-59CF-8444-AF0B12631C79}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="src\federation">
-      <UniqueIdentifier>{5665851D-B596-564D-A1E9-78D3438C60A7}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="src\ubiservices">
-      <UniqueIdentifier>{1601909F-BF94-5CF5-BB6D-F54BF9AC052C}</UniqueIdentifier>
-    </Filter>
-    <Filter Include="test">
-      <UniqueIdentifier>{A51A87DE-1748-59BD-B896-ABD9B64DCFC2}</UniqueIdentifier>
-    </Filter>
   </ItemGroup>
   <ItemGroup>
-    <None Include="config\news.json">
-      <Filter>config</Filter>
-    </None>
+    <None Include="config\news.json" />
     <None Include="package-lock.json" />
     <None Include="package.json" />
-    <None Include="src\auth\game-authority.cjs">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\game-routes.js">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\passwords.js">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\routes.js">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\service.js">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\store.js">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\auth\tickets.cjs">
-      <Filter>src\auth</Filter>
-    </None>
-    <None Include="src\build-policy.cjs">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\config.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\console.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\endpoints.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\federation\anti-exploit.js">
-      <Filter>src\federation</Filter>
-    </None>
-    <None Include="src\federation\client.js">
-      <Filter>src\federation</Filter>
-    </None>
-    <None Include="src\federation\routes.js">
-      <Filter>src\federation</Filter>
-    </None>
-    <None Include="src\federation\store.js">
-      <Filter>src\federation</Filter>
-    </None>
-    <None Include="src\inventory.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\logger.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\main.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\news.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\parties.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\progression.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\router.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\server.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\social.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\store-items.cjs">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\ubi.cjs">
-      <Filter>src</Filter>
-    </None>
-    <None Include="src\ubiservices\config.js">
-      <Filter>src\ubiservices</Filter>
-    </None>
-    <None Include="src\ubiservices\entities.js">
-      <Filter>src\ubiservices</Filter>
-    </None>
-    <None Include="src\ubiservices\routes.js">
-      <Filter>src\ubiservices</Filter>
-    </None>
-    <None Include="src\ubiservices\store.js">
-      <Filter>src\ubiservices</Filter>
-    </None>
-    <None Include="src\websocket.js">
-      <Filter>src</Filter>
-    </None>
-    <None Include="test\auth.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\client-replay.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\config.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\endpoints.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\entities.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\federation.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\game-auth.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\lifecycle.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\logger.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\news.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\parties.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\playlists.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\progression.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\server.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\social.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\store.test.js">
-      <Filter>test</Filter>
-    </None>
-    <None Include="test\websocket.test.js">
-      <Filter>test</Filter>
-    </None>
+    <None Include="src\auth\discord.js" />
+    <None Include="src\auth\game-authority.cjs" />
+    <None Include="src\auth\game-routes.js" />
+    <None Include="src\auth\passwords.js" />
+    <None Include="src\auth\routes.js" />
+    <None Include="src\auth\service.js" />
+    <None Include="src\auth\store.js" />
+    <None Include="src\auth\tickets.cjs" />
+    <None Include="src\build-policy.cjs" />
+    <None Include="src\config.js" />
+    <None Include="src\console.js" />
+    <None Include="src\endpoints.js" />
+    <None Include="src\federation\anti-exploit.js" />
+    <None Include="src\federation\client.js" />
+    <None Include="src\federation\routes.js" />
+    <None Include="src\federation\store.js" />
+    <None Include="src\inventory.js" />
+    <None Include="src\logger.js" />
+    <None Include="src\main.js" />
+    <None Include="src\news.js" />
+    <None Include="src\parties.js" />
+    <None Include="src\progression.js" />
+    <None Include="src\router.js" />
+    <None Include="src\server.js" />
+    <None Include="src\social.js" />
+    <None Include="src\store-items.cjs" />
+    <None Include="src\ubi.cjs" />
+    <None Include="src\ubiservices\config.js" />
+    <None Include="src\ubiservices\entities.js" />
+    <None Include="src\ubiservices\routes.js" />
+    <None Include="src\ubiservices\store.js" />
+    <None Include="src\websocket.js" />
+    <None Include="test\auth.test.js" />
+    <None Include="test\client-replay.test.js" />
+    <None Include="test\config.test.js" />
+    <None Include="test\discord-auth.test.js" />
+    <None Include="test\endpoints.test.js" />
+    <None Include="test\entities.test.js" />
+    <None Include="test\federation.test.js" />
+    <None Include="test\game-auth.test.js" />
+    <None Include="test\lifecycle.test.js" />
+    <None Include="test\logger.test.js" />
+    <None Include="test\news.test.js" />
+    <None Include="test\parties.test.js" />
+    <None Include="test\playlists.test.js" />
+    <None Include="test\progression.test.js" />
+    <None Include="test\server.test.js" />
+    <None Include="test\social.test.js" />
+    <None Include="test\store.test.js" />
+    <None Include="test\websocket.test.js" />
   </ItemGroup>
 </Project>
