@@ -32,8 +32,10 @@ You need Rust (stable), Node.js 24+ and Python 3.11+ (`pip install -r
 tools/requirements.txt` for the certificates). On Windows also Visual Studio
 2026 with *Desktop development with C++*.
 
-- **Windows:** build `BattleCat.sln` (`Release|x64`); the game server and panel
-  land in `build\cargo\release`. Start the server with `Start-Server.bat`, or
+- **Windows:** run `Build.bat`. It installs the Node dependencies, builds
+  `BattleCat.sln` (`Release|x64`; the game server and panel land in
+  `build\cargo\release`) and creates the certificates
+  (`BATTLECAT_TLS=own-ca` for your own CA). Start the server with `Start-Server.bat`, or
   open `battlecat-panel.exe`, install the data pack for each season on the
   **Data packs** page and press **Start server**.
 - **Linux:** `./Start-Server.sh` builds the game server on first use, creates
