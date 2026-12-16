@@ -158,6 +158,8 @@ pub struct Member {
     started: Instant,
     /// The connection's round trip, measured by the session.
     latency: Arc<plausibility::Latency>,
+    /// Per-window netcode telemetry counters when `NetcodeDebug=true`.
+    netcode: plausibility::NetcodeStats,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
     overtime_active: bool,
@@ -263,7 +265,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
+            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,

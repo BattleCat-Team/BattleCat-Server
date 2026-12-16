@@ -1,7 +1,7 @@
 "use strict";
 // Frozen rosters and private handoffs outlive their matchmaking channels.
 const { randomUUID } = require("node:crypto");
-const { nativeUuid } = require("./wire.cjs");
+const { nativeUuid, packet, varint } = require("./wire.cjs");
 const { objectivesReady } = require("./match-catalog.cjs");
 const { issueTicket, ticketPlayer } = require("./tickets.cjs");
 const { placeTeams } = require("./team-placement.cjs");
@@ -9,17 +9,24 @@ const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, pu
 
 const LOAD_TIMEOUT = 120000;
 const LEASE_TIMEOUT = 60000;
+const FULL_LOBBY_WAIT_MS = 2000;
+const DEFAULT_POST_VOTE_WAIT_MS = 30000;
+const playerCount = count => packet(2, varint(count));
 
 class MatchAllocations {
-  constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, clock = Date.now }) {
+  constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, postVoteWaitMs = DEFAULT_POST_VOTE_WAIT_MS, clock = Date.now }) {
     this.matchmaking = matchmaking;
     this.matches = matches;
     this.issuedTokens = issuedTokens;
     this.key = key;
     this.gameServer = gameServer;
     this.groupChannels = groupChannels;
+    this.postVoteWaitMs = postVoteWaitMs;
     this.clock = clock;
     this.running = new Map();
+    if (this.matchmaking) {
+      this.matchmaking.onLateJoin = (members, selected, party) => this.lateJoin(members, selected, party);
+    }
   }
 
   reason(lobby, force = false) {
@@ -99,7 +106,8 @@ class MatchAllocations {
       !maker.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, lobby.build))
       throw Error("Party roster changed before allocation");
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
-      capacity: lobby.capacity, playlist: lobby.playlist.name, players: pending.map(({ member, value }) => ({
+      capacity: lobby.capacity, playlist: lobby.playlist.name, startedAt: now, inGameAt: null, joinable: true,
+      players: pending.map(({ member, value }) => ({
         gameSession: member.gameSession, profile: member.profile, name: member.name,
         partyId: member.partyId,
         partyGroup: member.partyGroup,
@@ -130,6 +138,7 @@ class MatchAllocations {
     if (phases.indexOf(phase) < phases.indexOf(player.state)) throw Error("A match member cannot return to an earlier phase");
     if (player.state === "loading" && player.deadline <= this.clock()) throw Error("The match load timed out");
     player.state = phase;
+    if (phase === "playing" && record.inGameAt === null) record.inGameAt = this.clock();
     player.expires = phase === "loading" ? Math.min(player.deadline, this.clock() + LEASE_TIMEOUT) : this.clock() + LEASE_TIMEOUT;
     if (current) current.expires = player.expires;
     if (phase === "ready" || phase === "playing") {
@@ -142,6 +151,114 @@ class MatchAllocations {
     }
     if (phase === "left") this.matches.delete(gameSession);
     return { accepted: true };
+  }
+
+  reportJoinable(id, joinable) {
+    const record = this.running.get(id);
+    if (!record) return { id, updated: false };
+    record.joinable = Boolean(joinable);
+    return { id, joinable: record.joinable, updated: true };
+  }
+
+  canLateJoin(record, now = this.clock()) {
+    if (!record.joinable) return false;
+    const active = record.players.filter(p => !["left", "failed"].includes(p.state));
+    if (!active.length || active.length >= record.capacity) return false;
+    if (record.inGameAt !== null) {
+      const catalog = this.matchmaking.catalog(record.build);
+      const rules = catalog.modes.find(m => m.key === record.mode)?.rules;
+      const durationMs = rules?.stateDurationsMs?.[11];
+      if ((rules?.rounds ?? 1) <= 1 && durationMs > 0) {
+        const cutoffMs = Math.min(durationMs / 2, Math.max(60000, durationMs / 4));
+        if (now - record.inGameAt >= durationMs - cutoffMs) return false;
+      }
+    }
+    return true;
+  }
+
+  /// Assigns a solo player or party into an open slot (replacing a bot) of an eligible running match.
+  /// Returns the wire response (playerCount + matchAssignment) on success, or null if none qualifies.
+  lateJoin(members, selected, party) {
+    this.prune();
+    if (!members.length) return null;
+    const build = members[0].build;
+    const now = this.clock();
+    const profiles = new Set(members.map(m => m.profile));
+    let chosen = null;
+    for (const record of this.running.values()) {
+      if (record.build !== build || !this.canLateJoin(record, now)) continue;
+      if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
+      const active = record.players.filter(p => !["left", "failed"].includes(p.state));
+      if (active.some(p => profiles.has(p.profile))) continue;
+      const half = record.capacity / 2;
+      const teamCounts = [0, 0];
+      for (const p of active) teamCounts[p.team]++;
+      const candidates = [0, 1].filter(t => teamCounts[t] + members.length <= half);
+      if (!candidates.length) continue;
+      const team = candidates.length === 2 && teamCounts[1] < teamCounts[0] ? 1 : candidates[0];
+      if (!chosen || active.length > chosen.active.length) {
+        chosen = { record, active, team, half };
+      }
+    }
+    if (!chosen) return null;
+    const { record, active, team, half } = chosen;
+    const usedSlots = new Set(active.filter(p => p.team === team).map(p => p.slot));
+    const freeSlots = [];
+    for (let slot = 0; slot < half && freeSlots.length < members.length; slot++) {
+      if (!usedSlots.has(slot)) freeSlots.push(slot);
+    }
+    if (freeSlots.length < members.length) return null;
+    const instance = `match_${record.id}`;
+    const rosterSize = active.length + members.length;
+    const pending = members.map((member, index) => {
+      const session = this.issuedTokens.get(member.authentication);
+      if (!session || session.expires <= now || session.claims.gameSessionId !== member.gameSession ||
+          session.claims.profileId !== member.profile || session.claims.appBuildId !== record.build)
+        return null;
+      if (this.matches.has(member.gameSession)) return null;
+      const endpoint = resolveGameServer(this.gameServer, session);
+      const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
+      const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
+      const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
+        rosterSize, team, slot: freeSlots[index] };
+      const partyGuid = member.partyId && nativeUuid(member.partyId);
+      return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
+        partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
+    });
+    if (pending.some(item => !item)) return null;
+    const partyFollowers = new Map();
+    for (const item of pending) {
+      const { member, value } = item;
+      if (!member.follower) continue;
+      const send = member.follower.prepare(value, member.partyId);
+      if (member.partyId) {
+        if (!partyFollowers.has(member.partyId)) partyFollowers.set(member.partyId, []);
+        partyFollowers.get(member.partyId).push(send);
+      }
+    }
+    let leaderAssignment = null;
+    for (const item of pending) {
+      const { member, value } = item;
+      if (member.follower) continue;
+      const grant = member.partyId && randomUUID();
+      if (grant) value.partyHandoff = {
+        party: value.partyGuid, grant, login: member.authentication, expires: now + LOAD_TIMEOUT,
+        followers: partyFollowers.get(member.partyId),
+      };
+      leaderAssignment = matchAssignment(value.ticket, value.gameInfo, grant);
+    }
+    if (party && !this.matchmaking.partyIsCurrent(party.id, party.groupId, party.revision, record.build))
+      return null;
+    for (const { member, value } of pending) {
+      record.players.push({
+        gameSession: member.gameSession, profile: member.profile, name: member.name,
+        partyId: member.partyId, partyGroup: member.partyGroup,
+        team: value.match.team, slot: value.match.slot, state: "loading",
+        expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
+      });
+      this.matches.set(member.gameSession, value);
+    }
+    return Buffer.concat([playerCount(rosterSize), leaderAssignment]);
   }
 
   stop(id) {
@@ -199,9 +316,10 @@ class MatchAllocations {
     this.prune();
     for (const lobby of this.matchmaking.lobbies.values()) {
       if (lobby.ballot.state !== "ready" || lobby.startError || this.reason(lobby)) continue;
-      // Publish the winner before the assignment causes clients to leave the frontend.
+      // Publish the winner and wait for more real players before leaving the frontend.
       if (lobby.selectedAt === undefined) { lobby.selectedAt = this.clock(); continue; }
-      if (this.clock() - lobby.selectedAt < 2000) continue;
+      const waitMs = lobby.members.size >= lobby.capacity ? FULL_LOBBY_WAIT_MS : this.postVoteWaitMs;
+      if (this.clock() - lobby.selectedAt < waitMs) continue;
       try { this.start(lobby.id); }
       catch (error) { lobby.startError = error.message; }
     }
@@ -209,7 +327,7 @@ class MatchAllocations {
 
   view(record) {
     return { id: record.id, lobby: record.lobby, build: record.build, map: record.map, mode: record.mode,
-      capacity: record.capacity, playlist: record.playlist,
+      capacity: record.capacity, playlist: record.playlist, joinable: this.canLateJoin(record, this.clock()),
       state: record.players.some(p => p.state === "loading") ? "loading" :
         record.players.some(p => p.state === "playing") ? "playing" : record.players.some(p => p.state === "ready") ? "ready" : "failed",
       players: record.players.map(({ profile, name, team, slot, state }) => ({ profile, name, team, slot, state })) };

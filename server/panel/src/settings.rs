@@ -99,11 +99,44 @@ fn render(lines: &[Line], newline: &str) -> String {
     }).collect()
 }
 
+/// `[Server] Mode`: how players sign in to this server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    Open,
+    Accounts,
+    Discord,
+}
+
+impl AuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Accounts => "accounts",
+            Self::Discord => "discord",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "open" => Ok(Self::Open),
+            "accounts" => Ok(Self::Accounts),
+            "discord" => Ok(Self::Discord),
+            other => Err(format!("server.ini: Mode={other} must be open, accounts or discord")),
+        }
+    }
+}
+
 /// The common settings as form fields. Missing keys show server/config.cjs's defaults.
 #[derive(Clone, PartialEq)]
 pub struct Form {
     pub name: String,
-    pub accounts: bool,
+    pub mode: AuthMode,
+    pub discord_client_id: String,
+    pub discord_client_secret: String,
+    pub discord_guild_id: String,
+    pub discord_role_ids: String,
+    pub discord_redirect_uri: String,
+    pub discord_max_username_changes: u32,
     pub seasons: BTreeMap<String, bool>,
     pub max_connections: u32,
     pub listen_address: String,
@@ -116,6 +149,7 @@ pub struct Form {
     /// Port keys and values, in server.ini order.
     pub ports: Vec<(String, u16)>,
     pub registration: bool,
+    pub ip_rate_limit: bool,
     /// How long an unused launcher session stays valid.
     pub session_seconds: u32,
     pub data_directory: String,
@@ -135,6 +169,7 @@ pub struct Form {
     pub response_bodies: bool,
     pub proxy_capture: bool,
     pub game_server_trace: String,
+    pub netcode_debug: bool,
     pub session_minutes: u32,
     pub change_on_respawn: bool,
     pub practice_players: u32,
@@ -144,8 +179,10 @@ pub struct Form {
     pub log_hit_checks: bool,
     pub lobby_minutes: u32,
     pub voting_seconds: u32,
-    /// [Matches] Bots: Off, Weak, Medium or Strong.
+    pub post_vote_wait_seconds: u32,
+    /// [Matches] Bots: Off, Weak, Medium, Strong or Random.
     pub bots: String,
+    pub lag_compensation: bool,
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
@@ -194,9 +231,19 @@ impl Form {
             let key = port_key(folder);
             ports.push((key.clone(), number(settings, &key, build.default_port)?));
         }
+        let discord_max_username_changes = number(settings, "MaxUsernameChanges", 2u32)?;
+        if discord_max_username_changes > 100 {
+            return Err("server.ini: [Discord] MaxUsernameChanges must be from 0 to 100".to_owned());
+        }
         Ok(Self {
             name: text("Name", "BattleCat"),
-            accounts: text("Mode", "open").eq_ignore_ascii_case("accounts"),
+            mode: AuthMode::parse(&text("Mode", "open"))?,
+            discord_client_id: text("ClientID", ""),
+            discord_client_secret: text("ClientSecret", ""),
+            discord_guild_id: text("GuildID", ""),
+            discord_role_ids: text("RoleIDs", ""),
+            discord_redirect_uri: text("RedirectURI", "http://127.0.0.1:48291/callback"),
+            discord_max_username_changes,
             seasons: builds.iter().map(|(folder, build)| (folder.clone(),
                 allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),
             max_connections: number(settings, "MaxConnections", 256)?,
@@ -208,6 +255,7 @@ impl Form {
             github_url: text("GitHubURL", ""),
             ports,
             registration: flag(settings, "RegistrationEnabled", true)?,
+            ip_rate_limit: flag(settings, "IpRateLimit", true)?,
             session_seconds: number(settings, "SessionSeconds", 86_400)?,
             data_directory: text("DataDirectory", "backend/data"),
             max_body_bytes: number(settings, "MaxBodyBytes", 1_048_576)?,
@@ -225,6 +273,7 @@ impl Form {
             response_bodies: flag(settings, "ResponseBodies", true)?,
             proxy_capture: flag(settings, "ProxyCapture", false)?,
             game_server_trace: text("GameServerTrace", ""),
+            netcode_debug: flag(settings, "NetcodeDebug", false)?,
             session_minutes: number(settings, "SessionMinutes", 60)?,
             change_on_respawn: text("LoadoutChange", "Immediate").eq_ignore_ascii_case("respawn"),
             practice_players: number(settings, "PlayersPerWorld", 1)?,
@@ -234,10 +283,12 @@ impl Form {
             }.to_owned(),
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
+            post_vote_wait_seconds: number(settings, "PostVoteWaitSeconds", 30)?,
             bots: match text("Bots", "Random").to_ascii_lowercase().as_str() {
                 "off" => "Off", "weak" => "Weak", "medium" => "Medium", "strong" => "Strong", "random" => "Random",
                 _ => return Err("[Matches] Bots must be Off, Weak, Medium, Strong or Random".to_owned()),
             }.to_owned(),
+            lag_compensation: flag(settings, "LagCompensation", true)?,
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
@@ -250,9 +301,38 @@ impl Form {
         if chosen.is_empty() {
             return Err("Choose at least one season.".into());
         }
+        if self.mode == AuthMode::Discord {
+            let snowflake = |id: &str| (17..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+            if self.discord_client_id.trim().is_empty() {
+                return Err("[Discord] Client ID is required when Discord access is selected.".into());
+            }
+            if self.discord_client_secret.trim().is_empty() {
+                return Err("[Discord] Client secret is required when Discord access is selected.".into());
+            }
+            if !snowflake(self.discord_guild_id.trim()) {
+                return Err("[Discord] Server (Guild) ID must be a 17-22 digit Discord snowflake.".into());
+            }
+            for role in self.discord_role_ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !snowflake(role) {
+                    return Err(format!("[Discord] Invalid role ID in Role IDs: {role}"));
+                }
+            }
+            let uri = self.discord_redirect_uri.trim();
+            let valid_loopback = uri.strip_prefix("http://127.0.0.1:").is_some_and(|rest| {
+                let port_end = rest.find('/').unwrap_or(rest.len());
+                !rest[..port_end].is_empty() && rest[..port_end].bytes().all(|b| b.is_ascii_digit())
+            });
+            let valid_https = uri.starts_with("https://") && uri.len() > "https://".len();
+            if (!valid_loopback && !valid_https) || uri.contains('@') || uri.contains('?') || uri.contains('#') {
+                return Err("[Discord] Redirect URI must be http://127.0.0.1:<port>/<path> or an HTTPS URL without credentials or query.".into());
+            }
+        }
+        if self.discord_max_username_changes > 100 {
+            return Err("[Discord] Max username changes must be from 0 to 100.".into());
+        }
         let allowed = if chosen.len() == builds.len() { "all".to_owned() } else { chosen.join(",") };
         settings.set("Server", "Name", self.name.trim().to_owned());
-        settings.set("Server", "Mode", if self.accounts { "accounts" } else { "open" }.to_owned());
+        settings.set("Server", "Mode", self.mode.as_str().to_owned());
         settings.set("Server", "AllowedBuilds", allowed);
         settings.set("Server", "MaxConnections", self.max_connections.to_string());
         settings.set("Server", "ListenAddress", self.listen_address.trim().to_owned());
@@ -264,8 +344,15 @@ impl Form {
         for (key, port) in &self.ports {
             settings.set("Server", key, port.to_string());
         }
+        settings.set("Discord", "ClientID", self.discord_client_id.trim().to_owned());
+        settings.set("Discord", "ClientSecret", self.discord_client_secret.trim().to_owned());
+        settings.set("Discord", "GuildID", self.discord_guild_id.trim().to_owned());
+        settings.set("Discord", "RoleIDs", self.discord_role_ids.trim().to_owned());
+        settings.set("Discord", "RedirectURI", self.discord_redirect_uri.trim().to_owned());
+        settings.set("Discord", "MaxUsernameChanges", self.discord_max_username_changes.to_string());
         settings.set("Backend", "DataDirectory", self.data_directory.trim().to_owned());
         settings.set("Backend", "RegistrationEnabled", self.registration.to_string());
+        settings.set("Backend", "IpRateLimit", self.ip_rate_limit.to_string());
         settings.set("Backend", "SessionSeconds", self.session_seconds.to_string());
         settings.set("Backend", "MaxBodyBytes", self.max_body_bytes.to_string());
         settings.set("Backend", "ResponseLatencyMs", self.response_latency_ms.to_string());
@@ -280,6 +367,7 @@ impl Form {
         settings.set("Logging", "ResponseBodies", self.response_bodies.to_string());
         settings.set("Logging", "ProxyCapture", self.proxy_capture.to_string());
         settings.set("Logging", "GameServerTrace", self.game_server_trace.trim().to_owned());
+        settings.set("Logging", "NetcodeDebug", self.netcode_debug.to_string());
         settings.set("Worlds", "MaxWorlds", self.max_worlds.to_string());
         settings.set("Worlds", "TickRate", self.tick_rate.to_string());
         settings.set("Practice", "SessionMinutes", self.session_minutes.to_string());
@@ -288,7 +376,9 @@ impl Form {
         settings.set("Practice", "ZombieHorde", self.zombie_horde.clone());
         settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
+        settings.set("Matches", "PostVoteWaitSeconds", self.post_vote_wait_seconds.to_string());
         settings.set("Matches", "Bots", self.bots.clone());
+        settings.set("Matches", "LagCompensation", self.lag_compensation.to_string());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());
@@ -350,6 +440,27 @@ mod tests {
         skins.write(&mut settings, &builds).unwrap();
         assert_eq!(settings.get("WeaponSkins"), Some("true"));
         assert_eq!(Form::read(&settings, &builds, &categories).unwrap().unlocks, skins.unlocks);
+
+        let mut discord = form.clone();
+        discord.mode = AuthMode::Discord;
+        assert!(discord.write(&mut settings, &builds).is_err(), "Discord mode requires ClientID/Secret/GuildID");
+        discord.discord_client_id = "123456789012345678".into();
+        discord.discord_client_secret = "secret-value".into();
+        discord.discord_guild_id = "987654321098765432".into();
+        discord.discord_role_ids = "111222333444555666".into();
+        discord.discord_max_username_changes = 5;
+        discord.ip_rate_limit = false;
+        discord.netcode_debug = true;
+        discord.write(&mut settings, &builds).unwrap();
+        let reloaded = Form::read(&settings, &builds, &categories).unwrap();
+        assert_eq!(reloaded.mode, AuthMode::Discord);
+        assert_eq!(reloaded.discord_client_id, "123456789012345678");
+        assert_eq!(reloaded.discord_client_secret, "secret-value");
+        assert_eq!(reloaded.discord_guild_id, "987654321098765432");
+        assert_eq!(reloaded.discord_role_ids, "111222333444555666");
+        assert_eq!(reloaded.discord_max_username_changes, 5);
+        assert!(!reloaded.ip_rate_limit);
+        assert!(reloaded.netcode_debug);
     }
 
     #[test]

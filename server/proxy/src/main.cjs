@@ -33,7 +33,8 @@ state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: s
       !(state.matches.get(gameSession)?.expires > Date.now());
   } });
 state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches,
-  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
+  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels,
+  postVoteWaitMs: settings.postVoteWaitMs });
 const lobbyTimer = setInterval(() => { state.matchmaking.prune(); state.allocations.tick(); }, 1000).unref();
 const presenceTimer = setInterval(() => refreshProfilePresence(state.profileChannels, state.groupData), 10000).unref();
 const secureContext = createSecureContext(settings.certDirectory);

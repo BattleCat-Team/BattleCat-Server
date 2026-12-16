@@ -18127,37 +18127,21 @@
       ],
       "minimumPlayers": 2,
       "maximumPlayers": 12
-    },
-    {
-      "key": "vs-bots-arena",
-      "name": "VS Bots",
-      "id": "8648F58A674E4EBA0002C53EE0110AF2",
-      "label": "8648F58A674E4EF70002C547A47C584F",
-      "labelVersion": 3,
-      "screen": 6,
-      "modes": [
-        "domination"
-      ],
-      "maps": [
-        "arena",
-        "broadway-emporium",
-        "nudle",
-        "broadcast-center",
-        "liberty-island"
-      ],
-      "minimumPlayers": 2,
-      "maximumPlayers": 6
     }
   ],
   "features": [
     "playCasual",
     "playCustomMatch",
     "playShootingGallery",
-    "playPvE",
     "playHighlightedMode",
     "playScreenWithNewModeShortcut"
   ],
   "unavailable": [
+    {
+      "key": "vs-bots-arena",
+      "name": "VS Bots",
+      "reason": "Versus-bots matches have not been implemented yet."
+    },
     {
       "key": "turbo-xd",
       "name": "Turbo XD",

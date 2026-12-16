@@ -232,6 +232,17 @@ impl Player {
         std::iter::once((0, self.position.position)).chain(self.trail.aged(now))
     }
 
+    /// The player's current pose snapshot at `now`, for lag-compensated interpolation.
+    pub fn current_pose(&self, now: u64) -> super::plausibility::PoseSample {
+        super::plausibility::PoseSample {
+            at: now,
+            position: self.position.position,
+            heading: self.position.angle,
+            crouched: self.crouched,
+            shield: self.abilities.shield_part(),
+        }
+    }
+
     pub fn alive(&self) -> bool {
         self.phase == Phase::Playing && self.health > 0.
     }

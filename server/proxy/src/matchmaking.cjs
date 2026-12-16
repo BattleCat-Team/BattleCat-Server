@@ -27,6 +27,7 @@ class Matchmaking {
     this.playerParty = playerParty;
     this.canQueue = canQueue;
     this.findFollower = findFollower;
+    this.onLateJoin = null;
   }
 
   /// Players a lobby needs before its match can start; bots fill the rest where the build has them.
@@ -134,6 +135,8 @@ class Matchmaking {
         name: claims.nameOnPlatform, expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
+    const lateJoined = this.onLateJoin?.(members, selected, party);
+    if (lateJoined) return lateJoined;
     let lobby = [...this.lobbies.values()].find(lobby => lobby.build === build &&
       accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
     if (!lobby) {

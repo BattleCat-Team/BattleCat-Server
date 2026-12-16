@@ -92,6 +92,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     tickRate: whole("TickRate", "XD_GAMESERVER_TICK_RATE", 30, 1, 128),
   });
   const votingSeconds = whole("VotingSeconds", "XD_MATCH_VOTING_SECONDS", 25, 5, 120);
+  const postVoteWaitSeconds = whole("PostVoteWaitSeconds", "XD_MATCH_POST_VOTE_WAIT_SECONDS", 30, 2, 120);
   const lobbyMinutes = whole("LobbyMinutes", "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440);
   const bots = String(value("Bots", "XD_MATCH_BOTS", "Random")).toLowerCase();
   if (!["off", "weak", "medium", "strong", "random"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium', 'Strong' or 'Random'");
@@ -100,6 +101,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   if (!/^\d+(?:\.\d+)?$/.test(botXpText) || !Number.isFinite(botXpMultiplier) || botXpMultiplier < 0 || botXpMultiplier > 1)
     throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
   const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
+  const lagCompensation = flag("LagCompensation", "XD_LAG_COMPENSATION", true);
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -215,6 +217,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     tlsKey: path.resolve(certDirectory, value("PrivateKey", "TLS_KEY", "probe-server-key.pem")),
     authDataDirectory: path.resolve(directory, value("DataDirectory", "AUTH_DATA_DIRECTORY", "backend/data")),
     registrationEnabled: flag("RegistrationEnabled", "REGISTRATION_ENABLED", true),
+    ipRateLimit: flag("IpRateLimit", "IP_RATE_LIMIT", true),
     sessionSeconds: whole("SessionSeconds", "SESSION_SECONDS", 86400, 60, 604800),
     maxBodyBytes: whole("MaxBodyBytes", "MAX_BODY_BYTES", 1_048_576, 1, 16_777_216),
     responseLatencyMs: whole("ResponseLatencyMs", "RESPONSE_LATENCY_MS", 250, 0, 5000),
@@ -234,10 +237,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const logging = Object.freeze({
     proxyCapture: flag("ProxyCapture", "XD_PROXY_CAPTURE", false),
     gameServerTrace: value("GameServerTrace", "XD_GAMESERVER_TRACE", ""),
+    netcodeDebug: flag("NetcodeDebug", "XD_NETCODE_DEBUG", false),
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, bots, botXpMultiplier, collisionImprovements, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -278,6 +282,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_CERT_DIR: settings.certDirectory,
     AUTH_DATA_DIRECTORY: backend.authDataDirectory,
     REGISTRATION_ENABLED: String(backend.registrationEnabled),
+    IP_RATE_LIMIT: String(backend.ipRateLimit),
     SESSION_SECONDS: String(backend.sessionSeconds),
     MAX_BODY_BYTES: String(backend.maxBodyBytes),
     RESPONSE_LATENCY_MS: String(backend.responseLatencyMs),
@@ -310,10 +315,12 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     // Returns players to the menu, for the game server's Leave Match.
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_MATCH_VOTING_SECONDS: String(settings.votingSeconds),
+    XD_MATCH_POST_VOTE_WAIT_SECONDS: String(settings.postVoteWaitSeconds),
     XD_MATCH_LOBBY_MINUTES: String(settings.lobbyMinutes),
     XD_MATCH_BOTS: settings.bots,
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
     XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
+    XD_LAG_COMPENSATION: String(settings.lagCompensation),
     XD_FEDERATION_ROLE: settings.federation.role,
     XD_MONGO_URL: settings.federation.mongoUrl,
     XD_MONGO_DATABASE: settings.federation.mongoDatabase,
@@ -338,6 +345,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     LOG_RESPONSE_BODIES: String(backend.logResponseBodies),
     XD_PROXY_CAPTURE: settings.logging.proxyCapture ? "1" : "0",
     XD_GAMESERVER_TRACE: settings.logging.gameServerTrace,
+    XD_NETCODE_DEBUG: String(settings.logging.netcodeDebug),
     LOG_FILE: path.join(logs, "backend.ndjson"),
   };
 }

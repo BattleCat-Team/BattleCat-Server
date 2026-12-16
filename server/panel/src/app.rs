@@ -12,7 +12,7 @@ use crate::admin::{Admin, Purpose};
 use crate::data::{self, Build, Content};
 use crate::datapacks::{self, Job, Release, Releases};
 use crate::services::{Services, State};
-use crate::settings::{Form, LOG_LEVELS, Line, Settings};
+use crate::settings::{AuthMode, Form, LOG_LEVELS, Line, Settings};
 
 const POLL: Duration = Duration::from_secs(1);
 const RECORDS: usize = 20_000;
@@ -148,6 +148,7 @@ pub struct App {
     form: Result<Form, String>,
     saved_form: Option<Form>,
     settings_note: String,
+    show_discord_secret: bool,
 
     console: VecDeque<ConsoleLine>,
     input: String,
@@ -214,6 +215,7 @@ impl App {
             form: Err(String::new()),
             saved_form: None,
             settings_note: String::new(),
+            show_discord_secret: false,
             console: VecDeque::new(),
             input: String::new(),
             history: Vec::new(),
@@ -938,6 +940,7 @@ impl App {
         let builds = &self.builds;
         let store = &self.content.store;
         let confirm = &mut self.confirm_everyone;
+        let show_discord_secret = &mut self.show_discord_secret;
         let form = match &mut self.form {
             Ok(form) => form,
             Err(error) => {
@@ -947,7 +950,7 @@ impl App {
             }
         };
         egui::ScrollArea::vertical().id_salt(tab).auto_shrink([false, false]).show(ui, |ui| match tab {
-            SettingsTab::General => general_settings(ui, form, builds, store, confirm),
+            SettingsTab::General => general_settings(ui, form, builds, store, confirm, show_discord_secret),
             SettingsTab::Advanced => advanced_settings(ui, form),
         });
     }
@@ -1426,7 +1429,7 @@ impl eframe::App for App {
 
 /// What most servers change: access, reachability, Practice and unlocks.
 fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String, Build>, store: &BTreeMap<String, usize>,
-                    confirm: &mut Vec<String>) {
+                    confirm: &mut Vec<String>, show_discord_secret: &mut bool) {
     card(ui, |ui| {
         ui.label(RichText::new("Server").strong());
         egui::Grid::new("server").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
@@ -1435,13 +1438,15 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.end_row();
             ui.label("Access");
             ui.vertical(|ui| {
-                ui.radio_value(&mut form.accounts, false, "Free profiles")
+                ui.radio_value(&mut form.mode, AuthMode::Open, "Free profiles")
                     .on_hover_text("Players choose a name in the launcher. No password.");
-                ui.radio_value(&mut form.accounts, true, "Accounts")
+                ui.radio_value(&mut form.mode, AuthMode::Accounts, "Accounts")
                     .on_hover_text("Players sign in with a username and password.");
-                if form.accounts {
+                if form.mode == AuthMode::Accounts {
                     ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
                 }
+                ui.radio_value(&mut form.mode, AuthMode::Discord, "Discord")
+                    .on_hover_text("Players sign in with Discord OAuth2 and must belong to your Discord server (and optional role).");
             });
             ui.end_row();
             ui.label("Seasons");
@@ -1453,6 +1458,45 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.end_row();
         });
     });
+    if form.mode == AuthMode::Discord {
+        card(ui, |ui| {
+            ui.label(RichText::new("Discord OAuth2").strong());
+            ui.label(RichText::new("No bot token is needed; OAuth2 uses the 'identify' and 'guilds.members.read' scopes.").weak());
+            egui::Grid::new("discord-auth").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                ui.label("Client ID");
+                ui.add(egui::TextEdit::singleline(&mut form.discord_client_id).desired_width(280.0)
+                    .hint_text("Discord application client ID"));
+                ui.end_row();
+                ui.label("Client secret");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut form.discord_client_secret).desired_width(240.0)
+                        .password(!*show_discord_secret).hint_text("Discord OAuth2 client secret"));
+                    if ui.button(if *show_discord_secret { "Hide" } else { "Show" }).clicked() {
+                        *show_discord_secret = !*show_discord_secret;
+                    }
+                });
+                ui.end_row();
+                ui.label("Server (Guild) ID");
+                ui.add(egui::TextEdit::singleline(&mut form.discord_guild_id).desired_width(280.0)
+                    .hint_text("17-22 digit Discord server ID"));
+                ui.end_row();
+                ui.label("Role IDs (optional)");
+                ui.add(egui::TextEdit::singleline(&mut form.discord_role_ids).desired_width(280.0)
+                    .hint_text("Comma-separated; empty = any member"))
+                    .on_hover_text("Players must hold at least one of these Discord roles. Leave empty to allow any member of the Discord server.");
+                ui.end_row();
+                ui.label("Redirect URI");
+                ui.add(egui::TextEdit::singleline(&mut form.discord_redirect_uri).desired_width(280.0)
+                    .hint_text("http://127.0.0.1:48291/callback"))
+                    .on_hover_text("Exact OAuth2 Redirect URI registered in your Discord application.");
+                ui.end_row();
+                ui.label("Max username changes");
+                ui.add(egui::DragValue::new(&mut form.discord_max_username_changes).range(0..=100))
+                    .on_hover_text("How many times a player may change their BattleCat username (0 disables changes).");
+                ui.end_row();
+            });
+        });
+    }
     card(ui, |ui| {
         ui.label(RichText::new("Network").strong());
         egui::Grid::new("network").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
@@ -1486,6 +1530,10 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
             ui.label("Map voting");
             ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s"));
             ui.end_row();
+            ui.label("Post-vote player wait");
+            ui.add(egui::DragValue::new(&mut form.post_vote_wait_seconds).range(2..=120).suffix(" s"))
+                .on_hover_text("Seconds to wait after map voting finishes so more real players can join before starting.");
+            ui.end_row();
             ui.label("Bots");
             let bots = [("Off", "Off"), ("Random", "Random"), ("Weak", "Weak"), ("Medium", "Medium"), ("Strong", "Strong")];
             egui::ComboBox::from_id_salt("bots").width(200.0)
@@ -1493,6 +1541,10 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
                 .show_ui(ui, |ui| {
                     for (key, label) in bots { ui.selectable_value(&mut form.bots, key.to_owned(), label); }
                 }).response.on_hover_text("Bots fill the open slots of Season 3 matches (Random mixes difficulties with at most one Strong bot per team). A match then starts with a single player.");
+            ui.end_row();
+            ui.label("Lag compensation");
+            ui.checkbox(&mut form.lag_compensation, "Rewind player poses by latency")
+                .on_hover_text("Rewinds victim positions and stances using measured latency for hit, teammate passthrough and melee checks.");
             ui.end_row();
             ui.label("Impossible player hits");
             egui::ComboBox::from_id_salt("hit checks").width(200.0)
@@ -1598,6 +1650,10 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
             ui.label("Largest request");
             ui.add(egui::DragValue::new(&mut form.max_body_bytes).range(1..=16_777_216).speed(1024.0).suffix(" bytes"));
             ui.end_row();
+            ui.label("IP rate limit");
+            ui.checkbox(&mut form.ip_rate_limit, "Limit login attempts per client IP")
+                .on_hover_text("Disable when running behind a NAT or WireGuard tunnel where every player shares one source IP (per-account limits still apply).");
+            ui.end_row();
         });
     });
     card(ui, |ui| {
@@ -1660,6 +1716,10 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
             ui.end_row();
             ui.label("Game server trace");
             ui.add(egui::TextEdit::singleline(&mut form.game_server_trace).desired_width(280.0).hint_text("quinn_proto=trace"));
+            ui.end_row();
+            ui.label("Netcode debug");
+            ui.checkbox(&mut form.netcode_debug, "Log lag-compensation and input-timing telemetry")
+                .on_hover_text("Writes netcode-shot, netcode-melee, netcode-sample and netcode-relay-spike events to gameserver.ndjson.");
             ui.end_row();
         });
     });

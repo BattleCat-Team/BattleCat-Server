@@ -30,6 +30,10 @@ pub struct Config {
     pub bot_xp_multiplier: f32,
     /// Lets bullets pass through teammates' bodies to hit enemies behind them.
     pub collision_improvements: bool,
+    /// Rewinds victim poses by measured shooter latency for hit, passthrough and melee checks.
+    pub lag_compensation: bool,
+    /// Emits detailed netcode and lag-compensation telemetry events in gameserver.ndjson.
+    pub netcode_debug: bool,
     pub backend: String,
     pub proxy: SocketAddr,
 }
@@ -60,6 +64,8 @@ impl Config {
             bots: bots(text("XD_MATCH_BOTS").as_deref())?,
             bot_xp_multiplier: bot_xp_multiplier(text("XD_MATCH_BOT_XP_MULTIPLIER").as_deref())?,
             collision_improvements: bool_flag(text("XD_COLLISION_IMPROVEMENTS").as_deref(), "XD_COLLISION_IMPROVEMENTS", true)?,
+            lag_compensation: bool_flag(text("XD_LAG_COMPENSATION").as_deref(), "XD_LAG_COMPENSATION", true)?,
+            netcode_debug: bool_flag(text("XD_NETCODE_DEBUG").as_deref(), "XD_NETCODE_DEBUG", false)?,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })

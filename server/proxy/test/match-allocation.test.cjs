@@ -235,16 +235,75 @@ test("allocation is atomic when a login expires, and a solo start requires expli
   assert(f.matches.has(a.claims.gameSessionId));
 });
 
-test("automatic handoff allows winner publication; unsupported maps remain in the lobby", () => {
+test("automatic handoff waits 30 seconds for more players, starts in 2 seconds when full, and holds unsupported maps", () => {
   const f = setup(); f.join(); f.join();
   f.maker.finishVoting(f.lobby.id);
   f.allocator.tick();
-  f.advance(1999); f.allocator.tick(); assert.equal(f.matches.size, 0);
+  f.advance(29999); f.allocator.tick(); assert.equal(f.matches.size, 0);
   f.advance(1); f.allocator.tick(); assert.equal(f.matches.size, 2);
+
+  // A full lobby does not wait the full 30 seconds.
+  const full = setup();
+  full.maker.edit(full.lobby.id, "tdm", "arena", 2);
+  full.join(); full.join();
+  full.maker.finishVoting(full.lobby.id);
+  full.allocator.tick();
+  full.advance(1999); full.allocator.tick(); assert.equal(full.matches.size, 0);
+  full.advance(1); full.allocator.tick(); assert.equal(full.matches.size, 2);
+
   const g = setup(); g.join(); g.join();
   g.maker.edit(g.lobby.id, "capture-the-flag", "arena", 12);
   assert.match(g.allocator.reason(g.lobby), /not been reconstructed/);
-  g.advance(3000); g.allocator.tick(); assert.equal(g.matches.size, 0);
+  g.advance(35000); g.allocator.tick(); assert.equal(g.matches.size, 0);
+});
+
+test("late joining fills open bot slots on the smaller team, supports parties, and refuses near-end matches", () => {
+  const f = setup();
+  const a = f.join();
+  f.maker.startVoting(f.lobby.id);
+  f.maker.finishVoting(f.lobby.id);
+  // Start 12-slot match with 1 human on Alpha (11 open bot slots).
+  const match = f.allocator.start(f.lobby.id, true);
+  f.allocator.report(a.claims.gameSessionId, match.id, "ready");
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+
+  // Solo player queues -> immediately late-joins Bravo (team 1, slot 0).
+  const b = f.player();
+  const resB = f.queue(b);
+  assert.equal(resB.event, "match-queued");
+  assert.equal(f.maker.lobbies.size, 0, "did not create a new waiting lobby");
+  const handoffB = f.matches.get(b.claims.gameSessionId);
+  assert.ok(handoffB, "late joiner received a match assignment");
+  assert.equal(handoffB.match.id, match.id);
+  assert.equal(handoffB.match.team, 1);
+  assert.equal(handoffB.match.slot, 0);
+
+  // Party of 2 queues -> both join the same team atomically with a party handoff.
+  const c = f.player(), d = f.player();
+  const party = f.party(c, d);
+  const resCD = f.queue(c, undefined, [c, d]);
+  assert.equal(resCD.event, "match-queued");
+  const handoffC = f.matches.get(c.claims.gameSessionId);
+  const handoffD = f.matches.get(d.claims.gameSessionId);
+  assert.equal(handoffC.match.id, match.id);
+  assert.equal(handoffD.match.id, match.id);
+  assert.equal(handoffC.match.team, handoffD.match.team);
+  assert.notEqual(handoffC.match.slot, handoffD.match.slot);
+  assert.ok(handoffC.partyHandoff);
+
+  // When gameserver marks the match near the end (not joinable), new searches open a waiting lobby instead.
+  f.allocator.reportJoinable(match.id, false);
+  assert.equal(f.allocator.snapshot()[0].joinable, false);
+  const late = f.player();
+  assert.equal(f.queue(late).event, "match-queued");
+  assert.equal(f.matches.has(late.claims.gameSessionId), false);
+  assert.equal(f.maker.lobbies.size, 1);
+
+  // Also test the proxy's time-based fallback near end of a 10-min TDM match.
+  f.allocator.reportJoinable(match.id, true);
+  assert.equal(f.allocator.canLateJoin(f.allocator.running.get(match.id)), true);
+  f.advance(450000); // 7m30s elapsed -> last 25% of 10-min TDM
+  assert.equal(f.allocator.canLateJoin(f.allocator.running.get(match.id)), false);
 });
 
 test("Escort is playable with its own objectives on Jorvik", () => {

@@ -115,8 +115,14 @@ pub struct Instances {
     bot_xp_multiplier: f32,
     /// Lets bullets pass through teammates' bodies to hit enemies behind them.
     collision_improvements: bool,
+    /// Rewinds victim poses by measured shooter latency for hit, passthrough and melee checks.
+    lag_compensation: bool,
+    /// Emits detailed netcode and lag-compensation telemetry events in gameserver.ndjson.
+    netcode_debug: bool,
     /// Backend console client for persisting match progression (None in headless/unit tests).
     backend: Option<crate::backend::Backend>,
+    /// Proxy console client for reporting match late-join eligibility (None in headless/unit tests).
+    proxy: Option<crate::proxy::Proxy>,
     /// Keep all-bot instances alive without human connections (used by the match simulator).
     headless: bool,
     next: AtomicU64,
@@ -144,7 +150,8 @@ struct Status {
 
 impl Instances {
     pub fn new(limit: usize, tick_rate: u32, hit_checks: HitChecks) -> Self {
-        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true, backend: None, headless: false,
+        Self { limit, tick_rate, hit_checks, bots: None, bot_xp_multiplier: 0.25, collision_improvements: true,
+            lag_compensation: true, netcode_debug: false, backend: None, proxy: None, headless: false,
             next: AtomicU64::new(1), running: Mutex::new(HashMap::new()) }
     }
 
@@ -163,8 +170,23 @@ impl Instances {
         self
     }
 
+    pub fn with_lag_compensation(mut self, enabled: bool) -> Self {
+        self.lag_compensation = enabled;
+        self
+    }
+
+    pub fn with_netcode_debug(mut self, enabled: bool) -> Self {
+        self.netcode_debug = enabled;
+        self
+    }
+
     pub fn with_backend(mut self, backend: crate::backend::Backend) -> Self {
         self.backend = Some(backend);
+        self
+    }
+
+    pub fn with_proxy(mut self, proxy: crate::proxy::Proxy) -> Self {
+        self.proxy = Some(proxy);
         self
     }
 
@@ -527,6 +549,9 @@ impl Instance {
                 break;
             }
             if window.elapsed() >= LOAD_WINDOW {
+                if self.instances.netcode_debug {
+                    self.log_netcode_window();
+                }
                 let mut status = self.status.lock().expect("instance status");
                 status.load = busy.as_secs_f64() / window.elapsed().as_secs_f64();
                 status.slowest_tick = slowest;
@@ -549,13 +574,24 @@ impl Instance {
             Input::Lobby { conn, .. } | Input::Client { conn, .. } | Input::Choice { conn, .. } | Input::Admin { conn, .. } => conn,
             Input::Join { mut member, outgoing, answer } => {
                 let conn = member.conn();
+                if self.match_flow.as_ref().is_some_and(|flow| flow.in_post_game()) {
+                    self.status.lock().expect("instance status").joining.retain(|joining| *joining != conn);
+                    let _ = answer.send(Err(anyhow::anyhow!("the match has already ended")));
+                    return;
+                }
                 member.team = member.match_plan().map(|p| p.team).or_else(|| (member.world.kind != WorldKind::Menu)
                     .then(|| team::for_join(self.members.iter().map(|seat| seat.member.team))));
                 let bootstrap = member.bootstrap();
                 if bootstrap.is_ok() {
-                    self.log.event("instance-joined", json!({"instance": self.id, "conn": conn, "team": member.team}));
+                    let team = member.team;
+                    let capacity = member.match_plan().map(|p| p.capacity);
+                    let is_human = member.brain.is_none();
+                    self.log.event("instance-joined", json!({"instance": self.id, "conn": conn, "team": team}));
                     self.members.push(Seat { member: *member, outgoing, slot: self.next_slot });
                     self.next_slot += 1;
+                    if is_human && let Some(capacity) = capacity {
+                        self.replace_bot_for_late_join(conn, team, capacity);
+                    }
                 }
                 self.publish_members();
                 self.status.lock().expect("instance status").joining.retain(|joining| *joining != conn);
@@ -617,7 +653,22 @@ impl Instance {
                 if event.message.opcode == member.build.events.input_batch && member.relayed.is_some() {
                     relayed = Some((member.input_checkpoint(), event.message.body.clone(), member.input_origin()));
                 }
-                let reply = member.handle(&event, member.server_clock());
+                let clock_now = member.server_clock();
+                let reply = member.handle(&event, clock_now);
+                if self.instances.netcode_debug && member.brain.is_none()
+                    && member.world.kind != WorldKind::Menu
+                    && event.message.opcode == member.build.events.input_batch
+                {
+                    let seq = member.input_checkpoint().map(|cp| cp.sequence);
+                    if let Some((gap_ms, seq_gap)) = member.netcode.observe_input(clock_now, seq) {
+                        let jitter = member.gameplay.as_ref().map_or(0, |g| g.player.arrivals.jitter());
+                        self.log.event("netcode-relay-spike", json!({
+                            "instance": self.id, "conn": conn, "name": member.admission.player.name,
+                            "rttMs": member.latency.rtt(), "jitterMs": jitter,
+                            "gapMs": gap_ms, "seqGap": seq_gap, "seq": seq,
+                        }));
+                    }
+                }
                 if relayed.as_ref().is_some_and(|(previous, _, _)| *previous == member.input_checkpoint()) {
                     relayed = None;
                 }
@@ -644,13 +695,21 @@ impl Instance {
                 let spawn = plan.round_spawn(member.team == Some(flow.attacker()), plan.slot);
                 member.gameplay.as_mut().expect("a match member plays").elimination_spawn(spawn, wait);
             }
-            let escort_join_selecting = self.escort.is_some() && snapshot.state == InGame;
+            let join_selecting = snapshot.state == InGame
+                && !flow.elimination()
+                && member.brain.is_none()
+                && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.loadout.is_none());
             if let (Some(escort), Some(plan), Some(team)) = (&self.escort, member.match_plan(), member.team) {
                 member.gameplay.as_mut().expect("a match member plays").spawn = escort_spawn(escort, plan, team);
-                if escort_join_selecting { snapshot = member.escort_join_selection(); }
+            } else if let (Some(zones), Some(plan), Some(team)) = (&self.zone_control, member.match_plan(), member.team) {
+                let sector = zones.respawn_sector(team);
+                if let Some(spawns) = plan.respawns.get(sector) && !spawns.is_empty() {
+                    member.gameplay.as_mut().expect("a match member plays").spawn = spawns[plan.slot % spawns.len()];
+                }
             }
+            if join_selecting { snapshot = member.escort_join_selection(); }
             let (_, frames) = member.match_state(&snapshot);
-            if escort_join_selecting {
+            if join_selecting {
                 member.escort_join_selection_at = Some(member.server_clock() + super::ESCORT_SELECTION_RESEND_MS);
             }
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
@@ -699,13 +758,21 @@ impl Instance {
             let (label, clock) = member.match_state(&flow.current(crate::game::time::now()));
             frames.extend(clock);
             let now = member.server_clock();
-            let escort = self.escort.as_ref().expect("Escort late join");
-            let plan = member.match_plan().expect("an Escort member has a match plan");
-            let spawn = escort_spawn(escort, plan, member.team.expect("a match member has a team"));
-            let gameplay = member.gameplay.as_mut().expect("an Escort member plays");
+            let plan = member.match_plan().expect("a match member has a match plan");
+            let team = member.team.expect("a match member has a team");
+            let spawn = if let Some(escort) = &self.escort {
+                escort_spawn(escort, plan, team)
+            } else if let Some(zones) = &self.zone_control {
+                let sector = zones.respawn_sector(team);
+                plan.respawns.get(sector).filter(|s| !s.is_empty())
+                    .map_or(member.gameplay.as_ref().expect("a match member plays").spawn, |s| s[plan.slot % s.len()])
+            } else {
+                member.gameplay.as_ref().expect("a match member plays").spawn
+            };
+            let gameplay = member.gameplay.as_mut().expect("a match member plays");
             match gameplay.respawn(member.build, spawn, &mut member.ids, now) {
                 Ok(spawn) => frames.extend(spawn),
-                Err(error) => self.log.event("escort-join-spawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
+                Err(error) => self.log.event("late-join-spawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
             }
             reply = Some((label, frames));
         }
@@ -1554,7 +1621,16 @@ impl Instance {
         if shot.action.rays.len() > shot.rounds as usize * weapon.bullets_per_round as usize { return; }
         let player = &sender.gameplay.as_ref().expect("a shooter plays").player;
         let trail = player.positions(sender.server_clock()).filter(|&(age, _)| age <= SHOOTER_WINDOW_MS).map(|(_, at)| at).collect::<Vec<_>>();
-        let rewind = plausibility::rewind(sender.latency.rtt(), player.arrivals.jitter());
+        let shooter_rtt = sender.latency.rtt();
+        let shooter_jitter = player.arrivals.jitter();
+        let lag_comp = self.instances.lag_compensation;
+        let netcode_debug = self.instances.netcode_debug && sender.brain.is_none();
+        let (target_rewind, max_rewind) = if lag_comp {
+            plausibility::lag_comp_window(shooter_rtt, shooter_jitter)
+        } else {
+            (0, plausibility::rewind(shooter_rtt, shooter_jitter))
+        };
+        let rewind = max_rewind;
         let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map, opened));
         let victims: Vec<(Id, usize, bool)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
@@ -1578,10 +1654,20 @@ impl Instance {
             let direct = ray.hits.iter().find_map(|hit| victims.iter()
                 .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed)));
             let Some((hit, victim, hard_headed)) = direct else {
-                if !self.instances.collision_improvements { continue; }
+                if !self.instances.collision_improvements {
+                    if netcode_debug {
+                        self.log_netcode_near_miss(shooter, origin, ray.end, &victims, target_rewind, shooter_rtt, shooter_jitter, shot.action.item_type);
+                    }
+                    continue;
+                }
                 // If the client's raycast stopped on a teammate's body, continue the ray past the teammate
                 // to check for enemies behind them (respecting walls, hostile Mag Barriers, Aegis and shields).
-                let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else { continue; };
+                let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else {
+                    if netcode_debug {
+                        self.log_netcode_near_miss(shooter, origin, ray.end, &victims, target_rewind, shooter_rtt, shooter_jitter, shot.action.item_type);
+                    }
+                    continue;
+                };
                 let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
                 if muzzle_offset > MUZZLE_TOLERANCE { continue; }
                 let to_end = [ray.end[0] - origin[0], ray.end[1] - origin[1], ray.end[2] - origin[2]];
@@ -1617,11 +1703,24 @@ impl Instance {
                 let mut best: Option<(f32, usize, bool, [f32; 3], TargetPart, u64, bool)> = None;
                 for &(_, enemy_idx, enemy_hard_headed) in &victims {
                     let enemy = &self.members[enemy_idx].member;
+                    let enemy_clock = enemy.server_clock();
                     let enemy_player = &enemy.gameplay.as_ref().expect("victim plays").player;
-                    let scale = if enemy_player.crouched { super::bots::CROUCHED_SCALE } else { 1. };
-                    let body = 1.8 * scale;
-                    for (age, feet) in enemy_player.positions(enemy.server_clock()) {
-                        if age > rewind { continue; }
+                    let candidates: Vec<(u64, plausibility::PoseSample)> = if lag_comp {
+                        let current = enemy_player.current_pose(enemy_clock);
+                        let rewound = enemy_player.trail.sample_at(enemy_clock, target_rewind, current);
+                        vec![(enemy_clock.saturating_sub(rewound.at), rewound)]
+                    } else {
+                        enemy_player.positions(enemy_clock).filter(|&(age, _)| age <= rewind)
+                            .map(|(age, position)| (age, plausibility::PoseSample {
+                                at: enemy_clock.saturating_sub(age), position,
+                                heading: enemy_player.position.angle, crouched: enemy_player.crouched,
+                                shield: enemy_player.abilities.shield_part(),
+                            })).collect()
+                    };
+                    for (age, pose) in candidates {
+                        let feet = pose.position;
+                        let scale = if pose.crouched { super::bots::CROUCHED_SCALE } else { 1. };
+                        let body = 1.8 * scale;
                         let (dx, dz) = (origin[0] - feet[0], origin[2] - feet[2]);
                         let a = dir[0] * dir[0] + dir[2] * dir[2];
                         if a < 1e-6 { continue; }
@@ -1635,10 +1734,10 @@ impl Instance {
                         if !(0. ..=body).contains(&h) { continue; }
                         if best.is_some_and(|(d, ..)| near >= d) { continue; }
                         let impact = [origin[0] + dir[0] * near, origin[1] + dir[1] * near, origin[2] + dir[2] * near];
-                        let hit_shield = enemy_player.abilities.shield_part().is_some() && {
+                        let hit_shield = pose.shield.is_some() && {
                             let to_shooter = [origin[0] - feet[0], origin[2] - feet[2]];
                             let slen = to_shooter[0].hypot(to_shooter[1]).max(1e-4);
-                            let hdg = enemy_player.position.angle;
+                            let hdg = pose.heading;
                             (hdg.sin() * to_shooter[0] + hdg.cos() * to_shooter[1]) / slen > 0.15
                         };
                         let part = if hit_shield { TargetPart::Body } else {
@@ -1661,6 +1760,24 @@ impl Instance {
                         super::practice_targets::damage(weapon, shot.bonus, range, part)
                     };
                     if amount > 0. {
+                        if netcode_debug {
+                            let target = &self.members[victim].member;
+                            let target_player = &target.gameplay.as_ref().expect("victim plays").player;
+                            let current = target_player.position.position;
+                            let rewound = target_player.trail.sample_at(target.server_clock(), target_rewind, target_player.current_pose(target.server_clock()));
+                            self.log.event("netcode-shot", json!({
+                                "instance": self.id, "kind": "passthrough", "lagComp": lag_comp,
+                                "shooter": sender.conn(), "shooterName": sender.admission.player.name,
+                                "victim": target.conn(), "victimName": target.admission.player.name,
+                                "weapon": shot.action.item_type.to_guid(),
+                                "shooterRttMs": shooter_rtt, "shooterJitterMs": shooter_jitter,
+                                "victimRttMs": target.latency.rtt(), "victimJitterMs": target_player.arrivals.jitter(),
+                                "targetRewindMs": target_rewind, "matchedRewindMs": age, "maxRewindMs": max_rewind,
+                                "origin": origin, "impact": impact, "victimCurrentFeet": current,
+                                "victimRewoundFeet": rewound.position, "rewindShiftMeters": distance(current, rewound.position),
+                                "part": format!("{part:?}"), "damage": amount, "hitShield": hit_shield,
+                            }));
+                        }
                         if hit_shield {
                             shield_hits.push((victim, PlayerHit { origin, impact, part, amount, rewind: age, melee: false, hard_headed: false }));
                         } else {
@@ -1674,8 +1791,29 @@ impl Instance {
                 continue;
             };
             let target = &self.members[victim].member;
-            let positions = target.gameplay.as_ref().expect("a victim plays").player.positions(target.server_clock()).collect::<Vec<_>>();
-            let shield = target.gameplay.as_ref().expect("a victim plays").player.abilities.shield_part();
+            let target_clock = target.server_clock();
+            let target_player = &target.gameplay.as_ref().expect("a victim plays").player;
+            let current_pose = target_player.current_pose(target_clock);
+            let target_rewound_pose = target_player.trail.sample_at(target_clock, target_rewind, current_pose);
+            let (matched, matched_pose, matched_offset) = if lag_comp {
+                let (age, pose, offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, max_rewind);
+                if offset <= IMPACT_TOLERANCE {
+                    (Ok(age), pose, offset)
+                } else {
+                    let (_, older_pose, older_offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, 1000);
+                    if older_offset <= IMPACT_TOLERANCE {
+                        (Err("rewind-limit"), older_pose, older_offset)
+                    } else {
+                        (Err("impact-offset"), pose, offset)
+                    }
+                }
+            } else {
+                let positions = target_player.positions(target_clock).collect::<Vec<_>>();
+                let res = rewound_impact(&positions, hit.impact, rewind);
+                let pose = res.ok().map_or(current_pose, |age| target_player.trail.sample_at(target_clock, age, current_pose));
+                (res, pose, distance(hit.impact, pose.position))
+            };
+            let shield = if lag_comp { matched_pose.shield.or_else(|| target_player.abilities.shield_part()) } else { target_player.abilities.shield_part() };
             let hit_shield = shield.is_some() && shield == hit.part;
             let part = if hit_shield { Some(TargetPart::Body) } else { hit.part.and_then(super::damage_feedback::part_of) };
             let range = distance(origin, hit.impact);
@@ -1685,7 +1823,6 @@ impl Instance {
                 super::practice_targets::damage(weapon, shot.bonus, range, part)
             });
             let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
-            let matched = rewound_impact(&positions, hit.impact, rewind);
             let rejected = if part.is_none() || amount <= 0. {
                 Some("part")
             } else if muzzle_offset > MUZZLE_TOLERANCE {
@@ -1695,13 +1832,34 @@ impl Instance {
             };
             // Log mode lets refused hits count, to tune the checks against real matches.
             let blocked = rejected.filter(|&reason| reason == "part" || self.instances.hit_checks == HitChecks::Block);
+            if netcode_debug {
+                self.log.event("netcode-shot", json!({
+                    "instance": self.id, "kind": if rejected.is_some() { "rejected" } else { "direct" },
+                    "lagComp": lag_comp, "blocked": blocked.is_some(), "rejectReason": rejected,
+                    "shooter": sender.conn(), "shooterName": sender.admission.player.name,
+                    "victim": target.conn(), "victimName": target.admission.player.name,
+                    "weapon": shot.action.item_type.to_guid(),
+                    "shooterRttMs": shooter_rtt, "shooterJitterMs": shooter_jitter,
+                    "victimRttMs": target.latency.rtt(), "victimJitterMs": target_player.arrivals.jitter(),
+                    "targetRewindMs": target_rewind, "matchedRewindMs": matched.ok(), "maxRewindMs": max_rewind,
+                    "origin": origin, "impact": hit.impact, "range": range, "muzzleOffset": muzzle_offset,
+                    "victimCurrentFeet": current_pose.position, "victimRewoundFeet": target_rewound_pose.position,
+                    "victimMatchedFeet": matched_pose.position,
+                    "rewindShiftMeters": distance(current_pose.position, target_rewound_pose.position),
+                    "impactOffsetCurrent": distance(hit.impact, current_pose.position),
+                    "impactOffsetRewound": matched_offset,
+                    "crouchedCurrent": current_pose.crouched, "crouchedRewound": matched_pose.crouched,
+                    "part": part.map(|p| format!("{p:?}")), "damage": amount, "hitShield": hit_shield,
+                }));
+            }
             if let Some(reason) = rejected {
                 self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "reason": reason, "blocked": blocked.is_some(),
                     "part": hit.part.map(Id::to_guid), "muzzle": muzzle_offset, "rewind": rewind, "range": range}));
                 if reason != "part" { refused.push(reason); }
             }
             let (Some(part), None) = (part, blocked) else { continue; };
-            let rewind = matched.unwrap_or(REWIND_LIMIT_MS);
+            let rewind_cap = if lag_comp { plausibility::LAG_COMP_LIMIT_MS } else { REWIND_LIMIT_MS };
+            let rewind = matched.unwrap_or(rewind_cap);
             // The shield's indestructible mod absorbs a validated hit.
             if hit_shield {
                 shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false, hard_headed: false }));
@@ -1803,9 +1961,30 @@ impl Instance {
             self.log.event("melee-unmatched", json!({"conn": sender.conn(), "target": format!("{target:?}"), "wires": wires}));
             return;
         };
-        let impact = match hit {
+        let impact_current = match hit {
             MeleeTarget::Soldier(_, at) | MeleeTarget::Deployment(_, at) | MeleeTarget::ShockWire(_, _, at) => at,
         };
+        let attacker_rtt = sender.latency.rtt();
+        let attacker_jitter = player.arrivals.jitter();
+        let lag_comp = self.instances.lag_compensation;
+        let netcode_debug = self.instances.netcode_debug && sender.brain.is_none();
+        let (target_rewind, max_rewind) = if lag_comp {
+            plausibility::lag_comp_window(attacker_rtt, attacker_jitter)
+        } else {
+            (0, 0)
+        };
+        let (impact, melee_rewind) = match hit {
+            MeleeTarget::Soldier(victim, _) if lag_comp => {
+                let target = &self.members[victim].member;
+                let target_clock = target.server_clock();
+                let target_player = &target.gameplay.as_ref().expect("victim plays").player;
+                let current_pose = target_player.current_pose(target_clock);
+                let (age, pose, _) = target_player.trail.closest_interpolated(target_clock, current_pose, origin, max_rewind);
+                (pose.position, age)
+            }
+            _ => (impact_current, 0),
+        };
+        let range_current = distance(origin, impact_current);
         let range = match hit {
             MeleeTarget::ShockWire(_, _, _) => {
                 let d = distance(origin, impact);
@@ -1814,7 +1993,21 @@ impl Instance {
             _ => distance(origin, impact),
         };
         let reason = if range > melee.range + MELEE_TOLERANCE { Some("range") }
-            else if collision.is_some_and(|collision| !in_sight(collision, origin, above(impact, 0.25))) { Some("sight") } else { None };
+            else if collision.is_some_and(|collision| !in_sight(collision, origin, above(impact, 0.25))
+                && !in_sight(collision, origin, above(impact_current, 0.25))) { Some("sight") } else { None };
+        if netcode_debug && let MeleeTarget::Soldier(victim, _) = hit {
+            let target = &self.members[victim].member;
+            self.log.event("netcode-melee", json!({
+                "instance": self.id, "lagComp": lag_comp,
+                "attacker": sender.conn(), "attackerName": sender.admission.player.name,
+                "victim": target.conn(), "victimName": target.admission.player.name,
+                "attackerRttMs": attacker_rtt, "attackerJitterMs": attacker_jitter,
+                "victimRttMs": target.latency.rtt(),
+                "targetRewindMs": target_rewind, "matchedRewindMs": melee_rewind, "maxRewindMs": max_rewind,
+                "rangeCurrent": range_current, "rangeRewound": range,
+                "accepted": reason.is_none(), "rejectReason": reason,
+            }));
+        }
         if let Some(reason) = reason {
             self.log.event("melee-rejected", json!({"conn": sender.conn(), "reason": reason, "range": range}));
             return;
@@ -1828,8 +2021,8 @@ impl Instance {
         let frames = player.abilities.end_status(member.build, &member.ids, now);
         if !frames.is_empty() { self.members[index].send(("melee-end-status", frames), &self.log); }
         match hit {
-            MeleeTarget::Soldier(victim, impact) => {
-                self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: bash_damage, rewind: 0, melee: true, hard_headed: false });
+            MeleeTarget::Soldier(victim, _) => {
+                self.damage_player(index, victim, weapon, PlayerHit { origin, impact, part: TargetPart::Body, amount: bash_damage, rewind: melee_rewind, melee: true, hard_headed: false });
             }
             MeleeTarget::Deployment(owner, _) => self.damage_deployment(index, owner, damage, weapon),
             MeleeTarget::ShockWire(owner, object, _) => self.damage_shock_wire_by(index, owner, object, damage, weapon),
@@ -3322,6 +3515,9 @@ impl Instance {
             sender.relayed_health = Some(health);
         }
         let items = self.members[index].member.inventory().expect("a relaying member plays").clone();
+        if self.instances.netcode_debug && self.members[index].member.brain.is_none() {
+            self.members[index].member.netcode.observe_relay();
+        }
         let deployment_ids = self.deployment_views(index);
         let log = &self.log;
         for seat in &mut self.members {
@@ -5019,9 +5215,103 @@ impl Instance {
         }
     }
 
+    /// Logs near-miss player rays when `NetcodeDebug=true` to help diagnose hit-registration issues.
+    fn log_netcode_near_miss(&self, shooter: usize, origin: [f32; 3], end: [f32; 3], victims: &[(Id, usize, bool)],
+        target_rewind: u64, shooter_rtt: u64, shooter_jitter: u64, weapon: Id) {
+        let sender = &self.members[shooter].member;
+        let seg = [end[0] - origin[0], end[1] - origin[1], end[2] - origin[2]];
+        let len_sq = seg[0] * seg[0] + seg[1] * seg[1] + seg[2] * seg[2];
+        if len_sq < 1e-4 { return; }
+        let dist_to_ray = |p: [f32; 3]| -> f32 {
+            let t = (((p[0] - origin[0]) * seg[0] + (p[1] - origin[1]) * seg[1] + (p[2] - origin[2]) * seg[2]) / len_sq).clamp(0., 1.);
+            let closest = [origin[0] + seg[0] * t, origin[1] + seg[1] * t, origin[2] + seg[2] * t];
+            distance(p, closest)
+        };
+        let mut nearest: Option<(f32, f32, usize, [f32; 3], [f32; 3])> = None;
+        for &(_, idx, _) in victims {
+            let target = &self.members[idx].member;
+            let clock = target.server_clock();
+            let player = &target.gameplay.as_ref().expect("victim plays").player;
+            let current = above(player.position.position, BODY_HEIGHT);
+            let rewound = above(player.trail.sample_at(clock, target_rewind, player.current_pose(clock)).position, BODY_HEIGHT);
+            let d_cur = dist_to_ray(current);
+            let d_rew = dist_to_ray(rewound);
+            let d_min = d_cur.min(d_rew);
+            if d_min <= 1.5 && nearest.is_none_or(|(best, ..)| d_min < best) {
+                nearest = Some((d_min, d_cur, idx, player.position.position, rewound));
+            }
+        }
+        if let Some((_, d_cur, idx, cur_feet, rew_torso)) = nearest {
+            let target = &self.members[idx].member;
+            let rew_feet = [rew_torso[0], rew_torso[1] - BODY_HEIGHT, rew_torso[2]];
+            let d_rew = dist_to_ray(rew_torso);
+            self.log.event("netcode-shot", json!({
+                "instance": self.id, "kind": "near-miss", "lagComp": self.instances.lag_compensation,
+                "shooter": sender.conn(), "shooterName": sender.admission.player.name,
+                "victim": target.conn(), "victimName": target.admission.player.name,
+                "weapon": weapon.to_guid(),
+                "shooterRttMs": shooter_rtt, "shooterJitterMs": shooter_jitter,
+                "victimRttMs": target.latency.rtt(),
+                "targetRewindMs": target_rewind,
+                "origin": origin, "rayEnd": end,
+                "victimCurrentFeet": cur_feet, "victimRewoundFeet": rew_feet,
+                "rewindShiftMeters": distance(cur_feet, rew_feet),
+                "rayDistCurrent": d_cur, "rayDistRewound": d_rew,
+            }));
+        }
+    }
+
+    /// Emits a 1-second netcode telemetry snapshot per human player in non-menu worlds.
+    fn log_netcode_window(&mut self) {
+        let log = &self.log;
+        let instance_id = self.id;
+        for seat in &mut self.members {
+            let member = &mut seat.member;
+            if member.brain.is_some() || member.world.kind == WorldKind::Menu { continue; }
+            let (input_batches, relayed_batches, max_gap_ms, max_seq_gap) = member.netcode.take_window();
+            let clock = member.server_clock();
+            let (jitter, pos, trail_samples, trail_span_ms) = member.gameplay.as_ref().map_or((0, [0.; 3], 0, 0), |g| {
+                (g.player.arrivals.jitter(), g.player.position.position, g.player.trail.len(), g.player.trail.span_ms(clock))
+            });
+            log.event("netcode-sample", json!({
+                "instance": instance_id, "conn": member.conn(), "name": member.admission.player.name,
+                "rttMs": member.latency.rtt(), "jitterMs": jitter,
+                "inputBatches": input_batches, "relayedBatches": relayed_batches,
+                "maxGapMs": max_gap_ms, "maxSeqGap": max_seq_gap,
+                "pos": pos, "trailSamples": trail_samples, "trailSpanMs": trail_span_ms,
+            }));
+        }
+    }
+
+    /// Evicts one bot (preferring a dead or lowest-scoring bot on `team`) when a real player late-joins a match.
+    fn replace_bot_for_late_join(&mut self, joined_conn: usize, team: Option<team::Team>, capacity: usize) {
+        let pick = |same_team: bool| -> Option<usize> {
+            self.members.iter().enumerate()
+                .filter(|(_, seat)| seat.member.brain.is_some() && (!same_team || seat.member.team == team))
+                .min_by_key(|(_, seat)| {
+                    let alive = seat.member.gameplay.as_ref().is_some_and(|g| g.player.alive());
+                    (alive, seat.member.stats.score)
+                })
+                .map(|(index, _)| index)
+        };
+        let bot_index = pick(true).or_else(|| (self.members.len() > capacity).then(|| pick(false)).flatten());
+        let Some(bot_index) = bot_index else { return };
+        let removed = self.members.remove(bot_index);
+        let bot_conn = removed.member.conn();
+        self.log.event("bot-replaced", json!({
+            "instance": self.id, "bot": bot_conn, "botName": removed.member.admission.player.name,
+            "player": joined_conn, "team": team,
+        }));
+        self.forget_member(bot_conn, None, false);
+    }
+
     /// `departed`: the team and feet of a member who left alive.
     fn forget(&mut self, conn: usize, departed: Option<(team::Team, [f32; 3])>) {
-        if let Some(flow) = &mut self.match_flow { flow.depart(); }
+        self.forget_member(conn, departed, true);
+    }
+
+    fn forget_member(&mut self, conn: usize, departed: Option<(team::Team, [f32; 3])>, count_departure: bool) {
+        if count_departure && let Some(flow) = &mut self.match_flow { flow.depart(); }
         if self.hot_shot.is_some() {
             match departed {
                 Some((team, feet)) if self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) => {
@@ -5147,6 +5437,15 @@ impl Instance {
             }
             // The stage streams in with the presentation state, so the cutscene follows it.
             if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
+        }
+        if let Some(flow) = &mut self.match_flow
+            && let Some(joinable) = flow.poll_late_join_change(now)
+            && let Some(proxy) = self.instances.proxy.clone()
+            && let Some(plan) = self.members.iter().find_map(|seat| seat.member.match_plan())
+        {
+            let guid = plan.id.to_guid();
+            let id = format!("{}-{}-{}-{}-{}", &guid[..8], &guid[8..12], &guid[12..16], &guid[16..20], &guid[20..]).to_lowercase();
+            tokio::spawn(async move { let _ = proxy.report_match_joinable(&id, joinable).await; });
         }
         // A decided round freezes play: bots stop and devices, fires and blasts deal no more damage. The next
         // round's transition clears what is left.
@@ -5394,8 +5693,9 @@ mod tests {
             let states: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap())
                 .map(|frame| Message::parse(&frame).unwrap()).filter(|m| m.opcode == build.events.game_mode_state)
                 .map(|m| Reader::new(&m.body).int().unwrap()).collect();
-            assert_eq!(states, [GameModeState::InGame as i32]);
-            assert!(!instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
+            assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
+            assert!(instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
+            assert!(instance.members[0].member.escort_join_selection_at.is_some());
         }
     }
 
@@ -5604,8 +5904,8 @@ mod tests {
         gameplay.player.apply_faction(build, &mut member.ids, 0);
         let now = crate::game::time::now();
         let mut flow = match_world::Flow::new(plan, now - Duration::from_secs(56));
-        flow.tick(now - Duration::from_secs(56), 1);
-        assert_eq!(flow.tick(now, 1).last().unwrap().state, super::super::match_info::GameModeState::InGame);
+        flow.tick(now - Duration::from_secs(56), 2);
+        assert_eq!(flow.tick(now, 2).last().unwrap().state, super::super::match_info::GameModeState::InGame);
         let (outgoing, _queue) = channel(4096);
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
@@ -8782,5 +9082,45 @@ mod tests {
             origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
         });
         assert_eq!(instance.members[0].member.stats.score - score_before, score_feedback::Kind::Kill.score(build));
+    }
+
+    #[tokio::test]
+    async fn late_join_replaces_bot_on_same_team_without_changing_team_size() {
+        use super::super::{match_info::GameModeState, match_world};
+
+        let build = crate::build::season3();
+        let log = log("late-join-replaces-bot");
+        let mut plan_alpha = match_world::test_plan(build, 1, 0, 0, 2); plan_alpha.roster_size = 1;
+        let plan_bravo = match_world::test_plan(build, 1, 1, 0, 2);
+        let mut host = match_member(1, plan_alpha, &log);
+        host.bootstrap().unwrap();
+        let (out1, _q1) = channel(256);
+        let now = crate::game::time::now();
+        let mut flow = match_world::Flow::new(plan_alpha, now - Duration::from_secs(56));
+        flow.tick(now - Duration::from_secs(56), 2);
+        assert_eq!(flow.tick(now, 2).last().unwrap().state, GameModeState::InGame);
+        let status = Arc::new(Mutex::new(Status {
+            world: WorldKind::Match, build: "season3", members: vec![1], joining: Vec::new(),
+            match_id: Some(plan_alpha.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO,
+        }));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Preset::Random)));
+        let mut instance = Instance {
+            id: 1, match_flow: Some(flow), members: vec![Seat { member: host, outgoing: out1, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, weapon_drops: Default::default(),
+            domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
+            status, log: log.clone(), instances,
+        };
+        instance.fill_bots(build, plan_alpha);
+        assert_eq!(instance.members.iter().filter(|s| s.member.brain.is_some()).count(), 1, "one bot fills Bravo");
+        assert_eq!(instance.members.iter().find(|s| s.member.brain.is_some()).and_then(|s| s.member.team), Some(team::Team::Bravo));
+
+        let mut late = match_member(2, plan_bravo, &log);
+        late.bootstrap().unwrap();
+        let (out2, _q2) = channel(256);
+        let (answer, rx) = oneshot::channel();
+        instance.handle(Input::Join { member: Box::new(late), outgoing: out2, answer });
+        assert!(rx.await.unwrap().is_ok(), "late joiner admitted");
+        assert_eq!(instance.members.iter().filter(|s| s.member.brain.is_some()).count(), 0, "Bravo bot replaced by human");
+        assert_eq!(instance.members.iter().filter(|s| s.member.brain.is_none()).count(), 2, "two humans playing");
     }
 }

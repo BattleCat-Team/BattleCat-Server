@@ -107,22 +107,11 @@ test("playlists offer only playable pairs and presets without any start disabled
   assert(moshpit.items.every(item => !["capture-the-flag"].includes(catalog.modes.find(m => m.id === item.mode).key)));
 });
 
-test("Season 3 PvE searches keep six human slots and cannot enter a host's PvP lobby", t => {
+test("Season 3 VS Bots is hidden until implemented and cannot be saved as a PvE playlist", t => {
   const { store } = setup(t);
   assert(!store.forBuild("s02_65").some(p => p.screen === 6 || p.screen === 7));
-  const preset = store.forBuild("main_1963").find(p => p.key === "vs-bots-arena");
-  assert.equal(preset.maximumPlayers,6);
-  assert.throws(() => store.save("main_1963", { ...preset,maximumPlayers:12 }),/Invalid playlist/);
-  const maker = new Matchmaking({ playlists:store,limit:16,lobbyMs:60000 });
-  maker.create("main_1963","domination","arena",12);
-  const channel={ push() {} };
-  maker.join(channel,{ claims:{ appBuildId:"main_1963",gameSessionId:"pve",profileId:"pve",nameOnPlatform:"Player" },
-    expires:Date.now()+60000 },[{ id:nativeGuid(preset.id) }]);
-  const waiting=maker.snapshot().lobbies;
-  assert.equal(waiting.length,2);
-  assert.equal(waiting[1].capacity,6);
-  assert.equal(waiting[0].players.length,0);
-  assert.throws(() => maker.edit(waiting[1].id,"domination","arena",12),/six human/);
-  maker.leave(channel);
-  assert.equal(maker.snapshot().lobbies.length,1);
+  assert(!store.forBuild("main_1963").some(p => p.screen === 6));
+  assert(!store.menu("main_1963").some(p => p.key === "vs-bots-arena"));
+  const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
+  assert.throws(() => store.save("main_1963", { ...tdm, key: "custom-pve", revision: null, screen: 6, maximumPlayers: 6 }), /Invalid playlist/);
 });

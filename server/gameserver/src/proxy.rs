@@ -56,6 +56,10 @@ impl Proxy {
         self.ask(&format!("match-report {game_session} {id} {state}")).await.map(drop)
     }
 
+    pub async fn report_match_joinable(&self, id: &str, joinable: bool) -> anyhow::Result<()> {
+        self.ask(&format!("match-joinable {id} {}", if joinable { "1" } else { "0" })).await.map(drop)
+    }
+
     pub async fn watch_lobby(&self, game_session: &str, build: &'static crate::build::Build, conn: usize,
         inputs: tokio::sync::mpsc::Sender<crate::game::instance::Input>) -> anyhow::Result<()> {
         let mut stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(self.address)).await??;

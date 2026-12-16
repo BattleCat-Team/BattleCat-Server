@@ -647,7 +647,8 @@ impl Gameplay {
                 }
                 if movement != Movement::Stale {
                     player.position.position = position;
-                    player.trail.record(server_clock, position);
+                    let pose = player.current_pose(server_clock);
+                    player.trail.record_pose(pose);
                     if let Some(stations) = stations.as_mut() { echoes.extend(stations.position(build, ids, position)); }
                 }
             }

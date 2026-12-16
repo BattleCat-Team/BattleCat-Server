@@ -237,6 +237,17 @@ test("IP rate limits cannot be avoided by switching usernames and expire after t
   await rejected(f.auth.register("Other_User", password, "same-address"), "registration_disabled");
 });
 
+test("disabling IP rate limits allows shared-IP tunnel clients while keeping per-account limits", async t => {
+  const f = fixture(t, { registrationEnabled: false, ipRateLimit: false });
+  for (let i = 0; i < 25; i++)
+    await rejected(f.auth.register(`User${i}`, password, "10.77.77.1"), "registration_disabled");
+  for (let i = 0; i < 10; i++)
+    await rejected(f.auth.login("Unknown", password, "10.77.77.1"), "invalid_login");
+  await rejected(f.auth.login("unknown", password, "10.77.77.1"), "too_many_attempts");
+  // Another player behind the same tunnel IP can still sign in.
+  assert.equal((await f.auth.login("Alpha", password, "10.77.77.1")).user.id, f.alpha.id);
+});
+
 test("simultaneous registration reserves one account for a case-insensitive username", async t => {
   const f = fixture(t);
   const results = await Promise.allSettled([

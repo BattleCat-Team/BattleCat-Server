@@ -37,7 +37,7 @@ function userInfo(account) {
   };
 }
 
-export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, sessionSeconds = 86400,
+export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, ipRateLimit = true, sessionSeconds = 86400,
   discord = null, discordFetch = globalThis.fetch,
   now = () => Math.floor(Date.now() / 1000), presenceChanged = () => {} }) {
   if (!["open", "accounts", "discord"].includes(mode)) throw new Error("Server mode must be 'open', 'accounts' or 'discord'");
@@ -66,7 +66,10 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   function throttle(address, username = "") {
     const time = now();
     for (const [key, item] of attempts) if (item.until <= time) attempts.delete(key);
-    const keys = [[`ip:${address}`, 20], ...(username ? [[`user:${username.toLowerCase()}`, 10]] : [])];
+    const keys = [
+      ...(ipRateLimit && address ? [[`ip:${address}`, 20]] : []),
+      ...(username ? [[`user:${username.toLowerCase()}`, 10]] : []),
+    ];
     for (const [key, limit] of keys) {
       const item = attempts.get(key);
       if (item?.count >= limit || (!item && attempts.size >= 4096))

@@ -149,6 +149,8 @@ pub(super) struct Flow {
     /// Hot Shot's streak overtime: whether an expired match may stay open, and whether it has.
     hold_expiry: bool,
     streak_overtime: bool,
+    /// Last late-join eligibility reported to the proxy.
+    late_join_reported: Option<bool>,
 }
 
 /// Team Elimination's trophy in the running round.
@@ -213,6 +215,7 @@ impl Flow {
             trophy: plan.rules.trophy.as_ref().map(|rules| Trophy { rules, stage: TrophyStage::Hidden, won: false,
                 position: plan.loading.team_elimination.as_ref().expect("admitted with a trophy position").trophy }),
             last_capture_activity: None, overtime: None, paused_at: None, hold_expiry: false, streak_overtime: false,
+            late_join_reported: None,
             game_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]),
             round_duration: Duration::from_millis(plan.rules.state_durations_ms[GameModeState::InGame as usize]) }
     }
@@ -458,6 +461,52 @@ impl Flow {
         snapshot.duration.saturating_sub(snapshot.elapsed).as_secs() as u32
     }
 
+    /// Whether a newly queuing player may late-join this match. Refuses post-game, overtime,
+    /// match-point rounds, and the final quarter (or final minute) of the deciding round.
+    pub fn allows_late_join(&self, now: Instant) -> bool {
+        use GameModeState::*;
+        if matches!(self.state, PostGamePreVictory | PostGameVictory | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp) {
+            return false;
+        }
+        if self.final_round() && matches!(self.state, PostRoundLogic | RoundEnd) {
+            return false;
+        }
+        if self.overtime.is_some() || self.streak_overtime {
+            return false;
+        }
+        if self.elimination() {
+            if self.scores.iter().any(|&wins| wins + 1 >= self.rules.rounds_to_win)
+                || self.round + 1 >= self.rules.rounds
+                || self.rules.elimination_draws.is_some_and(|limit| self.draws + 1 >= limit)
+            {
+                return false;
+            }
+            return true;
+        }
+        if self.state == InGame && self.final_round() {
+            let elapsed = self.in_game_elapsed(now);
+            let effective_duration = self.time_to_beat().map_or(self.game_duration, |limit| self.game_duration.min(limit));
+            let remaining = effective_duration.saturating_sub(elapsed);
+            let cutoff = (effective_duration / 4).max(Duration::from_secs(60)).min(effective_duration / 2);
+            if remaining < cutoff {
+                return false;
+            }
+            if self.rules.attack_defend {
+                let target = if self.round > 0 {
+                    self.scores[Team::Alpha as usize].min(self.rules.score_limit)
+                } else {
+                    self.rules.score_limit
+                };
+                if target > 0 && self.scores[self.attacker() as usize] * 4 >= target * 3 {
+                    return false;
+                }
+            } else if self.scores.iter().any(|&score| score * 4 >= self.rules.score_limit * 3) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn current(&self, now: Instant) -> Snapshot {
         let overtime = self.overtime.as_ref().map(|overtime| {
             let full = Duration::from_millis(self.rules.overtime_depletion_ms).as_secs_f32();
@@ -482,6 +531,19 @@ impl Flow {
                 if self.fast => Duration::from_millis(250),
             _ => Duration::from_millis(self.rules.state_durations_ms[state as usize]),
         }
+    }
+
+    /// Returns Some(joinable) whenever late-join eligibility changes and needs to be reported to the proxy.
+    pub fn poll_late_join_change(&mut self, now: Instant) -> Option<bool> {
+        let open = self.allows_late_join(now);
+        if self.late_join_reported == Some(open) { return None; }
+        self.late_join_reported = Some(open);
+        Some(open)
+    }
+
+    pub fn in_post_game(&self) -> bool {
+        use GameModeState::*;
+        matches!(self.state, PostGamePreVictory | PostGameVictory | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp)
     }
 
     pub fn tick(&mut self, now: Instant, loaded: usize) -> Vec<Snapshot> {
@@ -982,5 +1044,30 @@ mod tests {
                 assert!(Plan::admit(build, signed, serde_json::from_str(&raw.replace(before, after)).unwrap()).is_err());
             }
         }
+    }
+
+    #[test]
+    fn late_join_blocks_near_end_of_match_by_time_score_or_match_point() {
+        let now = crate::game::time::now();
+        let mut flow = Flow::new(test_plan(season3(), 1, 0, 0, 12), now);
+        assert!(flow.allows_late_join(now));
+        flow.state = GameModeState::InGame;
+        flow.since = now;
+        // 10-min TDM (600s, score limit 100): open early, closed in last 25% (150s) or at 75+ points.
+        assert!(flow.allows_late_join(now + Duration::from_secs(400)));
+        assert!(!flow.allows_late_join(now + Duration::from_secs(451)));
+        flow.set_scores([74, 20]);
+        assert!(flow.allows_late_join(now + Duration::from_secs(60)));
+        flow.set_scores([75, 20]);
+        assert!(!flow.allows_late_join(now + Duration::from_secs(60)));
+        assert_eq!(flow.poll_late_join_change(now + Duration::from_secs(60)), Some(false));
+        assert_eq!(flow.poll_late_join_change(now + Duration::from_secs(61)), None);
+
+        // Team Elimination: open early, closed at match point (3 of 4 wins).
+        let (mut elim, mut at) = elimination_flow();
+        play_until(&mut elim, &mut at, GameModeState::InGame);
+        assert!(elim.allows_late_join(at));
+        elim.set_scores([3, 1]);
+        assert!(!elim.allows_late_join(at));
     }
 }

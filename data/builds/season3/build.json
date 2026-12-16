@@ -399,12 +399,12 @@
       "playCasual",
       "playCustomMatch",
       "playShootingGallery",
-      "playPvE",
       "playHighlightedMode",
       "playScreenWithNewModeShortcut"
     ],
     "menuHiddenSwitches": [
-      "battlePass"
+      "battlePass",
+      "playPvE"
     ],
     "gameDisabledSwitches": [
       "kickAFK"
