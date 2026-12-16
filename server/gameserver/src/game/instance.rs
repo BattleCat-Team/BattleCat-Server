@@ -5496,23 +5496,6 @@ impl Instance {
     }
 }
 
-/// A sender's ID as the member at `seat` knows it, where the sender's soldier is `remote`. In the
-/// sender's client this member's soldier is the slot's entity; other soldiers keep their names.
-/// A respawn sector qualifies when all its points keep this distance from living enemies.
-const SAFE_RESPAWN_DISTANCE: f32 = 20.;
-
-fn respawn_point(sectors: &[Vec<crate::content::Spawn>], enemies: &[[f32; 3]], random: impl Fn(usize) -> usize) -> crate::content::Spawn {
-    let clearance = |sector: &Vec<crate::content::Spawn>| sector.iter()
-        .flat_map(|spawn| enemies.iter().map(|&enemy| distance(spawn.position, enemy))).fold(f32::INFINITY, f32::min);
-    let safe: Vec<_> = sectors.iter().filter(|sector| clearance(sector) >= SAFE_RESPAWN_DISTANCE).collect();
-    let sector = if safe.is_empty() {
-        sectors.iter().max_by(|a, b| clearance(a).total_cmp(&clearance(b))).expect("a match mode has respawn sectors")
-    } else {
-        safe[random(safe.len())]
-    };
-    sector[random(sector.len())]
-}
-
 /// Piecewise linear interpolation on sorted `(x, y)` knots, clamped outside the endpoints.
 fn eval_curve(x: f32, knots: &[(f32, f32)]) -> f32 {
     if x <= knots[0].0 { return knots[0].1; }
@@ -5639,18 +5622,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn respawns_avoid_sectors_near_living_enemies() {
-        let spawn = |x: f32| crate::content::Spawn { position: [x, 0., 0.], angle: 0. };
-        let sectors = vec![vec![spawn(0.), spawn(2.)], vec![spawn(50.)], vec![spawn(100.), spawn(103.)]];
-        // An enemy at 5 m rules out the first sector; the random pick chooses among the others.
-        let first = |_: usize| 0;
-        assert_eq!(respawn_point(&sectors, &[[5., 0., 0.]], first).position[0], 50.);
-        let last = |len: usize| len - 1;
-        assert_eq!(respawn_point(&sectors, &[[5., 0., 0.]], last).position[0], 103.);
-        // Enemies near every sector: the sector farthest from them.
-        assert_eq!(respawn_point(&sectors, &[[1., 0., 0.], [55., 0., 0.], [101., 0., 0.]], first).position[0], 50.);
-        // Without living enemies every sector qualifies.
-        assert_eq!(respawn_point(&sectors, &[], first).position[0], 0.);
+    fn random_index_stays_in_range() {
         assert!(random_index(3) < 3);
     }
     use crate::backend::PlayerData;
