@@ -658,20 +658,16 @@ impl Gameplay {
         // focus slot 0 and finish cell-mesh streaming during the countdown. At InGame (11), reason 3
         // (`SpawnReason::PvP`) sees slot 0 already active (`sub_7FF72C83A8B0`), skips re-clearing the
         // streaming gate, and completes `InitialSpawnState = 2` in ~1 frame so later `ExitAfterlife`
-        // respawns skip the 2 s streaming timeout. Late-joiners go straight to reason 3.
+        // respawns skip the 2 s streaming timeout. A late joiner is placed the same way and gets reason 3 as soon
+        // as the placement finishes: sent straight to reason 3, its client froze after jumps and respawns.
         if player.phase == Phase::Playing && checkpoint.is_some() {
             if *initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
                 player.position = *spawn;
                 player.trail.clear();
                 player.position_correction = Some(*spawn);
-                if *match_started {
-                    echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids));
-                    *initial_spawn = InitialSpawn::Requested;
-                } else {
-                    echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
-                    echoes.extend(events::prestream_spawn(build, 0, player.position.position));
-                    *initial_spawn = InitialSpawn::Placing;
-                }
+                echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
+                echoes.extend(events::prestream_spawn(build, 0, player.position.position));
+                *initial_spawn = InitialSpawn::Placing;
             } else if *match_started && *initial_spawn == InitialSpawn::Placed {
                 echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids));
                 *initial_spawn = InitialSpawn::Requested;
@@ -911,7 +907,7 @@ mod tests {
             assert!(game.player.inventory.skill_items().is_some(), "ability and ultimate are granted before faction confirmation");
             assert!(game.player.appearance(build).is_some());
             assert!(opcodes(&reply).contains(&build.events.agent_actions));
-            game.on_spawn_completed();
+            complete_late_spawn(build, &mut game, &mut table, 150);
             assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 200).unwrap().is_none());
             assert_eq!(game.player.loadout, Some(LoadoutId::Custom(0)), "later in-game changes remain deferred");
         }
@@ -1022,7 +1018,7 @@ mod tests {
                     game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 100_001).unwrap().unwrap();
                 }
                 assert_eq!(game.player.loadout, Some(LoadoutId::Custom(1)));
-                game.on_spawn_completed();
+                complete_late_spawn(build, &mut game, &mut table, 100_001);
                 let repeated = game.on_input(build, &body, &mut table, 100_002).unwrap().unwrap_or_default();
                 assert!(!opcodes(&repeated).contains(&build.events.spawn_transition));
                 assert!(game.on_respawn_loadout(build, LoadoutId::Custom(0), &mut table, 100_003).unwrap().is_none());
@@ -2314,6 +2310,47 @@ mod tests {
         let ack = messages(&reply).into_iter().find(|m| m.opcode == season3().events.input_ack).unwrap().body;
         let mut r = Reader::new(&ack);
         assert_eq!((r.varint().unwrap(), r.int().unwrap()), (1, 11));
+    }
+
+    /// Finishes a placement the way the client does: TeleportFinished, then reason 3 on the next input.
+    fn complete_late_spawn(build: &Build, game: &mut Gameplay, table: &mut IdTable, clock: u64) {
+        assert_eq!(game.initial_spawn, InitialSpawn::Placing);
+        game.on_teleport_finished();
+        let body = empty_input_after(build, game.player.input.unwrap());
+        let reply = messages(&game.on_input(build, &body, table, clock).unwrap().unwrap());
+        let pvp = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+        assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8);
+        game.on_spawn_completed();
+        assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+    }
+
+    #[test]
+    fn a_late_joiner_is_placed_and_prestreamed_before_the_pvp_spawn() {
+        for build in all() {
+            let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+            let mut game = Gameplay::for_match(plan, HashMap::new());
+            let mut table = ids();
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            game.selection_open = false;
+            game.match_started = true;
+            let placement = messages(&game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap().unwrap());
+            let transition = placement.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
+            assert_eq!(transition.body[2], events::SpawnReason::Placement as u8,
+                "a spawn straight to reason 3 leaves the late joiner's streaming focus empty");
+            if let Some(opcode) = build.events.prestream_spawn {
+                let prestream = placement.iter().find(|m| m.opcode == opcode).expect("a late joiner is prestreamed too");
+                let mut r = Reader::new(&prestream.body);
+                assert_eq!(r.uint().unwrap(), 0);
+                assert_eq!(r.finite_vec3().unwrap(), plan.spawn.position);
+                r.finish().unwrap();
+            }
+            complete_late_spawn(build, &mut game, &mut table, 200);
+            let respawn = messages(&game.respawn(build, plan.spawn, &mut table, 300).unwrap());
+            assert!(!respawn.iter().any(|m| m.opcode == build.events.spawn_transition));
+            assert!(respawn.iter().any(|m| m.opcode == build.events.exit_afterlife));
+        }
     }
 
     #[test]
