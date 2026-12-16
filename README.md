@@ -33,18 +33,19 @@ tools/requirements.txt` for the certificates). On Windows also Visual Studio
 2026 with *Desktop development with C++*.
 
 - **Windows:** run `Build.bat`. It installs the Node dependencies, builds
-  `BattleCat.sln` (`Release|x64`; the game server and panel land in
-  `build\cargo\release`) and creates the certificates
-  (`BATTLECAT_TLS=own-ca` for your own CA). Start the server with `Start-Server.bat`, or
-  open `battlecat-panel.exe`, install the data pack for each season on the
+  `BattleCat.sln` (`Release|x64`), creates the certificates
+  (`BATTLECAT_TLS=own-ca` for your own CA) and packages the server in
+  `output\server`, the folder to ship. A rebuild keeps its `server.ini`, news and
+  news images. Start it with its `Start-Server.bat`, or
+  open `BattleCatPanel.exe`, install the data pack for each season on the
   **Data packs** page and press **Start server**.
 - **Linux:** `./Start-Server.sh` builds the game server on first use, creates
   the certificates, installs the allowed data packs and starts everything; see
   [docs/linux.md](docs/linux.md).
 - **Docker:** `docker compose up`; see [docs/docker-and-federation.md](docs/docker-and-federation.md).
 
-The packaged release (`output/server`, `BattleCatPanel.exe`) is built by the
-tools repository.
+The tools repository's `Build.bat` packages client and server together with the
+same packaging (`tools/package_server.py`).
 
 Tests: `cargo test` in `server/gameserver` and `server/panel`, `npm test` in
 `server/backend` and `server/proxy`, `python -m unittest discover -s tools -p "test_*.py"`.

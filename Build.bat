@@ -1,6 +1,6 @@
 @echo off
-rem Builds the server in place: Node dependencies, game server and panel (BattleCat.sln, Release x64)
-rem and the TLS certificates. Afterwards Start-Server.bat or build\cargo\release\battlecat-panel.exe runs it.
+rem Builds the server (Node dependencies, game server and panel from BattleCat.sln, TLS certificates)
+rem and packages it in output\server, the folder to ship.
 setlocal EnableExtensions
 cd /d "%~dp0"
 
@@ -34,9 +34,10 @@ rem insecure (self-signed, the default) or own-ca, as BATTLECAT_TLS chooses.
 set "TLS=insecure"
 if /i "%BATTLECAT_TLS%"=="own-ca" set "TLS=own-ca"
 %PY% tools\provision-certificates.py --mode %TLS% || goto failed
+%PY% tools\package_server.py --mode %TLS% || goto failed
 
 echo.
-echo Ready: start the server with Start-Server.bat, or open build\cargo\release\battlecat-panel.exe.
+echo Ready: output\server is the server to ship; start it with its Start-Server.bat or BattleCatPanel.exe.
 if not defined BATTLECAT_NO_PAUSE pause
 exit /b 0
 
