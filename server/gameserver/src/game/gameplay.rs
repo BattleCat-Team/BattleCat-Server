@@ -327,7 +327,7 @@ impl Gameplay {
     }
 
     pub fn on_spawn_completed(&mut self) {
-        if self.initial_spawn != InitialSpawn::Requested { return; }
+        if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return; }
         self.initial_spawn = InitialSpawn::Completed;
     }
 
@@ -369,6 +369,11 @@ impl Gameplay {
     /// Whether the player stands at their match spawn, from the pre-match placement on.
     pub fn placed(&self) -> bool {
         matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
+    }
+
+    /// Whether the client has finished pre-match placement (`TeleportFinished`) or completed spawning.
+    pub fn placement_finished(&self) -> bool {
+        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
     }
 
     /// Whether the player died after their first spawn completed; before it, health is still zero.

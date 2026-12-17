@@ -640,6 +640,19 @@ impl Instance {
         }
         let seat = &mut self.members[index];
         let member = &mut seat.member;
+        if member.escort_join_selection_at.is_some()
+            && member.gameplay.as_ref().is_some_and(|gameplay| !gameplay.placed())
+            && let (Some(plan), Some(team)) = (member.match_plan(), member.team)
+        {
+            if let Some(escort) = &self.escort {
+                member.gameplay.as_mut().expect("a match member plays").spawn = escort_spawn(escort, plan, team);
+            } else if let Some(zones) = &self.zone_control {
+                let sector = zones.respawn_sector(team);
+                if let Some(spawns) = plan.respawns.get(sector).filter(|s| !s.is_empty()) {
+                    member.gameplay.as_mut().expect("a match member plays").spawn = spawns[plan.slot % spawns.len()];
+                }
+            }
+        }
         let was_ready = member.ready;
         let mut relayed = None;
         let mut reply = match input {
@@ -696,7 +709,7 @@ impl Instance {
                 let spawn = plan.round_spawn(member.team == Some(flow.attacker()), plan.slot);
                 member.gameplay.as_mut().expect("a match member plays").elimination_spawn(spawn, wait);
             }
-            let join_selecting = snapshot.state == InGame
+            let join_selecting = matches!(snapshot.state, RoundStart | PlayerPreparation | InGame)
                 && !flow.elimination()
                 && member.brain.is_none()
                 && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.loadout.is_none());
@@ -752,29 +765,15 @@ impl Instance {
             }
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
         }
-        if member.escort_join_selection_at.is_some() && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.placed())
+        if member.escort_join_selection_at.is_some() && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.placement_finished())
             && let Some(flow) = &self.match_flow {
             member.escort_join_selection_at = None;
             let mut frames = reply.take().map_or_else(Vec::new, |(_, bytes)| bytes);
             let (label, clock) = member.match_state(&flow.current(crate::game::time::now()));
             frames.extend(clock);
-            let now = member.server_clock();
-            let plan = member.match_plan().expect("a match member has a match plan");
-            let team = member.team.expect("a match member has a team");
-            let spawn = if let Some(escort) = &self.escort {
-                escort_spawn(escort, plan, team)
-            } else if let Some(zones) = &self.zone_control {
-                let sector = zones.respawn_sector(team);
-                plan.respawns.get(sector).filter(|s| !s.is_empty())
-                    .map_or(member.gameplay.as_ref().expect("a match member plays").spawn, |s| s[plan.slot % s.len()])
-            } else {
-                member.gameplay.as_ref().expect("a match member plays").spawn
-            };
-            let gameplay = member.gameplay.as_mut().expect("a match member plays");
-            match gameplay.respawn(member.build, spawn, &mut member.ids, now) {
-                Ok(spawn) => frames.extend(spawn),
-                Err(error) => self.log.event("late-join-spawn-failed", json!({"conn": conn, "error": format!("{error:#}")})),
-            }
+            // Wait until `TeleportFinished` (`InitialSpawn::Placed`) before sending `InGame`:
+            // sending `InGame` in the same packet as `SpawnReason::Placement` + `prestream_spawn`
+            // races the client's placement transition and can leave late joiners stuck.
             reply = Some((label, frames));
         }
         if !was_ready && member.ready && let Some(points) = &self.domination && points.published() {

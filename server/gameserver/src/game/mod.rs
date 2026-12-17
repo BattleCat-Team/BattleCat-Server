@@ -451,7 +451,9 @@ impl Member {
     fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
         use match_info::GameModeState::*;
         let playing = snapshot.state == InGame;
-        if self.escort_join_selection_at.is_some() && playing { return ("match-state", Vec::new()); }
+        if self.escort_join_selection_at.is_some() && matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) {
+            return ("match-state", Vec::new());
+        }
         self.escort_join_selection_at = None;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
         gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
@@ -664,8 +666,9 @@ impl Member {
             let player = &mut gameplay.player;
             player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids, server_clock);
         }
-        // The client can receive the first selection state before its world UI is listening.
-        if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && gameplay.player.loadout.is_none() {
+        // The client can receive the first selection state before its world UI is listening,
+        // and may auto-send a default loadout before picking a faction/character.
+        if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && !gameplay.placed() {
             self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
             frames.extend(match_info::match_clock(self.build, &self.escort_join_selection()));
         }
