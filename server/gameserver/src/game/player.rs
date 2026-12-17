@@ -247,6 +247,14 @@ impl Player {
         self.phase == Phase::Playing && self.health > 0.
     }
 
+    pub(super) fn damaged_at(&self) -> u64 {
+        self.damaged_at
+    }
+
+    pub(super) fn last_action_sequence(&self) -> u32 {
+        self.action.unwrap_or(0)
+    }
+
     /// The health clients see: the HUD and other players' soldiers.
     pub fn shown_health(&self) -> i32 {
         self.health.ceil() as i32
@@ -377,8 +385,17 @@ impl Player {
     pub fn respawn(&mut self, build: &Build, spawn: content::Spawn, ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Vec<u8>> {
         self.playing()?;
-        self.respawn_loadout = Some(self.respawn_loadout.or(self.loadout).context("the player has no selected loadout")?);
-        let mut frames = self.on_respawn(build, ids, server_clock)?;
+        let queued = self.respawn_loadout;
+        self.respawn_loadout = Some(queued.or(self.loadout).context("the player has no selected loadout")?);
+        let mut frames = match self.on_respawn(build, ids, server_clock) {
+            Ok(frames) => frames,
+            Err(_) if queued.is_some() && self.loadout.is_some() && queued != self.loadout => {
+                // Never trap a dead player in afterlife if a newly queued loadout fails to fit.
+                self.respawn_loadout = self.loadout;
+                self.on_respawn(build, ids, server_clock)?
+            }
+            Err(error) => return Err(error),
+        };
         frames.extend(self.admin_heal(build, ids, server_clock)?);
         frames.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));

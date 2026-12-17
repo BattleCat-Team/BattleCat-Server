@@ -651,7 +651,8 @@ impl Instance {
                 // Other members see this player through the input that follows their checkpoint.
                 // Its records were measured from the origin before any correction this batch acknowledges.
                 if event.message.opcode == member.build.events.input_batch && member.relayed.is_some() {
-                    relayed = Some((member.input_checkpoint(), event.message.body.clone(), member.input_origin()));
+                    let was_correcting = member.gameplay.as_ref().is_some_and(|g| g.player.position_correction.is_some());
+                    relayed = Some((member.input_checkpoint(), event.message.body.clone(), member.input_origin(), was_correcting));
                 }
                 let clock_now = member.server_clock();
                 let reply = member.handle(&event, clock_now);
@@ -669,7 +670,7 @@ impl Instance {
                         }));
                     }
                 }
-                if relayed.as_ref().is_some_and(|(previous, _, _)| *previous == member.input_checkpoint()) {
+                if relayed.as_ref().is_some_and(|(previous, _, _, _)| *previous == member.input_checkpoint()) {
                     relayed = None;
                 }
                 reply
@@ -816,8 +817,8 @@ impl Instance {
             self.forget(left.member.conn(), departure(&left.member));
             return;
         }
-        if let Some((previous, body, origin)) = relayed {
-            self.relay(index, previous, &body, origin);
+        if let Some((previous, body, origin, was_correcting)) = relayed {
+            self.relay(index, previous, &body, origin, was_correcting);
         }
         if let Some(thrown) = self.members[index].member.gameplay.as_mut().and_then(|gameplay| gameplay.take_weapon_drop()) {
             self.log.event("weapon-dropped", json!({"instance": self.id, "conn": self.members[index].member.conn(), "position": thrown.position}));
@@ -3497,10 +3498,17 @@ impl Instance {
     }
 
     /// Passes a member's input batch to every member who sees them.
-    fn relay(&mut self, index: usize, previous: Option<input::Checkpoint>, body: &[u8], origin: [f32; 3]) {
+    fn relay(&mut self, index: usize, previous: Option<input::Checkpoint>, body: &[u8], origin: [f32; 3], was_correcting: bool) {
+        let live = self.is_live(crate::game::time::now());
         let sender = &mut self.members[index].member;
         // Remote soldiers take their health from relayed records, never from the sender's input.
-        let health = sender.health();
+        // Do not stamp post-respawn positive health onto an in-flight pre-respawn batch that is
+        // still at the old death position before the client applies the spawn position correction.
+        let health = if was_correcting && sender.relayed_health == Some(0) && sender.health() > 0 {
+            0
+        } else {
+            sender.health()
+        };
         let conn = sender.conn();
         let mut relayed = match input::relay(sender.build, body, LOCAL_PLAYER, previous, health, &mut sender.relayed, input::RelayOrigin::sender(origin)) {
             Ok(Some(relayed)) => relayed,
@@ -3511,8 +3519,28 @@ impl Instance {
             }
         };
         relayed.complete_from(&sender.gameplay.as_ref().expect("gameplay").player.input_history, health, origin);
-        if sender.relayed_health != Some(health) && relayed.carry_health(health, sender.build.actions.basic) {
-            sender.relayed_health = Some(health);
+        if sender.relayed_health != Some(health) {
+            let carried = if let Some(seq) = relayed.carry_health(health, sender.build.actions.basic) {
+                Some(seq)
+            } else if health == 0 {
+                let now = sender.server_clock();
+                let delay = if live { (u64::from(sender.latency.rtt()) + 100).clamp(150, 400) } else { 0 };
+                let player = &sender.gameplay.as_ref().expect("gameplay").player;
+                if now.saturating_sub(player.damaged_at()) >= delay {
+                    relayed.carry_dying_fallback(sender.build.actions.basic, LOCAL_PLAYER, player.last_action_sequence().wrapping_add(1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(seq) = carried {
+                sender.relayed_health = Some(health);
+                sender.relayed_health_seq = Some(seq);
+            }
+        }
+        if let Some(health_seq) = sender.relayed_health_seq {
+            relayed.preserve_health_since(health_seq);
         }
         let items = self.members[index].member.inventory().expect("a relaying member plays").clone();
         if self.instances.netcode_debug && self.members[index].member.brain.is_none() {
@@ -5215,6 +5243,30 @@ impl Instance {
         }
     }
 
+    /// Lets any bot killed on the round-ending blow emit its single `DYING` locomotion record
+    /// after `run_bots()` stops, so observers see the death animation instead of a standing body.
+    fn flush_dying_bots(&mut self) {
+        let Some(roam) = self.roam.as_mut() else { return };
+        let _ = roam;
+        for index in 0..self.members.len() {
+            let Some(seat) = self.members.get_mut(index) else { break };
+            if seat.member.brain.is_none() || seat.member.relayed_health == Some(0) { continue; }
+            if !seat.member.gameplay.as_ref().is_some_and(|g| !g.player.alive()) { continue; }
+            let roam = self.roam.as_mut().expect("bots roam their match").get();
+            let events = seat.member.bot_input(&[], &[], &[], &[], &[], None, false, |_, _, _| false, roam);
+            let conn = seat.member.conn();
+            for event in events { self.handle(Input::Client { conn, event }); }
+        }
+    }
+
+    fn is_live(&self, now: Instant) -> bool {
+        self.match_flow.as_ref().is_none_or(|flow| {
+            use super::match_info::GameModeState::*;
+            !matches!(flow.current(now).state, PostRoundLogic | RoundEnd | PostGamePreVictory | PostGameVictory
+                | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp)
+        })
+    }
+
     /// Logs near-miss player rays when `NetcodeDebug=true` to help diagnose hit-registration issues.
     fn log_netcode_near_miss(&self, shooter: usize, origin: [f32; 3], end: [f32; 3], victims: &[(Id, usize, bool)],
         target_rewind: u64, shooter_rtt: u64, shooter_jitter: u64, weapon: Id) {
@@ -5449,17 +5501,15 @@ impl Instance {
         }
         // A decided round freezes play: bots stop and devices, fires and blasts deal no more damage. The next
         // round's transition clears what is left.
-        let live = self.match_flow.as_ref().is_none_or(|flow| {
-            use super::match_info::GameModeState::*;
-            !matches!(flow.current(now).state, PostRoundLogic | RoundEnd | PostGamePreVictory | PostGameVictory
-                | PostGamePlayerPresentation | PostGameResults | PostGameCleanUp)
-        });
+        let live = self.is_live(now);
         if live {
             self.run_bots();
             self.force_respawns();
             self.kill_volumes();
             self.teleport_strikes();
             self.lockout();
+        } else {
+            self.flush_dying_bots();
         }
         self.device_views();
         if live {

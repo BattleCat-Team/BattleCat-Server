@@ -300,19 +300,55 @@ impl Relayed {
     /// Remote soldiers take health only from records with the health field (flag 0x80); owners
     /// send it rarely, so a record goes out complete: the first one, or for zero health the one
     /// with the dying locomotion action (`basic` is its registry index). Zero health in an earlier
-    /// record left the soldier standing. False when no record can carry it.
-    pub fn carry_health(&mut self, health: i32, basic: u16) -> bool {
+    /// record left the soldier standing. Returns the sequence of the carrying record, or None.
+    pub fn carry_health(&mut self, health: i32, basic: u16) -> Option<i32> {
         let record = if health > 0 { self.records.first_mut() } else {
             self.records.iter_mut().find(|record| record.actions.as_ref()
                 .is_some_and(|actions| actions.iter().any(|(index, echo)| *index == basic && echo.is_dying())))
         };
-        let Some(record) = record else { return false };
-        if record.head[0] & 0x80 != 0 { return true; }
-        let Some(head) = record.complete_head.take() else { return false };
+        let record = record?;
+        if record.head[0] & 0x80 != 0 { return Some(record.sequence); }
+        let head = record.complete_head.take()?;
         record.head = head;
         record.base = None;
         record.actions = Some(record.actions.take().unwrap_or_default());
-        true
+        Some(record.sequence)
+    }
+
+    /// Fallback when a dead player's client never emits `BasicAction(DYING)` (for example when
+    /// killed mid-jump): upgrades the first record to carry zero health and injects `DYING` so
+    /// remote clients ragdoll the soldier instead of leaving it frozen until respawn.
+    pub fn carry_dying_fallback(&mut self, basic: u16, player: Id, sequence: u32) -> Option<i32> {
+        let record = self.records.first_mut()?;
+        if record.head[0] & 0x80 == 0 {
+            let head = record.complete_head.take()?;
+            record.head = head;
+            record.base = None;
+        } else {
+            record.head[0] |= 0x40;
+        }
+        let dying = BasicAction { agent: player, clock: 0, sequence, kind: super::actions::DYING }.echo();
+        record.actions.get_or_insert_with(Vec::new).push((basic, dying));
+        Some(record.sequence)
+    }
+
+    /// Upgrades delta records whose base predates `health_seq` (the last server-injected health
+    /// change) to complete records carrying the current authoritative health. On high-RTT
+    /// connections, delta bases trail 10-20 records behind; without this, a delta referencing a
+    /// pre-damage or pre-death base copies the stale health on observers' clients, rolling back
+    /// health bars or resurrecting a dead soldier until respawn.
+    pub fn preserve_health_since(&mut self, health_seq: i32) {
+        for record in &mut self.records {
+            if record.sequence > health_seq
+                && record.head[0] & 0x80 == 0
+                && record.base.is_some_and(|base| base < health_seq)
+                && let Some(head) = record.complete_head.take()
+            {
+                record.head = head;
+                record.base = None;
+                record.actions = Some(record.actions.take().unwrap_or_default());
+            }
+        }
     }
 
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
@@ -955,12 +991,32 @@ mod tests {
             head: vec![0x02], alternate_position: None, after_position_bool: Vec::new(), actions };
         let batch = |records| Relayed { codec: Codec::Season3, base: vec![0], records };
         let mut before = batch(vec![record(8, None)]);
-        assert!(!before.carry_health(0, basic), "the dying action has not arrived");
-        assert!(before.carry_health(100, basic));
+        assert_eq!(before.carry_health(0, basic), None, "the dying action has not arrived");
+        assert_eq!(before.carry_health(100, basic), Some(8));
         assert_eq!(before.records[0].head, [0xff]);
         let mut dead = batch(vec![record(8, None), record(9, Some(vec![(basic, dying)]))]);
-        assert!(dead.carry_health(0, basic));
+        assert_eq!(dead.carry_health(0, basic), Some(9));
         assert_eq!(dead.records.iter().map(|record| (record.head[0], record.base)).collect::<Vec<_>>(), [(0x02, Some(7)), (0xff, None)]);
+        let mut midair = batch(vec![record(10, None)]);
+        assert_eq!(midair.carry_health(0, basic), None);
+        assert_eq!(midair.carry_dying_fallback(basic, LOCAL_PLAYER, 11), Some(10));
+        assert_eq!(midair.records[0].head, [0xff]);
+        assert_eq!(midair.records[0].base, None);
+        let actions = midair.records[0].actions.as_ref().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].0, basic);
+        assert!(actions[0].1.is_dying());
+        // High-RTT delta whose base predates the death record (seq 10) must be upgraded so it
+        // does not copy stale positive health from seq 5 on observers' clients.
+        let mut after = batch(vec![
+            RelayedRecord { sequence: 12, base: Some(5), ..record(12, None) },
+            RelayedRecord { sequence: 13, base: Some(10), ..record(13, None) },
+        ]);
+        after.preserve_health_since(10);
+        assert_eq!(after.records[0].head, [0xff]);
+        assert_eq!(after.records[0].base, None);
+        assert_eq!(after.records[1].head, [0x02]);
+        assert_eq!(after.records[1].base, Some(10));
     }
 
     #[test]

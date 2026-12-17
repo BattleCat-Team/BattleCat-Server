@@ -179,6 +179,7 @@ pub struct Member {
     relayed: Option<i32>,
     /// The health the other members' soldiers of this player last received.
     relayed_health: Option<i32>,
+    relayed_health_seq: Option<i32>,
     /// Other members by connection, as shown to this player; None when this build cannot show them.
     remotes: HashMap<usize, Option<Remote>>,
     match_roster: Vec<match_roster::Entry>,
@@ -268,7 +269,7 @@ impl Member {
             latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             match_character_xp: HashMap::new(), match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
