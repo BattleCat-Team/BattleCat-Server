@@ -1482,7 +1482,16 @@ impl Brain {
                 let candidate = [self.position[0] + self.move_dir[0] * step, self.position[1], self.position[2] + self.move_dir[1] * step];
                 let blocked = world.collision.is_some_and(|c| c.obstacle(above(self.position, 0.9), above(candidate, 0.9)).is_some())
                     || segment_enters_forbidden(world.forbidden_zones, self.position, candidate);
-                let landed = if blocked { None } else { world.navigation.map_or(Some(candidate), |nav| nav.snap(candidate).filter(|next| (next[1] - self.position[1]).abs() < 0.4)) };
+                let landed = if blocked {
+                    None
+                } else {
+                    world.navigation.map_or(Some(candidate), |nav| {
+                        nav.snap(candidate).filter(|next| {
+                            (next[1] - self.position[1]).abs() < 0.4
+                                && flat_length(sub(*next, self.position)) <= step + 0.25
+                        })
+                    })
+                };
                 if let Some(next) = landed && flat_length(sub(next, self.position)) > 1e-4 {
                     self.position = next;
                 } else {
@@ -1524,7 +1533,8 @@ impl Brain {
                     }
                 };
                 let to = sub(next, self.position);
-                let length = flat_length(to);
+                let flat = flat_length(to);
+                let length = if to[1].abs() > 0.5 { flat.hypot(to[1]) } else { flat };
                 let step_end = if length <= budget {
                     next
                 } else {

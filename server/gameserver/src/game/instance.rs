@@ -662,10 +662,16 @@ impl Instance {
             }
             Input::Client { event, .. } => {
                 // Other members see this player through the input that follows their checkpoint.
-                // Its records were measured from the origin before any correction this batch acknowledges.
+                // Human records are measured from the origin before any correction this batch acknowledges,
+                // whereas bots already rebase their generated batch onto `position_correction` in `Member::think`.
                 if event.message.opcode == member.build.events.input_batch && member.relayed.is_some() {
-                    let was_correcting = member.gameplay.as_ref().is_some_and(|g| g.player.position_correction.is_some());
-                    relayed = Some((member.input_checkpoint(), event.message.body.clone(), member.input_origin(), was_correcting));
+                    let correction = member.gameplay.as_ref().and_then(|g| g.player.position_correction);
+                    let origin = if member.brain.is_some() {
+                        correction.map_or_else(|| member.input_origin(), |spawn| spawn.position)
+                    } else {
+                        member.input_origin()
+                    };
+                    relayed = Some((member.input_checkpoint(), event.message.body.clone(), origin, correction.is_some()));
                 }
                 let clock_now = member.server_clock();
                 let reply = member.handle(&event, clock_now);

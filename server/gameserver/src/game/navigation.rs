@@ -538,8 +538,11 @@ impl Navigation {
             (distance(at, p) <= LINK_SNAP).then_some(triangle)
         };
         for &link in &self.links {
-            let rise = lerp(link.top[0], link.top[1], 0.5)[1] - lerp(link.foot[0], link.foot[1], 0.5)[1];
-            if !(MIN_LINK_RISE..=MAX_DROP).contains(&rise) {
+            let foot_mid = lerp(link.foot[0], link.foot[1], 0.5);
+            let top_mid = lerp(link.top[0], link.top[1], 0.5);
+            let rise = top_mid[1] - foot_mid[1];
+            let flat_span = (top_mid[0] - foot_mid[0]).hypot(top_mid[2] - foot_mid[2]);
+            if !(MIN_LINK_RISE..=MAX_DROP).contains(&rise) || flat_span > 3.0 {
                 continue;
             }
             let ledge = Ledge { foot: link.foot, top: link.top, link: (rise <= MAX_CLIMB).then_some(link), lower: 0, upper: 0 };
