@@ -254,19 +254,24 @@ export function createInventory(auth, config) {
       }
       normalizeLoadout(loadout, byItem);
       let checkedItems = loadoutItems(loadout);
+      const savedRows = auth.loadouts(id, appBuildId);
+      const requiresOwnership = (uid, unchanged) => !unchanged
+        || (!locked.has(uid) && !CHALLENGE_REWARDS.has(byItem.get(uid)?.store));
       if (mode !== "edit") {
-        const saved = auth.loadouts(id, appBuildId).find((row) => row.slot === slot);
+        const saved = savedRows.find((row) => row.slot === slot);
         const current = saved && normalizeLoadout(JSON.parse(saved.loadout), byItem).loadout;
         const other = mode === "primary" ? "secondary" : "primary";
         const next = loadout.loadout;
         // A weapon swap can carry forward locked gear from an untouched slot.
-        const requiresOwnership = (uid, unchanged) => !unchanged
-          || (!locked.has(uid) && !CHALLENGE_REWARDS.has(byItem.get(uid)?.store));
         const sameWeapon = isDeepStrictEqual(next[other], current?.[other]);
         checkedItems = weaponItems(next[mode]).concat(
           weaponItems(next[other]).filter((uid) => requiresOwnership(uid, sameWeapon)),
           ["skill", "gadget"].filter((key) => requiresOwnership(next[key], next[key] === current?.[key])).map((key) => next[key]),
         );
+      } else {
+        // Duplicating or editing a loadout can carry forward locked gear already present in the player's saved loadouts.
+        const existingItems = new Set(savedRows.flatMap((row) => loadoutItems(normalizeLoadout(JSON.parse(row.loadout), byItem))));
+        checkedItems = checkedItems.filter((uid) => requiresOwnership(uid, existingItems.has(uid)));
       }
       for (const weapon of [loadout.loadout.primary, loadout.loadout.secondary]) {
         const item = byItem.get(weapon.item);

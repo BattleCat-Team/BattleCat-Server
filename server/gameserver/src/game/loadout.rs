@@ -224,7 +224,7 @@ impl Edit {
             return None;
         }
         Some((|| {
-            r.raw_id()?; // Loadout UID; edits name the loadout by index.
+            let loadout_uid = r.raw_id()?;
             let index = r.int()?;
             let slot = r.int()?;
             let item = r.raw_id()?;
@@ -237,8 +237,13 @@ impl Edit {
             let entry = read_entry(&mut r)?;
             r.finish()?;
             ensure!(category == STANDARD, "custom loadout category {category} is not supported");
-            let index = usize::try_from(index).ok().filter(|&index| index < count)
-                .with_context(|| format!("custom loadout index {index} is out of range"))?;
+            let index = if index == -1 && loadout_uid != Id::NULL {
+                (0..count).find(|&i| custom_id(i) == loadout_uid)
+                    .with_context(|| format!("custom loadout UID {} is out of range", loadout_uid.to_guid()))?
+            } else {
+                usize::try_from(index).ok().filter(|&index| index < count)
+                    .with_context(|| format!("custom loadout index {index} is out of range"))?
+            };
             Ok(Edit { operation, index, slot, item, key, flag, entry })
         })())
     }
@@ -321,7 +326,8 @@ impl Edit {
     /// replaced an attachment. Echoing op 1 would leave the old attachments in the native list.
     pub fn confirmation(&self, build: &Build, ids: &mut IdTable, current: &CustomLoadout, accepted: &CustomLoadout) -> Vec<u8> {
         if self.apply(current).expect("validated loadout edit") != *accepted {
-            let update = Edit { operation: PASTE, entry: accepted.clone(), ..self.clone() };
+            let operation = if self.operation == SET { SET } else { PASTE };
+            let update = Edit { operation, entry: accepted.clone(), ..self.clone() };
             update.message(build, ids)
         } else {
             self.message(build, ids)
