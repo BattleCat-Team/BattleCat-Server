@@ -363,7 +363,6 @@ pub fn offered(definitions: &[Definition]) -> Vec<Playlist<'_>> {
             test_map_game_mode: Id::NULL,
             variant_type: 0,
         }).collect();
-        playlist.rejoin_matchmaking = true;
         playlist.available_in_private_match = true;
         lists.push(playlist);
     }
@@ -406,7 +405,7 @@ mod tests {
                 assert_ne!(list.name.guid, Id::NULL);
                 assert!(!list.skip_matchmaking);
                 assert!(!list.is_customizable);
-                assert!(list.rejoin_matchmaking);
+                assert!(!list.rejoin_matchmaking);
                 assert_eq!(list.auto_balance_teams, !list.is_versus_bots);
                 assert!(!list.items.is_empty());
             }

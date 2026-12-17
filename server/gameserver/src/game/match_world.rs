@@ -3,7 +3,7 @@ use anyhow::{Context, ensure};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use crate::{build::{Build, MapLoading, MatchMap, MatchMode}, content::Spawn, wire::Id};
+use crate::{build::{Build, Codec, MapLoading, MatchMap, MatchMode}, content::Spawn, wire::Id};
 use super::{match_info::{self, GameModeState}, playlists::{Definition, DefinitionItem, TeamLayout}, team::Team};
 
 #[derive(Debug, Deserialize)]
@@ -88,11 +88,17 @@ impl Plan {
         match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, self.mode.playlist)
     }
 
+    /// S2 playlists have no `myRejoinMatchmaking`: its post-game handler (`2f7abd0`) queues again for any match playlist
+    /// it finds in the catalog. Naming no playlist there releases it as S3's cleared flag does.
     pub(super) fn results(&self, build: &Build, ids: &crate::wire::IdTable, scores: [i32; 2], winners: &[Team], local: Option<Team>,
         xp: (i32, i32, i32, i32), rows: &[match_info::ResultRow<'_>]) -> Vec<u8> {
+        let mut frames = if build.codec == Codec::Season2 {
+            match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, Id::NULL)
+        } else { Vec::new() };
         let (xp_before, xp_after, level_before, level_after) = xp;
-        match_info::match_results(build, ids, &match_info::Results { match_id: self.id, mode: self.mode, map: self.map, teams: &self.teams(),
-            score_limit: self.rules.score_limit, scores, winners, local, xp_before, xp_after, level_before, level_after, rows })
+        frames.extend(match_info::match_results(build, ids, &match_info::Results { match_id: self.id, mode: self.mode, map: self.map, teams: &self.teams(),
+            score_limit: self.rules.score_limit, scores, winners, local, xp_before, xp_after, level_before, level_after, rows }));
+        frames
     }
 
     fn teams(&self) -> [TeamLayout<'static>; 2] {
@@ -635,7 +641,7 @@ mod tests {
     use crate::build::{season2, season3};
 
     #[test]
-    fn match_results_preserve_the_match_playlist_for_requeueing() {
+    fn season2_results_release_the_match_playlist() {
         for build in [season2(), season3()] {
             let plan = test_plan(build, 1, 0, 0, 2);
             let mut ids = crate::wire::IdTable::default();
@@ -646,7 +652,11 @@ mod tests {
             reader.push(&frames);
             let first = reader.next_frame().unwrap().map(|frame| crate::wire::Message::parse(&frame).unwrap());
             let info = first.filter(|message| message.opcode == build.events.match_info);
-            assert!(info.is_none(), "results must not clear the match playlist with a null MatchInfo");
+            assert_eq!(info.is_some(), build.codec == Codec::Season2, "only S2 needs the release");
+            if let Some(info) = info {
+                let null = ids.index(Id::NULL).unwrap() as u8;
+                assert_eq!(info.body.last(), Some(&null), "the trailing playlist is none");
+            }
         }
     }
 
