@@ -407,19 +407,7 @@ impl Navigation {
     /// Roam goals over the walkable area reachable from `seeds`, also over `ledges`: per `spacing` grid cell and
     /// floor with at least `MIN_CELL_AREA` of floor, the centre of the cell's largest triangle.
     pub fn spread(&self, seeds: &[Point], spacing: f32, ledges: &Ledges) -> Vec<Point> {
-        let mut reached = vec![false; self.triangles.len()];
-        let mut open: Vec<usize> = seeds.iter().filter_map(|&seed| self.locate(seed).filter(|&(_, at)| distance(at, seed) <= 2.))
-            .map(|(triangle, _)| triangle).collect();
-        while let Some(triangle) = open.pop() {
-            if reached[triangle] { continue; }
-            reached[triangle] = true;
-            open.extend(self.triangles[triangle].neighbors.iter().flatten().filter(|&&next| !reached[next]));
-            for &index in ledges.exits.get(&triangle).into_iter().flatten() {
-                let ledge = ledges.list[index];
-                if ledge.lower == triangle && ledge.climbable() { open.push(ledge.upper); }
-                if ledge.upper == triangle { open.push(ledge.lower); }
-            }
-        }
+        let reached = self.flood(seeds, ledges, &|_, _| false);
         let mut cells: HashMap<(i32, i32, i32), (f32, f32, Point)> = HashMap::new();
         for (triangle, _) in reached.iter().enumerate().filter(|(_, reached)| **reached) {
             let Triangle { points: [a, b, c], centre, .. } = self.triangles[triangle];
@@ -433,6 +421,31 @@ impl Navigation {
         let mut cells: Vec<_> = cells.into_iter().filter(|(_, (total, _, _))| *total >= MIN_CELL_AREA).collect();
         cells.sort_by_key(|(key, _)| *key);
         cells.into_iter().map(|(_, (_, _, centre))| centre).collect()
+    }
+
+    /// Which of `points` a soldier can walk, mantle or drop to from `seed` without a step that `blocked` forbids.
+    pub fn reachable(&self, seed: Point, points: &[Point], ledges: &Ledges, blocked: &dyn Fn(Point, Point) -> bool) -> Vec<bool> {
+        let reached = self.flood(&[seed], ledges, blocked);
+        points.iter().map(|&point| self.locate(point).is_some_and(|(triangle, _)| reached[triangle])).collect()
+    }
+
+    /// The triangles walked, mantled or dropped to from `seeds`, each step between centres unless `blocked`.
+    fn flood(&self, seeds: &[Point], ledges: &Ledges, blocked: &dyn Fn(Point, Point) -> bool) -> Vec<bool> {
+        let mut reached = vec![false; self.triangles.len()];
+        let mut open: Vec<usize> = seeds.iter().filter_map(|&seed| self.locate(seed).filter(|&(_, at)| distance(at, seed) <= 2.))
+            .map(|(triangle, _)| triangle).collect();
+        while let Some(triangle) = open.pop() {
+            if reached[triangle] { continue; }
+            reached[triangle] = true;
+            let passes = |next: usize| !reached[next] && !blocked(self.triangles[triangle].centre, self.triangles[next].centre);
+            open.extend(self.triangles[triangle].neighbors.iter().flatten().copied().filter(|&next| passes(next)));
+            for &index in ledges.exits.get(&triangle).into_iter().flatten() {
+                let ledge = ledges.list[index];
+                if ledge.lower == triangle && ledge.climbable() && passes(ledge.upper) { open.push(ledge.upper); }
+                if ledge.upper == triangle && passes(ledge.lower) { open.push(ledge.lower); }
+            }
+        }
+        reached
     }
 
     /// The ledges soldiers drop down: pairs of facing boundary edges 1 to 4 m apart in height and a wall's width
@@ -596,9 +609,9 @@ impl Navigation {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, None, &|_| 0., &|_, _| false);
+        let (corridor, destination) = self.search(start, goal, destination, None, false, &|_| 0., &|_, _| false);
         let triangles: Vec<usize> = corridor.iter().map(|&(triangle, _)| triangle).collect();
-        self.walk(&triangles, origin, from, destination)
+        self.walk(&triangles, origin, from, destination, &|_, _| false)
     }
 
     /// `route` that also mantles up and drops down `ledges`.
@@ -622,7 +635,12 @@ impl Navigation {
         let Some((start, origin, goal, destination)) = self.ends(from, to) else {
             return Vec::new();
         };
-        let (corridor, destination) = self.search(start, goal, destination, Some((ledges, can_mantle)), extra, blocked);
+        let (mut corridor, mut end) = self.search(start, goal, destination, Some((ledges, can_mantle)), false, extra, blocked);
+        // Some ways lead up over a walkway and down again, such as the one out of Zoo's first defender spawn.
+        if can_mantle && corridor.last().is_some_and(|&(triangle, _)| triangle != goal) {
+            (corridor, end) = self.search(start, goal, destination, Some((ledges, can_mantle)), true, extra, blocked);
+        }
+        let destination = end;
         let mut legs = Vec::new();
         let (mut at, mut stand) = (origin, from);
         let mut piece = vec![corridor[0].0];
@@ -637,7 +655,7 @@ impl Navigation {
             let inward = ledge.inward();
             let inside = |p: Point, side: f32| [p[0] + inward[0] * side * LEDGE_INSET, p[1], p[2] + inward[2] * side * LEDGE_INSET];
             let (entry, exit) = if up { (inside(ledge.foot_centre(), -1.), ledge.top_centre()) } else { (inside(ledge.top_centre(), 1.), ledge.foot_centre()) };
-            let walk = self.walk(&piece, at, stand, entry);
+            let walk = self.walk(&piece, at, stand, entry, blocked);
             let reached = walk.last().copied().unwrap_or(stand);
             legs.extend(walk.into_iter().map(Leg::Walk));
             // A soldier mantles or drops only at the ledge: a route whose walk falls short ends where it stops.
@@ -647,7 +665,7 @@ impl Navigation {
             legs.push(if up { Leg::Climb(ledge) } else { Leg::Drop(ledge) });
             (at, stand, piece) = (exit, exit, vec![triangle]);
         }
-        legs.extend(self.walk(&piece, at, stand, destination).into_iter().map(Leg::Walk));
+        legs.extend(self.walk(&piece, at, stand, destination, blocked).into_iter().map(Leg::Walk));
         legs
     }
 
@@ -663,7 +681,7 @@ impl Navigation {
     /// A* over triangle centres, and over `ledges` when given; a step towards a triangle costs `1 + extra` of its
     /// centre times its length. Returns the corridor with how it enters each triangle, ending at the goal or the
     /// reached triangle nearest to it, and the point to walk to there.
-    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<(&Ledges, bool)>, extra: &dyn Fn(Point) -> f32,
+    fn search(&self, start: usize, goal: usize, destination: Point, ledges: Option<(&Ledges, bool)>, over: bool, extra: &dyn Fn(Point) -> f32,
         blocked: &dyn Fn(Point, Point) -> bool) -> (Vec<(usize, Step)>, Point) {
         let heuristic = |i: usize| distance(self.triangles[i].centre, destination);
         SEARCH_SCRATCH.with(|cell| {
@@ -697,8 +715,8 @@ impl Navigation {
                     ledges.exits.get(&current).into_iter().flatten().filter_map(move |&index| {
                         let ledge = ledges.list[index];
                         if can_mantle && ledge.lower == current && ledge.climbable()
-                            && destination[1] > ledge.foot_centre()[1] + 0.5
-                            && ledge.top_centre()[1] <= destination[1] + 0.5
+                            && (over || destination[1] > ledge.foot_centre()[1] + 0.5
+                                && ledge.top_centre()[1] <= destination[1] + 0.5)
                         {
                             Some((ledge.upper, Step::Ledge(index, true), distance(centre, ledge.foot_centre()) + ledge.rise() * CLIMB_RISE_WEIGHT + CLIMB_COST))
                         } else if ledge.upper == current {
@@ -734,8 +752,9 @@ impl Navigation {
     }
 
     /// The walked points through a corridor of neighbouring triangles from `origin`, the walkable point under
-    /// `from`, to `destination`.
-    fn walk(&self, corridor: &[usize], origin: Point, from: Point, destination: Point) -> Vec<Point> {
+    /// `from`, to `destination`. A shortcut past a portal must not cross a `blocked` segment, which the corridor
+    /// itself goes around.
+    fn walk(&self, corridor: &[usize], origin: Point, from: Point, destination: Point, blocked: &dyn Fn(Point, Point) -> bool) -> Vec<Point> {
         let (start, best) = (corridor[0], *corridor.last().unwrap());
         let mut portals = Vec::new();
         for pair in corridor.windows(2) {
@@ -752,14 +771,14 @@ impl Navigation {
             let mut chosen = None;
             let limit = (index + 16).min(portals.len());
             for next in (index..limit).rev() {
+                if next > index && blocked(at, portals[next].1) { continue; }
                 if let Some(trace) = self.trace(triangle, at, portals[next].1) {
                     chosen = Some((next, trace));
                     break;
                 }
             }
-            let Some((next, (end, points))) = chosen else {
-                break;
-            };
+            // Rounding can fail every trace in sliver triangles; the next portal lies on the triangle's own border.
+            let (next, (end, points)) = chosen.unwrap_or_else(|| (index, (portals[index].0, vec![portals[index].1])));
             path.extend(points);
             at = portals[next].1;
             triangle = end;
@@ -978,6 +997,16 @@ mod tests {
         assert!(high.iter().any(|leg| matches!(leg, Leg::Climb(_))), "must climb up to higher destination: {high:?}");
         let shield = mesh.route_over_avoiding(&ledges, false, [1., 0., 1.], [3., 1.5, 1.], &|_| 0., &|_, _| false);
         assert!(shield.iter().all(|leg| !matches!(leg, Leg::Climb(_))), "{shield:?}");
+        // With the hallway shut, the box is the only way to the same-level goal.
+        let hallway = |a: Point, b: Point| (a[2] > 2.) != (b[2] > 2.);
+        let over = mesh.route_over_avoiding(&ledges, true, [1., 0., 1.], [5., 0., 1.], &|_| 0., &hallway);
+        assert!(over.iter().any(|leg| matches!(leg, Leg::Climb(_))) && over.last().is_some_and(|leg| distance(leg.end(), [5., 0., 1.]) < 0.1),
+            "must climb over when no other way leads there: {over:?}");
+        // What a shut door cuts off is not reachable.
+        let shut = |a: Point, b: Point| (a[0] > 2.05) != (b[0] > 2.05);
+        let goals = [[1., 0., 3.], [5., 0., 1.], [3., 1.5, 1.]];
+        assert_eq!(mesh.reachable([1., 0., 1.], &goals, &ledges, &shut), [true, false, false]);
+        assert_eq!(mesh.reachable([1., 0., 1.], &goals, &ledges, &|_, _| false), [true; 3]);
     }
 
     #[test]

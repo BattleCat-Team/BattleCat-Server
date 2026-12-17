@@ -8,7 +8,7 @@ type Vec3 = [f32; 3];
 
 /// Baked collision files by build and match map, each read when a match first needs it: every map's tree together
 /// would hold several gigabytes. The service launcher verifies the files' digests before the server starts.
-/// A map holds one view per number of opened Escort checkpoints, all sharing its tree.
+/// A map holds one view per `Openings`, all sharing its tree.
 static MAPS: OnceLock<HashMap<(&'static str, &'static str), (PathBuf, OnceLock<Vec<Collision>>)>> = OnceLock::new();
 
 /// Finds `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
@@ -29,21 +29,65 @@ pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
     Ok(missing)
 }
 
-/// The map's collision with the doors of its first `opened` Escort checkpoints open. The bake keeps every
-/// checkpoint door closed, while clients remove an opened one.
-pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: usize) -> Option<&'static Collision> {
+/// Which of a map's doors stand open in a match.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Openings {
+    /// Escort checkpoints whose doors are open, counted from the first.
+    pub checkpoints: usize,
+    /// Stages of spawn areas in use, counted from the opening ones: their doorways hold a barrier, which stops rounds
+    /// but not sight. 0 in modes without spawn barriers.
+    pub spawns: usize,
+}
+
+impl From<usize> for Openings {
+    fn from(checkpoints: usize) -> Self { Self { checkpoints, spawns: 0 } }
+}
+
+/// The map's collision with the doors `opened` names open. The bake keeps every checkpoint and spawn door closed,
+/// while clients open them.
+pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<Openings>) -> Option<&'static Collision> {
+    let opened = opened.into();
     let (path, views) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
     let views = views.get_or_init(|| {
         let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
         let mut triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
-        let checkpoints = map.loading.as_ref().and_then(|loading| loading.escort.as_ref()).map_or(&[][..], |escort| &escort.checkpoints[..]);
+        let checkpoints = escort_checkpoints(map);
         // Breakable walls close some doorways without any baked collision, so every door also stands as a wall.
         triangles.extend(checkpoints.iter().flat_map(|checkpoint| &checkpoint.doors).flat_map(door_wall));
-        let mut collision = Collision::new(triangles);
+        let stages = spawn_doorways(map);
+        let mut collision = Collision::with_doorways(triangles, &stages);
         collision.mark_doors(checkpoints.iter().map(|checkpoint| &checkpoint.doors[..]));
-        (0..=checkpoints.len()).map(|opened| Collision { shape: collision.shape.clone(), opened: opened as u8 }).collect()
+        (0..=checkpoints.len()).flat_map(|opened| (0..=stages.len()).map(move |spawns| (opened as u8, spawns as u8)))
+            .map(|(opened, spawns)| Collision { shape: collision.shape.clone(), opened, spawns }).collect()
     });
-    views.get(opened).or(views.last())
+    let (checkpoints, stages) = (escort_checkpoints(map).len(), stage_count(map));
+    views.get(opened.checkpoints.min(checkpoints) * (stages + 1) + opened.spawns.min(stages))
+}
+
+fn escort_checkpoints(map: &MatchMap) -> &[crate::build::EscortCheckpoint] {
+    map.loading.as_ref().and_then(|loading| loading.escort.as_ref()).map_or(&[], |escort| &escort.checkpoints)
+}
+
+/// Spawn area stages of the map: Escort's opening areas and one per checkpoint, or Zone Control's phases.
+fn stage_count(map: &MatchMap) -> usize {
+    let Some(loading) = &map.loading else { return 0 };
+    let escort = loading.escort.as_ref().map_or(0, |escort| escort.checkpoints.len() + 1);
+    escort.max(loading.zone_control.as_ref().map_or(0, |zones| zones.phases.len()))
+}
+
+/// The doorways with spawn barriers by stage. Both modes place the same areas at the same stages.
+fn spawn_doorways(map: &MatchMap) -> Vec<Vec<CheckpointDoor>> {
+    let mut stages = vec![Vec::new(); stage_count(map)];
+    let mut add = |stage: usize, doorways: &[CheckpointDoor]| for doorway in doorways {
+        if !stages[stage].contains(doorway) { stages[stage].push(doorway.clone()); }
+    };
+    let Some(loading) = &map.loading else { return stages };
+    if let Some(escort) = &loading.escort {
+        add(0, &escort.spawn_doorways);
+        for (index, checkpoint) in escort.checkpoints.iter().enumerate() { add(index + 1, &checkpoint.spawn_doorways); }
+    }
+    for (index, phase) in loading.zone_control.iter().flat_map(|zones| &zones.phases).enumerate() { add(index, &phase.spawn_doorways); }
+    stages
 }
 
 #[inline(always)]
@@ -91,6 +135,44 @@ fn door_wall(door: &CheckpointDoor) -> [([Vec3; 3], Blocks); 2] {
     let (top, solid) = (door.floor + door.height, Blocks { sight: true, shots: true });
     let corners = [[door.a[0], door.floor, door.a[1]], [door.b[0], door.floor, door.b[1]], [door.b[0], top, door.b[1]], [door.a[0], top, door.a[1]]];
     [([corners[0], corners[1], corners[2]], solid), ([corners[0], corners[2], corners[3]], solid)]
+}
+
+/// A doorway's block as half-spaces, each a normal and its largest product: the doorway itself, 1 m to either side
+/// for a door hung beside its barrier, and 30 cm down for a sunken sill.
+fn doorway_block(door: &CheckpointDoor) -> [(Vec3, f32); 6] {
+    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+    let length = dx.hypot(dz);
+    let (along, across) = ([dx / length, 0., dz / length], [-dz / length, 0., dx / length]);
+    let a = [door.a[0], 0., door.a[1]];
+    let back = |n: Vec3| n.map(|v| -v);
+    [(along, dot(along, a) + length), (back(along), -dot(along, a)), (across, dot(across, a) + 1.), (back(across), 1. - dot(across, a)),
+        ([0., 1., 0.], door.floor + door.height), ([0., -1., 0.], 0.3 - door.floor)]
+}
+
+/// Cuts a triangle along a block: the parts inside it and those outside.
+fn cut(triangle: [Vec3; 3], block: &[(Vec3, f32)]) -> (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) {
+    let fan = |polygon: &[Vec3]| -> Vec<[Vec3; 3]> { (2..polygon.len()).map(|i| [polygon[0], polygon[i - 1], polygon[i]]).collect() };
+    let (mut inside, mut outside) = (triangle.to_vec(), Vec::new());
+    for &(normal, limit) in block {
+        let (mut kept, mut off) = (Vec::new(), Vec::new());
+        for (i, &p) in inside.iter().enumerate() {
+            let q = inside[(i + 1) % inside.len()];
+            let (dp, dq) = (dot(normal, p) - limit, dot(normal, q) - limit);
+            if dp <= 0. { kept.push(p); }
+            if dp >= 0. { off.push(p); }
+            if dp * dq < 0. {
+                let t = dp / (dp - dq);
+                let crossing = std::array::from_fn(|axis| p[axis] + (q[axis] - p[axis]) * t);
+                kept.push(crossing);
+                off.push(crossing);
+            }
+        }
+        // Nothing beyond the block at all: the triangle stays whole.
+        if kept.len() < 3 { return (Vec::new(), vec![triangle]); }
+        outside.extend(fan(&off));
+        inside = kept;
+    }
+    (fan(&inside), outside)
 }
 
 /// Whether `point` lies in a door's block: up to 30 cm past its ends, 50 cm above its top, 1.2 m below its floor and
@@ -187,6 +269,8 @@ struct Triangle {
     blocks: Blocks,
     /// The Escort checkpoint whose door this triangle belongs to, counted from 1; 0 for the rest of the map.
     door: u8,
+    /// The stage of spawn areas whose barrier doorway this triangle stands in, counted from 1; 0 elsewhere.
+    spawn: u8,
 }
 
 /// Which surfaces a query tests.
@@ -200,6 +284,8 @@ pub struct Collision {
     shape: Arc<Shape>,
     /// Checkpoints whose door triangles stop nothing.
     opened: u8,
+    /// Spawn area stages whose doorways do not stop sight.
+    spawns: u8,
 }
 
 struct Shape {
@@ -213,17 +299,54 @@ const BINS: usize = 12;
 const MAX_DEPTH: usize = 60;
 
 impl Collision {
+    #[cfg(test)]
     pub fn new(triangles: impl IntoIterator<Item = ([Vec3; 3], Blocks)>) -> Self {
-        let mut triangles: Vec<Triangle> = triangles.into_iter()
-            .map(|([a, b, c], blocks)| Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks, door: 0 })
-            .filter(|t| cross(t.ab, t.ac) != [0.; 3])
-            .collect();
+        Self::with_doorways(triangles, &[])
+    }
+
+    /// Cuts the upright surfaces along the spawn areas' `doorways`, by stage, and tags the parts inside: barriers
+    /// stand there, and the doors reach past them. The floor stays.
+    fn with_doorways(triangles: impl IntoIterator<Item = ([Vec3; 3], Blocks)>, doorways: &[Vec<CheckpointDoor>]) -> Self {
+        let blocks: Vec<_> = doorways.iter().enumerate().flat_map(|(stage, doors)| doors.iter().map(move |door| (stage as u8 + 1, door)))
+            .map(|(stage, door)| {
+                let mut bounds = Bounds::EMPTY;
+                for [x, z] in [door.a, door.b] {
+                    bounds.grow([x - 1., door.floor - 0.3, z - 1.]);
+                    bounds.grow([x + 1., door.floor + door.height, z + 1.]);
+                }
+                (stage, bounds, doorway_block(door))
+            }).collect();
+        let mut list: Vec<Triangle> = Vec::new();
+        let mut add = |[a, b, c]: [Vec3; 3], blocks: Blocks, spawn: u8| {
+            let triangle = Triangle { a, ab: sub(b, a), ac: sub(c, a), blocks, door: 0, spawn };
+            if cross(triangle.ab, triangle.ac) != [0.; 3] { list.push(triangle); }
+        };
+        for (corners, kinds) in triangles {
+            let mut bounds = Bounds::EMPTY;
+            corners.iter().for_each(|&corner| bounds.grow(corner));
+            let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+            let near = |other: &Bounds| (0..3).all(|axis| bounds.min[axis] <= other.max[axis] && bounds.max[axis] >= other.min[axis]);
+            let mut rest = vec![corners];
+            if normal[1].abs() <= 0.7 * dot(normal, normal).sqrt() {
+                for (stage, _, block) in blocks.iter().filter(|(_, other, _)| near(other)) {
+                    let mut outside = Vec::new();
+                    for triangle in rest {
+                        let (within, beyond) = cut(triangle, block);
+                        for part in within { add(part, kinds, *stage); }
+                        outside.extend(beyond);
+                    }
+                    rest = outside;
+                }
+            }
+            for part in rest { add(part, kinds, 0); }
+        }
+        let mut triangles = list;
         let mut nodes = Vec::with_capacity(2 * triangles.len() / LEAF_SIZE + 1);
         if !triangles.is_empty() {
             let count = triangles.len();
             build(&mut triangles, 0, count, 0, &mut nodes);
         }
-        Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0 }
+        Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0, spawns: 0 }
     }
 
     /// Tags the upright triangles inside each checkpoint's doors, by checkpoint; the floor beneath stays.
@@ -245,7 +368,11 @@ impl Collision {
     #[inline(always)]
     fn stops(&self, triangle: &Triangle, query: Query) -> bool {
         (triangle.door == 0 || triangle.door > self.opened)
-            && match query { Query::Sight => triangle.blocks.sight, Query::Shot => triangle.blocks.shots }
+            && match query {
+                // A spawn area's barrier is see-through; only a checkpoint door still shut in it stops sight.
+                Query::Sight => triangle.blocks.sight && (triangle.spawn == 0 || triangle.spawn > self.spawns || triangle.door > 0),
+                Query::Shot => triangle.blocks.shots,
+            }
     }
 
     /// Whether a surface of the query's kind lies strictly between `from` and `to`.
@@ -678,6 +805,48 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn every_spawn_doorway_is_see_through_once_its_area_is_in_use() {
+        let _ = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let build = crate::build::season3();
+        let (mut doorways, mut walled) = (0, Vec::new());
+        for map in &build.matchmaking.maps {
+            for (stage, doors) in spawn_doorways(map).iter().enumerate() {
+                for door in doors {
+                    let (dx, dz) = (door.b[0] - door.a[0], door.b[1] - door.a[1]);
+                    let length = dx.hypot(dz);
+                    let point = |part: f32, side: f32| [door.a[0] + dx * part - dz * side / length, door.floor + door.height / 2.,
+                        door.a[1] + dz * part + dx * side / length];
+                    let view = for_map(build, map, Openings { checkpoints: 0, spawns: stage + 1 }).unwrap();
+                    doorways += 1;
+                    // 0.9 m to either side: within the doorway's block.
+                    if ![0.3, 0.5, 0.7].iter().any(|&part| !view.blocked(point(part, -0.9), point(part, 0.9), Query::Sight)) {
+                        walled.push(format!("{} stage {stage} {door:?}", map.key));
+                    }
+                }
+            }
+        }
+        assert!(doorways > 100 && walled.is_empty(), "{doorways} doorways, blocked: {walled:#?}");
+    }
+
+    #[test]
+    fn a_spawn_doorway_passes_sight_but_not_shots_while_its_area_is_in_use() {
+        // A wall at x = 2 from z = -5 to 5; its doorway is 2 m wide and 3 m high.
+        let door = CheckpointDoor { a: [2.2, -1.], b: [2.2, 1.], floor: 0., height: 3. };
+        let world = Collision::with_doorways(wall(2., SOLID), &[Vec::new(), vec![door]]);
+        let view = |spawns: u8| Collision { shape: world.shape.clone(), opened: 0, spawns };
+        let through = |view: &Collision, y: f32, z: f32, query: Query| !view.blocked([0., y, z], [4., y, z], query);
+        for (y, z) in [(1., 0.), (2.9, 0.9), (0.1, -0.9)] {
+            assert!(through(&view(2), y, z, Query::Sight), "soldiers see through the barrier at {y}, {z}");
+            assert!(!through(&view(2), y, z, Query::Shot), "it stops rounds");
+            assert!(!through(&view(1), y, z, Query::Sight) && !through(&view(0), y, z, Query::Sight), "its door is shut before");
+        }
+        for (y, z) in [(1., 1.1), (1., -1.1), (3.1, 0.), (4.5, 4.5), (1., -4.)] {
+            assert!(!through(&view(2), y, z, Query::Sight), "the wall around it stays at {y}, {z}");
+        }
+    }
+
     const SOLID: Blocks = Blocks { sight: true, shots: true };
 
     fn wall(x: f32, blocks: Blocks) -> [([Vec3; 3], Blocks); 2] {
@@ -800,7 +969,7 @@ mod tests {
         let world = Collision::new(triangles.clone());
         let shape = Shape { triangles: world.shape.triangles.clone(), nodes: vec![Node { bounds: world.shape.nodes[0].bounds, start: 0,
             count: world.shape.triangles.len() as u32 }] };
-        let flat = Collision { shape: Arc::new(shape), opened: 0 };
+        let flat = Collision { shape: Arc::new(shape), opened: 0, spawns: 0 };
         for _ in 0..500 {
             let from = [random() * 100., random() * 20., random() * 100.];
             let to = [random() * 100., random() * 20., random() * 100.];

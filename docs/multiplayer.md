@@ -119,11 +119,15 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Without
 - A mantling bot faces the wall until it stands on top and, like a client, does not fire or plan a route while it mantles or drops.
 - Bots wait for jumps, slides and ledge traversal to finish before raising Blitz Shield. While it is raised, they route around mantles and cannot jump or slide.
 - Records keep exact 16 ms spacing whatever the server tick's timing, so observers do not extrapolate and correct.
-- Escort's unreached checkpoint doors are walls: no route crosses them.
+- Escort's unreached checkpoint doors are walls: no route crosses them, and goals behind them are not chosen. `closedDoorways` names doors that never open although the navigation mesh runs through them (Daytona, beside checkpoint 2).
+- Only the navigation mesh and those zones say where a bot walks. The baked collision must not veto a step: it keeps every spawn door shut and its stairs stand above the mesh, so bots plan the same way into them for ever.
+- A climb normally leads no higher than the goal. When that finds no way, the search also goes up over a walkway and down again, as out of Zoo's first defender spawn.
+- In Escort and Zone Control, goals and targets lie within 45 m of an objective (`OBJECTIVE_LEASH`).
+- A bot that makes no progress for 2.5 s drops its goal; after 4 s the server logs one `bot-stuck` event with the place, role and reason (`zone`, `no-route` or `no-progress`).
 
 **Sight and shots.**
 
-- A bot's round stops at the first surface that blocks sight or shots; shot collision lets rounds through soft cover. Spawn barriers have no collision, so the active spawn areas' outlines stop rounds into and out of them, and blasts need clear lines of both kinds.
+- A bot's round stops at the first surface that blocks sight or shots; shot collision lets rounds through soft cover. Spawn barriers have no collision, so the active spawn areas' outlines stop rounds into and out of them, and blasts need clear lines of both kinds. Sight passes the barriers' doorways (`spawnDoorways`) once their area is in use, though the bake keeps the doors shut; bots see through them and hold fire.
 - A crouched or sliding soldier is lower (heights scaled by 1.1/1.55, the logged crouched and standing shot origins), so a bot aims at the crouched body.
 - Bots fire `mySprintShootDelayMS` after their last sprinting record. The firing gate measures from the intended aim, error included, so an imprecise bot fires and misses rather than holding fire.
 - Rounds leave inside the weapon's hip-fire spread (`combat.json` `hipFire`). The client's spread (`sub_7FF72D897970`) is lerp(`mySpreadMin`, `mySpreadMax`, blend) + clamp((speed − `myMovementSpreadThreshold`) / `myMovementModifierSpeedCap`, 0, 1) × `myMovementModifier`, in degrees; the blend grows over `myTimeToMinAccuracyMS` while a round was fired within `mySpreadIncreaseTimeMS` and recovers over `myTimeToMaxAccuracyMS`. How the client draws a round inside the cone is not established: bots treat the angle as the half angle, weighted toward the centre unless the spread is uniform.

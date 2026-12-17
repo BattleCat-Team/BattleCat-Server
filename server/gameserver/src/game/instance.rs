@@ -2946,12 +2946,16 @@ impl Instance {
         }
     }
 
-    /// Living match soldiers: connection, team and feet.
-    /// Escort checkpoints whose doors stand open, which sight and hit checks see through.
-    fn opened_checkpoints(&self) -> usize {
-        self.escort.as_ref().map_or(0, |escort| escort.opened(crate::game::time::now()))
+    /// The Escort checkpoint doors that stand open, which sight and hit checks pass, and the spawn areas in use, whose
+    /// barriers sight passes.
+    fn opened_checkpoints(&self) -> super::collision::Openings {
+        let checkpoints = self.escort.as_ref().map_or(0, |escort| escort.opened(crate::game::time::now()));
+        let spawns = self.escort.as_ref().map(|_| checkpoints + 1)
+            .or_else(|| self.zone_control.as_ref().map(|zones| zones.phase() + 1)).unwrap_or(0);
+        super::collision::Openings { checkpoints, spawns }
     }
 
+    /// Living match soldiers: connection, team and feet.
     fn living_soldiers(&self) -> Vec<(usize, team::Team, [f32; 3])> {
         self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
@@ -5215,12 +5219,19 @@ impl Instance {
                 .unwrap_or_default(),
         ];
         let spawn_barriers: Vec<_> = enemy_spawn_zones.iter().flatten().cloned().collect();
-        // Closed checkpoint doors: routes go around them and no bot steps through.
+        // Closed checkpoint doors and enemy spawn rooms: routes go around them and no bot steps inside.
         let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones(crate::game::time::now())).unwrap_or_default();
         if !closed_doors.is_empty() {
             for zones in &mut enemy_spawn_zones { zones.extend(closed_doors.iter().cloned()); }
         }
-        if let Some(roam) = self.roam.as_mut() { roam.get().set_doors(closed_doors); }
+        if let Some(roam) = self.roam.as_mut() {
+            let front = self.escort.is_some() || self.zone_control.is_some();
+            let navigation = self.members.first().and_then(|seat| seat.member.match_plan()
+                .and_then(|plan| super::navigation::for_map(seat.member.build, plan.map)));
+            let roam = roam.get();
+            roam.set_leash(front.then_some(super::bots::OBJECTIVE_LEASH));
+            roam.set_avoided(&enemy_spawn_zones, navigation);
+        }
         let headless = self.instances.headless;
         // Attack/defend defenders move only during the countdown; InGame makes every bot active anyway.
         let preparing = self.match_flow.as_ref().is_some_and(|flow|

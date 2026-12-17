@@ -161,6 +161,13 @@ const LANE_FREE_NEAR_BOT: f32 = 8.;
 const LANE_FREE_NEAR_OBJECTIVE: f32 = 12.;
 const ROUTE_REFRESH_MS: u64 = 1500;
 const STUCK_MS: u64 = 2500;
+/// Routes keep this far from the zones a bot may not enter; its steps only stop at the zone itself.
+const ZONE_MARGIN: f32 = 0.5;
+/// How near its objectives a mode with a single front keeps its bots' goals, and how far one may fall behind.
+pub const OBJECTIVE_LEASH: f32 = 45.;
+const LEASH_SLACK: f32 = 10.;
+/// A bot held up this long is reported in the log.
+const STUCK_REPORT_MS: u64 = 4000;
 
 /// The bot's currently ready abilities, ultimate, gadget and active utility state.
 #[derive(Debug, Clone, Copy)]
@@ -382,8 +389,15 @@ pub struct Roam {
     lanes: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// Objective areas (a mode's capture zones) that bots without a target head for.
     objectives: Vec<Objective>,
-    /// Closed doors (Escort's unreached checkpoint doors), which no route crosses.
-    doors: Vec<crate::build::SpawnZone>,
+    /// Per team, the zones no route of its bots enters: enemy spawn rooms and Escort's closed checkpoint doors.
+    avoided: [Vec<crate::build::SpawnZone>; 2],
+    /// The team of the bot that plans now.
+    side: Option<Team>,
+    /// Per team, whether a bot can get to each of `points` around the avoided zones; empty while unknown.
+    reachable: [Vec<bool>; 2],
+    /// With one place to fight over (a payload, the open zones of a phase), goals lie this near an objective: a map
+    /// several hundred metres long leaves bots walking for a whole life otherwise.
+    leash: Option<f32>,
     /// Each bot's team and role, by connection.
     roles: std::collections::HashMap<usize, (Team, Role)>,
 }
@@ -409,22 +423,57 @@ impl Roam {
         let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
         let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
         Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
-            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), doors: Vec::new(),
+            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), avoided: Default::default(), side: None,
+            reachable: Default::default(), leash: None,
             roles: Default::default() }
     }
 
-    /// Sets the closed doors routes go around; the navigation mesh, baked from static tiles, leaves them open.
-    pub fn set_doors(&mut self, doors: Vec<crate::build::SpawnZone>) {
-        self.doors = doors;
+    /// Sets the zones each team's routes go around; the navigation mesh, baked from static tiles, leaves them open.
+    /// They must be the zones the team's bots may not step into, or a bot plans ways it cannot walk.
+    pub fn set_avoided(&mut self, zones: &[Vec<crate::build::SpawnZone>; 2], navigation: Option<&Navigation>) {
+        let changed = self.avoided != *zones;
+        if changed { self.avoided.clone_from(zones); }
+        // The objective is where both teams must be able to go, so what it cannot reach is behind a closed door.
+        let Some((navigation, seed)) = navigation.zip(self.objectives.first().map(|objective| objective.spot)) else {
+            if changed { self.reachable = Default::default(); }
+            return;
+        };
+        for (zones, reachable) in self.avoided.iter().zip(&mut self.reachable) {
+            if zones.is_empty() {
+                reachable.clear();
+            } else if changed || reachable.len() != self.points.len() {
+                *reachable = navigation.reachable(navigation.snap(seed).unwrap_or(seed), &self.points, &self.ledges,
+                    &|a, b| segment_enters_forbidden(zones, a, b, ZONE_MARGIN));
+                // An objective off the mesh, or in a zone itself, tells nothing.
+                if reachable.iter().filter(|&&open| open).count() < 10 { reachable.fill(true); }
+            }
+        }
     }
 
-    /// `Navigation::route_over` around the closed doors.
+    pub fn set_leash(&mut self, leash: Option<f32>) {
+        self.leash = leash;
+    }
+
+    /// The roam goals the planning bot can get to, by index.
+    fn open_points(&self) -> impl Iterator<Item = usize> + '_ {
+        let reachable = self.side.map_or(&[][..], |team| &self.reachable[team as usize]);
+        (0..self.points.len()).filter(|&index| reachable.get(index).copied().unwrap_or(true))
+    }
+
+    /// Whether `point` lies near enough to the fight, `slack` metres over the leash allowed.
+    fn on_mission(&self, point: [f32; 3], slack: f32) -> bool {
+        self.leash.is_none_or(|leash| self.objectives.is_empty()
+            || self.objectives.iter().any(|objective| flat_length(sub(objective.spot, point)) <= leash + slack))
+    }
+
+    /// `Navigation::route_over` around the avoided zones.
     fn route(&self, can_mantle: bool, navigation: &Navigation, from: [f32; 3], to: [f32; 3]) -> Vec<Leg> {
         self.route_weighted(can_mantle, navigation, from, to, &|_| 0.)
     }
 
     fn route_weighted(&self, can_mantle: bool, navigation: &Navigation, from: [f32; 3], to: [f32; 3], extra: &dyn Fn([f32; 3]) -> f32) -> Vec<Leg> {
-        navigation.route_over_avoiding(&self.ledges, can_mantle, from, to, extra, &|a, b| segment_enters_forbidden(&self.doors, a, b))
+        let avoided = self.side.map_or(&[][..], |team| &self.avoided[team as usize]);
+        navigation.route_over_avoiding(&self.ledges, can_mantle, from, to, extra, &|a, b| segment_enters_forbidden(avoided, a, b, ZONE_MARGIN))
     }
 
     /// A route from `from` to `goal` that keeps off the ground cells the routes of `conn`'s teammates cross where
@@ -450,7 +499,7 @@ impl Roam {
     /// Claims the goal nearest to `point` that no other bot heads for nearby and that lies outside `forbidden`.
     fn claim_near(&mut self, conn: usize, point: [f32; 3], forbidden: &[crate::build::SpawnZone]) -> [f32; 3] {
         let cost = |goal: [f32; 3]| distance(goal, point) + self.crowd(goal, conn);
-        let goal = self.points.iter().copied()
+        let goal = self.open_points().map(|index| self.points[index])
             .filter(|&p| !in_forbidden(forbidden, p, 0.8))
             .min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
             .or_else(|| self.points.iter().copied().min_by(|&a, &b| cost(a).total_cmp(&cost(b))))
@@ -519,6 +568,25 @@ struct CloakPing {
     position: [f32; 3],
 }
 
+/// Why a bot's last step failed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hindrance {
+    /// `zone` (a closed door or enemy spawn room across the path), `no-route`, or `no-progress` along a route.
+    pub kind: &'static str,
+    /// Where the bot was heading.
+    pub towards: [f32; 3],
+    /// How many times it was stopped since it last got on.
+    pub count: u32,
+}
+
+/// A bot that wanted to move but got nowhere for `STUCK_REPORT_MS`.
+#[derive(Debug, Clone)]
+pub struct Stuck {
+    pub position: [f32; 3],
+    pub role: String,
+    pub hindrance: Hindrance,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ControlMode {
     #[default]
@@ -585,7 +653,13 @@ pub struct Brain {
     facing: Option<f32>,
     routed_at: u64,
     decided_at: u64,
+    /// Where the bot last got on by a metre, and when, or when it last tried another way.
     progress: ([f32; 3], u64),
+    /// When the bot last got on by a metre.
+    moved_at: u64,
+    /// What last kept the bot from moving on since then, and whether that stop was reported.
+    hindrance: Option<Hindrance>,
+    stuck_reported: bool,
     sprinting: bool,
     /// Running after the target rather than strafing in front of it.
     chasing: bool,
@@ -672,6 +746,7 @@ impl Brain {
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
+            moved_at: 0, hindrance: None, stuck_reported: false,
             spotted: Default::default(), cloak_pings: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
             sniper_aim_since: None, shotgun_aim_since: None, spread_blend: 0., last_round: 0,
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
@@ -762,6 +837,18 @@ impl Brain {
         }
     }
 
+    fn hinder(&mut self, kind: &'static str, towards: [f32; 3]) {
+        let count = self.hindrance.map_or(0, |hindrance| hindrance.count) + 1;
+        self.hindrance = Some(Hindrance { kind, towards, count });
+    }
+
+    /// The bot's current stop, once per stop, when it has been held up for `STUCK_REPORT_MS`.
+    pub fn take_stuck(&mut self, now: u64) -> Option<Stuck> {
+        let hindrance = self.hindrance.filter(|_| !self.stuck_reported && now >= self.moved_at + STUCK_REPORT_MS)?;
+        self.stuck_reported = true;
+        Some(Stuck { position: self.position, role: format!("{:?}", self.role).to_lowercase(), hindrance })
+    }
+
     pub fn set_move_goal(&mut self, goal: [f32; 3]) {
         self.move_goal = Some(goal);
         self.path.clear();
@@ -803,7 +890,9 @@ impl Brain {
 
     /// The records since the previous call. A dead bot sends its dying action once and then nothing.
     pub fn think(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Vec<Record> {
+        roam.side = me.team;
         if self.incarnation != Some(me.incarnation) {
+            (self.moved_at, self.hindrance, self.stuck_reported) = (me.now, None, false);
             roam.claims.remove(&me.conn);
             roam.approaches.remove(&me.conn);
             self.incarnation = Some(me.incarnation);
@@ -1576,7 +1665,7 @@ impl Brain {
                 let step = self.speed * dt;
                 let candidate = [self.position[0] + self.move_dir[0] * step, self.position[1], self.position[2] + self.move_dir[1] * step];
                 let blocked = world.collision.is_some_and(|c| c.obstacle(above(self.position, 0.9), above(candidate, 0.9)).is_some())
-                    || segment_enters_forbidden(world.forbidden_zones, self.position, candidate);
+                    || segment_enters_forbidden(world.forbidden_zones, self.position, candidate, 0.);
                 let landed = if blocked {
                     None
                 } else {
@@ -1636,12 +1725,11 @@ impl Brain {
                     let t = budget / length;
                     std::array::from_fn(|axis| self.position[axis] + to[axis] * t)
                 };
-                if segment_enters_forbidden(world.forbidden_zones, self.position, step_end)
-                    || world.collision.is_some_and(|c| {
-                        c.obstacle(above(self.position, 0.9), above(step_end, 0.9)).is_some()
-                            || c.obstacle(above(step_end, 0.25), above(step_end, 1.15)).is_some()
-                    })
-                {
+                // The navigation mesh alone says where a soldier can walk. The baked collision must not veto a step: it
+                // keeps every interactive door shut (spawn rooms, garages) and its stairs stand above the mesh, so a bot
+                // would plan the same way into them for ever.
+                if segment_enters_forbidden(world.forbidden_zones, self.position, step_end, 0.) {
+                    self.hinder("zone", next);
                     self.path.clear();
                     self.speed = 0.;
                     break;
@@ -1779,14 +1867,24 @@ impl Brain {
             self.sprinting = false;
             return;
         }
-        if distance(self.progress.0, floor_pos) > 1. {
+        // A bot that stands because it means to (an angle held, an objective taken, a pause in a fight) is not stuck,
+        // and the time it stood must not count against its next way.
+        if distance(self.progress.0, floor_pos) > 1. || self.path.is_empty() && self.hindrance.is_none() {
             self.progress = (floor_pos, now);
-        } else if !self.path.is_empty() && now >= self.progress.1 + STUCK_MS {
-            // Stuck against something the navigation does not know: go elsewhere.
-            self.path.clear();
-            self.target = None;
+            self.moved_at = now;
+            (self.hindrance, self.stuck_reported) = (None, false);
+        } else if (!self.path.is_empty() || self.hindrance.is_some()) && now >= self.progress.1 + STUCK_MS {
+            // Stuck against something the navigation does not know, or without a way: go elsewhere. A step that failed
+            // cleared the path, so an empty one is no sign that the bot means to stand here.
+            if let Some(end) = self.path.last().map(Leg::end) { self.hinder("no-progress", end); }
             self.progress = (floor_pos, now);
+            (self.target, self.hold) = (None, None);
             roam.approaches.remove(&me.conn);
+            let goal = self.choose_waypoint(me.conn, world, roam, 0.);
+            self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
+            self.sprinting = true;
+            self.routed_at = now;
+            return;
         }
         if let Some(approach) = roam.approaches.get(&me.conn).copied().filter(|a| a.staging.is_some()) {
             let objective = roam.objectives.iter().find(|obj| distance(obj.spot, approach.objective) < 12.);
@@ -1989,6 +2087,13 @@ impl Brain {
                         return;
                     }
                 }
+                // A goal chosen before the objectives were known, or left behind by the payload, is not worth the walk.
+                if !self.path.is_empty() && now >= self.routed_at + ROUTE_REFRESH_MS
+                    && self.path.last().is_some_and(|end| !roam.on_mission(end.end(), LEASH_SLACK)) {
+                    self.path.clear();
+                    self.hold = None;
+                    roam.approaches.remove(&me.conn);
+                }
                 if let Some((spot, until, _)) = self.hold {
                     // Without objectives an anchor's angle is on the enemy, wherever that is.
                     let leashed = roam.objectives.is_empty()
@@ -2026,6 +2131,7 @@ impl Brain {
                     let goal = self.choose_waypoint(me.conn, world, roam, KILL_CHASE_CHANCE);
                     self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
                 }
+                if self.path.is_empty() { self.hinder("no-route", roam.claims.get(&me.conn).copied().unwrap_or(floor_pos)); }
                 self.sprinting = true;
                 self.routed_at = now;
             }
@@ -2148,7 +2254,7 @@ impl Brain {
         let exposed = |point: [f32; 3]| world.enemies.iter().any(|enemy| enemy.alive && !enemy.cloaked && distance(enemy.position, point) < 12.);
         let team = world.allies.iter().fold(self.position, |sum, &ally| std::array::from_fn(|axis| sum[axis] + ally[axis]))
             .map(|sum| sum / (world.allies.len() + 1) as f32);
-        let mut candidates: Vec<_> = roam.points.iter().zip(&roam.bias)
+        let mut candidates: Vec<_> = roam.open_points().map(|index| (&roam.points[index], &roam.bias[index]))
             .filter(|&(&point, _)| ANCHOR_RANGE.contains(&flat_length(sub(point, objective)))
                 && !in_forbidden(world.forbidden_zones, point, 0.8))
             .map(|(&point, &bias)| (bias + roam.crowd(point, conn) + if exposed(point) { 10. } else { 0. }
@@ -2162,7 +2268,7 @@ impl Brain {
     /// A staging goal in `FLANK_RANGE` of the objective whose bearing from it is at least 50 degrees off the bot's own.
     fn flank_spot(&mut self, conn: usize, objective: [f32; 3], from: [f32; 3], world: &World, roam: &Roam) -> Option<[f32; 3]> {
         let own = flat_unit(sub(from, objective));
-        let mut candidates: Vec<_> = roam.points.iter().copied()
+        let mut candidates: Vec<_> = roam.open_points().map(|index| roam.points[index])
             .filter(|&point| {
                 let away = sub(point, objective);
                 FLANK_RANGE.contains(&flat_length(away)) && away[1].abs() < 6. && dot(flat_unit(away), own) < 0.64
@@ -2251,7 +2357,7 @@ impl Brain {
         let remaining = teammates.iter().filter(|a| a.staging.is_some()).count();
         let flank = if teammates.iter().any(|a| a.staging.is_none()) && remaining < slots && direct_length >= 14. {
             let back = flat_unit(sub(from, objective));
-            let mut candidates: Vec<_> = roam.points.iter().copied().filter(|&point| {
+            let mut candidates: Vec<_> = roam.open_points().map(|index| roam.points[index]).filter(|&point| {
                 let away = sub(point, objective);
                 (8. ..=radius).contains(&flat_length(away)) && away[1].abs() < 6.
                     && dot(flat_unit(away), back) < 0.55 && route_clearance(point, from, &direct) > 5.
@@ -2284,7 +2390,8 @@ impl Brain {
         let points = &roam.points;
         let crowd: Vec<f32> = points.iter().map(|&point| roam.crowd(point, conn)).collect();
         let enemies: Vec<_> = world.enemies.iter()
-            .filter(|soldier| soldier.alive && !soldier.cloaked && !in_forbidden(world.forbidden_zones, soldier.position, 0.8))
+            .filter(|soldier| soldier.alive && !soldier.cloaked && !in_forbidden(world.forbidden_zones, soldier.position, 0.8)
+                && roam.on_mission(soldier.position, LEASH_SLACK))
             .collect();
         if !enemies.is_empty() && self.random.chance(investigate_chance) {
             let enemy = enemies[self.random.below(enemies.len())].position;
@@ -2292,12 +2399,10 @@ impl Brain {
         }
         let index = {
             // Ties and near-ties go to a random one of the cheapest, away from where the bot stands.
-            let mut order: Vec<usize> = (0..points.len())
-                .filter(|&index| distance(points[index], self.position) > 10. && !in_forbidden(world.forbidden_zones, points[index], 0.8))
-                .collect();
-            if order.is_empty() {
-                order = (0..points.len()).filter(|&index| !in_forbidden(world.forbidden_zones, points[index], 0.8)).collect();
-            }
+            let open: Vec<usize> = roam.open_points().filter(|&index| !in_forbidden(world.forbidden_zones, points[index], 0.8)).collect();
+            let mut order: Vec<usize> = open.iter().copied()
+                .filter(|&index| distance(points[index], self.position) > 10. && roam.on_mission(points[index], 0.)).collect();
+            if order.is_empty() { order = open; }
             if order.is_empty() { order = (0..points.len()).collect(); }
             let cost = |index: usize| roam.costs[index] + roam.bias[index] + crowd[index];
             order.sort_by(|&a, &b| cost(a).total_cmp(&cost(b)));
@@ -2337,8 +2442,10 @@ impl Brain {
         };
         let eye = above(self.position, EYE_HEIGHT);
         let aim_at = self.aim_point(&target);
-        // Require live visibility from this tick and clear sight from the bot's current sub-step eye position.
+        // Require live visibility from this tick and clear sight from the bot's current sub-step eye position. Spawn
+        // barriers are see-through but stop rounds.
         let visible = target.seen_at == self.decided_at
+            && zone_crossing(world.spawn_barriers, eye, aim_at).is_none()
             && world.collision.is_none_or(|c| !c.blocked(eye, aim_at, Query::Sight) && !c.blocked(eye, aim_at, Query::Shot));
         // The gate measures from where the bot means to aim, error included: an imprecise bot fires and misses
         // rather than holding fire until its error happens to be small.
@@ -3674,13 +3781,14 @@ fn zone_contains(zone: &crate::build::SpawnZone, point: [f32; 3], margin: f32) -
     false
 }
 
-fn segment_enters_forbidden(zones: &[crate::build::SpawnZone], a: [f32; 3], b: [f32; 3]) -> bool {
-    if zones.is_empty() || in_forbidden(zones, a, 0.0) { return false; }
-    if in_forbidden(zones, b, 0.5) { return true; }
+/// Whether the way from `a` to `b` enters a zone or comes within `margin` of one. A soldier inside a zone, or already
+/// that near it, may leave; the other zones still stop it.
+fn segment_enters_forbidden(zones: &[crate::build::SpawnZone], a: [f32; 3], b: [f32; 3], margin: f32) -> bool {
     let a2 = [a[0], a[2]];
     let b2 = [b[0], b[2]];
     for zone in zones {
-        if zone.polygon.len() < 3 { continue; }
+        if zone.polygon.len() < 3 || zone_contains(zone, a, 0.) { continue; }
+        if zone_contains(zone, b, if zone_contains(zone, a, margin) { 0. } else { margin }) { return true; }
         let y_min = a[1].min(b[1]);
         let y_max = a[1].max(b[1]);
         if y_max < zone.floor - 0.5 || y_min >= zone.floor + zone.height { continue; }
@@ -4163,6 +4271,51 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_walks_through_a_door_the_baked_collision_keeps_shut() {
+        // The bake keeps spawn doors shut; where a soldier walks is the navigation mesh's to say.
+        let navigation = floor();
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        let collision = Collision::new([([[-50., 0., 5.], [50., 0., 5.], [0., 9., 5.]], solid)]);
+        let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: Some(&collision), navigation: Some(&navigation) };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
+        for tick in 0..240u64 { brain.think(&me(1000 + tick * 33), &world, &mut roam); }
+        assert!(brain.position[2] > 15., "the bot stands at {:?}", brain.position);
+        assert!(brain.take_stuck(1000 + 240 * 33).is_none());
+    }
+
+    #[test]
+    fn a_bot_holds_fire_at_an_enemy_beyond_a_spawn_barrier() {
+        let navigation = floor();
+        let (&item_type, combat) = crate::build::season3().combat.weapons.iter().find(|(_, weapon)| weapon.bullets_per_round == 1 && weapon.rpm >= 200.).unwrap();
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 40.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
+        let barrier = [crate::build::SpawnZone { floor: 0., height: 4., polygon: vec![[-45., -45.], [45., -45.], [45., 30.], [-45., 30.]] }];
+        let fires = |spawn_barriers: &[crate::build::SpawnZone]| {
+            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers, collision: None, navigation: Some(&navigation) };
+            let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
+            let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
+            (0..60u64).any(|tick| {
+                let now = 1000 + tick * 33;
+                let armed = Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }), ..me(now) };
+                brain.think(&armed, &world, &mut roam).iter()
+                    .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE)))
+            })
+        };
+        assert!(fires(&[]), "it fires without the barrier");
+        assert!(!fires(&barrier), "the barrier would stop its rounds");
+    }
+
+    #[test]
+    fn a_leashed_bot_picks_goals_near_its_objective() {
+        let mut roam = Roam::new(vec![[0., 0., 30.], [0., 0., 200.]], Ledges::default());
+        assert!(roam.on_mission([0., 0., 200.], 0.), "without a leash every goal counts");
+        roam.set_leash(Some(OBJECTIVE_LEASH));
+        assert!(roam.on_mission([0., 0., 200.], 0.), "without an objective neither");
+        roam.set_objectives(vec![Objective { spot: [0., 5., 10.], held_by: None, captor: None, contested: false }]);
+        assert!(roam.on_mission([0., 0., 30.], 0.) && !roam.on_mission([0., 0., 200.], LEASH_SLACK));
+    }
+
+    #[test]
     fn a_bot_fires_at_a_seen_enemy_while_its_aim_still_settles() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
@@ -4531,13 +4684,15 @@ mod tests {
         };
         assert!(!in_forbidden(std::slice::from_ref(&zone), [0., 0., 0.], 0.5));
         assert!(in_forbidden(std::slice::from_ref(&zone), [15., 0., 0.], 0.5));
-        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [5., 0., 0.], [15., 0., 0.]));
-        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [9.8, 0., 0.], [10.1, 0., 0.]));
+        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [5., 0., 0.], [15., 0., 0.], 0.5));
+        assert!(segment_enters_forbidden(std::slice::from_ref(&zone), [9.8, 0., 0.], [10.1, 0., 0.], 0.));
         // Already inside: allowed to walk back out.
-        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [15., 0., 0.], [5., 0., 0.]));
+        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [15., 0., 0.], [5., 0., 0.], 0.5));
+        // Just outside, it may walk along the zone or away from it, and a second zone still stops it from inside the first.
+        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [9.8, 0., 0.], [9.7, 0., 1.], 0.5));
         // Floor directly above the spawn volume's ceiling: not blocked by the room below.
         assert!(!in_forbidden(std::slice::from_ref(&zone), [15., 4.5, 0.], 0.5));
-        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [5., 4.5, 0.], [15., 4.5, 0.]));
+        assert!(!segment_enters_forbidden(std::slice::from_ref(&zone), [5., 4.5, 0.], [15., 4.5, 0.], 0.5));
 
         // A bot walking along a path into the forbidden zone stops before entering it.
         let mut brain = Brain::new(super::super::Difficulty::Medium, 11);

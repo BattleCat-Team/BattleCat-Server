@@ -64,6 +64,8 @@ const TICK_STEP: Duration = Duration::from_millis(33);
 /// Grouping metric for Escort: a bot this far from the payload travels; a teammate this close travels with it.
 const CLUMP_AWAY: f32 = 15.;
 const CLUMP_RADIUS: f32 = 5.;
+/// Soldiers this close to the payload play it.
+const NEAR_PAYLOAD: f32 = 20.;
 /// Grouping metric for every mode: a living bot with at least two living teammates this close moves in a group of three or more.
 const GROUP_RADIUS: f32 = 10.;
 
@@ -113,6 +115,14 @@ pub struct MatchReport {
     pub grouped_samples: u64,
     /// Times a living soldier stood inside an unreached checkpoint's closed doorway (each entry counted once).
     pub closed_door_entries: u64,
+    /// `bot-stuck` reports by reason, and the share of living bot time spent within a metre for over eight seconds.
+    pub stuck: std::collections::BTreeMap<String, u32>,
+    pub still_samples: u64,
+    /// Escort: half-second samples after the first 20 s of a round, and the living attackers and defenders they found
+    /// within `NEAR_PAYLOAD` of the payload.
+    pub payload_samples: u64,
+    pub near_payload: [u64; 2],
+    pub uncontested_samples: u64,
     pub tick_mean_us: f64,
     pub tick_p95_us: f64,
     pub tick_max_us: f64,
@@ -261,6 +271,10 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let (mut travel_samples, mut clumped_samples, mut alive_samples) = (0u64, 0u64, 0u64);
     let (mut group_samples, mut grouped_samples) = (0u64, 0u64);
     let mut closed_door_entries = 0u64;
+    let mut stuck: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut still_samples = 0u64;
+    let (mut payload_samples, mut near_payload, mut uncontested_samples) = (0u64, [0u64; 2], 0u64);
+    let mut stood: std::collections::HashMap<usize, ([f32; 3], Instant)> = Default::default();
     let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut last_state = None;
     let mut last_round = -1i32;
@@ -286,7 +300,11 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         let sim_elapsed = vnow.saturating_duration_since(sim_start).as_secs_f64();
 
         while let Ok(line) = events_rx.try_recv() {
-            if let Ok(val) = serde_json::from_str::<Value>(&line)
+            let parsed = serde_json::from_str::<Value>(&line);
+            if let Ok(val) = &parsed && val["event"] == "bot-stuck" {
+                *stuck.entry(val["reason"].as_str().unwrap_or("?").to_owned()).or_default() += 1;
+            }
+            if let Ok(val) = parsed
                 && val.get("event").and_then(Value::as_str) == Some("kill-volume")
                 && let Some(pos) = val.get("position").and_then(Value::as_array)
                 && pos.len() == 3
@@ -340,6 +358,18 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
             }
             if let Some(escort) = &instance.escort && in_game_ticks.is_multiple_of(15) {
                 let payload = escort.position();
+                if round_elapsed > 20. {
+                    payload_samples += 1;
+                    let mut near = [0u64; 2];
+                    for seat in &instance.members {
+                        let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
+                        if distance(player.position.position, payload) <= NEAR_PAYLOAD {
+                            near[usize::from(seat.member.team != Some(escort.attacker()))] += 1;
+                        }
+                    }
+                    for side in 0..2 { near_payload[side] += near[side]; }
+                    if near[0] > 0 && near[1] == 0 { uncontested_samples += 1; }
+                }
                 alive_samples += instance.members.iter()
                     .filter(|seat| seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive())).count() as u64;
                 let away: Vec<_> = instance.members.iter().filter_map(|seat| {
@@ -355,6 +385,16 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                 }
             }
             if in_game_ticks.is_multiple_of(15) {
+                for seat in &instance.members {
+                    let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else {
+                        stood.remove(&seat.member.conn());
+                        continue;
+                    };
+                    let at = player.position.position;
+                    let since = stood.entry(seat.member.conn()).or_insert((at, vnow));
+                    if distance(since.0, at) > 1. { *since = (at, vnow); }
+                    if vnow.saturating_duration_since(since.1) > Duration::from_secs(8) { still_samples += 1; }
+                }
                 let living: Vec<_> = instance.members.iter().filter_map(|seat| {
                     let player = &seat.member.gameplay.as_ref()?.player;
                     player.alive().then_some((seat.member.team, player.position.position))
@@ -477,6 +517,11 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         group_samples,
         grouped_samples,
         closed_door_entries,
+        stuck,
+        still_samples,
+        payload_samples,
+        near_payload,
+        uncontested_samples,
         tick_mean_us,
         tick_p95_us,
         tick_max_us,
@@ -507,6 +552,13 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
         if !r.escort_rounds.is_empty() {
             println!("  closed checkpoint doors entered: {}", r.closed_door_entries);
         }
+        if r.payload_samples > 0 {
+            let share = |n: u64| n as f64 / r.payload_samples as f64;
+            println!("  within {NEAR_PAYLOAD} m of the payload: {:.2} attackers, {:.2} defenders on average; attackers without any defender {:.1}% of the time",
+                share(r.near_payload[0]), share(r.near_payload[1]), 100. * share(r.uncontested_samples));
+        }
+        println!("  stuck bots: {:?} | standing still for over 8 s: {:.1}% of living samples",
+            r.stuck, 100. * r.still_samples as f64 / r.group_samples.max(1) as f64);
         if r.group_samples > 0 {
             println!("  in a group of three or more: {:.1}% of {} living samples (two teammates within {GROUP_RADIUS} m)",
                 100. * r.grouped_samples as f64 / r.group_samples as f64, r.group_samples);

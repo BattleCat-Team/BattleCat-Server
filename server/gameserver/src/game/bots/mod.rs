@@ -6,7 +6,7 @@ mod brain;
 pub(super) mod record;
 
 pub use brain::Objective;
-pub use brain::zone_holds;
+pub use brain::{OBJECTIVE_LEASH, zone_holds};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -530,6 +530,11 @@ impl Member {
             collision,
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);
+        if let Some(stuck) = brain.take_stuck(now) {
+            self.log.event("bot-stuck", serde_json::json!({"conn": self.conn, "map": plan.map.key, "mode": plan.mode.key, "team": team,
+                "position": stuck.position, "role": stuck.role, "reason": stuck.hindrance.kind,
+                "towards": stuck.hindrance.towards, "count": stuck.hindrance.count}));
+        }
         let kit_items = [me.kit.ability, me.kit.ultimate, me.kit.gadget];
         let item_type = |item: Id| kit_items.into_iter().flatten().find(|&(owned, _)| owned == item).map(|(_, item_type)| item_type.to_guid());
         for action in records.iter().flat_map(|record| &record.actions) {

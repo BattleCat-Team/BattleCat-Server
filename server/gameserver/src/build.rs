@@ -798,6 +798,13 @@ pub struct Escort {
     pub attacker_spawn_zones: Vec<SpawnZone>,
     #[serde(default)]
     pub defender_spawn_zones: Vec<SpawnZone>,
+    /// Doorways whose doors never open although the game's navigation mesh runs through them: bots would pass a
+    /// locked checkpoint there.
+    #[serde(default)]
+    pub closed_doorways: Vec<CheckpointDoor>,
+    /// The doorways the opening spawn areas' barriers stand in: soldiers see through them.
+    #[serde(default)]
+    pub spawn_doorways: Vec<CheckpointDoor>,
     /// The spline sampled into world points, at most a metre apart.
     pub path: Vec<[f32; 3]>,
     pub checkpoints: Vec<EscortCheckpoint>,
@@ -831,6 +838,9 @@ pub struct EscortCheckpoint {
     pub attacker_spawn_zones: Vec<SpawnZone>,
     #[serde(default)]
     pub defender_spawn_zones: Vec<SpawnZone>,
+    /// The doorways the barriers of the spawn areas the checkpoint activates stand in.
+    #[serde(default)]
+    pub spawn_doorways: Vec<CheckpointDoor>,
     /// The doorways the checkpoint props close until the payload arrives, measured on the baked collision
     /// (docs/assets.md).
     #[serde(default)]
@@ -876,6 +886,9 @@ pub struct ZonePhase {
     pub attacker_spawn_zones: Vec<SpawnZone>,
     #[serde(default)]
     pub defender_spawn_zones: Vec<SpawnZone>,
+    /// The doorways the barriers of the phase's spawn areas stand in.
+    #[serde(default)]
+    pub spawn_doorways: Vec<CheckpointDoor>,
 }
 
 /// A capture volume (`GenericPolygonEntity` with `VolumeModifier_CapturePoint`) and its

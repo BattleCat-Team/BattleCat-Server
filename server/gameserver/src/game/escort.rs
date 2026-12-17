@@ -169,11 +169,13 @@ impl Escort {
     ///   overwatch ahead of the payload, and once 3+ attackers are pushing, extra attackers clear 14 m ahead.
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
         if self.delivered() { return Vec::new(); }
+        // The way past the next checkpoint is shut until the payload arrives there.
+        let end = self.data.checkpoints.get(self.reached).map_or(self.length, |next| (self.checkpoint_at(next) - 2.).max(self.distance));
         if !self.attackers_out {
             if !self.defenders_out { return Vec::new(); }
             return [(6., -6.), (6., 6.), (12., -5.), (12., 5.), (16., 0.)].into_iter().map(|(ahead, lateral)| {
                 super::bots::Objective {
-                    spot: self.offset_at((self.distance + ahead).min(self.length), lateral),
+                    spot: self.offset_at((self.distance + ahead).min(end), lateral),
                     held_by: Some(self.attacker),
                     captor: None,
                     contested: false,
@@ -187,7 +189,7 @@ impl Escort {
             contested: !self.attackers.is_empty() && !self.defenders.is_empty(),
         }];
         for (ahead, lateral) in [(9., -7.), (9., 7.), (16., 0.)] {
-            let dist = (self.distance + ahead).min(self.length);
+            let dist = (self.distance + ahead).min(end);
             if dist > self.distance + 2. || lateral != 0. {
                 objectives.push(super::bots::Objective {
                     spot: self.offset_at(dist, lateral),
@@ -198,7 +200,7 @@ impl Escort {
             }
         }
         if self.attackers.len() >= 3 {
-            let clear = (self.distance + 14.).min(self.length);
+            let clear = (self.distance + 14.).min(end);
             if clear > self.distance + 2. {
                 objectives.push(super::bots::Objective {
                     spot: self.point_at(clear),
@@ -414,11 +416,11 @@ impl Escort {
         self.reached - usize::from(opening)
     }
 
-    /// The doorways of the checkpoints not yet opened, plus unopened future spawn rooms whose doors stay shut
+    /// The doorways of the checkpoints not yet opened and those that never open, plus unopened future spawn rooms whose doors stay shut
     /// until their checkpoint is reached, as zones no bot route crosses.
     pub fn closed_door_zones(&self, now: Instant) -> Vec<crate::build::SpawnZone> {
         let gates = self.data.checkpoints[self.opened(now)..].iter()
-            .flat_map(|checkpoint| &checkpoint.doors).map(door_zone);
+            .flat_map(|checkpoint| &checkpoint.doors).chain(&self.data.closed_doorways).map(door_zone);
         let future_spawns = self.data.checkpoints[self.reached..].iter()
             .flat_map(|checkpoint| checkpoint.attacker_spawn_zones.iter().chain(&checkpoint.defender_spawn_zones))
             .cloned();
