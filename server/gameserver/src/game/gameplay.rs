@@ -470,6 +470,7 @@ impl Gameplay {
         let checkpoint = batch.newest(player.input);
         let clock = match checkpoint {
             Some(checkpoint) => {
+                shot_budget.arrive(server_clock);
                 player.arrivals.record(server_clock, checkpoint.clock);
                 player.clock.observe(checkpoint.clock, server_clock)
             }

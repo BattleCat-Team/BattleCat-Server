@@ -10,6 +10,9 @@ use crate::wire::Id;
 const RATE_TOLERANCE: f32 = 1.15;
 /// Rounds that may arrive together after batching or network jitter.
 const BURST_ROUNDS: f32 = 3.;
+/// The longest pause in a player's inputs after which the rounds fired during it may arrive together
+/// (production stalls of about 1.1 s; older rounds hit nothing past the rewind limit anyway).
+const MAX_INPUT_PAUSE_MS: u64 = 2000;
 /// Horizontal speed no movement exceeds for long (server policy, above sprinting and sliding).
 const MAX_SPEED: f32 = 10.;
 /// Horizontal distance that may arrive together; a longer jump is a teleport.
@@ -284,19 +287,34 @@ impl NetcodeStats {
 }
 
 /// Rounds a player can fire: the budget refills at the weapon's cadence (its burst cadence for burst
-/// weapons) and holds a few rounds.
+/// weapons) and holds a few rounds. When the player's inputs stall, the client keeps firing and sends the
+/// held-up rounds together once the connection recovers, so after a pause in its inputs the budget holds
+/// the rounds of that pause for as long again. Refilling still follows server time.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ShotBudget {
     rounds: f32,
     at: u64,
+    /// When the player's latest input arrived, and until when the rounds of a pause may still arrive.
+    arrived: u64,
+    held_until: u64,
 }
 
 impl ShotBudget {
-    /// Takes `rounds` fired at `now`; false when the weapon cannot fire that fast.
+    /// An input batch with a new record arrived at `now`.
+    pub fn arrive(&mut self, now: u64) {
+        if self.arrived > 0 {
+            let pause = now.saturating_sub(self.arrived).min(MAX_INPUT_PAUSE_MS);
+            self.held_until = self.held_until.max(now + pause);
+        }
+        self.arrived = now;
+    }
+
+    /// Takes `rounds` that arrived at `now`; false when the weapon cannot fire that fast.
     pub fn take(&mut self, weapon: &WeaponCombat, bonus: CombatBonus, rounds: i32, now: u64) -> bool {
         let per_minute = weapon.rpm.max(weapon.burst_rpm) * (1. + bonus.rpm.max(0.)) * RATE_TOLERANCE;
         let elapsed = now.saturating_sub(self.at) as f32 / 60_000.;
-        self.rounds = (self.rounds + elapsed * per_minute).min(BURST_ROUNDS);
+        let held = self.held_until.saturating_sub(now) as f32 / 60_000.;
+        self.rounds = (self.rounds + elapsed * per_minute).min(BURST_ROUNDS + held * per_minute);
         self.at = now;
         let rounds = rounds as f32;
         if rounds > self.rounds { return false; }
@@ -420,6 +438,37 @@ mod tests {
         let fast = CombatBonus { rpm: 0.5, ..CombatBonus::default() };
         let mut budget = ShotBudget::default();
         assert!((0..30).all(|shot| budget.take(&rifle, fast, 1, 40_000 + shot * 70)));
+    }
+
+    #[test]
+    fn rounds_held_up_by_an_input_stall_arrive_together() {
+        // 725 rpm (as the M4A1) with inputs every 33 ms, then a 1.1 s stall: the client sends the 13 rounds it
+        // fired meanwhile at once.
+        let rifle = weapon(725., 0.);
+        let mut budget = ShotBudget::default();
+        let mut now = 10_000;
+        for shot in 0..60 {
+            now = 10_000 + shot * 83;
+            budget.arrive(now);
+            assert!(budget.take(&rifle, CombatBonus::default(), 1, now));
+        }
+        now += 1100;
+        budget.arrive(now);
+        assert!((0..13).all(|_| budget.take(&rifle, CombatBonus::default(), 1, now)));
+        // The pause holds its rounds at the tolerated cadence on top of the small burst: 3 + 1.1 s × 834 rpm.
+        assert!(!budget.take(&rifle, CombatBonus::default(), 6, now), "but no more than the pause held");
+        // Without a pause in the inputs, rounds may not bunch up beyond the small burst.
+        let mut budget = ShotBudget::default();
+        for step in 0..=60 { budget.arrive(20_000 + step * 33); }
+        let now = 20_000 + 60 * 33;
+        assert_eq!((0..10).filter(|_| budget.take(&rifle, CombatBonus::default(), 1, now)).count(), 3);
+        // The allowance of a pause runs out as long again after it.
+        let mut budget = ShotBudget::default();
+        budget.arrive(30_000);
+        budget.arrive(31_000);
+        for step in 1..=40 { budget.arrive(31_000 + step * 33); }
+        let now = 31_000 + 40 * 33;
+        assert_eq!((0..10).filter(|_| budget.take(&rifle, CombatBonus::default(), 1, now)).count(), 3);
     }
 
     #[test]

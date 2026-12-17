@@ -766,6 +766,21 @@ pub struct MapLoading {
     pub occupy: Option<Occupy>,
     /// The payload path and checkpoints of the map's `scr_pvp_ESC` root.
     pub escort: Option<Escort>,
+    /// Volumes with `VolumeModifier_ApplyStatusEffect` of a healing status, confined to the volume.
+    #[serde(default)]
+    pub healing_volumes: Vec<HealingVolume>,
+}
+
+/// A map volume that keeps an ability's healing status on every living player inside it (Razia's Realm's
+/// fountains apply `SwarmHeal`, El Remedio's status). Floor and height are the volume's position and Y scale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HealingVolume {
+    /// The ability whose area healing status the volume applies.
+    pub ability: Id,
+    pub floor: f32,
+    pub height: f32,
+    pub polygon: Vec<[f32; 2]>,
 }
 
 /// Escort (`scr_pvp_esc`): the payload NPC follows the baked spline from its start; checkpoints along it add time and
@@ -1318,6 +1333,9 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                             && point.polygon.iter().flatten().chain([&point.floor, &point.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
                         "invalid Domination data for {} in {}", map.key, path.display());
                 }
+                anyhow::ensure!(loading.healing_volumes.iter().all(|volume| (3..=64).contains(&volume.polygon.len()) && volume.height > 0.
+                    && volume.polygon.iter().flatten().chain([&volume.floor, &volume.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
+                    "invalid healing volumes for {} in {}", map.key, path.display());
                 if let Some(occupy) = &loading.occupy {
                     let sector_count = loading.respawns.get("occupy").map_or(0, Vec::len);
                     anyhow::ensure!(map.modes.iter().any(|m| m == "occupy") && loading.spawns.contains_key("occupy")

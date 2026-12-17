@@ -47,6 +47,8 @@ pub struct AreaHealing {
     /// The status graph, started after the client has processed the rule.
     pub graph: Option<Id>,
     pub until: u64,
+    /// When the duration the rule was last given runs out. Status graphs read it once, as they start.
+    pub claimed_until: u64,
     /// The server clock up to which healing has been applied.
     pub healed_until: u64,
     /// Damage cancels the status even if another heal has already restored the lost health.
@@ -54,14 +56,20 @@ pub struct AreaHealing {
 }
 
 impl AreaHealing {
-    /// A remote HUD reads the health-boost status on the hit target. Its fullscreen graph is local.
-    pub fn boost_status(self, now: u64) -> Option<super::skills::UserStatus> {
-        self.heal.health_bonus.filter(|_| now < self.until)?;
+    /// Whether other players see the status: a remote HUD reads a health boost on the hit target, and some
+    /// status graphs draw third-person effects. Supremo's fullscreen graph stays local.
+    pub fn observed(self) -> bool {
+        self.heal.health_bonus.is_some() || self.heal.observers_run_graph
+    }
+
+    /// The status as other players' views show it on this player.
+    pub fn observed_status(self, now: u64) -> Option<super::skills::UserStatus> {
+        if !self.observed() || now >= self.until { return None; }
         Some(super::skills::UserStatus {
-            kind: crate::content::SelfStatus { status_action: self.heal.status_action, status_script: None,
-                blocks_fire: false, blocks_melee: false },
+            kind: crate::content::SelfStatus { status_action: self.heal.status_action,
+                status_script: self.heal.observers_run_graph.then_some(self.heal.status_script), blocks_fire: false, blocks_melee: false },
             rule: self.instance, item: Id::NULL, refill_ms: 0, graph: None,
-            remaining_ms: self.until - now, until: self.until,
+            remaining_ms: self.claimed_until.saturating_sub(now), until: self.claimed_until,
         })
     }
 }

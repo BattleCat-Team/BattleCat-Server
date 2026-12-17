@@ -595,7 +595,7 @@ impl Member {
         let now = self.server_clock();
         self.gameplay.as_ref().map_or_else(Vec::new, |practice| {
             let mut shown = practice.player.abilities.ongoing(now);
-            shown.extend(practice.area_healing.iter().filter_map(|healing| healing.boost_status(now)).map(Shown::Status));
+            shown.extend(practice.area_healing.iter().filter_map(|healing| healing.observed_status(now)).map(Shown::Status));
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
             }

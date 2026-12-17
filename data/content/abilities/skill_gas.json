@@ -87,7 +87,8 @@
       "refreshes": true,
       "endsAtFullHealth": false,
       "suppressesProximityHeal": true,
-      "cancelledByDamage": false
+      "cancelledByDamage": false,
+      "observersRunGraph": true
     },
     "remoteScript": "2736EF8C5F5B0DCC00033FD42DC2FFFB",
     "replicated": {

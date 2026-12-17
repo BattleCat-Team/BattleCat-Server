@@ -481,6 +481,9 @@ pub struct AreaHeal {
     pub ends_at_full_health: bool,
     /// The passive ProximityHeal rule blacklists this healing status.
     pub suppresses_proximity_heal: bool,
+    /// Other players run the status graph too: it draws third-person effects on the healed player.
+    #[serde(default)]
+    pub observers_run_graph: bool,
     /// Raises maximum health while the status lasts and fills it as it starts.
     pub health_bonus: Option<HealthBonus>,
 }
@@ -1517,6 +1520,12 @@ pub fn check_build(build: &crate::build::Build) -> anyhow::Result<()> {
     for &item in &build.ability_mechanics {
         let turret = matches!(get().ability(item).and_then(|ability| ability.mechanic), Some(Mechanic::DeployedNpc(npc)) if npc.turret.is_some());
         anyhow::ensure!(!turret || build.turret_acquire_metadata.is_some(), "build {} has no turret acquire metadata", build.name);
+    }
+    for map in &build.matchmaking.maps {
+        for volume in map.loading.iter().flat_map(|loading| &loading.healing_volumes) {
+            anyhow::ensure!(get().ability(volume.ability).and_then(|ability| ability.mechanic?.area_heal()).is_some_and(|heal| heal.refreshes),
+                "build {} map {} heals with {}, which leaves no renewing healing area", build.name, map.key, volume.ability.to_guid());
+        }
     }
     for item in build.projectile_weapons.keys() {
         anyhow::ensure!(build.ability_mechanics.contains(item) && matches!(get().ability(*item).and_then(|ability| ability.mechanic),
