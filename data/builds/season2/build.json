@@ -324,6 +324,7 @@
     "matchSettingsExtraFields": false,
     "map5360": false,
     "enabledSwitches": [
+      "attachmentLock",
       "validateStoreItemOwnership",
       "validateStoreItemOwnership_WeaponsAndAttachments",
       "textChat",

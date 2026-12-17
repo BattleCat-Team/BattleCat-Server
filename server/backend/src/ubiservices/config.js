@@ -151,6 +151,8 @@ const SPACE_GROUPS = {
     "gameServerLobby", "gameServerLobbyLooping",
     // Without these the client lets players use every store item; with them the inventory
     // (ubiservices/store.js, server.ini [Unlocks]) decides. S2 has no _Cosmetics switch.
+    // attachmentLock gates weapon attachments behind each weapon's AttachmentLevelRequirement.
+    "attachmentLock",
     "validateStoreItemOwnership", "validateStoreItemOwnership_Cosmetics", "validateStoreItemOwnership_WeaponsAndAttachments",
   ].map((name) => [name, true])),
   "us-sdkClientUrls": SDK_CLIENT_URLS,

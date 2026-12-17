@@ -379,6 +379,7 @@
     "matchSettingsExtraFields": true,
     "map5360": true,
     "enabledSwitches": [
+      "attachmentLock",
       "validateStoreItemOwnership",
       "validateStoreItemOwnership_Cosmetics",
       "validateStoreItemOwnership_WeaponsAndAttachments",
