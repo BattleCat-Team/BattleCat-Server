@@ -62,6 +62,9 @@ pub struct Events {
     /// setting streaming focus slot 0 so the InGame PvP spawn transition skips the cell-mesh wait.
     #[serde(default)]
     pub prestream_spawn: Option<u16>,
+    /// Returns a player to their own agent (S3 300, `sub_7FF72C857360`); it also restarts the native streaming wait.
+    #[serde(default)]
+    pub release_control: Option<u16>,
     pub teleport_finished: u16,
     pub client_spawn_state: u16,
     pub stream_tags: u16,

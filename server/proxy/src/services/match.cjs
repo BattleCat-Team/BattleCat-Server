@@ -122,7 +122,8 @@ function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, mat
         response = matchmaking.joinParty(party, channel, authentication, request.playlists, request.authentication.token);
       else response = matchmaking.join(channel, authentication, request.playlists, request.authentication.token);
       channel.matchSession = authentication;
-      return { event: "match-queued", fields: { build, profile: authentication.claims.profileId }, response };
+      return { event: "match-queued", fields: { build, profile: authentication.claims.profileId,
+        playlists: request.playlists.map(p => p.name) }, response };
     } catch (error) {
       return { event: "match-request-rejected", fields: { reason: error.message }, response: packet(1, Buffer.from([5])) };
     }

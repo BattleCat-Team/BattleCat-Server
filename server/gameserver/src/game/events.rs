@@ -133,6 +133,17 @@ pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec
     w.into_message(opcode)
 }
 
+/// Ends the client's loading mode after the PvP spawn (S3 300). That transition turns loading on (`sub_7FF72C8FB1C0`)
+/// but, with focus slot 0 prestreamed, does not restart the wait that turns it off; while it is on, the mesh streamer
+/// loads nothing and the map keeps its lowest LODs until the next respawn. Naming the player's own agent only restarts
+/// the wait, which ends on the next frame once InitialSpawnState is 2; before that it would freeze the player.
+pub fn finish_spawn_loading(build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.release_control else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.into_message(opcode)
+}
+
 /// The owner finished a native teleport, independently of the PvP initial-spawn state.
 pub fn teleport_finished(body: &[u8]) -> anyhow::Result<()> {
     let mut r = Reader::new(body);

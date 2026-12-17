@@ -326,9 +326,12 @@ impl Gameplay {
         }
     }
 
-    pub fn on_spawn_completed(&mut self) {
-        if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return; }
+    /// Records the finished initial spawn and answers a requested PvP transition.
+    pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return Vec::new(); }
+        let requested = self.initial_spawn == InitialSpawn::Requested;
         self.initial_spawn = InitialSpawn::Completed;
+        if requested { events::finish_spawn_loading(build, LOCAL_PLAYER, ids) } else { Vec::new() }
     }
 
     /// A loadout changed during play is granted at once or waits for the next respawn,
@@ -985,7 +988,7 @@ mod tests {
             let pvp = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
             assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8, "match start completes the PvP initial spawn state");
             assert_eq!(game.initial_spawn, InitialSpawn::Requested);
-            game.on_spawn_completed();
+            game.on_spawn_completed(build, &table);
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
             let body = empty_input_after(build, game.player.input.unwrap());
             let reply = game.on_input(build, &body, &mut table, 300).unwrap().unwrap();
@@ -2326,7 +2329,7 @@ mod tests {
         let reply = messages(&game.on_input(build, &body, table, clock).unwrap().unwrap());
         let pvp = reply.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
         assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8);
-        game.on_spawn_completed();
+        game.on_spawn_completed(build, table);
         assert_eq!(game.initial_spawn, InitialSpawn::Completed);
     }
 
@@ -2391,8 +2394,16 @@ mod tests {
             let pvp = start.iter().find(|m| m.opcode == build.events.spawn_transition).unwrap();
             assert_eq!(pvp.body[2], events::SpawnReason::PvP as u8);
             assert_eq!(game.initial_spawn, InitialSpawn::Requested);
-            game.on_spawn_completed();
+            let finished = messages(&game.on_spawn_completed(build, &table));
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), Vec::from_iter(build.events.release_control),
+                "a prestreamed PvP spawn leaves the client in loading mode, where its mesh streamer is off");
+            for message in &finished {
+                let mut r = Reader::new(&message.body);
+                assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
+                r.finish().unwrap();
+            }
+            assert!(game.on_spawn_completed(build, &table).is_empty(), "a repeated report restarts nothing");
 
             // Every respawn uses only ExitAfterlife (no spawn_transition).
             let respawn = messages(&game.respawn(build, plan.spawn, &mut table, 300).unwrap());

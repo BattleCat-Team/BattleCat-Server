@@ -768,11 +768,10 @@ impl Member {
         } else if opcode == events.client_spawn_state && let Some(gameplay) = self.gameplay.as_mut() {
             match events::spawn_completed(&event.message.body) {
                 Ok(completed) => {
-                    if completed {
-                        gameplay.on_spawn_completed();
-                        self.native_spawn_confirmed |= gameplay.spawned();
-                    }
-                    None
+                    if !completed { return None; }
+                    let reply = gameplay.on_spawn_completed(self.build, &self.ids);
+                    self.native_spawn_confirmed |= gameplay.spawned();
+                    (!reply.is_empty()).then_some(("spawn-loading-finished", reply))
                 }
                 Err(error) => self.rejected(event, error),
             }
@@ -1241,7 +1240,7 @@ mod tests {
             table.add(&match_info::practice_ids());
             practice.on_player_ready(build, &table, 0).unwrap();
             practice.on_loadout(build, loadout::LoadoutId::Custom(0), &mut table).unwrap();
-            practice.on_spawn_completed();
+            assert!(practice.on_spawn_completed(build, &table).is_empty());
             assert!(practice.player.position_correction.is_none(), "Practice keeps its existing spawn flow");
         }
     }
