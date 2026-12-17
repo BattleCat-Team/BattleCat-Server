@@ -140,8 +140,9 @@ class Matchmaking {
     let lobby = [...this.lobbies.values()].find(lobby => lobby.build === build &&
       accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
     if (!lobby) {
-      const playlist = selected.find(p => placeTeams(members, p.maximumPlayers));
-      if (!playlist) throw Error("The party does not fit the selected playlists");
+      const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
+      if (!eligible.length) throw Error("The party does not fit the selected playlists");
+      const playlist = eligible[this.choose(eligible.length)];
       const pool = this.pool(build, playlist.maps, playlist.modes);
       const choices = candidates(pool, this.choose);
       if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
