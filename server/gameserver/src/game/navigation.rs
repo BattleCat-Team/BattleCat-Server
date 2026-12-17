@@ -469,12 +469,40 @@ impl Navigation {
         for (index, border) in borders.iter().enumerate() {
             grid.entry(cell(lerp(border.a, border.b, 0.5))).or_default().push(index);
         }
+        // Connected-component sizes of the triangle mesh so one-way drops never trap a bot on a tiny
+        // disconnected island (such as a stray navmesh sliver inside a crate or under a floor).
+        let mut comp = vec![usize::MAX; self.triangles.len()];
+        let mut comp_size = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        for start in 0..self.triangles.len() {
+            if comp[start] != usize::MAX { continue; }
+            let id = comp_size.len();
+            comp[start] = id;
+            queue.push_back(start);
+            let mut count = 0usize;
+            while let Some(cur) = queue.pop_front() {
+                count += 1;
+                for next in self.triangles[cur].neighbors.into_iter().flatten() {
+                    if comp[next] == usize::MAX {
+                        comp[next] = id;
+                        queue.push_back(next);
+                    }
+                }
+            }
+            comp_size.push(count);
+        }
         let fits = |ledge: &Ledge| {
             let (bottom, upper) = (ledge.foot_centre(), ledge.top_centre());
             let above = |p: Point, height: f32| [p[0], upper[1] + height, p[2]];
+            let foot_clear = clear([bottom[0], bottom[1] + 0.25, bottom[2]], [bottom[0], bottom[1] + 1.7, bottom[2]]);
+            let not_boxed = [[0.8, 0.], [-0.8, 0.], [0., 0.8], [0., -0.8]].iter().any(|&[dx, dz]| {
+                clear([bottom[0], bottom[1] + 0.9, bottom[2]], [bottom[0] + dx, bottom[1] + 0.9, bottom[2] + dz])
+            });
             clear(above(bottom, 1.), above(upper, 1.))
                 && clear(above(upper, 0.2), above(upper, 1.7))
                 && clear(above(bottom, 1.), [bottom[0], bottom[1] + 0.3, bottom[2]])
+                && foot_clear
+                && not_boxed
         };
         let mut ledges = Ledges::default();
         let mut add = |ledge: Ledge| {
@@ -519,7 +547,10 @@ impl Navigation {
                     upper: top.triangle,
                 };
                 let rise = ledge.rise();
-                if (MIN_RISE..=MAX_DROP).contains(&rise) && fits(&ledge) {
+                let safe_island = self.triangles.len() < 100
+                    || comp[ledge.lower] == comp[ledge.upper]
+                    || comp_size[comp[ledge.lower]] >= 25;
+                if (MIN_RISE..=MAX_DROP).contains(&rise) && safe_island && fits(&ledge) {
                     add(ledge);
                 }
             }

@@ -74,6 +74,7 @@ class MatchAllocations {
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
+        ...(lobby.playlist?.id ? { playlist: lobby.playlist.id } : {}),
         rosterSize: members.length, rosterTeamSizes, ...placements[index] };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
@@ -106,7 +107,7 @@ class MatchAllocations {
       !maker.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, lobby.build))
       throw Error("Party roster changed before allocation");
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
-      capacity: lobby.capacity, playlist: lobby.playlist.name, startedAt: now, inGameAt: null, joinable: true,
+      capacity: lobby.capacity, playlist: lobby.playlist.name, playlistId: lobby.playlist?.id || null, startedAt: now, inGameAt: null, joinable: true,
       players: pending.map(({ member, value }) => ({
         gameSession: member.gameSession, profile: member.profile, name: member.name,
         partyId: member.partyId,
@@ -220,6 +221,7 @@ class MatchAllocations {
       const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
+        ...(record.playlistId ? { playlist: record.playlistId } : {}),
         rosterSize, team, slot: freeSlots[index] };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,

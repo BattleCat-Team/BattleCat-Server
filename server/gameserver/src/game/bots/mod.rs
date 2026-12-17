@@ -323,6 +323,10 @@ pub struct Snapshot {
     pub crouched: bool,
     pub shield_part: Option<Id>,
     pub aegis: bool,
+    /// Digital Ghillie Suit (active camo) is currently active on this soldier.
+    pub cloaked: bool,
+    /// Revealed by Intel Suit / Sonar Goggles pulse.
+    pub revealed: bool,
 }
 
 /// An active deployed device in the match (for bot EMP / Lockout / Hijack awareness).
@@ -379,15 +383,39 @@ impl Member {
             let dz = other.position[2] - position[2];
             let d2 = dx * dx + dy * dy + dz * dz;
             let flat_d2 = dx * dx + dz * dz;
-            let tracked = sonar_active || target_conn == Some(other.conn) || attackers.iter().any(|a| a.conn == other.conn);
-            let in_cone = if flat_d2 <= 6.5 * 6.5 {
+            let cloaked = other.cloaked && !other.revealed && !sonar_active;
+            let attacked_by = attackers.iter().any(|a| a.conn == other.conn);
+            let tracked = if cloaked {
+                attacked_by
+            } else {
+                sonar_active || target_conn == Some(other.conn) || attacked_by
+            };
+            let max_range_sq = if cloaked {
+                match brain.tier() {
+                    Difficulty::Weak => 0.,
+                    Difficulty::Medium => 14. * 14.,
+                    Difficulty::Strong => 22. * 22.,
+                }
+            } else {
+                85. * 85.
+            };
+            let in_cone = if cloaked {
+                let bump_sq = if brain.tier() == Difficulty::Strong { 4.0 * 4.0 } else { 0. };
+                if flat_d2 <= bump_sq {
+                    true
+                } else {
+                    let mut diff = (dx.atan2(dz) - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                    if diff < 0. { diff = -diff; }
+                    diff <= 70. * std::f32::consts::PI / 180.
+                }
+            } else if flat_d2 <= 6.5 * 6.5 {
                 true
             } else {
                 let mut diff = (dx.atan2(dz) - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 if diff < 0. { diff = -diff; }
                 diff <= 75. * std::f32::consts::PI / 180.
             };
-            let visible = if !blinded && player.alive() && other.alive && d2 <= 85. * 85. && (tracked || in_cone) {
+            let visible = if !blinded && player.alive() && other.alive && d2 <= max_range_sq && (tracked || in_cone) {
                 let ttl_ms = if tracked || d2 <= 12. * 12. { 50 } else { 100 };
                 brain.cached_sight(other.conn, now + stagger_ms, ttl_ms, || {
                     in_sight(position, other.position, brain::body_scale(other.crouched))
@@ -405,6 +433,7 @@ impl Member {
                 shield_part: other.shield_part,
                 aegis: other.aegis,
                 in_sight: visible,
+                cloaked,
             }
         }).collect();
         // A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.
@@ -693,7 +722,7 @@ mod tests {
         let match_id = "11111111-1111-4111-8111-111111111111";
         let signed = Id::from_guid(&match_id.replace('-', "")).unwrap();
         let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement {
-            id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(),
+            id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(), playlist: None,
             capacity: 12, roster_size: 12, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let rock_plan = admit("rockefeller-center", "tdm");

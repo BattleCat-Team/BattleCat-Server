@@ -47,14 +47,20 @@ function parseMatchRequest(body, build) {
   const target = r.bytes(16), timeout = r.number();
   const options = Buffer.from([r.number(255), r.number(255), r.number(255)]);
   const first = r.number(255), second = r.number(255);
-  const map = customized ? r.bytes(16) : null;
-  const mode = customized ? r.bytes(16) : null;
-  const mapVariant = customized ? r.number() : null;
-  const modeVariant = customized ? r.number() : null;
-  const custom = r.number(255);
+  // On Season 3 (`customized`), the trailing 5 fields are `prevSessionInfo`:
+  // myPlaylistId (16B), mySessionId (16B), myProxyId (varint), myPartySize (varint), myHasToxicPlayers (bool).
+  const prevPlaylist = customized ? r.bytes(16) : null;
+  const prevSession = customized ? r.bytes(16) : null;
+  const prevProxyId = customized ? r.number() : null;
+  const prevPartySize = customized ? r.number() : null;
+  const tailFlag = r.number(255);
+  const custom = customized ? 0 : tailFlag;
+  const hasToxicPlayers = customized ? tailFlag : 0;
   r.done();
   return { authentication, service, participants, playlists, exclusions, groupId, sessionId,
-    developer, target, timeout, options, first, second, map, mode, mapVariant, modeVariant, custom };
+    developer, target, timeout, options, first, second,
+    map: prevPlaylist, mode: prevSession, mapVariant: prevProxyId, modeVariant: prevPartySize,
+    prevPlaylist, prevSession, prevProxyId, prevPartySize, hasToxicPlayers, custom };
 }
 
 function handleMatch(opcode, body, channel, issuedTokens, { key, gameServer, matches, practiceSessionMs, matchmaking }) {

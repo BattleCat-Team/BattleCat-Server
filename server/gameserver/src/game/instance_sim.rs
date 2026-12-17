@@ -182,6 +182,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         id: id_text,
         map: config.map.clone(),
         mode: config.mode.clone(),
+        playlist: None,
         capacity: config.capacity,
         roster_size: 1,
         roster_team_sizes: None,

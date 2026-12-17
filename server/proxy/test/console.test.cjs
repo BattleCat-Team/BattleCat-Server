@@ -86,7 +86,7 @@ test("a match starts through the console and admission returns only that player'
   assert.equal(started.players.length, 1);
   const admitted = JSON.parse((await ask(`admit test-authentication ${claims.profileId} main_1963`)).slice(3));
     assert.deepEqual(admitted.match, { id: started.id, map: "arena", mode: "tdm", capacity: 2,
-      rosterSize: 1, rosterTeamSizes: [1, 0], team: 0, slot: 0 });
+      playlist: tdm.playlist, rosterSize: 1, rosterTeamSizes: [1, 0], team: 0, slot: 0 });
   const snapshot = JSON.parse((await ask("matches")).slice(3));
   assert.equal(snapshot.running[0].state, "loading");
   assert(!JSON.stringify(snapshot).includes("test-authentication"));

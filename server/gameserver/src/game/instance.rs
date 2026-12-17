@@ -4250,7 +4250,8 @@ impl Instance {
                     if !player.alive()
                         || collision.is_some_and(|map| map.blocked(origin, above(at, BODY_HEIGHT), Query::Shot))
                         || self.segment_defense_hit(team, None, origin, above(at, BODY_HEIGHT)).is_some() { return None; }
-                    let damage = if blast { explosion.damage(distance(origin, at)) } else { 0. };
+                    let nearest = [at[0], origin[1].clamp(at[1], at[1] + SOLDIER_HEIGHT), at[2]];
+                    let damage = if blast { explosion.damage((distance(origin, nearest) - SOLDIER_RADIUS).max(0.)) } else { 0. };
                     let burning = patches.iter().any(|&patch| distance(patch, at) <= fire.patch_radius);
                     (damage > 0. || burning).then_some((index, at, damage, burning))
                 }).collect();
@@ -4270,9 +4271,12 @@ impl Instance {
                                 burn.death_weapon = grenade.weapon();
                                 burn.damage = fire.patch_damage;
                                 burn.refresh(conn, origin, now, fire.burn_ms);
+                                if blast {
+                                    burn.next_tick = burn.next_tick.min(now);
+                                }
                             }
                             _ => gameplay.burning = Some(Burning { incendiary: false, source: conn, weapon: grenade.weapon(), death_weapon: grenade.weapon(), incarnation: gameplay.player.incarnation,
-                                origin, until: now + fire.burn_ms, next_tick: now + fire.tick_ms,
+                                origin, until: now + fire.burn_ms, next_tick: now,
                                 damage: fire.patch_damage, tick_ms: fire.tick_ms, status: None }),
                         }
                     }
@@ -5193,11 +5197,14 @@ impl Instance {
         let snapshots: Vec<_> = self.members.iter().filter_map(|seat| {
             let player = &seat.member.gameplay.as_ref()?.player;
             let max_hp = player.applied.and_then(|a| seat.member.build.faction_max_health.get(&a.faction).copied()).unwrap_or(100) as f32;
+            let now = seat.member.server_clock();
             Some(super::bots::Snapshot { conn: seat.member.conn(), team: seat.member.team, position: player.position.position,
                 heading: player.position.angle, alive: player.alive(), health_ratio: (player.health / max_hp.max(1.)).clamp(0., 2.),
                 crouched: player.crouched,
                 shield_part: player.abilities.shield_part(),
-                aegis: player.abilities.equipped.and_then(|e| e.object()).is_some() })
+                aegis: player.abilities.equipped.and_then(|e| e.object()).is_some(),
+                cloaked: player.abilities.is_cloaked(now),
+                revealed: !player.revealed_by.is_empty() })
         }).collect();
         let mut enemy_spawn_zones = [
             self.escort.as_ref().map(|e| e.enemy_spawn_zones(team::Team::Alpha))
@@ -5734,7 +5741,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
-            mode: "escort".into(), capacity: 4, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
+            mode: "escort".into(), playlist: None, capacity: 4, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let log = log("escort-checkpoint-bots");
         let mut member = match_member(1, plan, &log);
@@ -5792,7 +5799,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
-            mode: "escort".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
+            mode: "escort".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
         let log = log("late-escort-checkpoint");
         let mut member = match_member(1, plan, &log);
@@ -5875,7 +5882,7 @@ mod tests {
         let build = crate::build::season3();
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 10 }, match_world::Placement {
             id: "00000000-0000-0000-0000-00000000000a".into(), map: "mayday".into(),
-            mode: "hot-shot".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
+            mode: "hot-shot".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
         let log = log("late-hot-shot");
         let mut member = match_member(1, plan, &log);
@@ -6087,7 +6094,7 @@ mod tests {
         let log = log("one-life-respawn");
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0,
+            mode: "team-elimination".into(), playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let mut member = match_member(1, plan, &log);
         member.bootstrap().unwrap();
@@ -6162,7 +6169,7 @@ mod tests {
         let log = log("one-life-bot");
         let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement {
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 0,
+            mode: "team-elimination".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
         let bravo = match_world::Plan { team: team::Team::Bravo, spawn: plan.round_spawn(false, 0), ..plan };
         let bot = bots::member(build, plan, 3, bots::Difficulty::Medium, false, &mut bots::Roster::default(), log.clone()).unwrap();

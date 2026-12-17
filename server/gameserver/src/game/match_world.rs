@@ -12,6 +12,8 @@ pub struct Placement {
     pub id: String,
     pub map: String,
     pub mode: String,
+    #[serde(default)]
+    pub playlist: Option<String>,
     pub capacity: usize,
     pub roster_size: usize,
     pub roster_team_sizes: Option<[usize; 2]>,
@@ -24,6 +26,7 @@ pub struct Plan {
     pub id: Id,
     pub map: &'static MatchMap,
     pub mode: &'static MatchMode,
+    pub playlist: Id,
     pub loading: &'static MapLoading,
     pub capacity: usize,
     pub roster_size: usize,
@@ -65,7 +68,11 @@ impl Plan {
             loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
                 .context("the mode's respawn sectors are not reconstructed")?
         };
-        Ok(Self { id, map, mode, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
+        let playlist = match placement.playlist.as_deref() {
+            Some(guid) if !guid.is_empty() => Id::from_guid(&guid.replace('-', "")).unwrap_or(mode.playlist),
+            _ => mode.playlist,
+        };
+        Ok(Self { id, map, mode, playlist, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
             roster_team_sizes: placement.roster_team_sizes,
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
@@ -79,13 +86,13 @@ impl Plan {
     /// post-game handler (`1cd2c20`), dereferences the result without a null check, so a match whose playlist
     /// the menu did not offer must supply it.
     pub fn playlist(&self) -> Definition {
-        Definition { key: self.mode.key.clone(), id: self.mode.playlist, name: self.mode.name.clone(), label: self.mode.label,
+        Definition { key: self.mode.key.clone(), id: self.playlist, name: self.mode.name.clone(), label: self.mode.label,
             label_version: self.mode.label_version, screen: 3, minimum_players: 2, maximum_players: self.capacity as u32,
             items: vec![DefinitionItem { name: self.map.name.clone(), map: self.map.id, mode: self.mode.id }] }
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
-        match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, self.mode.playlist)
+        match_info::match_definition(build, ids, self.mode, Some(self.map), &self.teams(), self.rules.score_limit, self.playlist)
     }
 
     pub(super) fn results(&self, build: &Build, ids: &crate::wire::IdTable, scores: [i32; 2], winners: &[Team], local: Option<Team>,
@@ -105,7 +112,7 @@ impl Plan {
 pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot: usize, capacity: usize) -> Plan {
     let id = Id { low: 0, high: instance };
     let text = format!("00000000-0000-0000-0000-{instance:012x}");
-    Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), capacity,
+    Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), playlist: None, capacity,
         roster_size: capacity, roster_team_sizes: None, team, slot }).unwrap()
 }
 
@@ -692,7 +699,7 @@ mod tests {
 
     fn zone_plan() -> Plan {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
-            capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
+            playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
     }
 
@@ -745,7 +752,7 @@ mod tests {
 
     fn elimination_flow() -> (Flow, Instant) {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
-            mode: "team-elimination".into(), capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
+            mode: "team-elimination".into(), playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let now = crate::game::time::now();
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
         flow.fast_start();
@@ -870,7 +877,7 @@ mod tests {
     #[test]
     fn hot_shot_streak_overtime_keeps_an_expired_match_open_only_while_it_holds() {
         let placement = Placement { id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
-            capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
+            playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let plan = Plan::admit(season3(), Id { low: 0, high: 8 }, placement).unwrap();
         let now = crate::game::time::now();
         let mut flow = Flow::new(plan, now);
