@@ -326,12 +326,11 @@ impl Gameplay {
         }
     }
 
-    /// Records the finished initial spawn and answers a requested PvP transition.
+    /// Records the finished initial spawn and clears the client's loading mode so mesh streaming resumes.
     pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return Vec::new(); }
-        let requested = self.initial_spawn == InitialSpawn::Requested;
         self.initial_spawn = InitialSpawn::Completed;
-        if requested { events::finish_spawn_loading(build, LOCAL_PLAYER, ids) } else { Vec::new() }
+        events::finish_spawn_loading(build, LOCAL_PLAYER, ids)
     }
 
     /// A loadout changed during play is granted at once or waits for the next respawn,
@@ -374,11 +373,6 @@ impl Gameplay {
         matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
     }
 
-    /// Whether the client has finished pre-match placement (`TeleportFinished`) or completed spawning.
-    pub fn placement_finished(&self) -> bool {
-        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
-    }
-
     /// Whether the player died after their first spawn completed; before it, health is still zero.
     pub fn dead(&self) -> bool {
         self.initial_spawn == InitialSpawn::Completed && !self.player.alive()
@@ -395,6 +389,12 @@ impl Gameplay {
         -> anyhow::Result<Vec<u8>> {
         let mut frames = self.player.respawn(build, spawn, ids, server_clock)?;
         self.initial_spawn = InitialSpawn::Completed;
+        // Every local death (`KillSync` -> `RClient_Agent::OnKillerChanged` `1184250`) calls `18ab1c0`
+        // (focus slot 2) and turns global loading mode on without clearing the streaming gate (`+0xC48`).
+        // `ExitAfterlife` does not clear it either, so clear the gate here once `InitialSpawnState == 2`.
+        if self.plan.is_some() {
+            frames.extend(events::finish_spawn_loading(build, LOCAL_PLAYER, ids));
+        }
         if let Some(stations) = &mut self.stations { frames.extend(stations.position(build, ids, spawn.position)); }
         Ok(frames)
     }
@@ -449,6 +449,7 @@ impl Gameplay {
             }
         }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
+        frames.extend(player.sync_revved(build, ids));
         let regenerates = !horde_running && self.combat_statuses.is_empty() && !self.burning.is_some_and(|burn| burn.incendiary);
         let health_ammo = player.abilities.equipped.is_some_and(|skill| skill.health_ammo().is_some());
         if health_ammo && player.alive() {
@@ -626,6 +627,7 @@ impl Gameplay {
             }
             player.abilities.on_impacts(&batch.impacts);
             echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
+            echoes.extend(player.sync_revved(build, ids));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(confirm(build, ids, confirmed));
@@ -2406,10 +2408,35 @@ mod tests {
             }
             assert!(game.on_spawn_completed(build, &table).is_empty(), "a repeated report restarts nothing");
 
-            // Every respawn uses only ExitAfterlife (no spawn_transition).
+            // Every respawn uses only ExitAfterlife (no spawn_transition) and clears death's loading mode.
             let respawn = messages(&game.respawn(build, plan.spawn, &mut table, 300).unwrap());
             assert!(!respawn.iter().any(|m| m.opcode == build.events.spawn_transition));
             assert!(respawn.iter().any(|m| m.opcode == build.events.exit_afterlife));
+            if let Some(opcode) = build.events.release_control {
+                let release = respawn.iter().find(|m| m.opcode == opcode)
+                    .expect("respawn clears the loading mode left by OnKillerChanged");
+                let mut r = Reader::new(&release.body);
+                assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
+                r.finish().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn spawn_completed_from_placed_still_ends_loading_mode() {
+        for build in all() {
+            let plan = super::super::match_world::test_plan(build, 1, 0, 0, 2);
+            let mut game = Gameplay::for_match(plan, HashMap::new());
+            let mut table = ids();
+            table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
+            game.on_input(build, &late_faction_input(build), &mut table, 100).unwrap();
+            game.on_teleport_finished();
+            assert_eq!(game.initial_spawn, InitialSpawn::Placed);
+            let finished = messages(&game.on_spawn_completed(build, &table));
+            assert_eq!(game.initial_spawn, InitialSpawn::Completed);
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), Vec::from_iter(build.events.release_control));
         }
     }
 }

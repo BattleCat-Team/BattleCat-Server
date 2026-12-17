@@ -652,8 +652,7 @@ impl Instance {
         }
         let seat = &mut self.members[index];
         let member = &mut seat.member;
-        if member.escort_join_selection_at.is_some()
-            && member.gameplay.as_ref().is_some_and(|gameplay| !gameplay.placed())
+        if member.gameplay.as_ref().is_some_and(|gameplay| !gameplay.placed())
             && let (Some(plan), Some(team)) = (member.match_plan(), member.team)
         {
             if let Some(escort) = &self.escort {
@@ -719,7 +718,7 @@ impl Instance {
         };
         if !was_ready && member.ready && let Some(flow) = &self.match_flow {
             use super::match_info::GameModeState::*;
-            let mut snapshot = flow.current(crate::game::time::now());
+            let snapshot = flow.current(crate::game::time::now());
             if flow.elimination() {
                 let plan = member.match_plan().expect("a match member has a plan");
                 let wait = matches!(snapshot.state, InGame | PostRoundLogic | RoundEnd | PostGamePreVictory
@@ -727,10 +726,6 @@ impl Instance {
                 let spawn = plan.round_spawn(member.team == Some(flow.attacker()), plan.slot);
                 member.gameplay.as_mut().expect("a match member plays").elimination_spawn(spawn, wait);
             }
-            let join_selecting = matches!(snapshot.state, RoundStart | PlayerPreparation | InGame)
-                && !flow.elimination()
-                && member.brain.is_none()
-                && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.loadout.is_none());
             if let (Some(escort), Some(plan), Some(team)) = (&self.escort, member.match_plan(), member.team) {
                 member.gameplay.as_mut().expect("a match member plays").spawn = escort_spawn(escort, plan, team);
             } else if let (Some(zones), Some(plan), Some(team)) = (&self.zone_control, member.match_plan(), member.team) {
@@ -739,11 +734,7 @@ impl Instance {
                     member.gameplay.as_mut().expect("a match member plays").spawn = spawns[plan.slot % spawns.len()];
                 }
             }
-            if join_selecting { snapshot = member.escort_join_selection(); }
             let (_, frames) = member.match_state(&snapshot);
-            if join_selecting {
-                member.escort_join_selection_at = Some(member.server_clock() + super::ESCORT_SELECTION_RESEND_MS);
-            }
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
             reply.extend(frames);
@@ -782,17 +773,6 @@ impl Instance {
                 frames.extend(super::escort::best_time(member.build, &member.ids, total, remaining));
             }
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
-        }
-        if member.escort_join_selection_at.is_some() && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.placement_finished())
-            && let Some(flow) = &self.match_flow {
-            member.escort_join_selection_at = None;
-            let mut frames = reply.take().map_or_else(Vec::new, |(_, bytes)| bytes);
-            let (label, clock) = member.match_state(&flow.current(crate::game::time::now()));
-            frames.extend(clock);
-            // Wait until `TeleportFinished` (`InitialSpawn::Placed`) before sending `InGame`:
-            // sending `InGame` in the same packet as `SpawnReason::Placement` + `prestream_spawn`
-            // races the client's placement transition and can leave late joiners stuck.
-            reply = Some((label, frames));
         }
         if !was_ready && member.ready && let Some(points) = &self.domination && points.published() {
             let mut frames = super::events::announce(member.build, &mut member.ids, &points.ids());
@@ -2157,6 +2137,7 @@ impl Instance {
             .flatten();
         if killed {
             player.revved_kills = 0;
+            frames.extend(player.sync_revved(member.build, &mut member.ids));
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
@@ -2289,6 +2270,7 @@ impl Instance {
             } else { (0, Vec::new()) };
             frames.extend(medals);
             frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(wxp_gained + medal_xp, kill_xp_factor)));
+            frames.extend(member.gameplay.as_mut().expect("a shooter plays").player.sync_revved(member.build, &mut member.ids));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -5772,9 +5754,9 @@ mod tests {
             let states: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap())
                 .map(|frame| Message::parse(&frame).unwrap()).filter(|m| m.opcode == build.events.game_mode_state)
                 .map(|m| Reader::new(&m.body).int().unwrap()).collect();
-            assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
-            assert!(instance.members[0].member.gameplay.as_ref().unwrap().selection_open);
-            assert!(instance.members[0].member.escort_join_selection_at.is_some());
+            assert_eq!(states, [GameModeState::InGame as i32]);
+            let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
+            assert!(gameplay.match_started && !gameplay.spawned());
         }
     }
 
@@ -5873,8 +5855,7 @@ mod tests {
         instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
 
         let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
-        assert!(gameplay.selection_open && !gameplay.match_started && !gameplay.spawned());
-        assert!(instance.members[0].member.escort_join_selection_at.is_some());
+        assert!(gameplay.match_started && !gameplay.spawned());
         assert!(plan.respawns[sector].iter().any(|spawn| spawn.position == gameplay.spawn.position));
         let mut frames = FrameReader::default();
         while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
@@ -5882,7 +5863,7 @@ mod tests {
             .map(|frame| Message::parse(&frame).unwrap()).collect();
         let states: Vec<_> = messages.iter().filter(|msg| msg.opcode == build.events.game_mode_state)
             .map(|msg| Reader::new(&msg.body).int().unwrap()).collect();
-        assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
+        assert_eq!(states, [GameModeState::InGame as i32]);
         assert!(messages.iter().any(|msg| msg.opcode == build.events.create_npc));
         for opcode in [build.events.game_mode_checkpoints, build.events.tracked_path,
             build.events.tracked_entities] {
@@ -5895,15 +5876,9 @@ mod tests {
         assert!(queue.try_recv().is_err());
 
         let member = &mut instance.members[0].member;
-        let retry_at = member.escort_join_selection_at.unwrap();
-        let (_, retry) = member.tick(retry_at).unwrap();
-        let retry = Message::parse(&retry).unwrap();
-        assert_eq!(retry.opcode, build.events.game_mode_state);
-        assert_eq!(Reader::new(&retry.body).int().unwrap(), GameModeState::FactionAndLoadoutSelection as i32);
-
         let gameplay = member.gameplay.as_mut().unwrap();
         gameplay.on_loadout(build, crate::game::loadout::LoadoutId::Custom(0), &mut member.ids).unwrap();
-        gameplay.respawn(build, gameplay.spawn, &mut member.ids, retry_at).unwrap();
+        gameplay.respawn(build, gameplay.spawn, &mut member.ids, 1000).unwrap();
         instance.attach_escort_spline();
         assert!(queue.try_recv().is_err(), "server-side respawn precedes client confirmation");
         let frame = crate::wire::message(build.events.client_spawn_state, &fixture!("player-spawn-completed-raw"));

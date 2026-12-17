@@ -525,6 +525,8 @@ pub struct AbilityEquipment {
 pub struct Revved {
     pub thresholds: [u32; 3],
     pub rpm_per_tier: f32,
+    #[serde(default)]
+    pub reload_per_tier: f32,
     /// The extra rate of fire per tier while a signature weapon (ultimate or M79) is held.
     pub signature_rpm: [f32; 3],
 }
@@ -535,6 +537,10 @@ impl Revved {
     pub fn rpm(self, kills: u32, signature: bool) -> f32 {
         let tier = self.tier(kills) as usize;
         tier as f32 * self.rpm_per_tier + if signature && tier > 0 { self.signature_rpm[tier - 1] } else { 0. }
+    }
+
+    pub fn reload(self, kills: u32) -> f32 {
+        self.tier(kills) as f32 * self.reload_per_tier
     }
 }
 
