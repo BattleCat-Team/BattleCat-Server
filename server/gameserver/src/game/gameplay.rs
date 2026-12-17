@@ -603,7 +603,8 @@ impl Gameplay {
                 echoes.extend(request.confirmation(ids, build, clock));
                 player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
             }
-            echoes.extend(player.abilities.on_throws(build, &mut player.inventory, &throws, ids, server_clock, clock, player.position.position));
+            let raw_input_clock = checkpoint.map_or(clock as i64, |cp| cp.clock);
+            echoes.extend(player.abilities.on_throws_at(build, &mut player.inventory, &throws, ids, server_clock, clock, raw_input_clock, player.position.position));
             for request in &batch.equip_requests {
                 if request.action == 3 && request.slot == 9
                     && player.inventory.ability() == Some((request.item, request.item_type))

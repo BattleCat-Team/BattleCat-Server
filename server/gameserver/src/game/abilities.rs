@@ -1773,8 +1773,10 @@ impl Abilities {
     }
 
     /// Accepts each new throw of an owned deployable ability or grenade and confirms it.
-    pub fn on_throws(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
-        server_clock: u64, clock: u64, position: [f32; 3]) -> Vec<u8> {
+    /// `input_clock` is the client's raw batch clock (same domain as `request.input_clock`);
+    /// `clock` is the server's monotonic confirmation clock for wire echoes.
+    pub fn on_throws_at(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
+        server_clock: u64, clock: u64, input_clock: i64, position: [f32; 3]) -> Vec<u8> {
         let mut frames = Vec::new();
         let mut throws: Vec<_> = throws.iter().collect();
         throws.sort_by_key(|request| request.echo.sequence);
@@ -1798,7 +1800,7 @@ impl Abilities {
                 let authoritative = if npc.incinerator.is_some() || npc.flying_turret.is_some() {
                     ThrowRequest { origin: position, end: crate::game::actions::TrajectoryEnd { position, ..request.end }, ..request.clone() }
                 } else { request.clone() };
-                let deployment = Deployment::accepted(&authoritative, npc, weapon, clock as i64, server_clock, instance, entity)
+                let deployment = Deployment::accepted(&authoritative, npc, weapon, input_clock, server_clock, instance, entity)
                     .with_hunter(build.spiderbot_hunter);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
                 if let Some(previous) = self.deployment.replace(deployment) {
@@ -1840,7 +1842,7 @@ impl Abilities {
                 let authoritative = if thrown.firebomb.is_some() {
                     ThrowRequest { origin: position, end: crate::game::actions::TrajectoryEnd { position, ..request.end }, ..request.clone() }
                 } else { request.clone() };
-                let grenade = Grenade::ability(&authoritative, thrown, weapon, clock as i64, server_clock);
+                let grenade = Grenade::ability(&authoritative, thrown, weapon, input_clock, server_clock);
                 let delay = self.refill.map_or(thrown.cooldown_ms, |refill| refill.ability_ms);
                 self.deployment_refill = Some((request.item, if thrown.direct_damage.is_some() { server_clock } else { grenade.explode_at } + delay));
                 self.grenades.push(ActiveGrenade { grenade, request: request.clone(), clock, impact: None, impact_reported: false, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
@@ -1858,7 +1860,7 @@ impl Abilities {
                         && self.grenades[index].grenade.explode_at == u64::MAX).collect();
                     if placed.len() >= limit { frames.extend(self.remove_grenade(build, placed[0], ids)); }
                 }
-                self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, clock as i64, server_clock),
+                self.grenades.push(ActiveGrenade { grenade: Grenade::accepted(request, grenade, weapon, input_clock, server_clock),
                     request: request.clone(), clock, impact: None, impact_reported: false, object: None, next_pulse: 0, next_fire: 0, next_poll: 0, cloud_until: None });
                 self.gadget_refill_at = self.refill.map(|refill| server_clock + refill.gadget_ms);
             } else {
@@ -1870,6 +1872,12 @@ impl Abilities {
             self.thrown = Some(request.echo.sequence);
         }
         frames
+    }
+
+    #[cfg(test)]
+    pub fn on_throws(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
+        server_clock: u64, clock: u64, position: [f32; 3]) -> Vec<u8> {
+        self.on_throws_at(build, inventory, throws, ids, server_clock, clock, clock as i64, position)
     }
 }
 
