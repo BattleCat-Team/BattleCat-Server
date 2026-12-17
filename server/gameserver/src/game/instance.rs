@@ -443,6 +443,18 @@ fn rewound_impact(positions: &[(u64, [f32; 3])], impact: [f32; 3], rewind: u64) 
 /// Why a reported player hit cannot have happened, beyond the offset bounds: its impact is off the
 /// reported segment, map collision separates the origin from every recent shooter position, or it lies between
 /// the origin and the impact.
+fn struck_soldiers<'a>(hits: &'a [super::actions::ProjectileHit], victims: &[(Id, usize, bool)], penetrates: bool)
+    -> Vec<(&'a super::actions::ProjectileHit, usize, bool)> {
+    let mut struck: Vec<(&super::actions::ProjectileHit, usize, bool)> = Vec::new();
+    for hit in hits {
+        let Some(&(_, victim, hard_headed)) = victims.iter().find(|(entity, _, _)| *entity == hit.entity) else { continue; };
+        if struck.iter().any(|&(_, known, _)| known == victim) { continue; }
+        struck.push((hit, victim, hard_headed));
+        if !penetrates { break; }
+    }
+    struck
+}
+
 fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [f32; 3], end: [f32; 3], impact: [f32; 3])
     -> Option<&'static str> {
     let segment: [f32; 3] = std::array::from_fn(|axis| end[axis] - origin[axis]);
@@ -1617,7 +1629,7 @@ impl Instance {
         self.sync_match_roster(false);
     }
 
-    /// Each pellet damages the first hostile soldier it reports hitting. Its reported body part
+    /// Each pellet damages the first hostile soldier it reports hitting, or each of them for a weapon that penetrates soldiers. Its reported body part
     /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions.
     fn damage_players(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
         let opened = self.opened_checkpoints();
@@ -1657,9 +1669,8 @@ impl Instance {
         let mut refused = Vec::new();
         for ray in &shot.action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
-            let direct = ray.hits.iter().find_map(|hit| victims.iter()
-                .find(|(entity, _, _)| *entity == hit.entity).map(|&(_, victim, hard_headed)| (hit, victim, hard_headed)));
-            let Some((hit, victim, hard_headed)) = direct else {
+            let struck = struck_soldiers(&ray.hits, &victims, weapon.penetrates_soldiers);
+            if struck.is_empty() {
                 if !self.instances.collision_improvements {
                     if netcode_debug {
                         self.log_netcode_near_miss(shooter, origin, ray.end, &victims, target_rewind, shooter_rtt, shooter_jitter, shot.action.item_type);
@@ -1795,88 +1806,90 @@ impl Instance {
                     }
                 }
                 continue;
-            };
-            let target = &self.members[victim].member;
-            let target_clock = target.server_clock();
-            let target_player = &target.gameplay.as_ref().expect("a victim plays").player;
-            let current_pose = target_player.current_pose(target_clock);
-            let target_rewound_pose = target_player.trail.sample_at(target_clock, target_rewind, current_pose);
-            let (matched, matched_pose, matched_offset) = if lag_comp {
-                let (age, pose, offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, max_rewind);
-                if offset <= IMPACT_TOLERANCE {
-                    (Ok(age), pose, offset)
-                } else {
-                    let (_, older_pose, older_offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, 1000);
-                    if older_offset <= IMPACT_TOLERANCE {
-                        (Err("rewind-limit"), older_pose, older_offset)
+            }
+            for (hit, victim, hard_headed) in struck {
+                let target = &self.members[victim].member;
+                let target_clock = target.server_clock();
+                let target_player = &target.gameplay.as_ref().expect("a victim plays").player;
+                let current_pose = target_player.current_pose(target_clock);
+                let target_rewound_pose = target_player.trail.sample_at(target_clock, target_rewind, current_pose);
+                let (matched, matched_pose, matched_offset) = if lag_comp {
+                    let (age, pose, offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, max_rewind);
+                    if offset <= IMPACT_TOLERANCE {
+                        (Ok(age), pose, offset)
                     } else {
-                        (Err("impact-offset"), pose, offset)
+                        let (_, older_pose, older_offset) = target_player.trail.closest_interpolated(target_clock, current_pose, hit.impact, 1000);
+                        if older_offset <= IMPACT_TOLERANCE {
+                            (Err("rewind-limit"), older_pose, older_offset)
+                        } else {
+                            (Err("impact-offset"), pose, offset)
+                        }
                     }
+                } else {
+                    let positions = target_player.positions(target_clock).collect::<Vec<_>>();
+                    let res = rewound_impact(&positions, hit.impact, rewind);
+                    let pose = res.ok().map_or(current_pose, |age| target_player.trail.sample_at(target_clock, age, current_pose));
+                    (res, pose, distance(hit.impact, pose.position))
+                };
+                let shield = if lag_comp { matched_pose.shield.or_else(|| target_player.abilities.shield_part()) } else { target_player.abilities.shield_part() };
+                let hit_shield = shield.is_some() && shield == hit.part;
+                let part = if hit_shield { Some(TargetPart::Body) } else { hit.part.and_then(super::damage_feedback::part_of) };
+                let range = distance(origin, hit.impact);
+                let amount = part.map_or(0., |part| if part == TargetPart::Head && hard_headed {
+                    super::practice_targets::base_damage(weapon, shot.bonus, range)
+                } else {
+                    super::practice_targets::damage(weapon, shot.bonus, range, part)
+                });
+                let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
+                let rejected = if part.is_none() || amount <= 0. {
+                    Some("part")
+                } else if muzzle_offset > MUZZLE_TOLERANCE {
+                    Some("muzzle-offset")
+                } else {
+                    matched.err().or_else(|| shot_violation(collision, &trail, origin, ray.end, hit.impact))
+                };
+                // Log mode lets refused hits count, to tune the checks against real matches.
+                let blocked = rejected.filter(|&reason| reason == "part" || self.instances.hit_checks == HitChecks::Block);
+                if netcode_debug {
+                    self.log.event("netcode-shot", json!({
+                        "instance": self.id, "kind": if rejected.is_some() { "rejected" } else { "direct" },
+                        "lagComp": lag_comp, "blocked": blocked.is_some(), "rejectReason": rejected,
+                        "shooter": sender.conn(), "shooterName": sender.admission.player.name,
+                        "victim": target.conn(), "victimName": target.admission.player.name,
+                        "weapon": shot.action.item_type.to_guid(),
+                        "shooterRttMs": shooter_rtt, "shooterJitterMs": shooter_jitter,
+                        "victimRttMs": target.latency.rtt(), "victimJitterMs": target_player.arrivals.jitter(),
+                        "targetRewindMs": target_rewind, "matchedRewindMs": matched.ok(), "maxRewindMs": max_rewind,
+                        "origin": origin, "impact": hit.impact, "range": range, "muzzleOffset": muzzle_offset,
+                        "victimCurrentFeet": current_pose.position, "victimRewoundFeet": target_rewound_pose.position,
+                        "victimMatchedFeet": matched_pose.position,
+                        "rewindShiftMeters": distance(current_pose.position, target_rewound_pose.position),
+                        "impactOffsetCurrent": distance(hit.impact, current_pose.position),
+                        "impactOffsetRewound": matched_offset,
+                        "crouchedCurrent": current_pose.crouched, "crouchedRewound": matched_pose.crouched,
+                        "part": part.map(|p| format!("{p:?}")), "damage": amount, "hitShield": hit_shield,
+                    }));
                 }
-            } else {
-                let positions = target_player.positions(target_clock).collect::<Vec<_>>();
-                let res = rewound_impact(&positions, hit.impact, rewind);
-                let pose = res.ok().map_or(current_pose, |age| target_player.trail.sample_at(target_clock, age, current_pose));
-                (res, pose, distance(hit.impact, pose.position))
-            };
-            let shield = if lag_comp { matched_pose.shield.or_else(|| target_player.abilities.shield_part()) } else { target_player.abilities.shield_part() };
-            let hit_shield = shield.is_some() && shield == hit.part;
-            let part = if hit_shield { Some(TargetPart::Body) } else { hit.part.and_then(super::damage_feedback::part_of) };
-            let range = distance(origin, hit.impact);
-            let amount = part.map_or(0., |part| if part == TargetPart::Head && hard_headed {
-                super::practice_targets::base_damage(weapon, shot.bonus, range)
-            } else {
-                super::practice_targets::damage(weapon, shot.bonus, range, part)
-            });
-            let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
-            let rejected = if part.is_none() || amount <= 0. {
-                Some("part")
-            } else if muzzle_offset > MUZZLE_TOLERANCE {
-                Some("muzzle-offset")
-            } else {
-                matched.err().or_else(|| shot_violation(collision, &trail, origin, ray.end, hit.impact))
-            };
-            // Log mode lets refused hits count, to tune the checks against real matches.
-            let blocked = rejected.filter(|&reason| reason == "part" || self.instances.hit_checks == HitChecks::Block);
-            if netcode_debug {
-                self.log.event("netcode-shot", json!({
-                    "instance": self.id, "kind": if rejected.is_some() { "rejected" } else { "direct" },
-                    "lagComp": lag_comp, "blocked": blocked.is_some(), "rejectReason": rejected,
-                    "shooter": sender.conn(), "shooterName": sender.admission.player.name,
-                    "victim": target.conn(), "victimName": target.admission.player.name,
-                    "weapon": shot.action.item_type.to_guid(),
-                    "shooterRttMs": shooter_rtt, "shooterJitterMs": shooter_jitter,
-                    "victimRttMs": target.latency.rtt(), "victimJitterMs": target_player.arrivals.jitter(),
-                    "targetRewindMs": target_rewind, "matchedRewindMs": matched.ok(), "maxRewindMs": max_rewind,
-                    "origin": origin, "impact": hit.impact, "range": range, "muzzleOffset": muzzle_offset,
-                    "victimCurrentFeet": current_pose.position, "victimRewoundFeet": target_rewound_pose.position,
-                    "victimMatchedFeet": matched_pose.position,
-                    "rewindShiftMeters": distance(current_pose.position, target_rewound_pose.position),
-                    "impactOffsetCurrent": distance(hit.impact, current_pose.position),
-                    "impactOffsetRewound": matched_offset,
-                    "crouchedCurrent": current_pose.crouched, "crouchedRewound": matched_pose.crouched,
-                    "part": part.map(|p| format!("{p:?}")), "damage": amount, "hitShield": hit_shield,
-                }));
-            }
-            if let Some(reason) = rejected {
-                self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "reason": reason, "blocked": blocked.is_some(),
-                    "part": hit.part.map(Id::to_guid), "muzzle": muzzle_offset, "rewind": rewind, "range": range}));
-                if reason != "part" { refused.push(reason); }
-            }
-            let (Some(part), None) = (part, blocked) else { continue; };
-            let rewind_cap = if lag_comp { plausibility::LAG_COMP_LIMIT_MS } else { REWIND_LIMIT_MS };
-            let rewind = matched.unwrap_or(rewind_cap);
-            // The shield's indestructible mod absorbs a validated hit.
-            if hit_shield {
-                shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false, hard_headed: false }));
-                continue;
-            }
-            let negated = part == TargetPart::Head && hard_headed;
-            let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false, hard_headed: negated });
-            entry.amount += amount;
-            if part == TargetPart::Head {
-                entry.part = part;
-                entry.hard_headed = negated;
+                if let Some(reason) = rejected {
+                    self.log.event("player-hit-rejected", json!({"conn": sender.conn(), "reason": reason, "blocked": blocked.is_some(),
+                        "part": hit.part.map(Id::to_guid), "muzzle": muzzle_offset, "rewind": rewind, "range": range}));
+                    if reason != "part" { refused.push(reason); }
+                }
+                let (Some(part), None) = (part, blocked) else { continue; };
+                let rewind_cap = if lag_comp { plausibility::LAG_COMP_LIMIT_MS } else { REWIND_LIMIT_MS };
+                let rewind = matched.unwrap_or(rewind_cap);
+                // The shield's indestructible mod absorbs a validated hit.
+                if hit_shield {
+                    shield_hits.push((victim, PlayerHit { origin, impact: hit.impact, part, amount, rewind, melee: false, hard_headed: false }));
+                    break;
+                }
+                let negated = part == TargetPart::Head && hard_headed;
+                let entry = hits.entry(victim).or_insert(PlayerHit { origin, impact: hit.impact, part, amount: 0., rewind, melee: false, hard_headed: negated });
+                entry.amount += amount;
+                if part == TargetPart::Head {
+                    entry.part = part;
+                    entry.hard_headed = negated;
+                }
             }
         }
         let gameplay = self.members[shooter].member.gameplay.as_mut().expect("a shooter plays");
@@ -8782,6 +8795,34 @@ mod tests {
             assert!(!g0.player.alive());
             assert!(g0.player.abilities.flash_shield.is_none());
             assert!(!g0.player.inventory.has_sidearm());
+        }
+    }
+
+    #[test]
+    fn a_penetrating_round_strikes_every_hostile_soldier_on_its_line_once() {
+        use super::super::actions::ProjectileHit;
+        let soldier = |low| Id { low, high: 0x1_0000_0000 };
+        let contact = |entity, part: bool| ProjectileHit { entity, position: [0.; 3], part: part.then_some(Id::from_guid("6ACD23B05EDFFC8A000331EA89FF2EC6").unwrap()),
+            impact: [0.; 3] };
+        let (front, behind, ally, wall) = (soldier(196615), soldier(196611), soldier(196620), Id { low: 7, high: 9 });
+        let victims = [(front, 1, false), (behind, 2, true)];
+        let hits = [contact(front, true), contact(front, true), contact(ally, true), contact(behind, true), contact(wall, false)];
+        let struck = |penetrates| struck_soldiers(&hits, &victims, penetrates).into_iter().map(|(hit, victim, hard_headed)| (hit.entity, victim, hard_headed))
+            .collect::<Vec<_>>();
+        assert_eq!(struck(false), [(front, 1, false)], "a round stops in the first hostile soldier");
+        assert_eq!(struck(true), [(front, 1, false), (behind, 2, true)], "a penetrating round damages each hostile soldier once, in flight order");
+        assert!(struck_soldiers(&[contact(wall, false), contact(ally, true)], &victims, true).is_empty());
+    }
+
+    #[test]
+    fn every_sniper_rifle_and_nothing_else_penetrates_soldiers() {
+        let rifles = |guids: &[&str]| { let mut ids = guids.iter().map(|guid| Id::from_guid(guid).unwrap()).collect::<Vec<_>>(); ids.sort_by_key(|id| id.to_guid()); ids };
+        let both = ["6ACD23B05EDFFC8A000331EA89FF2EC6", "6ACD23B05F5FE4ED00042EC058AB59C4", "6ACD23B05EE02ED30003EAB4FBB06551"];
+        for (build, expected) in [(crate::build::season2(), rifles(&both)),
+            (crate::build::season3(), rifles(&[&both[..], &["694566366467DE6E0002BFA90B1954CB"]].concat()))] {
+            let mut penetrating = build.combat.weapons.iter().filter(|(_, weapon)| weapon.penetrates_soldiers).map(|(&id, _)| id).collect::<Vec<_>>();
+            penetrating.sort_by_key(|id| id.to_guid());
+            assert_eq!(penetrating, expected, "{}", build.name);
         }
     }
 

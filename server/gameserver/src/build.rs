@@ -1111,6 +1111,8 @@ pub struct WeaponCombat {
     /// Native `myRangeMax` where projectiles disappear (shorter than `ranges[2]` on shotguns).
     #[serde(default)]
     pub max_range: Option<f32>,
+    #[serde(default)]
+    pub penetrates_soldiers: bool,
 }
 
 /// Authored shotgun pie spread (`myUsePieSpreadDistribution TRUE`): primary pellets land in an inner

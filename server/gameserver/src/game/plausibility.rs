@@ -363,7 +363,7 @@ mod tests {
     use super::*;
 
     fn weapon(rpm: f32, burst_rpm: f32) -> WeaponCombat {
-        WeaponCombat { damage: [10.; 3], ranges: [10., 20., 30.], multipliers: [1.; 13], bullets_per_round: 1, rpm, burst_rpm, rounds_per_burst: 0, reload_ms: None, empty_reload_ms: None, hip_fire: None, flinch: None, max_range: None }
+        WeaponCombat { damage: [10.; 3], ranges: [10., 20., 30.], multipliers: [1.; 13], bullets_per_round: 1, rpm, burst_rpm, rounds_per_burst: 0, reload_ms: None, empty_reload_ms: None, hip_fire: None, flinch: None, max_range: None, penetrates_soldiers: false }
     }
 
     #[test]

@@ -169,6 +169,7 @@
     },
     "6ACD23B05EDFFC8A000331EA89FF2EC6": {
       "name": "player_weapon_bc_sniper_m44_02",
+      "penetratesSoldiers": true,
       "damage": [
         70.0,
         70.0,
@@ -913,6 +914,7 @@
     },
     "6ACD23B05F5FE4ED00042EC058AB59C4": {
       "name": "player_weapon_bc_sniper_l115_item",
+      "penetratesSoldiers": true,
       "damage": [
         80.0,
         80.0,
@@ -944,6 +946,7 @@
     },
     "6ACD23B05EE02ED30003EAB4FBB06551": {
       "name": "player_weapon_bc_sniper_tac50_02",
+      "penetratesSoldiers": true,
       "damage": [
         90.0,
         90.0,
