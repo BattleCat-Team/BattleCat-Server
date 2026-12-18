@@ -78,12 +78,19 @@ function objectivesReady(rules, loading) {
     && (!rules.occupy || Boolean(loading.occupy));
 }
 
+/** Maps and modes the catalog's `disabled` lists take out of play (menus, votes and custom lobbies). */
+function isDisabled(catalog, kind, key) {
+  return Boolean(catalog.disabled?.[kind]?.includes(key));
+}
+
 /** The modes a map can host: the mode's spawns, reconstructed rules and objectives. */
 function playableModes(catalog, map) {
+  if (isDisabled(catalog, "maps", map.key)) return [];
   return map.modes.filter(mode => {
+    if (isDisabled(catalog, "modes", mode)) return false;
     const rules = catalog.modes.find(m => m.key === mode).rules;
     return Boolean(map.loading?.spawns[mode] && rules && objectivesReady(rules, map.loading));
   });
 }
 
-module.exports = { CATALOGS, nativeGuid, objectivesReady, playableModes };
+module.exports = { CATALOGS, nativeGuid, objectivesReady, playableModes, isDisabled };

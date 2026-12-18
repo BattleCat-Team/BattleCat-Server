@@ -230,6 +230,16 @@ impl Remote {
 
     /// What this client receives of the owner's use, translated for it. `clock` is this client's
     /// snapshot clock.
+    /// Deploy-first ultimates run their deploy graph as the main script, but the observers' voice-over triggers
+    /// (`isac_triggers_remote`, `TM_UltraUse*` / `EN_UltraUse*`) name the equip script, as they do for abilities.
+    /// A bare start of that trivial graph (Init to Finish) gives them the skill they listen for.
+    fn ultimate_cue(&mut self, build: &Build, equip: Id, ids: &mut IdTable) -> Vec<u8> {
+        let instance = self.inventory.instance();
+        let mut frames = events::announce(build, ids, &[equip, instance]);
+        frames.extend(super::skills::start(build, self.entity, equip, instance, ids));
+        frames
+    }
+
     pub fn render(&mut self, build: &Build, shown: &Shown, ids: &mut IdTable, handles: &mut npc::Handles, clock: i64)
         -> anyhow::Result<Vec<u8>> {
         Ok(match shown {
@@ -427,6 +437,7 @@ impl Remote {
                 frames.extend(events::announce(build, ids, &[instance]));
                 frames.extend(field.start(self.entity, instance, ids, build));
                 frames.extend(field.shield_raised(self.entity, instance, ids, build));
+                if field.charge().is_some() { frames.extend(self.ultimate_cue(build, field.equip_script(), ids)); }
                 self.fields.insert(field.instance, (instance, field.holds_shield(), None));
                 if field.deployed() && let Some(node) = field.activation_wait_node() {
                     self.pending.push(Shown::FieldReady { instance: field.instance, node });
@@ -453,6 +464,7 @@ impl Remote {
                 frames.extend(events::announce(build, ids, &[instance]));
                 frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
                 frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
+                frames.extend(self.ultimate_cue(build, shield.config.equip_script, ids));
                 // The owner's sidearm draw comes from the server, so no relayed equip shows it. A selection
                 // alone leaves the drawn soldier holding its old weapon; the appearance rebuild draws it.
                 frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), ids));

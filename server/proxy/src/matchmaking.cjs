@@ -2,7 +2,7 @@
 // Channel-owned waiting lobbies and server-authoritative map ballots.
 const { randomUUID, randomInt } = require("node:crypto");
 const { packet, varint } = require("./wire.cjs");
-const { CATALOGS, nativeGuid, playableModes } = require("./match-catalog.cjs");
+const { CATALOGS, nativeGuid, playableModes, isDisabled } = require("./match-catalog.cjs");
 
 const { Ballot, candidates } = require("./ballot.cjs");
 const { placeTeams } = require("./team-placement.cjs");
@@ -269,7 +269,7 @@ class Matchmaking {
   /** The playable map and mode pairs of `maps` × `modes`; with `any`, every compatible pair (the host's lobby editor). */
   pool(build, maps, modes, any = false) {
     const catalog = this.catalog(build);
-    const hosts = map => any ? map.modes : playableModes(catalog, map);
+    const hosts = map => any ? (isDisabled(catalog, "maps", map.key) ? [] : map.modes.filter(mode => !isDisabled(catalog, "modes", mode))) : playableModes(catalog, map);
     return maps.flatMap(map => modes.filter(mode => hosts(catalog.maps.find(m => m.key === map)).includes(mode))
       .map(mode => ({ map, mode, random: false, mapId: catalog.maps.find(m => m.key === map).id, modeId: catalog.modes.find(m => m.key === mode).id })))
       .map((item, itemIndex) => ({ ...item, itemIndex }));
