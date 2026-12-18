@@ -4,6 +4,8 @@
 *.env
 !.env.example
 *.pem
+# Throwaway self-signed certificate for the backend's HTTPS tests (127.0.0.1 only).
+!/server/backend/test/tls/*.pem
 *.key
 *.pfx
 *.p12

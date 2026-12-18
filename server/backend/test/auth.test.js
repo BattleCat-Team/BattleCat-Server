@@ -5,6 +5,7 @@ import path from "node:path";
 import https from "node:https";
 import http2 from "node:http2";
 import { before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { generateKeyPairSync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createAuthService } from "../src/auth/service.js";
@@ -275,12 +276,15 @@ async function httpsFixture(t, options = {}) {
   const events = [];
   const logger = Object.fromEntries(["info", "warn", "error"].map(level => [level,
     (event, fields) => events.push({ level, event, ...fields })]));
+  // A self-signed test certificate, so verification does not depend on the machine's provisioned certs.
+  const tlsCert = fileURLToPath(new URL("./tls/localhost.pem", import.meta.url));
+  const tlsKey = fileURLToPath(new URL("./tls/localhost-key.pem", import.meta.url));
   const config = loadConfig({ host: "127.0.0.1", port: 0, responseLatencyMs: 0,
-    logRequestBodies: true, logResponseBodies: true, authMode: f.auth.mode, ...options.config });
+    logRequestBodies: true, logResponseBodies: true, authMode: f.auth.mode, useTls: true, tlsCert, tlsKey, ...options.config });
   const server = createBackendServer({ config, logger, auth: f.auth });
   const address = await listen(server, config);
   t.after(() => close(server));
-  const ca = fs.readFileSync(path.join(path.dirname(config.tlsCert), "probe-ca.pem"));
+  const ca = fs.readFileSync(tlsCert);
   async function request(route, { method = "GET", body, token, headers = {} } = {}) {
     const text = body === undefined ? undefined : JSON.stringify(body);
     return new Promise((resolve, reject) => {
