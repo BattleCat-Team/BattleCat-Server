@@ -525,7 +525,6 @@ pub struct AbilityEquipment {
 pub struct Revved {
     pub thresholds: [u32; 3],
     pub rpm_per_tier: f32,
-    #[serde(default)]
     pub reload_per_tier: f32,
     /// The extra rate of fire per tier while a signature weapon (ultimate or M79) is held.
     pub signature_rpm: [f32; 3],

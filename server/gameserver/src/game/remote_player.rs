@@ -228,8 +228,6 @@ impl Remote {
         frames
     }
 
-    /// What this client receives of the owner's use, translated for it. `clock` is this client's
-    /// snapshot clock.
     /// Deploy-first ultimates run their deploy graph as the main script, but the observers' voice-over triggers
     /// (`isac_triggers_remote`, `TM_UltraUse*` / `EN_UltraUse*`) name the equip script, as they do for abilities.
     /// A bare start of that trivial graph (Init to Finish) gives them the skill they listen for.
@@ -240,6 +238,8 @@ impl Remote {
         frames
     }
 
+    /// What this client receives of the owner's use, translated for it. `clock` is this client's
+    /// snapshot clock.
     pub fn render(&mut self, build: &Build, shown: &Shown, ids: &mut IdTable, handles: &mut npc::Handles, clock: i64)
         -> anyhow::Result<Vec<u8>> {
         Ok(match shown {
