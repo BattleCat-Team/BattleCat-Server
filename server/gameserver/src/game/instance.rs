@@ -537,6 +537,10 @@ struct Instance {
 impl Instance {
     async fn run(mut self, mut inputs: Receiver<Input>) {
         self.log.event("instance-started", json!({"instance": self.id, "conn": self.members[0].member.conn()}));
+        // Building the first collision tree for a map can take longer than the transport timeout.
+        // Keep processing admissions while it builds. The match tick starts once collision is available.
+        let host = &self.members[0].member;
+        let mut collision_load = host.match_plan().and_then(|plan| collision::warm(host.build, plan.map));
         let mut ticks = tokio::time::interval(self.tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (mut window, mut busy, mut slowest) = (Instant::now(), Duration::ZERO, Duration::ZERO);
@@ -548,7 +552,15 @@ impl Instance {
                     self.handle(input);
                     busy += started.elapsed();
                 }
-                _ = ticks.tick() => {
+                result = async { collision_load.as_mut().expect("pending collision load").await }, if collision_load.is_some() => {
+                    collision_load = None;
+                    if let Err(error) = result {
+                        self.log.event("match-collision-load-failed", json!({"instance": self.id, "error": error.to_string()}));
+                        self.instances.running.lock().expect("instances").remove(&self.id);
+                        break;
+                    }
+                }
+                _ = ticks.tick(), if collision_load.is_none() => {
                     let started = Instant::now();
                     self.on_tick();
                     let elapsed = started.elapsed();
@@ -4719,8 +4731,10 @@ impl Instance {
     fn resolve_member_shock_wires(&mut self, owner: usize) {
         let opened = self.opened_checkpoints();
         let member = &mut self.members[owner].member;
-        let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+        let map = member.match_plan().map(|plan| plan.map);
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
+        if !gameplay.player.abilities.has_pending_shock_wire_raycasts() { return; }
+        let collision = map.and_then(|map| collision::for_map(member.build, map, opened));
         let frames = gameplay.player.abilities.resolve_shock_wires(member.build, collision, &member.ids);
         if !frames.is_empty() {
             self.members[owner].send(("shock-wire-raycast", frames), &self.log);

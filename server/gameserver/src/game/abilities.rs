@@ -458,6 +458,10 @@ impl Abilities {
         self.shock_wire.active_wires()
     }
 
+    pub fn has_pending_shock_wire_raycasts(&self) -> bool {
+        self.shock_wire.has_pending_raycasts()
+    }
+
     pub fn resolve_shock_wires(&mut self, build: &Build, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {
         self.shock_wire.resolve_raycasts(build, collision, ids)
     }

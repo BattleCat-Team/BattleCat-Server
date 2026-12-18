@@ -43,6 +43,14 @@ impl From<usize> for Openings {
     fn from(checkpoints: usize) -> Self { Self { checkpoints, spawns: 0 } }
 }
 
+/// Starts a cold map's collision build off the async runtime's worker threads.
+pub fn warm(build: &'static Build, map: &'static MatchMap) -> Option<tokio::task::JoinHandle<()>> {
+    let (_, views) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
+    views.get().is_none().then(|| tokio::task::spawn_blocking(move || {
+        for_map(build, map, Openings::default());
+    }))
+}
+
 /// The map's collision with the doors `opened` names open. The bake keeps every checkpoint and spawn door closed,
 /// while clients open them.
 pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<Openings>) -> Option<&'static Collision> {
