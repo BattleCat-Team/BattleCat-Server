@@ -18573,5 +18573,9 @@
       "reason": "Native variant and rule configurations have not been reconstructed."
     }
   ],
+  "disabled": {
+    "maps": ["carlyle-s-lab"],
+    "modes": ["team-elimination"]
+  },
   "randomVoteId": "4EF8D9875F3F074E0002F83E6300905E"
 }

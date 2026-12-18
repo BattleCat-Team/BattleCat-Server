@@ -146,6 +146,13 @@ const ANCHOR_RANGE: std::ops::RangeInclusive<f32> = 12. ..=30.;
 const ANCHOR_HOLD_MS: u64 = 7000;
 const ANCHOR_HOLD_SPAN_MS: usize = 6000;
 const ANCHOR_LEASH: f32 = 32.;
+/// A smoke cloud never lands this near an objective (a flag, a payload): its cloud and the sightline over the point
+/// stay clear for everyone who fights for it.
+const SMOKE_OBJECTIVE_CLEARANCE: f32 = 24.;
+/// Nor this near a living teammate, whose view the cloud would take.
+const SMOKE_ALLY_CLEARANCE: f32 = 10.;
+/// A bot throws a smoke at most this rarely: a minimum and a random span, in milliseconds.
+const SMOKE_GAP_MS: (u64, usize) = (70_000, 70_000);
 const ANCHOR_CHASE: f32 = 15.;
 /// A flanker stages this far from the objective, off the line it would walk straight in on.
 const FLANK_RANGE: std::ops::RangeInclusive<f32> = 18. ..=38.;
@@ -712,6 +719,8 @@ pub struct Brain {
     next_utility_check: u64,
     next_utility_at: u64,
     next_grenade_at: u64,
+    /// Smokes are rare: the earliest this bot may throw another one.
+    next_smoke_at: u64,
     /// Active Purifier flamethrower switch state and last direction refresh.
     purifier_firing: bool,
     purifier_sent_at: u64,
@@ -752,7 +761,7 @@ impl Brain {
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
-            next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, purifier_firing: false, purifier_sent_at: 0,
+            next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, next_smoke_at: 0, purifier_firing: false, purifier_sent_at: 0,
             killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_fire_state: (false, false), aiming: false,
             ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, sight_cache: std::collections::HashMap::new() }
     }
@@ -3221,18 +3230,27 @@ impl Brain {
                 true
             }
             GrenadeEffect::Smoke(_) => {
-                // Smoke Grenade: break sightlines when low HP or pushing/holding a contested objective.
-                let contested_obj = roam.objectives.iter()
-                    .find(|o| (o.contested || o.held_by != me.team) && (5. ..=20.).contains(&distance(floor_pos, o.spot)))
-                    .map(|o| o.spot);
-                let target_pos = if me.health_ratio < 0.50 && self.target.is_some_and(|t| t.seen_at == me.now) {
-                    Some(lerp(floor_pos, self.target.unwrap().position, 0.35))
-                } else {
-                    contested_obj
-                }.or(forced.then_some(fallback_dest));
-                let Some(dest) = target_pos else { return false };
-                if !forced && !self.random.chance(chance * 0.25) { return false; }
-                self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world)
+                // Smoke Grenade: only a hurt bot cuts the sightline of an enemy pressing it, and only where the cloud
+                // takes nobody's view: never at an objective or near a teammate. Rare, with a long gap per bot.
+                let hurt_and_pressed = me.health_ratio < 0.45 && self.target.is_some_and(|t| t.seen_at == me.now);
+                let dest = if hurt_and_pressed {
+                    let target = self.target.unwrap().position;
+                    let range = distance(floor_pos, target);
+                    (12. ..=26.).contains(&range).then(|| lerp(floor_pos, target, 0.5))
+                } else { None }.or(forced.then_some(fallback_dest));
+                let Some(dest) = dest else { return false };
+                if !forced {
+                    if me.now < self.next_smoke_at || on_objective || !self.random.chance(chance * 0.15) { return false; }
+                    // Aim at a point along the way; its cloud must clear every objective and teammate.
+                    let blocks_objective = roam.objectives.iter().any(|o| distance(o.spot, dest) < SMOKE_OBJECTIVE_CLEARANCE
+                        || distance(o.spot, floor_pos) < SMOKE_OBJECTIVE_CLEARANCE);
+                    let blocks_ally = world.allies.iter().any(|a| distance(*a, dest) < SMOKE_ALLY_CLEARANCE
+                        || distance_to_segment(*a, floor_pos, dest) < 4.);
+                    if blocks_objective || blocks_ally { return false; }
+                }
+                let thrown = self.throw_projectile_gadget(me, item, grenade, eye, dest, scatter, world);
+                if thrown { self.next_smoke_at = me.now + SMOKE_GAP_MS.0 + self.random.below(SMOKE_GAP_MS.1) as u64; }
+                thrown
             }
             GrenadeEffect::Emp { .. } => {
                 // EMP Grenade: prioritize hostile devices, shielded/Aegis enemies, or enemy clusters.
@@ -3736,6 +3754,16 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { std::array::from_fn(|axis| a[axis
 fn flat_length(v: [f32; 3]) -> f32 { v[0].hypot(v[2]) }
 fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t) }
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+/// How far `point` lies from the segment `a`-`b`.
+fn distance_to_segment(point: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let ab = sub(b, a);
+    let length_squared = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if length_squared <= f32::EPSILON { return distance(point, a); }
+    let ap = sub(point, a);
+    let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / length_squared).clamp(0., 1.);
+    distance(point, lerp(a, b, t))
+}
+
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 { let d = sub(a, b); (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() }
 
 /// A small xorshift generator; bots need no cryptographic randomness.
