@@ -1780,7 +1780,8 @@ impl Abilities {
     /// `input_clock` is the client's raw batch clock (same domain as `request.input_clock`);
     /// `clock` is the server's monotonic confirmation clock for wire echoes.
     pub fn on_throws_at(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
-        server_clock: u64, clock: u64, input_clock: i64, position: [f32; 3]) -> Vec<u8> {
+        server_clock: u64, clock: u64, input_clock: i64, position: [f32; 3],
+        firebomb_position: impl Fn(&ThrowRequest) -> [f32; 3]) -> Vec<u8> {
         let mut frames = Vec::new();
         let mut throws: Vec<_> = throws.iter().collect();
         throws.sort_by_key(|request| request.echo.sequence);
@@ -1844,6 +1845,7 @@ impl Abilities {
                     continue;
                 }
                 let authoritative = if thrown.firebomb.is_some() {
+                    let position = firebomb_position(request);
                     ThrowRequest { origin: position, end: crate::game::actions::TrajectoryEnd { position, ..request.end }, ..request.clone() }
                 } else { request.clone() };
                 let grenade = Grenade::ability(&authoritative, thrown, weapon, input_clock, server_clock);
@@ -1881,7 +1883,7 @@ impl Abilities {
     #[cfg(test)]
     pub fn on_throws(&mut self, build: &Build, inventory: &mut Inventory, throws: &[ThrowRequest], ids: &mut IdTable,
         server_clock: u64, clock: u64, position: [f32; 3]) -> Vec<u8> {
-        self.on_throws_at(build, inventory, throws, ids, server_clock, clock, clock as i64, position)
+        self.on_throws_at(build, inventory, throws, ids, server_clock, clock, clock as i64, position, |_| position)
     }
 }
 

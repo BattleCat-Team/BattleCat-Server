@@ -95,14 +95,14 @@ pub fn decode(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>
     }
 }
 
-fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64, batch: &mut Batch) -> anyhow::Result<()> {
+fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, input: Checkpoint, batch: &mut Batch) -> anyhow::Result<()> {
     let (actions, codec) = (&build.actions, build.codec);
     match index {
         _ if index == actions.navigation => batch.navigation_actions.push(NavigationAction::read(r, player, codec)?),
         _ if index == actions.basic => batch.actions.push(BasicAction::read(r, player, codec)?),
         _ if index == actions.equip => batch.equip_requests.push(EquipRequest::read(r, player, codec)?),
         _ if index == actions.weapon => batch.weapon_actions.push(WeaponAction::read(r, player, codec)?),
-        _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, clock, codec)?),
+        _ if index == actions.throw => batch.throws.push(ThrowRequest::read(r, player, input, codec)?),
         _ if index == actions.impact => batch.impacts.push(ImpactRequest::read(r, player, codec)?),
         _ if index == actions.faction => batch.faction_requests.push(FactionRequest::read(r, player, build)?),
         _ if Some(index) == actions.dash => batch.dashes.push(DashAction::read(r, player, codec)?),
@@ -161,7 +161,7 @@ fn decode_season2(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Batc
                 for _ in 0..r.byte()? {
                     // Throw clocks are relative until the baseline after the records is known.
                     let index = u16::try_from(r.varint()?).context("input action registry index")?;
-                    read_action(build, &mut r, index, player, i64::from(offset), &mut batch)?;
+                    read_action(build, &mut r, index, player, Checkpoint { sequence, clock: i64::from(offset) }, &mut batch)?;
                 }
             }
         }
@@ -236,7 +236,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         if flags & 64 != 0 {
             for _ in 0..r.byte()? {
                 let index = r.u16()?;
-                read_action(build, &mut r, index, player, clock, &mut batch)?;
+                read_action(build, &mut r, index, player, Checkpoint { sequence, clock }, &mut batch)?;
             }
         }
         r.byte()?; // Record tag.
@@ -456,16 +456,16 @@ impl Played {
 /// projectile itself comes from the throw confirmation. Impacts and faction requests act on the
 /// sender's own world and stay there. Skill cooldowns also stay with their owner: their native
 /// handler updates the receiving client's cooldown manager, regardless of the relayed actor.
-fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, clock: i64) -> anyhow::Result<Option<Echo>> {
+fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, input: Checkpoint) -> anyhow::Result<Option<Echo>> {
     let (actions, codec) = (&build.actions, build.codec);
     Ok(match index {
         _ if index == actions.navigation => Some(NavigationAction::read(r, player, codec)?.echo),
         _ if index == actions.basic => Some(BasicAction::read(r, player, codec)?.echo()),
         _ if index == actions.equip => Some(EquipRequest::read(r, player, codec)?).filter(|request| relayable_equip(build, request)).map(|request| request.echo),
         _ if index == actions.weapon => Some(WeaponAction::read(r, player, codec)?.presentation),
-        _ if index == actions.throw => Some(ThrowRequest::read(r, player, clock, codec)?.echo),
+        _ if index == actions.throw => Some(ThrowRequest::read(r, player, input, codec)?.echo),
         _ => {
-            read_action(build, r, index, player, clock, &mut Batch::default())?;
+            read_action(build, r, index, player, input, &mut Batch::default())?;
             None
         }
     })
@@ -548,7 +548,7 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
             let mut actions = Vec::new();
             for _ in 0..r.byte()? {
                 let index = r.u16()?;
-                if let Some(echo) = relayed_action(build, &mut r, index, player, clock)? {
+                if let Some(echo) = relayed_action(build, &mut r, index, player, Checkpoint { sequence, clock })? {
                     actions.push((index, echo));
                 }
             }
@@ -620,7 +620,7 @@ fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &
             let mut actions = Vec::new();
             for _ in 0..r.byte()? {
                 let index = r.u16()?;
-                if let Some(echo) = relayed_action(build, &mut r, index, player, i64::from(offset))? { actions.push((index, echo)); }
+                if let Some(echo) = relayed_action(build, &mut r, index, player, Checkpoint { sequence, clock: i64::from(offset) })? { actions.push((index, echo)); }
             }
             Some(actions)
         } else { None };

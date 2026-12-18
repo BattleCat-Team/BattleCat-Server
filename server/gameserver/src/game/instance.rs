@@ -43,6 +43,8 @@ const MUZZLE_TOLERANCE: f32 = 4.;
 /// Allow for the difference between the client's and server's melee positions.
 const MELEE_TOLERANCE: f32 = 1.5;
 const IMPACT_TOLERANCE: f32 = 4.;
+/// Allows for the difference between the client's barrier mesh and the server's collision panels.
+const MAG_BARRIER_CONTACT_TOLERANCE: f32 = 0.75;
 /// A reported impact lies on its reported flight segment; logged hits lie within a centimetre of it.
 const RAY_TOLERANCE: f32 = 0.05;
 /// Height above a shooter's feet from which the reported shot origin must be reachable.
@@ -468,6 +470,14 @@ fn shot_violation(collision: Option<&Collision>, shooter: &[[f32; 3]], origin: [
     let (start, end) = (ORIGIN_CLEARANCE / range.max(1e-6), (range - IMPACT_CLEARANCE) / range.max(1e-6));
     let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
     (start < end && collision.blocked_beyond_panes(along(start), along(end), Query::Shot)).then_some("through-wall")
+}
+
+fn stopped_at_barrier(ray: &super::actions::ProjectileRay, entity: Id, barrier: &super::skills::Deployment, range: f32) -> bool {
+    let Some(distance) = super::skills::Deployment::reported_distance(ray) else { return false; };
+    let names_barrier = ray.hits.last().map_or_else(|| ray.agents.contains(&entity), |hit| hit.entity == entity);
+    names_barrier && distance <= range
+        && barrier.hit(ray, (distance + MAG_BARRIER_CONTACT_TOLERANCE).min(range))
+            .is_some_and(|(_, panel)| (panel - distance).abs() <= MAG_BARRIER_CONTACT_TOLERANCE)
 }
 
 /// Ultra008's damage waits this long past the dash's travel time (client frame and network slack).
@@ -1652,10 +1662,22 @@ impl Instance {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
             (seat.member.team == Some(team) && seat.member.gameplay.as_ref()?.player.alive()).then_some(remote.entity)
         }).collect();
-        let hostile_barriers: Vec<_> = self.members.iter().filter_map(|seat| {
-            let device = seat.member.gameplay.as_ref()?.player.abilities.deployment?;
-            (device.blocking() && device.team(seat.member.team).is_some_and(|t| t != team)).then_some(device)
-        }).collect();
+        let mut hostile_barriers = Vec::new();
+        let mut friendly_barriers = Vec::new();
+        for (index, seat) in self.members.iter().enumerate() {
+            let Some(device) = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.abilities.deployment)
+                .filter(|device| device.blocking()) else { continue; };
+            let Some(device_team) = device.team(seat.member.team) else { continue; };
+            if device_team != team {
+                hostile_barriers.push(device);
+            } else if self.instances.collision_improvements {
+                let entity = if index == shooter { Some(device.entity) } else {
+                    sender.remotes.get(&seat.member.conn()).and_then(|remote| remote.as_ref()?.deployment_entity(device.instance))
+                };
+                if let Some(entity) = entity { friendly_barriers.push((entity, device)); }
+            }
+        }
+        let max_range = weapon.ranges[2] * (1. + shot.bonus.ranges[2]);
         let mut hits = HashMap::<usize, PlayerHit>::new();
         let mut shield_hits = Vec::new();
         let mut refused = Vec::new();
@@ -1669,9 +1691,12 @@ impl Instance {
                     }
                     continue;
                 }
-                // If the client's raycast stopped on a teammate's body, continue the ray past the teammate
-                // to check for enemies behind them (respecting walls, hostile Mag Barriers, Aegis and shields).
-                let Some(mate_hit) = ray.hits.iter().find(|hit| teammates.contains(&hit.entity)) else {
+                // Continue a ray stopped by a friendly contact, subject to the same world and shield checks.
+                let barrier_contact = friendly_barriers.iter().any(|(entity, barrier)| stopped_at_barrier(ray, *entity, barrier, max_range));
+                let contact = if barrier_contact { Some(ray.end) } else {
+                    ray.hits.iter().find(|hit| teammates.contains(&hit.entity)).map(|hit| hit.impact)
+                };
+                let Some(contact) = contact else {
                     if netcode_debug {
                         self.log_netcode_near_miss(shooter, origin, ray.end, &victims, target_rewind, shooter_rtt, shooter_jitter, shot.action.item_type);
                     }
@@ -1679,13 +1704,14 @@ impl Instance {
                 };
                 let muzzle_offset = trail.iter().map(|&at| distance(origin, at)).fold(f32::INFINITY, f32::min);
                 if muzzle_offset > MUZZLE_TOLERANCE { continue; }
+                if barrier_contact && shot_violation(collision, &trail, origin, ray.end, contact).is_some() { continue; }
                 let to_end = [ray.end[0] - origin[0], ray.end[1] - origin[1], ray.end[2] - origin[2]];
                 let len = (to_end[0] * to_end[0] + to_end[1] * to_end[1] + to_end[2] * to_end[2]).sqrt();
                 let dir = if len > 1e-3 { [to_end[0] / len, to_end[1] / len, to_end[2] / len] } else {
-                    let to_mate = [mate_hit.impact[0] - origin[0], mate_hit.impact[1] - origin[1], mate_hit.impact[2] - origin[2]];
-                    let mlen = (to_mate[0] * to_mate[0] + to_mate[1] * to_mate[1] + to_mate[2] * to_mate[2]).sqrt();
+                    let to_contact: [f32; 3] = std::array::from_fn(|axis| contact[axis] - origin[axis]);
+                    let mlen = to_contact.iter().map(|v| v * v).sum::<f32>().sqrt();
                     if mlen <= 1e-3 { continue; }
-                    [to_mate[0] / mlen, to_mate[1] / mlen, to_mate[2] / mlen]
+                    to_contact.map(|v| v / mlen)
                 };
                 let far = [origin[0] + dir[0] * 150., origin[1] + dir[1] * 150., origin[2] + dir[2] * 150.];
                 let mut stop = collision.and_then(|c| c.impact(origin, far, Query::Shot)).map_or(150., |at| distance(origin, at));
@@ -1708,7 +1734,7 @@ impl Instance {
                         }
                     }
                 }
-                let mate_dist = distance(origin, mate_hit.impact);
+                let contact_dist = distance(origin, contact);
                 let mut best: Option<(f32, usize, bool, [f32; 3], TargetPart, u64, bool)> = None;
                 for &(_, enemy_idx, enemy_hard_headed) in &victims {
                     let enemy = &self.members[enemy_idx].member;
@@ -1738,7 +1764,7 @@ impl Instance {
                         let root = b * b - 4. * a * c;
                         if root < 0. { continue; }
                         let near = (-b - root.sqrt()) / (2. * a);
-                        if near <= mate_dist || near >= stop { continue; }
+                        if near <= contact_dist || near >= stop { continue; }
                         let h = origin[1] + dir[1] * near - feet[1];
                         if !(0. ..=body).contains(&h) { continue; }
                         if best.is_some_and(|(d, ..)| near >= d) { continue; }
@@ -1776,6 +1802,7 @@ impl Instance {
                             let rewound = target_player.trail.sample_at(target.server_clock(), target_rewind, target_player.current_pose(target.server_clock()));
                             self.log.event("netcode-shot", json!({
                                 "instance": self.id, "kind": "passthrough", "lagComp": lag_comp,
+                                "surface": if barrier_contact { "friendly-mag-barrier" } else { "teammate" },
                                 "shooter": sender.conn(), "shooterName": sender.admission.player.name,
                                 "victim": target.conn(), "victimName": target.admission.player.name,
                                 "weapon": shot.action.item_type.to_guid(),
@@ -4287,6 +4314,11 @@ impl Instance {
                     let burning = patches.iter().any(|&patch| distance(patch, at) <= fire.patch_radius);
                     (damage > 0. || burning).then_some((index, at, damage, burning))
                 }).collect();
+                if blast && self.instances.netcode_debug {
+                    self.log.event("netcode-firebomb", json!({
+                        "instance": self.id, "conn": conn, "origin": origin, "targets": victims.len(),
+                    }));
+                }
                 for (victim, impact, amount, burning) in victims {
                     if amount > 0. {
                         self.damage_player(source, victim, grenade.weapon(), PlayerHit { origin, impact,
@@ -7992,6 +8024,38 @@ mod tests {
             instance.damage_deployments(2, &shot);
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, after,
                 "the authoritative damage rule uses the changed team immediately");
+
+            instance.instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_collision_improvements(true));
+            instance.members[1].member.team = Some(team::Team::Alpha);
+            instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.deployment = None;
+            let mut stopped = shot.clone();
+            stopped.action.item_type = Id::from_guid("6ACD23B05F5FB90F0003BA1A95C668C2").unwrap(); // M249
+            let ray = &mut stopped.action.rays[0];
+            let origin = ray.origin.unwrap();
+            let direction: [f32; 3] = std::array::from_fn(|axis| (ray.end[axis] - origin[axis]) / 10.);
+            let (_, panel) = deployment.hit(ray, 10.).unwrap();
+            ray.end = std::array::from_fn(|axis| origin[axis] + direction[axis] * panel);
+            let feet = [origin[0], origin[1] - 1., origin[2]];
+            let victim = &mut instance.members[1].member.gameplay.as_mut().unwrap().player;
+            victim.position.position = std::array::from_fn(|axis| feet[axis] + direction[axis] * 8.);
+            victim.trail.clear();
+            for (shooter, entity) in [(2, remote_entity), (0, deployment.entity)] {
+                instance.members[shooter].member.gameplay.as_mut().unwrap().player.position.position = feet;
+                let victim = &mut instance.members[1].member.gameplay.as_mut().unwrap().player;
+                victim.health = 100.;
+                stopped.action.rays[0].agents = vec![entity];
+                instance.damage_players(shooter, &stopped);
+                assert!(instance.members[1].member.health() < 100, "a confirmed contact crosses the shooter's or ally's Mag Barrier");
+            }
+            instance.members[1].member.gameplay.as_mut().unwrap().player.health = 100.;
+            stopped.action.rays[0].agents = vec![remote_entity];
+            stopped.action.rays[0].end = std::array::from_fn(|axis| origin[axis] + direction[axis] * (panel - 2.));
+            instance.damage_players(2, &stopped);
+            assert_eq!(instance.members[1].member.health(), 100, "a broad-phase candidate alone never extends a miss");
+            stopped.action.rays[0].end = std::array::from_fn(|axis| origin[axis] + direction[axis] * panel);
+            instance.members[0].member.team = Some(team::Team::Alpha);
+            instance.damage_players(2, &stopped);
+            assert_eq!(instance.members[1].member.health(), 100, "a hostile Mag Barrier still stops the round");
         }
     }
 

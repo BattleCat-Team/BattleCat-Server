@@ -609,7 +609,22 @@ impl Gameplay {
                 player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
             }
             let raw_input_clock = checkpoint.map_or(clock as i64, |cp| cp.clock);
-            echoes.extend(player.abilities.on_throws_at(build, &mut player.inventory, &throws, ids, server_clock, clock, raw_input_clock, player.position.position));
+            let position = player.position.position;
+            let last_input = player.input;
+            let origin = player.origin;
+            let can_move = player.position_correction.is_none() && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed);
+            let firebomb_position = |request: &super::actions::ThrowRequest| {
+                // Use the movement up to the throw, rather than a later position from the same batch.
+                // Preview the normal movement check without spending the live budget twice.
+                let at_throw = input::Checkpoint { sequence: request.input_sequence, clock: request.input_clock };
+                let reported = can_move.then(|| batch.world_position(last_input, at_throw, origin)).flatten();
+                reported.filter(|&at| {
+                    let mut budget = *movement_budget;
+                    budget.spend(position, at, server_clock) == Movement::Plausible
+                }).unwrap_or(position)
+            };
+            echoes.extend(player.abilities.on_throws_at(build, &mut player.inventory, &throws, ids, server_clock,
+                clock, raw_input_clock, position, firebomb_position));
             for request in &batch.equip_requests {
                 if request.action == 3 && request.slot == 9
                     && player.inventory.ability() == Some((request.item, request.item_type))
@@ -1391,6 +1406,39 @@ mod tests {
             assert_eq!(practice.player.abilities.equipped.unwrap().instance, request.instance);
             assert!(practice.player.abilities.ultra_refill.is_none());
             assert!(practice.player.on_skill_start(build, &request, &mut table, 2001).is_none(), "duplicate packets cannot restart a graph");
+        }
+    }
+
+    #[test]
+    fn a_moving_firebomb_uses_the_pose_at_the_throw_record() {
+        use super::super::bots::record::{self, Action, BotThrow, Record};
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-firebomb-throw-input")).unwrap();
+        let request = input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        for (throw_x, expected_x) in [(2., 2.), (100., 0.)] {
+            let mut game = playing();
+            let mut table = ids();
+            game.player.position.position = [10., 4., 20.];
+            game.player.origin = game.player.position.position;
+            game.player.inventory = Inventory::starting_at(request.item.low);
+            let faction = content::get().faction(0).unwrap();
+            game.player.inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut table);
+            let records = [
+                Record { sequence: 10, clock: 1000, stick: [0; 4], heading: 0., pitch: 0,
+                    offset: [throw_x, 0., 0.], state: 0, actions: vec![Action::Throw(BotThrow {
+                        sequence: request.echo.sequence, item: request.item, object_ids: request.object_ids,
+                        origin: request.origin, direction: request.direction, landing: request.end.position,
+                        landing_rotation: request.landing_rotation, normal: request.end.normal, started_at: request.started_at,
+                        fuse_ms: request.fuse_ms, flight_ms: request.end.elapsed_ms, variant: request.variant, counter: request.counter,
+                    })] },
+                Record { sequence: 11, clock: 1016, stick: [0; 4], heading: 0., pitch: 0,
+                    offset: [3., 0., 0.], state: 0, actions: Vec::new() },
+            ];
+            let body = record::batch(build, &records, &game.player.inventory);
+            game.on_input(build, &body, &mut table, 1000).unwrap();
+            let grenade = game.player.abilities.grenades[0].grenade;
+            assert_eq!(grenade.position(), [10. + expected_x, 4., 20.]);
+            assert_eq!(game.player.position.position, [13., 4., 20.], "the later movement is still processed");
         }
     }
 
