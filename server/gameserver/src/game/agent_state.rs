@@ -80,6 +80,38 @@ impl AgentState {
     }
 }
 
+/// Attribute-bonus type `Percentage` (enum: `FlatValue = 0, Modifier = 1, Percentage = 2`).
+const BONUS_PERCENTAGE: u8 = 2;
+
+/// Replicates server-side attribute bonuses to `entity` via `health_snapshot` part 1
+/// (`sub_7FF72C8404F0` -> `sub_7FF72C3F7A40`, serialized by `sub_7FF72D37B9F0`).
+/// `SkillScript:AddAttributeBonus` is server-only on the client, so passives like Highwaymen's
+/// Revved Reload need their `WeaponRPMModBonus` / `WeaponReloadTimeMSModBonus` bonuses replicated
+/// explicitly. Sending `0.0` for an existing `(source, attribute)` removes it in `sub_7FF72D4BA330`.
+pub fn attribute_bonuses(build: &Build, entity: Id, source: Id, bonuses: &[(Id, f32)], ids: &mut IdTable) -> Vec<u8> {
+    let mut to_announce = Vec::with_capacity(bonuses.len() + 2);
+    to_announce.push(entity);
+    to_announce.push(source);
+    to_announce.extend(bonuses.iter().map(|&(attr, _)| attr));
+    let mut frames = super::events::announce(build, ids, &to_announce);
+    let mut w = Writer::with_ids(ids);
+    w.id(entity);
+    w.byte(1);
+    w.uint(0);
+    w.uint(1);
+    w.id(source);
+    w.uint(u32::try_from(bonuses.len()).expect("attribute bonus count"));
+    for &(attribute, value) in bonuses {
+        w.id(attribute);
+        w.byte(BONUS_PERCENTAGE);
+        w.boolean(false);
+        w.float(value);
+    }
+    w.uint(0);
+    frames.extend(w.into_message(build.events.health_snapshot));
+    frames
+}
+
 /// The report a client sends as it starts reloading: the reload bit with the weapon's clip and reserve.
 pub fn reload_report(player: Id, clip: i32, reserve: i32) -> Vec<u8> {
     let mut w = Writer::default();
@@ -317,5 +349,36 @@ mod tests {
         assert_eq!(windup_report(LOCAL_PLAYER, (false, false), (true, true)), captured("020182108210"));
         assert_eq!(windup_report(LOCAL_PLAYER, (true, true), (false, true)), captured("02010200"));
         assert_eq!(windup_report(LOCAL_PLAYER, (false, true), (false, false)), captured("0201801000"));
+    }
+
+    #[test]
+    fn attribute_bonuses_encodes_percentage_entries_in_part_one() {
+        let source = Id::from_guid("D6785269615CB33D0006A48CDDB993DD").unwrap();
+        let rpm = Id::from_guid("43A2C97052209A23000004DC3D85D0C7").unwrap();
+        let reload = Id::from_guid("43A2C97052209A23000004DB8AF701B4").unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, source, rpm, reload]);
+        for build in [season2(), season3()] {
+            let bytes = attribute_bonuses(build, LOCAL_PLAYER, source, &[(rpm, 0.075), (reload, 0.15)], &mut ids);
+            let message = Message::parse(&bytes).unwrap();
+            assert_eq!(message.opcode, build.events.health_snapshot);
+            let mut r = Reader::new(&message.body);
+            assert_eq!(r.uint().unwrap(), ids.index(LOCAL_PLAYER).unwrap());
+            assert_eq!(r.byte().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), 0);
+            assert_eq!(r.uint().unwrap(), 1);
+            assert_eq!(r.uint().unwrap(), ids.index(source).unwrap());
+            assert_eq!(r.uint().unwrap(), 2);
+            assert_eq!(r.uint().unwrap(), ids.index(rpm).unwrap());
+            assert_eq!(r.byte().unwrap(), 2);
+            assert!(!r.boolean().unwrap());
+            assert_eq!(r.f32().unwrap(), 0.075);
+            assert_eq!(r.uint().unwrap(), ids.index(reload).unwrap());
+            assert_eq!(r.byte().unwrap(), 2);
+            assert!(!r.boolean().unwrap());
+            assert_eq!(r.f32().unwrap(), 0.15);
+            assert_eq!(r.uint().unwrap(), 0);
+            r.finish().unwrap();
+        }
     }
 }

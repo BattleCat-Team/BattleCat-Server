@@ -484,9 +484,9 @@ const SURVIVE_DURATION: usize = 44;
 const GAME_MODE_OBJECTIVES: usize = 58;
 const RESULT_STATS: usize = 59;
 
-/// Players best first: most kills, then most damage, then fewest deaths. The best player is the MVP once they killed.
+/// Players best first by match score, with combat stats breaking ties.
 pub(super) fn rank(stats: &super::match_roster::Stats) -> impl Ord + use<> {
-    (std::cmp::Reverse(stats.kills), std::cmp::Reverse(stats.damage), stats.deaths)
+    (std::cmp::Reverse(stats.score), std::cmp::Reverse(stats.kills), std::cmp::Reverse(stats.damage), stats.deaths)
 }
 
 /// The match result the post-game screens list (S3 285, retained by `115a570`; S2 281). The top-level personal bests
@@ -716,6 +716,17 @@ mod tests {
         }
         let draw = crate::wire::Message::parse(&match_winners(crate::build::season3(), &[])).unwrap();
         assert_eq!(draw.body, vec![0, 0], "the bools pack into one byte");
+    }
+
+    #[test]
+    fn mvp_ranks_total_score_ahead_of_kills_and_damage() {
+        use super::super::match_roster::Stats;
+        let more_kills = Stats { score: 800, kills: 8, damage: 900, deaths: 1, ..Stats::default() };
+        let more_score = Stats { score: 1100, kills: 5, damage: 670, deaths: 4, ..Stats::default() };
+        assert!(rank(&more_score) < rank(&more_kills));
+
+        let tied_score = Stats { score: more_kills.score, ..more_score };
+        assert!(rank(&more_kills) < rank(&tied_score));
     }
 
     #[test]

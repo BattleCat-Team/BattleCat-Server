@@ -53,7 +53,7 @@ mod weapon_drops;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::Context;
 use serde_json::json;
@@ -77,7 +77,6 @@ use world::{World, WorldKind};
 /// client's input and this request is allowed for, as for shot origins.
 const CAMERA_HEIGHT: f32 = 1.55;
 const CAMERA_TOLERANCE: f32 = 4.;
-const ESCORT_SELECTION_RESEND_MS: u64 = 1000;
 
 pub struct ClientEvent {
     pub stream_type: u16,
@@ -163,8 +162,6 @@ pub struct Member {
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
     overtime_active: bool,
-    /// Next selection resend for an Escort late joiner who has yet to deploy.
-    escort_join_selection_at: Option<u64>,
     /// This client has received the payload NPC and still needs its spline.
     escort_spline_pending: bool,
     /// The client has reported a completed spawn or acknowledged an authoritative respawn.
@@ -266,7 +263,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, escort_join_selection_at: None,
+            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -451,10 +448,6 @@ impl Member {
     fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
         use match_info::GameModeState::*;
         let playing = snapshot.state == InGame;
-        if self.escort_join_selection_at.is_some() && matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) {
-            return ("match-state", Vec::new());
-        }
-        self.escort_join_selection_at = None;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
         gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
         gameplay.match_started = playing;
@@ -470,13 +463,6 @@ impl Member {
             frames.extend(match_info::game_mode_overtime(self.build, snapshot.overtime));
         }
         (label, frames)
-    }
-
-    fn escort_join_selection(&self) -> match_world::Snapshot {
-        let state = match_info::GameModeState::FactionAndLoadoutSelection;
-        let plan = self.match_plan().expect("an Escort member has a match plan");
-        match_world::Snapshot { state, duration: Duration::from_millis(plan.rules.state_durations_ms[state as usize]),
-            elapsed: Duration::ZERO, paused: false, overtime: None }
     }
 
     /// Where this player's S3 input positions are measured from.
@@ -661,16 +647,10 @@ impl Member {
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
         let gameplay = self.gameplay.as_mut()?;
-        let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        let frames = gameplay.tick(self.build, &mut self.ids, server_clock);
         if self.brain.is_some() {
             let player = &mut gameplay.player;
             player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids, server_clock);
-        }
-        // The client can receive the first selection state before its world UI is listening,
-        // and may auto-send a default loadout before picking a faction/character.
-        if self.escort_join_selection_at.is_some_and(|next| server_clock >= next) && !gameplay.placed() {
-            self.escort_join_selection_at = Some(server_clock + ESCORT_SELECTION_RESEND_MS);
-            frames.extend(match_info::match_clock(self.build, &self.escort_join_selection()));
         }
         if !frames.is_empty() {
             return Some((self.gameplay_label("practice-tick", "match-tick"), frames));
@@ -1227,7 +1207,7 @@ mod tests {
             assert_ne!(game.player.position, plan.spawn);
             assert!(game.player.position_correction.is_none());
             let before = game.player.clone();
-            assert!(member.handle(&completed, 3).is_none(), "completion records the finished native transition");
+            assert_eq!(member.handle(&completed, 3).is_some(), build.events.release_control.is_some(), "completion records the finished native transition");
             assert_eq!(member.gameplay.as_ref().unwrap().player, before, "completion cannot rebase or refill a second time");
             assert!(member.handle(&completed, 4).is_none());
             assert!(member.gameplay.as_ref().unwrap().player.position_correction.is_none());

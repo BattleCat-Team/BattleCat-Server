@@ -16,6 +16,7 @@ pub struct ThrowRequest {
     pub started_at: i64,
     /// Time of the containing input record; the native projectile clock has another epoch.
     pub input_clock: i64,
+    pub input_sequence: i32,
     pub fuse_ms: i64,
     pub end: TrajectoryEnd,
     /// The stand-in's final yaw, pitch and roll, in radians.
@@ -35,7 +36,7 @@ pub struct TrajectoryEnd {
 }
 
 impl ThrowRequest {
-    pub fn read(r: &mut Reader, player: Id, input_clock: i64, codec: Codec) -> anyhow::Result<Self> {
+    pub fn read(r: &mut Reader, player: Id, input: crate::game::input::Checkpoint, codec: Codec) -> anyhow::Result<Self> {
         let mut f = Recorder::new(r, codec);
         let sequence = f.base(player)?;
         ensure!(f.id()? == player, "throw request targets a different player");
@@ -75,7 +76,8 @@ impl ThrowRequest {
         let landing_rotation = f.vec3()?;
         let vectors = match codec { Codec::Season2 => 1, Codec::Season3 => 2 };
         for _ in 0..vectors { f.vec3()?; }
-        Ok(Self { item, object_ids, origin, direction, started_at, input_clock, fuse_ms, end: end.expect("nonempty trajectory"), landing_rotation, variant, counter, path_points,
+        Ok(Self { item, object_ids, origin, direction, started_at, input_clock: input.clock, input_sequence: input.sequence,
+            fuse_ms, end: end.expect("nonempty trajectory"), landing_rotation, variant, counter, path_points,
             echo: Echo { sequence, fields: f.fields } })
     }
 

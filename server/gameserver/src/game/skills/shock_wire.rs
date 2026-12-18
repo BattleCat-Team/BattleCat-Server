@@ -240,6 +240,10 @@ impl ShockWireState {
         Ok(Some((config.equip_script, cooldown)))
     }
 
+    pub fn has_pending_raycasts(&self) -> bool {
+        !self.pending_raycast.is_empty()
+    }
+
     /// Resolves queued `WaitForSource("Server")` ground raycasts (`player_pos + (0,1,0)` down to `player_pos - (0,100,0)`).
     pub fn resolve_raycasts(&mut self, build: &Build, collision: Option<&Collision>, ids: &IdTable) -> Vec<u8> {
         let mut frames = Vec::new();

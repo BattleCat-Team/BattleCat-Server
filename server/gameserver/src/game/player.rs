@@ -46,6 +46,8 @@ pub struct Player {
     /// Kills in this life, for the Kill Streak bonus.
     pub(super) streak: i32,
     pub(super) revved_kills: u32,
+    /// Last `(rpm, reload)` Revved Reload attribute bonuses replicated to this player's client.
+    revved_applied: (f32, f32),
     pub(super) ads_destroyed_gadgets: i32,
     next_melee: u64,
     /// The running "you were detected" warning graph.
@@ -140,7 +142,7 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), sprinting: false, streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), sprinting: false, streak: 0, revved_kills: 0, revved_applied: (0., 0.), ads_destroyed_gadgets: 0, next_melee: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
             respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
@@ -404,6 +406,7 @@ impl Player {
         self.trail.clear();
         self.streak = 0;
         self.revved_kills = 0;
+        frames.extend(self.sync_revved(build, ids));
         self.attackers.clear();
         self.incarnation += 1;
         Ok(frames)
@@ -457,6 +460,25 @@ impl Player {
         self.applied.and_then(|applied| build.revved.get(&applied.faction)).map_or(0., |revved| revved.rpm(self.revved_kills, signature))
     }
 
+    /// The Rev Meter's reload-speed bonus.
+    pub(super) fn revved_reload(&self, build: &Build) -> f32 {
+        self.applied.and_then(|applied| build.revved.get(&applied.faction)).map_or(0., |revved| revved.reload(self.revved_kills))
+    }
+
+    /// Replicates Highwaymen's Revved Reload `WeaponRPMModBonus` and `WeaponReloadTimeMSModBonus`
+    /// attribute bonuses to this player's client whenever the active tier or held signature weapon changes.
+    pub(super) fn sync_revved(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        const WEAPON_RPM_MOD_BONUS: Id = Id { low: 0x43A2_C970_5220_9A23, high: 0x0000_04DC_3D85_D0C7 };
+        const WEAPON_RELOAD_TIME_MOD_BONUS: Id = Id { low: 0x43A2_C970_5220_9A23, high: 0x0000_04DB_8AF7_01B4 };
+        const REVVED_BONUS_SOURCE: Id = Id { low: 0xD678_5269_615C_B33D, high: 0x0006_A48C_DDB9_93DD };
+        let signature = self.abilities.equipped.is_some();
+        let wanted = (self.revved_rpm(build, signature), self.revved_reload(build));
+        if wanted == self.revved_applied { return Vec::new(); }
+        self.revved_applied = wanted;
+        super::agent_state::attribute_bonuses(build, LOCAL_PLAYER, REVVED_BONUS_SOURCE,
+            &[(WEAPON_RPM_MOD_BONUS, wanted.0), (WEAPON_RELOAD_TIME_MOD_BONUS, wanted.1)], ids)
+    }
+
     /// Grant skills before confirming faction, character and outfit with immediate actions.
     /// Only changed selections are sent.
     pub fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
@@ -469,7 +491,10 @@ impl Player {
         }
         let mut frames = Vec::new();
         let faction_changed = previous.is_none_or(|applied| applied.faction != faction);
-        if faction_changed { self.revved_kills = 0; }
+        if faction_changed {
+            self.revved_kills = 0;
+            frames.extend(self.sync_revved(build, ids));
+        }
         let skills_changed = previous.is_none_or(|applied| (applied.faction, applied.ability) != (faction, ability));
         let character_changed = wanted.character.filter(|&character| previous.is_none_or(|applied| applied.character != Some(character)));
         if skills_changed {
