@@ -9,6 +9,7 @@ const DATA = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "c
 const AMMO = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/ammo.json"), "utf8"));
 const UID = /^[0-9A-F]{32}$/u;
 const CHARACTER_XP = DATA.characterXp;
+const MASTERY_CHALLENGES = DATA.weaponMastery.challengeGroups;
 /// Only real primary/secondary firearms (those with a weaponGroup in ammo.json) track weapon XP and levels.
 const TRACKABLE_WEAPONS = new Set(
   Object.entries(AMMO.weapons).filter(([, weapon]) => Boolean(weapon.weaponGroup)).map(([uid]) => uid)
@@ -346,8 +347,10 @@ export function createProgression(auth, inventory = null) {
     const row = loadRow(profileId);
     const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
     const statHistory = JSON.parse(row.stat_history || "[]");
+    const weaponProgressions = auth.weaponProgressions(profileId);
+    unlockChallengeSkins(profileId, weaponProgressions);
     const weapons = Object.fromEntries(
-      auth.weaponProgressions(profileId)
+      weaponProgressions
         .filter(({ weapon_uid }) => TRACKABLE_WEAPONS.has(weapon_uid))
         .map(({ weapon_uid, xp, level }) => [weapon_uid, { xp, level }])
     );
@@ -420,6 +423,31 @@ export function createProgression(auth, inventory = null) {
     const rewards = DATA.weaponMastery.weapons[weaponUid];
     if (!rewards) return [];
     const unlocked = rewards.filter((entry) => newLevel >= entry.weaponLevel).map((entry) => entry.storeUid);
+    if (unlocked.length) auth.grantItems(profileId, unlocked);
+    return unlocked;
+  }
+
+  function unlockChallengeSkins(profileId, progressions) {
+    const levels = new Map(progressions.map(({ weapon_uid, level }) => [weapon_uid, level]));
+    const classCounts = new Map();
+    for (const [weapon, level] of levels) {
+      const group = AMMO.weapons[weapon]?.weaponGroup;
+      if (group && level >= MASTERY_CHALLENGES.weaponClassLevel) {
+        classCounts.set(group, (classCounts.get(group) ?? 0) + 1);
+      }
+    }
+    const earned = [];
+    for (const [weapon, level] of levels) {
+      for (const challenge of MASTERY_CHALLENGES.weapons[weapon] ?? []) {
+        if (level >= challenge.level && Object.keys(challenge.classChallengeUids).every((group) =>
+          (classCounts.get(group) ?? 0) >= MASTERY_CHALLENGES.requirements[group])) {
+          earned.push(challenge.storeUid);
+        }
+      }
+    }
+    if (!earned.length) return [];
+    const owned = new Set(auth.inventory(profileId).map(({ store_uid }) => store_uid));
+    const unlocked = earned.filter((uid) => !owned.has(uid));
     if (unlocked.length) auth.grantItems(profileId, unlocked);
     return unlocked;
   }
@@ -569,6 +597,7 @@ export function createProgression(auth, inventory = null) {
       const levelAfter = weaponLevelFromXp(xpAfter);
       auth.saveWeaponProgressions(id, [{ weapon_uid: weaponUid, xp: xpAfter, level: levelAfter }]);
       const unlocked = unlockMasterySkins(id, weaponUid, levelAfter);
+      unlocked.push(...unlockChallengeSkins(id, auth.weaponProgressions(id)));
       return { weaponUid, xpBefore, levelBefore, xpAfter, levelAfter, unlocked };
     },
 
@@ -687,7 +716,10 @@ export function createProgression(auth, inventory = null) {
         weaponUpdates.push({ weaponUid, xpBefore: wXpBefore, levelBefore: wLevelBefore, xpAfter: wXpAfter, levelAfter: wLevelAfter });
         newlyUnlocked.push(...unlockMasterySkins(id, weaponUid, wLevelAfter));
       }
-      if (toSave.length) auth.saveWeaponProgressions(id, toSave);
+      if (toSave.length) {
+        auth.saveWeaponProgressions(id, toSave);
+        newlyUnlocked.push(...unlockChallengeSkins(id, auth.weaponProgressions(id)));
+      }
 
       // Evaluate badges & custom stat deltas
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));

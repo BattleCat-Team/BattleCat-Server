@@ -60,8 +60,9 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let game_session = verified.game_session_id;
     let profile = admission.player.profile.clone();
     server.backend.check_session(&session, &profile, &build.app_build_id).await?;
+    let progression = server.backend.progression(&profile, &build.app_build_id).await?;
     let mut player = server.backend.player(&profile, &build.app_build_id).await?;
-    player.progression = server.backend.progression(&profile, &build.app_build_id).await?;
+    player.progression = progression;
     let plan = match admission.match_id {
         Some(id) => Some(crate::game::match_world::Plan::admit(build, id, verified.r#match.context("missing match placement")?)?),
         None => None,

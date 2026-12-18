@@ -210,17 +210,17 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     }
 }
 
-/// S3 index, among the +4008 collections, of the (int value, int type) list whose type-1 entry is the
-/// character mastery tier (record +392, read by `221bc90` for Get Character Max Level `1085ed0`).
-const MASTERY_TIER_COLLECTION: usize = 16;
+/// S3 (value, type) lists read by the client's weapon and character mastery accessors.
+const WEAPON_MASTERY_TIER_COLLECTION: usize = 15;
+const CHARACTER_MASTERY_TIER_COLLECTION: usize = 16;
 
 /// The local player's record update (S3 event 477, handler `17fc560` -> `2263a40`). It replaces the
 /// whole record the client first copies from WorldInfo's feature rollout, so it repeats those switches
-/// and adds the character mastery tier; the codec (`2177e00`) ends with two packed bools.
+/// and adds the mastery tiers; the codec (`2177e00`) ends with two packed bools.
 pub fn player_record(build: &Build, menu: bool) -> Vec<u8> {
     let Some(opcode) = build.events.player_record else { return Vec::new(); };
     let mut w = Writer::default();
-    rollout_record(&mut w, &build.world_info, menu, Some(crate::game::progression::CHARACTER_MASTERY_TIER));
+    rollout_record(&mut w, &build.world_info, menu, true);
     w.boolean(false);
     w.boolean(false);
     w.into_message(opcode)
@@ -228,10 +228,10 @@ pub fn player_record(build: &Build, menu: bool) -> Vec<u8> {
 
 // Current world switches override the UbiServices base values.
 fn feature_rollout(w: &mut Writer, layout: &WorldInfoLayout, menu: bool) {
-    rollout_record(w, layout, menu, None);
+    rollout_record(w, layout, menu, false);
 }
 
-fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, mastery_tier: Option<i32>) {
+fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, mastery_tiers: bool) {
     // KillSwitchState: Missing 0, Enabled 1, Disabled 2, Hidden 3; ZigZag in both native codecs.
     let switches: Vec<(&String, i32)> = if menu {
         layout.menu_switches.iter().chain(&layout.enabled_switches).map(|switch| (switch, 1))
@@ -247,13 +247,17 @@ fn rollout_record(w: &mut Writer, layout: &WorldInfoLayout, menu: bool, mastery_
         w.int(state);
     }
     for collection in 1..layout.collections_4008 {
-        match mastery_tier {
-            Some(tier) if collection == MASTERY_TIER_COLLECTION => {
-                w.uint(1);
-                w.int(tier);
-                w.int(1); // Type 1: character mastery tier.
-            }
-            _ => w.uint(0),
+        let tier = match collection {
+            WEAPON_MASTERY_TIER_COLLECTION if mastery_tiers => Some(crate::game::progression::WEAPON_MASTERY_TIER),
+            CHARACTER_MASTERY_TIER_COLLECTION if mastery_tiers => Some(crate::game::progression::CHARACTER_MASTERY_TIER),
+            _ => None,
+        };
+        if let Some(tier) = tier {
+            w.uint(1);
+            w.int(tier);
+            w.int(1);
+        } else {
+            w.uint(0);
         }
     }
 }
@@ -460,20 +464,25 @@ mod tests {
     }
 
     #[test]
-    fn player_record_repeats_the_menu_switches_and_adds_the_mastery_tier() {
+    fn player_record_repeats_the_menu_switches_and_adds_the_mastery_tiers() {
         let build = crate::build::season3();
         let mut frames = crate::wire::FrameReader::default();
         frames.push(&player_record(&build, true));
         let message = crate::wire::Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
         assert_eq!(message.opcode, 477);
         let native = fixture!("season3-menu-feature-rollout");
-        // Native rollout bytes, with collection 16 holding (tier 3, type 1), then two packed bools.
-        let mut expected = Writer::default();
-        rollout_record(&mut expected, &build.world_info, true, Some(3));
-        let expected = expected.into_bytes();
-        assert_eq!(expected.len(), native.len() + 2);
-        assert_eq!(&message.body[..expected.len()], &expected[..]);
-        assert_eq!(message.body.len(), expected.len() + 1);
+        let mut r = Reader::new(&native);
+        r.string(64).unwrap();
+        for _ in 0..r.uint().unwrap() {
+            r.string(128).unwrap();
+            r.int().unwrap();
+        }
+        let at = r.position() + 14;
+        let mut expected = native[..at].to_vec();
+        expected.extend([1, 14, 2, 1, 6, 2]); // Collections 15 and 16 carry (7, 1) and (3, 1).
+        expected.extend_from_slice(&native[at + 2..]);
+        expected.push(0); // Two false flags share a byte.
+        assert_eq!(message.body, expected);
         assert!(player_record(&crate::build::season2(), true).is_empty());
     }
 

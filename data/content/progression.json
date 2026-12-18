@@ -86,6 +86,812 @@
         "name": "Obsidian"
       }
     ],
+    "challengeGroups": {
+      "weaponClassLevel": 400,
+      "requirements": {
+        "AssaultRifle": 4,
+        "SubMachinegun": 4,
+        "Shotgun": 3,
+        "LightMachinegun": 3,
+        "Rifle": 2,
+        "SniperRifle": 2,
+        "Pistol": 5
+      },
+      "weapons": {
+        "1D0A189864A6F5170008BFA9F472FFC8": [
+          {
+            "groupUid": "01C1769F67047D540002C501F36BD96A",
+            "storeUid": "091EC91865BD4B3A000238F21F1CFDFC",
+            "level": 500,
+            "levelChallengeUid": "01C1769F67047D930002C50ADFF64CAF",
+            "classChallengeUids": {
+              "AssaultRifle": "01C1769F67047D930002C5023FC31E1D",
+              "SubMachinegun": "01C1769F67047D930002C5032A1569B5",
+              "Shotgun": "01C1769F67047D930002C5048ECAAE98",
+              "LightMachinegun": "01C1769F67047D930002C50523C796A2",
+              "Rifle": "01C1769F67047D930002C50604D35731",
+              "SniperRifle": "01C1769F67047D930002C507850ACEDF",
+              "Pistol": "01C1769F67047D930002C5085E6F0E88"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B0FC60002C58DCCECEF93",
+            "storeUid": "071A892D66EC5AE30002C3AF8B4DFB2A",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B10A00002C593A1BAECC9",
+            "classChallengeUids": {}
+          }
+        ],
+        "694566366196C7620002DF68CCF14EE3": [
+          {
+            "groupUid": "9B1FC55366C8D9E700030AF773A5C65E",
+            "storeUid": "B335510964C8DE140002BFC08560ECE8",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90DAB0002C635D3CA7C80",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90DAB0002C62C2F0DBF2F",
+              "SubMachinegun": "61060A6966C90DAB0002C62DE3784A8F",
+              "Shotgun": "61060A6966C90DAB0002C62EAAE0E6DC",
+              "LightMachinegun": "61060A6966C90DAB0002C62F53AA95B0",
+              "Rifle": "61060A6966C90DAB0002C630111CAC2D",
+              "SniperRifle": "61060A6966C90DAB0002C6313011B0B3",
+              "Pistol": "61060A6966C90DAB0002C6329D6A666B"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B3F4D0002C53201C6D5E2",
+            "storeUid": "B33551096463760B00016982BE11E6B6",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B3FDF0002C537BAC286E0",
+            "classChallengeUids": {}
+          }
+        ],
+        "6945663662BF2FD10002E378F644CE65": [
+          {
+            "groupUid": "9B1FC55366C8DAB400030AFCD771C135",
+            "storeUid": "091EC91865BD4B490002C09CD779B202",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C914F80002C6D5A56DFFC2",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C9148A0002C6C8DC7F4B7B",
+              "SubMachinegun": "61060A6966C9148A0002C6C9977950AF",
+              "Shotgun": "61060A6966C9148A0002C6CADD6E44D5",
+              "LightMachinegun": "61060A6966C9148A0002C6CB1A56D762",
+              "Rifle": "61060A6966C9148A0002C6CC3C5463C0",
+              "SniperRifle": "61060A6966C9148A0002C6CD61F5B0CD",
+              "Pistol": "61060A6966C9148A0002C6CECE1218CA"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B477B0002C56CC03E8E7B",
+            "storeUid": "B33551096463760D00018CD8DCC76E33",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B48440002C570ABFE7DF1",
+            "classChallengeUids": {}
+          }
+        ],
+        "69456636644C4637000FCDFED5554D86": [
+          {
+            "groupUid": "9B1FC55366C8DAC300030AFD3F500B17",
+            "storeUid": "091EC91865BD4B540002C0A424B6373F",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C91BE70002C792D5BE5C17",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C91BE70002C7893276EB61",
+              "SubMachinegun": "61060A6966C91BE70002C78A5CFE08F7",
+              "Shotgun": "61060A6966C91BE70002C78BE1966A87",
+              "LightMachinegun": "61060A6966C91BE70002C78CEDB55CE8",
+              "Rifle": "61060A6966C91BE70002C78D681D8FDC",
+              "SniperRifle": "61060A6966C91BE70002C78EC4088B98",
+              "Pistol": "61060A6966C91BE70002C78F969803CC"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B4E0A0002C5A95894F01F",
+            "storeUid": "B3355109646376100001BC4A93C7231C",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B4E710002C5AD2EBE28F3",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05E44B0A5000813F7AE5F5875": [
+          {
+            "groupUid": "9B1FC55366C8D89F00030AE201EB112D",
+            "storeUid": "B335510964C8DE000002BFB341A8940E",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C8FCCE0002C4D29F9A4E7D",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C8FCCE0002C4C9E9594197",
+              "SubMachinegun": "61060A6966C8FCCE0002C4CA4B2F8847",
+              "Shotgun": "61060A6966C8FCCE0002C4CBE0890FC4",
+              "LightMachinegun": "61060A6966C8FCCE0002C4CC17184B86",
+              "Rifle": "61060A6966C8FCCE0002C4CD346EE50B",
+              "SniperRifle": "61060A6966C8FCCE0002C4CE03343E71",
+              "Pistol": "61060A6966C8FCCE0002C4CFAB6BE6FC"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671AFCB80002C52C8BC5FED2",
+            "storeUid": "0932610664625CB50000DCDD2EF26616",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671AFDDF0002C53033819A8A",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFC45A000330FD32B42D10": [
+          {
+            "groupUid": "9B1FC55366C8D88800030AE0E3510AA1",
+            "storeUid": "B335510964C8DDFD0002BFB1050C1625",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C8E99B0002C532E396D2B2",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C8E3B70002C51A3F24BBF2",
+              "SubMachinegun": "61060A6966C8E4D00002C51BBD8D6A4A",
+              "Shotgun": "61060A6966C8E4D00002C51C4E2CE08A",
+              "LightMachinegun": "61060A6966C8E4D00002C51D2A0FC175",
+              "Rifle": "61060A6966C8E4D00002C51E30EE14ED",
+              "SniperRifle": "61060A6966C8E4D00002C51FE6E7F780",
+              "Pistol": "61060A6966C8E4D00002C520CFE67366"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671AF7AC0002C5150A22FCEC",
+            "storeUid": "0932610664625CB40000DCDB8890AE65",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671AF9BF0002C520867589CB",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFC6A500033109DC46488C": [
+          {
+            "groupUid": "9B1FC55366C8D89100030AE1D5E49062",
+            "storeUid": "B335510964C8DDFF0002BFB236208509",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C8F7910002C4B5A754444D",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C8F5CF0002C4A9354AADE2",
+              "SubMachinegun": "61060A6966C8F6560002C4AAE4A306BA",
+              "Shotgun": "61060A6966C8F7090002C4AD039EB45D",
+              "LightMachinegun": "61060A6966C8F7090002C4AEFFF4F442",
+              "Rifle": "61060A6966C8F7090002C4AF39C2C639",
+              "SniperRifle": "61060A6966C8F7090002C4B083A0F190",
+              "Pistol": "61060A6966C8F7090002C4B1756A81E5"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671AFB5A0002C524816AD1AF",
+            "storeUid": "0932610664625CB40000DCDC1DBA72E4",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671AFC370002C528E1481B68",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFD209000331287BAEF969": [
+          {
+            "groupUid": "9B1FC55366C8D8F300030AE5E53D7107",
+            "storeUid": "B335510964C8DE160002BFC335B78F28",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90FF90002C6687A1BFF31",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90FF90002C65F1732E020",
+              "SubMachinegun": "61060A6966C90FF90002C660CD387D69",
+              "Shotgun": "61060A6966C90FF90002C66162BF6EA6",
+              "LightMachinegun": "61060A6966C90FF90002C66293718486",
+              "Rifle": "61060A6966C90FF90002C66313C24528",
+              "SniperRifle": "61060A6966C90FF90002C6641D1FA10C",
+              "Pistol": "61060A6966C90FF90002C665844C3657"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B41A80002C544259CE0D3",
+            "storeUid": "0932610664625CBD000123BF792DE001",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B425F0002C549AD76C069",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFD4340003313AA01992C1": [
+          {
+            "groupUid": "9B1FC55366C8D90100030AE6BC0676F4",
+            "storeUid": "B335510964C8DE180002BFC4B73222DA",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C911110002C6850B6958CC",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C911110002C67CDECAC769",
+              "SubMachinegun": "61060A6966C911110002C67DE492305C",
+              "Shotgun": "61060A6966C911110002C67E5C310850",
+              "LightMachinegun": "61060A6966C911110002C67F8F6F2334",
+              "Rifle": "61060A6966C911110002C68007164C3F",
+              "SniperRifle": "61060A6966C911110002C68172738C51",
+              "Pistol": "61060A6966C911110002C682A6D479C7"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B42B60002C54D132B99D1",
+            "storeUid": "0932610664625CBD000128FB8137E268",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B435B0002C552349A1B74",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFD86B000331580175F6A9": [
+          {
+            "groupUid": "9B1FC55366C8D93400030AE9A18B60B8",
+            "storeUid": "B335510964C8DE070002BFB7E8854E24",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C901D20002C5390AB0BA8B",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C901B40002C53059120D58",
+              "SubMachinegun": "61060A6966C901B40002C5315B36E105",
+              "Shotgun": "61060A6966C901B40002C5327218C57C",
+              "LightMachinegun": "61060A6966C901B40002C533B0DC0D56",
+              "Rifle": "61060A6966C901B40002C534796DAED8",
+              "SniperRifle": "61060A6966C901B40002C53595BF5639",
+              "Pistol": "61060A6966C901B40002C536213852D7"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B06450002C53AF1E16662",
+            "storeUid": "B33551096463760600010DAD3442FAB0",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B07190002C54B091A6527",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFDA000003316A5C075936": [
+          {
+            "groupUid": "9B1FC55366C8D94500030AEA2EB513AB",
+            "storeUid": "B335510964C8DE080002BFB805AABC02",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C902F30002C5516ED6364E",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C902F30002C54803818E5E",
+              "SubMachinegun": "61060A6966C902F30002C54941311723",
+              "Shotgun": "61060A6966C902F30002C54A88451EF5",
+              "LightMachinegun": "61060A6966C902F30002C54B3F39A0CF",
+              "Rifle": "61060A6966C902F30002C54C30C52A08",
+              "SniperRifle": "61060A6966C902F30002C54DF984AB3C",
+              "Pistol": "61060A6966C902F30002C54E5996B04F"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B08290002C55073FBA0A5",
+            "storeUid": "B3355109646376060001179214AEE7C7",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B08A20002C555F1BBD8B1",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFE3910003318967A52504": [
+          {
+            "groupUid": "9B1FC55366C8D98200030AEF040AAEDD",
+            "storeUid": "B335510964C8DE200002BFCB93370212",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C91A0B0002C75BA9A23F8D",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C91A0B0002C7526A73BD87",
+              "SubMachinegun": "61060A6966C91A0B0002C75390B2B604",
+              "Shotgun": "61060A6966C91A0B0002C7549C2EED7F",
+              "LightMachinegun": "61060A6966C91A0B0002C75595D130FA",
+              "Rifle": "61060A6966C91A0B0002C75662B93842",
+              "SniperRifle": "61060A6966C91A0B0002C75767BEA087",
+              "Pistol": "61060A6966C91A0B0002C7588C10FC1A"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B4C390002C599ECC278FB",
+            "storeUid": "B33551096463760F0001B25A31E7BAF5",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B4CC90002C59D9A1B4E2C",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFE6F40003319DA6FC7575": [
+          {
+            "groupUid": "9B1FC55366C8D97500030AEE1A6359AC",
+            "storeUid": "B335510964C8DE200002BFCAD90DE03F",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C919180002C7409CEB00B9",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C919180002C737255F5CA3",
+              "SubMachinegun": "61060A6966C919180002C738CCFDD8B1",
+              "Shotgun": "61060A6966C919180002C73943EADFC1",
+              "LightMachinegun": "61060A6966C919180002C73AF8B0AC68",
+              "Rifle": "61060A6966C919180002C73B27D54D99",
+              "SniperRifle": "61060A6966C919180002C73C05CF2182",
+              "Pistol": "61060A6966C919180002C73D10CEE22D"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B4B050002C5903A836A3A",
+            "storeUid": "B33551096463760F0001AC8AADAC8C27",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B4C040002C59598BFF67D",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFEACD000331C139446B47": [
+          {
+            "groupUid": "9B1FC55366C8D95E00030AEC66B90B1A",
+            "storeUid": "B335510964C8DE0C0002BFBAE18530E0",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C9066D0002C59D0F230199",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C9066D0002C5947966654E",
+              "SubMachinegun": "61060A6966C9066D0002C595EB2BD125",
+              "Shotgun": "61060A6966C9066D0002C5965038E776",
+              "LightMachinegun": "61060A6966C9066D0002C59740CD084F",
+              "Rifle": "61060A6966C9066D0002C5980ACB590D",
+              "SniperRifle": "61060A6966C9066D0002C599BFDC0388",
+              "Pistol": "61060A6966C9066D0002C59A28484052"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B0DD50002C57488B2BB12",
+            "storeUid": "B3355109646376080001351C1946985C",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B0E600002C579736A3A57",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFFA50000331D5DBB8EE54": [
+          {
+            "groupUid": "9B1FC55366C8D96800030AED9CCD29D5",
+            "storeUid": "B335510964C8DE0D0002BFBB23B3B69A",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C907DD0002C5B86A7C11BE",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C907DD0002C5AF5464EF64",
+              "SubMachinegun": "61060A6966C907DD0002C5B074ECA76C",
+              "Shotgun": "61060A6966C907DD0002C5B1066E6FC2",
+              "LightMachinegun": "61060A6966C907DD0002C5B2B46B9FDC",
+              "Rifle": "61060A6966C907DD0002C5B3C70759FA",
+              "SniperRifle": "61060A6966C907DD0002C5B4D6C151B1",
+              "Pistol": "61060A6966C907DD0002C5B5A3A424D4"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B0EC80002C57ED022B008",
+            "storeUid": "B33551096463760800013FD87AB5D46C",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B0F6E0002C58917BB9899",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EDFFC8A000331EA89FF2EC6": [
+          {
+            "groupUid": "9B1FC55366C8D99B00030AF15F338381",
+            "storeUid": "B335510964C8DE1C0002BFC7AF7CA185",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C915E40002C6EF8D320139",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C915E40002C6E65A2D10AF",
+              "SubMachinegun": "61060A6966C915E40002C6E7B67A1E85",
+              "Shotgun": "61060A6966C915E40002C6E8E20A2207",
+              "LightMachinegun": "61060A6966C915E40002C6E9B049339E",
+              "Rifle": "61060A6966C915E40002C6EA82D3E550",
+              "SniperRifle": "61060A6966C915E40002C6EBE43B4DB9",
+              "Pistol": "61060A6966C915E40002C6EC57925123"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B48860002C5744AD30B35",
+            "storeUid": "B33551096463760D000192D207B36C93",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B48FE0002C57A16A06FEC",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EE02ED30003EAB4FBB06551": [
+          {
+            "groupUid": "9B1FC55366C8D9AD00030AF25F9D1FF2",
+            "storeUid": "B335510964C8DE1D0002BFC8897E6242",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C916E10002C70A1C8E7B4E",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C916E10002C701389DC6C3",
+              "SubMachinegun": "61060A6966C916E10002C70279381D03",
+              "Shotgun": "61060A6966C916E10002C703C5AD49DD",
+              "LightMachinegun": "61060A6966C916E10002C7044CA563AA",
+              "Rifle": "61060A6966C916E10002C7059AD81F23",
+              "SniperRifle": "61060A6966C916E10002C70623B1D97E",
+              "Pistol": "61060A6966C916E10002C7078CFD9F74"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B496E0002C580CD0E3200",
+            "storeUid": "B33551096463760E00019B6F36A61E85",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B49FE0002C5858B9ABD67",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EFA354E00088D259DFE13B9": [
+          {
+            "groupUid": "9B1FC55366C8D9C900030AF488D7B2AD",
+            "storeUid": "B335510964C8DE100002BFBDCA21FE51",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90A830002C5E96630C0D0",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90A590002C5E043868D39",
+              "SubMachinegun": "61060A6966C90A590002C5E1D76355BC",
+              "Shotgun": "61060A6966C90A590002C5E251E90F77",
+              "LightMachinegun": "61060A6966C90A590002C5E3AF626938",
+              "Rifle": "61060A6966C90A590002C5E4D8FAD6A8",
+              "SniperRifle": "61060A6966C90A590002C5E515F9B6BE",
+              "Pistol": "61060A6966C90A590002C5E60C7291C1"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B17D00002C51E34CD3666",
+            "storeUid": "B33551096463760900015635FCF09DC7",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B3A070002C5165B2E1C0A",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05EFA510C000EAE1925F6932D": [
+          {
+            "groupUid": "9B1FC55366C8D9C000030AF30EB02E9A",
+            "storeUid": "B335510964C8DE100002BFBC73A95442",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C909200002C5D173D1BA7E",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C909040002C5C74479A678",
+              "SubMachinegun": "61060A6966C909040002C5C89ED1D4C8",
+              "Shotgun": "61060A6966C909040002C5C9C0367C7D",
+              "LightMachinegun": "61060A6966C909040002C5CA4891DD93",
+              "Rifle": "61060A6966C909040002C5CBC152F89F",
+              "SniperRifle": "61060A6966C909040002C5CCD13503E9",
+              "Pistol": "61060A6966C909040002C5CDA2935826"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B169E0002C5158F5A2339",
+            "storeUid": "B33551096463760900014D82553DC19A",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B174A0002C51A9A9DCD9B",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05F5FB90F0003BA1A95C668C2": [
+          {
+            "groupUid": "9B1FC55366C8D95100030AEB4DEA73BE",
+            "storeUid": "B335510964C8DE090002BFB9495E0DF3",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C904690002C56B337379FB",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C904690002C562AFDFD714",
+              "SubMachinegun": "61060A6966C904690002C5639471D594",
+              "Shotgun": "61060A6966C904690002C564008D8D88",
+              "LightMachinegun": "61060A6966C904690002C565D7467954",
+              "Rifle": "61060A6966C904690002C566867073DF",
+              "SniperRifle": "61060A6966C904690002C5679CB7CBF0",
+              "Pistol": "61060A6966C904690002C568F03AF423"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B09410002C5595A3E5116",
+            "storeUid": "B33551096463760700011F91550F551D",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B09F10002C55E41833891",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05F5FBB1F0003BA28698632CD": [
+          {
+            "groupUid": "9B1FC55366C8DAA700030AFB03F529AE",
+            "storeUid": "091EC91865BD4B350002071288BBB3FD",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C9052A0002C583C74DA513",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C9052A0002C57AFAF058D4",
+              "SubMachinegun": "61060A6966C9052A0002C57B9A2E05C3",
+              "Shotgun": "61060A6966C9052A0002C57C55DD7916",
+              "LightMachinegun": "61060A6966C9052A0002C57DD82A3AAC",
+              "Rifle": "61060A6966C9052A0002C57EA064EF85",
+              "SniperRifle": "61060A6966C9052A0002C57F4A8EE657",
+              "Pistol": "61060A6966C9052A0002C580F42533D9"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B0A910002C562B27FFE6F",
+            "storeUid": "B335510964637607000129AF3AF272C8",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B0B340002C566C6339FB2",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05F5FDB5700042E7EA68EBA32": [
+          {
+            "groupUid": "9B1FC55366C8D90B00030AE7E770899A",
+            "storeUid": "B335510964C8DE190002BFC5457DC81E",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C912A40002C69FB5E8E681",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C912A40002C696A7359990",
+              "SubMachinegun": "61060A6966C912A40002C6975E4A480B",
+              "Shotgun": "61060A6966C912A40002C698189BE0AF",
+              "LightMachinegun": "61060A6966C912A40002C6995B293DA8",
+              "Rifle": "61060A6966C912A40002C69A50DBD644",
+              "SniperRifle": "61060A6966C912A40002C69B5CDDC644",
+              "Pistol": "61060A6966C912A40002C69C9B84CBE8"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B44470002C555F561B17B",
+            "storeUid": "0932610664625CBE0001317407951C2F",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B44DE0002C55E6AAE1CA0",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05F5FDDFC00042E8F5F69E9F0": [
+          {
+            "groupUid": "9B1FC55366C8D91600030AE8AF308910",
+            "storeUid": "B335510964C8DE190002BFC6263BA4A5",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C913660002C6B782549F70",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C913660002C6AE7ED32752",
+              "SubMachinegun": "61060A6966C913660002C6AFC76EED42",
+              "Shotgun": "61060A6966C913660002C6B08BABA9A8",
+              "LightMachinegun": "61060A6966C913660002C6B10342887D",
+              "Rifle": "61060A6966C913660002C6B2E44CD6F0",
+              "SniperRifle": "61060A6966C913660002C6B354F833C6",
+              "Pistol": "61060A6966C913660002C6B482C83618"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B451E0002C561DF9D920E",
+            "storeUid": "0932610664625CBE0001371554F69822",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B45E10002C565A3238899",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05F5FE4ED00042EC058AB59C4": [
+          {
+            "groupUid": "9B1FC55366C8DA8C00030AF9D547B1D5",
+            "storeUid": "B335510964C8DE1D0002BFC922E8764B",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C918260002C72568E17DC7",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C918260002C71C1E516163",
+              "SubMachinegun": "61060A6966C918260002C71D5849C6FB",
+              "Shotgun": "61060A6966C918260002C71E4E9A529E",
+              "LightMachinegun": "61060A6966C918260002C71F57844B3D",
+              "Rifle": "61060A6966C918260002C720C24B62D7",
+              "SniperRifle": "61060A6966C918260002C721D4231A7B",
+              "Pistol": "61060A6966C918260002C72248B1ACC3"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B4A420002C588542BED5C",
+            "storeUid": "B33551096463760E0001A17E4AFDC5BD",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B4AAC0002C58CD5CFBE7F",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05FA87675000341B9412ECB82": [
+          {
+            "groupUid": "9B1FC55366C8DA9700030AFA5E3F8301",
+            "storeUid": "B335510964C8DE150002BFC140765963",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90EC10002C65021A09BF9",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90EC10002C647E7F5AF7B",
+              "SubMachinegun": "61060A6966C90EC10002C6482F204FBD",
+              "Shotgun": "61060A6966C90EC10002C64904B46A74",
+              "LightMachinegun": "61060A6966C90EC10002C64AEBE96BE2",
+              "Rifle": "61060A6966C90EC10002C64BA12D8F93",
+              "SniperRifle": "61060A6966C90EC10002C64C8C5D61AC",
+              "Pistol": "61060A6966C90EC10002C64D2B1D5D99"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B40810002C53BC065BA40",
+            "storeUid": "B33551096463760B00016DEEC6774A16",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B412E0002C540EB486603",
+            "classChallengeUids": {}
+          }
+        ],
+        "6ACD23B05FA87974000341C5CB55E892": [
+          {
+            "groupUid": "9B1FC55366C8D98C00030AF0AA45949D",
+            "storeUid": "B335510964C8DE210002BFCCE9210E44",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C91AF80002C77654BA4308",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C91AF80002C76D0DB96DFD",
+              "SubMachinegun": "61060A6966C91AF80002C76E45800683",
+              "Shotgun": "61060A6966C91AF80002C76F737DFC5B",
+              "LightMachinegun": "61060A6966C91AF80002C770A3B06E1D",
+              "Rifle": "61060A6966C91AF80002C77165A02913",
+              "SniperRifle": "61060A6966C91AF80002C77220518F3A",
+              "Pistol": "61060A6966C91AF80002C773BC52304F"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B4D340002C5A17B67A74B",
+            "storeUid": "B33551096463760F0001B7B537B3D87A",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B4DB50002C5A5A4545D40",
+            "classChallengeUids": {}
+          }
+        ],
+        "DD5C99645E544383000309C60895D950": [
+          {
+            "groupUid": "9B1FC55366C8D9DD00030AF6FCEEE3A7",
+            "storeUid": "B335510964C8DE130002BFBFBC52B464",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90C960002C61CF8D89FCB",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90C960002C6136D8EDA5F",
+              "SubMachinegun": "61060A6966C90C960002C614754771C2",
+              "Shotgun": "61060A6966C90C960002C61533CF6D8C",
+              "LightMachinegun": "61060A6966C90C960002C616CC12D9FA",
+              "Rifle": "61060A6966C90C960002C617D755BE05",
+              "SniperRifle": "61060A6966C90C960002C61899D20C4C",
+              "Pistol": "61060A6966C90C960002C619D139B1F7"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B3D480002C52908720076",
+            "storeUid": "B33551096463760A00016178059BC68E",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B3E2A0002C52EA27001F3",
+            "classChallengeUids": {}
+          }
+        ],
+        "DD5C99645E556D540003088E999C6E08": [
+          {
+            "groupUid": "9B1FC55366C8D8E000030AE414AB9470",
+            "storeUid": "B335510964C8DE040002BFB5DFB2614D",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C8FF330002C506D2EED7DF",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C8FE6F0002C4F8F76CBB61",
+              "SubMachinegun": "61060A6966C8FF330002C4FE22F2C935",
+              "Shotgun": "61060A6966C8FF330002C4FF1CEAD52F",
+              "LightMachinegun": "61060A6966C8FF330002C50098DA8AD8",
+              "Rifle": "61060A6966C8FF330002C501AA95B192",
+              "SniperRifle": "61060A6966C8FF330002C5021E9A7E94",
+              "Pistol": "61060A6966C8FF330002C503549393C5"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B02550002C520358D8616",
+            "storeUid": "0932610664625CB70000DCDF0AB192AB",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B02E00002C523F5DB3E1A",
+            "classChallengeUids": {}
+          }
+        ],
+        "DD5C99645E55979300030891AEDA3051": [
+          {
+            "groupUid": "9B1FC55366C8D8AB00030AE37FC49D2B",
+            "storeUid": "B335510964C8DE010002BFB4BA6AF51B",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C8FE420002C4ECE70331A0",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C8FE420002C4E35EF14760",
+              "SubMachinegun": "61060A6966C8FE420002C4E48675B1F6",
+              "Shotgun": "61060A6966C8FE420002C4E52756F0C5",
+              "LightMachinegun": "61060A6966C8FE420002C4E6E6259BDC",
+              "Rifle": "61060A6966C8FE420002C4E7323B0A3F",
+              "SniperRifle": "61060A6966C8FE420002C4E819EAF78F",
+              "Pistol": "61060A6966C8FE420002C4E989AAFCAF"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B009D0002C5159DA7489E",
+            "storeUid": "0932610664625CB60000DCDE075FF7A3",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B01130002C519A965D0A4",
+            "classChallengeUids": {}
+          }
+        ],
+        "DD5C99645E55AAE500030890C04AA62F": [
+          {
+            "groupUid": "9B1FC55366C8D9D400030AF54B3B07BD",
+            "storeUid": "B335510964C8DE110002BFBE02EBD5C5",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C90B8F0002C6015EDD6C40",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C90B7C0002C5F7590EEC9C",
+              "SubMachinegun": "61060A6966C90B7C0002C5F8E0A540B2",
+              "Shotgun": "61060A6966C90B7C0002C5F93E4C509F",
+              "LightMachinegun": "61060A6966C90B7C0002C5FA149418F6",
+              "Rifle": "61060A6966C90B7C0002C5FB3AD07CF4",
+              "SniperRifle": "61060A6966C90B7C0002C5FCF0BA0BCC",
+              "Pistol": "61060A6966C90B7C0002C5FDAC2E75EC"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B3B3C0002C51C90B3CF85",
+            "storeUid": "B33551096463760A00015A97D1597E7D",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B3CC70002C52594D72143",
+            "classChallengeUids": {}
+          }
+        ],
+        "DD5C99645E55AD1200030893AD955D49": [
+          {
+            "groupUid": "9B1FC55366C8DA7C00030AF846D2505D",
+            "storeUid": "B335510964C8DE050002BFB6ED88BF7F",
+            "level": 500,
+            "levelChallengeUid": "61060A6966C900680002C51E71DF7FC6",
+            "classChallengeUids": {
+              "AssaultRifle": "61060A6966C900510002C5157DF8D8F3",
+              "SubMachinegun": "61060A6966C900510002C5160B042B2C",
+              "Shotgun": "61060A6966C900510002C517833AD7DC",
+              "LightMachinegun": "61060A6966C900510002C518AA64E6FE",
+              "Rifle": "61060A6966C900510002C51911E08C01",
+              "SniperRifle": "61060A6966C900510002C51A3B97985A",
+              "Pistol": "61060A6966C900510002C51B6E462CC3"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B048F0002C532F7ECC424",
+            "storeUid": "0932610664625CB80000DCE0C452EC4B",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B04D90002C5352BFC7489",
+            "classChallengeUids": {}
+          }
+        ],
+        "F0F399BA62BCC8700002BDDE3A3F63E5": [
+          {
+            "groupUid": "01C1769F6704751D0002C4CD87BA5095",
+            "storeUid": "091EC91865BD4B2D0001C3B3F497E01D",
+            "level": 500,
+            "levelChallengeUid": "01C1769F67047251000343FEC1F9BA19",
+            "classChallengeUids": {
+              "AssaultRifle": "01C1769F67047146000343F338F74181",
+              "SubMachinegun": "01C1769F67047146000343F4100CDBF2",
+              "Shotgun": "01C1769F67047146000343F50DF6344B",
+              "LightMachinegun": "01C1769F67047146000343F646AFA563",
+              "Rifle": "01C1769F67047146000343F7C4D61F7E",
+              "SniperRifle": "01C1769F67047146000343F8B2739F5D",
+              "Pistol": "01C1769F67047146000343F90E9BB134"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B03580002C52989FA502D",
+            "storeUid": "071A892D66EC5ADA0002C3AD7FEEEC39",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B04060002C52E582FBA4B",
+            "classChallengeUids": {}
+          }
+        ],
+        "F0F399BA62C488100005804A4CA832E3": [
+          {
+            "groupUid": "01C1769F670479A30002C4E7F6C30B8E",
+            "storeUid": "091EC91865BD4B350002091EE54484AF",
+            "level": 500,
+            "levelChallengeUid": "01C1769F67047A430002C4F09678D013",
+            "classChallengeUids": {
+              "AssaultRifle": "01C1769F67047A430002C4E875638D54",
+              "SubMachinegun": "01C1769F67047A430002C4E9BB408646",
+              "Shotgun": "01C1769F67047A430002C4EA4158D4E0",
+              "LightMachinegun": "01C1769F67047A430002C4EBAF29383E",
+              "Rifle": "01C1769F67047A430002C4ECC64909A2",
+              "SniperRifle": "01C1769F67047A430002C4ED7984D59B",
+              "Pistol": "01C1769F67047A430002C4EEFEFCF19F"
+            }
+          },
+          {
+            "groupUid": "EB2E170E671B0CB30002C56B7F5C0EB7",
+            "storeUid": "071A892D66EC5ADF0002C3AE678A5416",
+            "level": 50,
+            "levelChallengeUid": "EB2E170E671B0D5C0002C5707FD1A769",
+            "classChallengeUids": {}
+          }
+        ]
+      }
+    },
     "weapons": {
       "6ACD23B05EDFC45A000330FD32B42D10": [
         {

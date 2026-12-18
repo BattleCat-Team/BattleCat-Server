@@ -187,6 +187,8 @@ pub struct Member {
     match_character_xp: HashMap<Id, u32>,
     match_medal_kills: HashMap<Id, u32>,
     match_badge_stats: HashMap<&'static str, u32>,
+    legacy_progress_dirty: bool,
+    sent_legacy_progress: HashMap<Id, u32>,
     /// Challenge statistics that follow the player's state over time: sprint time not yet a whole second, the score
     /// already credited to a faction, the Ghillie Suit's 3 s grace and the last primary/sidearm swap.
     sidearm_sprint_ms: u64,
@@ -268,6 +270,7 @@ impl Member {
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             match_character_xp: HashMap::new(), match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
+            legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
     }
@@ -278,7 +281,11 @@ impl Member {
 
     /// Adds to a challenge statistic the match saves; bots keep none.
     pub(super) fn count_stat(&mut self, stat: &'static str, amount: u32) {
-        if amount > 0 && self.brain.is_none() { *self.match_badge_stats.entry(stat).or_default() += amount; }
+        if amount > 0 && self.brain.is_none() {
+            let total = self.match_badge_stats.entry(stat).or_default();
+            *total = total.saturating_add(amount);
+            self.legacy_progress_dirty = true;
+        }
     }
 
     /// Awards player XP live during a match and returns the `xpUpdate` wire frames (S3 440 / S2 439),
@@ -289,6 +296,7 @@ impl Member {
         let level_after = progression::player_level_from_xp(xp_after);
         self.player.progression.xp = xp_after;
         self.player.progression.level = level_after;
+        self.legacy_progress_dirty |= self.player.progression.legacy_opted_in.is_some();
         let character = self.gameplay.as_ref().and_then(|g| g.player.applied?.character);
         let mut character_xp = 0;
         let mut leveled_character = None;
@@ -421,6 +429,8 @@ impl Member {
         let mut frames = progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression);
         if new_level > old_level {
             frames.extend(progression::weapon_level_up(self.build, &mut self.ids, weapon, new_level as i32));
+            frames.extend(progression::weapon_mastery_update(self.build, &mut self.ids, &self.player.progression, weapon,
+                old_level, new_level));
         }
         frames
     }
@@ -647,10 +657,15 @@ impl Member {
     /// Advances the player's time-driven world state.
     pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
         let gameplay = self.gameplay.as_mut()?;
-        let frames = gameplay.tick(self.build, &mut self.ids, server_clock);
+        let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
         if self.brain.is_some() {
             let player = &mut gameplay.player;
             player.abilities.sync_bot_objects(self.build, &mut player.inventory, &mut self.ids, server_clock);
+        }
+        if std::mem::take(&mut self.legacy_progress_dirty) && self.world.kind == WorldKind::Match && !self.match_persisted {
+            let xp = self.player.progression.xp.saturating_sub(self.match_start_xp).max(0) as u32;
+            frames.extend(progression::live_legacy_update(self.build, &mut self.ids, &self.player.progression,
+                &self.player.owned, &self.match_badge_stats, xp, &mut self.sent_legacy_progress));
         }
         if !frames.is_empty() {
             return Some((self.gameplay_label("practice-tick", "match-tick"), frames));

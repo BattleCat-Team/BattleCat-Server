@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::backend::{PrestigeState, ProgressionData, SavedMatchResult};
 use crate::build::Build;
-use crate::content;
+use crate::content::{self, WeaponGroup};
 use crate::wire::{Id, IdTable, Writer};
 
 use super::events;
@@ -82,6 +82,7 @@ pub struct ProgressionConfig {
     pub character_xp: CharacterXpConfig,
     pub career_stats: CareerStatsConfig,
     pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
+    weapon_mastery: WeaponMastery,
     pub character_mastery: HashMap<Id, CharacterMastery>,
     pub prestige: PrestigeConfig,
     badges: Vec<Badge>,
@@ -156,6 +157,29 @@ pub struct WeaponMedal {
 pub struct CharacterMastery {
     pub level_stat: Id,
     rewards: Vec<MasteryReward>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WeaponMastery {
+    challenge_groups: WeaponMasteryChallenges,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WeaponMasteryChallenges {
+    weapon_class_level: u32,
+    requirements: HashMap<WeaponGroup, u32>,
+    weapons: HashMap<Id, Vec<WeaponMasteryChallengeGroup>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WeaponMasteryChallengeGroup {
+    group_uid: Id,
+    level: u32,
+    level_challenge_uid: Id,
+    class_challenge_uids: HashMap<WeaponGroup, Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -754,6 +778,8 @@ pub fn weapon_xp_sync(build: &Build, ids: &mut IdTable, entity: Id, progression:
 /// Top `myMasteryLevel` (gold) in `faction_character_mastery_levels.juice`; Get Character Max Level maps it
 /// through `22ea210` to `characterXp.maxLevel` in progression.json.
 pub const CHARACTER_MASTERY_TIER: i32 = 3;
+/// Obsidian is the final tier in `weapon_mastery_levels.juice`.
+pub const WEAPON_MASTERY_TIER: i32 = 7;
 /// Faction mastery level shown for a character's saved XP. The client's `Get Character Starting XP For Level`
 /// (`2300050`) is `perLevel * L`; the gold tier ends at `maxLevel`.
 pub fn character_level(xp: u32) -> u32 {
@@ -891,6 +917,7 @@ enum ChallengeCategory {
     Medal = 2,
     Legacy = 5,
     Badge = 4,
+    WeaponMastery = 7,
     WeaponMedal = 8,
     FactionMastery = 9,
 }
@@ -986,25 +1013,75 @@ pub fn challenge_catalog(build: &Build, ids: &mut IdTable, progression: &Progres
         }
     }
     if build.codec == crate::build::Codec::Season3 {
+        statuses.extend(weapon_mastery_statuses(progression, None));
         statuses.extend(legacy_statuses(progression, owned));
         statuses.extend(daily_statuses(progression));
     }
     challenge_status(build, ids, &statuses, true)
 }
 
+fn weapon_mastery_statuses(progression: &ProgressionData, weapon_only: Option<Id>) -> Vec<ChallengeStatus> {
+    use WeaponGroup::*;
+    let classes = [AssaultRifle, SubMachinegun, Shotgun, LightMachinegun, Rifle, SniperRifle, Pistol];
+    let mastery = &config().weapon_mastery.challenge_groups;
+    let mut class_counts = HashMap::<WeaponGroup, u32>::new();
+    for (weapon, progress) in &progression.weapons {
+        if progress.level >= mastery.weapon_class_level && let Some(class) = content::get().weapon_group(*weapon) {
+            *class_counts.entry(class).or_default() += 1;
+        }
+    }
+
+    let mut weapons: Vec<_> = mastery.weapons.iter()
+        .filter(|&(&weapon, _)| weapon_only.is_none_or(|only| weapon == only)).collect();
+    weapons.sort_by_key(|(weapon, _)| weapon.to_guid());
+    let category = ChallengeCategory::WeaponMastery;
+    let mut statuses = Vec::new();
+    for (weapon, groups) in weapons {
+        let level = progression.weapons.get(weapon).map_or(1, |progress| progress.level.max(1));
+        for group in groups {
+            let level_met = level >= group.level;
+            let classes_met = group.class_challenge_uids.keys().all(|class| {
+                class_counts.get(class).copied().unwrap_or(0) >= mastery.requirements[class]
+            });
+            statuses.push(ChallengeStatus::group(group.group_uid, category, level_met && classes_met));
+            statuses.push(ChallengeStatus::new(group.level_challenge_uid, group.group_uid, category,
+                level.min(group.level), group.level, level_met));
+            statuses.extend(classes.iter().filter_map(|class| {
+                let uid = *group.class_challenge_uids.get(class)?;
+                let threshold = mastery.requirements[class];
+                let count = class_counts.get(class).copied().unwrap_or(0);
+                Some(ChallengeStatus::new(uid, group.group_uid, category, count.min(threshold), threshold, count >= threshold))
+            }));
+        }
+    }
+    statuses
+}
+
+pub fn weapon_mastery_update(build: &Build, ids: &mut IdTable, progression: &ProgressionData,
+    weapon: Id, old_level: u32, new_level: u32) -> Vec<u8> {
+    if build.codec != crate::build::Codec::Season3 { return Vec::new(); }
+    let class_level = config().weapon_mastery.challenge_groups.weapon_class_level;
+    let weapon_only = (!(old_level < class_level && class_level <= new_level)).then_some(weapon);
+    challenge_status(build, ids, &weapon_mastery_statuses(progression, weapon_only), true)
+}
+
 /// The legacy unlock groups: opt-in groups count earned XP while active, the others a lifetime statistic.
 fn legacy_statuses(progression: &ProgressionData, owned: &[Id]) -> Vec<ChallengeStatus> {
+    config().legacy_challenges.iter()
+        .flat_map(|legacy| legacy_status(legacy, progression, owned, 0)).collect()
+}
+
+fn legacy_status(legacy: &LegacyChallenge, progression: &ProgressionData, owned: &[Id], delta: u32) -> [ChallengeStatus; 2] {
     let category = ChallengeCategory::Legacy;
-    config().legacy_challenges.iter().flat_map(|legacy| {
-        let earned = if legacy.opt_in { progression.legacy_progress.get(&legacy.group_uid) }
-            else { progression.stats.get(&legacy.stat_uid) };
-        let unlocked = !legacy.reward_store_uids.is_empty() && legacy.reward_store_uids.iter().all(|uid| owned.contains(uid));
-        let progress = earned.copied().unwrap_or(0).max(if unlocked { legacy.threshold } else { 0 }).min(legacy.threshold);
-        let completed = progress >= legacy.threshold;
-        let mut challenge = ChallengeStatus::new(legacy.challenge_uid, legacy.group_uid, category, progress, legacy.threshold, completed);
-        challenge.opted_in = progression.legacy_opted_in == Some(legacy.group_uid);
-        [ChallengeStatus::group(legacy.group_uid, category, completed), challenge]
-    }).collect()
+    let earned = if legacy.opt_in { progression.legacy_progress.get(&legacy.group_uid) }
+        else { progression.stats.get(&legacy.stat_uid) };
+    let unlocked = !legacy.reward_store_uids.is_empty() && legacy.reward_store_uids.iter().all(|uid| owned.contains(uid));
+    let progress = earned.copied().unwrap_or(0).saturating_add(delta)
+        .max(if unlocked { legacy.threshold } else { 0 }).min(legacy.threshold);
+    let completed = progress >= legacy.threshold;
+    let mut challenge = ChallengeStatus::new(legacy.challenge_uid, legacy.group_uid, category, progress, legacy.threshold, completed);
+    challenge.opted_in = progression.legacy_opted_in == Some(legacy.group_uid);
+    [ChallengeStatus::group(legacy.group_uid, category, completed), challenge]
 }
 
 /// The period's daily challenges. They are sent without a parent group: the client keeps ungrouped
@@ -1029,6 +1106,29 @@ pub fn legacy_update(build: &Build, ids: &mut IdTable, progression: &Progression
     let statuses: Vec<_> = legacy_statuses(progression, owned).into_iter()
         .filter(|status| groups.contains(&status.group)).collect();
     challenge_status(build, ids, &statuses, true)
+}
+
+/// Projects uncommitted match totals over the saved challenge snapshot.
+pub fn live_legacy_update(build: &Build, ids: &mut IdTable, progression: &ProgressionData, owned: &[Id],
+    match_stats: &HashMap<&'static str, u32>, xp: u32, sent: &mut HashMap<Id, u32>) -> Vec<u8> {
+    if build.codec != crate::build::Codec::Season3 { return Vec::new(); }
+    let mut updates = Vec::new();
+    for legacy in &config().legacy_challenges {
+        let delta = if legacy.opt_in {
+            if progression.legacy_opted_in == Some(legacy.group_uid) { xp } else { 0 }
+        } else {
+            match_stats.get(legacy.stat_uid.to_guid().as_str()).copied().unwrap_or(0)
+        };
+        let [group, challenge] = legacy_status(legacy, progression, owned, delta);
+        let previous = sent.entry(challenge.uid).or_insert_with(|| {
+            legacy_status(legacy, progression, owned, 0)[1].progress
+        });
+        if challenge.progress != *previous {
+            *previous = challenge.progress;
+            updates.extend([group, challenge]);
+        }
+    }
+    challenge_status(build, ids, &updates, true)
 }
 
 pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&WeaponMedal]) -> Vec<u8> {
@@ -1365,6 +1465,41 @@ mod tests {
         let update = records(&legacy_update(season3(), &mut IdTable::default(), &prog, &[], &[opt_in.group_uid]));
         assert_eq!(update.len(), 1);
         assert_eq!((update[0].0, update[0].1, update[0].2, update[0].3), (opt_in.threshold as i32, ChallengeCategory::Legacy as i32, true, None));
+    }
+
+    #[test]
+    fn live_legacy_progress_combines_saved_and_match_totals_without_resending() {
+        let stat_uid = "51BA9EBC63039F60000322A7D72C13A0";
+        let legacy = config().legacy_challenges.iter()
+            .find(|legacy| legacy.stat_uid == Id::from_guid(stat_uid).unwrap()).unwrap();
+        let mut progression = ProgressionData::default();
+        progression.stats.insert(legacy.stat_uid, 2);
+        let mut match_stats = HashMap::from([(stat_uid, 3)]);
+        let mut sent = HashMap::new();
+        let mut ids = IdTable::default();
+        let update = live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent);
+        assert_eq!(sent[&legacy.challenge_uid], 5);
+        assert_eq!(records(&update).len(), 2);
+        assert!(live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent).is_empty());
+        match_stats.insert(stat_uid, legacy.threshold);
+        assert!(!live_legacy_update(season3(), &mut ids, &progression, &[], &match_stats, 0, &mut sent).is_empty());
+        assert_eq!(sent[&legacy.challenge_uid], legacy.threshold);
+        assert_eq!(progression.stats[&legacy.stat_uid], 2);
+    }
+
+    #[test]
+    fn mastery_catalog_includes_pristine_and_pyroclastic_class_progress() {
+        let weapon = Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap();
+        let mut progression = ProgressionData::default();
+        progression.weapons.entry(weapon).or_default().level = 400;
+        let statuses = weapon_mastery_statuses(&progression, Some(weapon));
+        assert_eq!(statuses.len(), 11);
+        assert!(!statuses[0].completed);
+        assert_eq!((statuses[1].progress, statuses[1].threshold), (400, 500));
+        assert_eq!((statuses[2].progress, statuses[2].threshold), (1, 4));
+        assert_eq!((statuses[8].progress, statuses[8].threshold), (0, 5));
+        assert!(statuses[9].completed && statuses[10].completed);
+        assert_eq!((statuses[10].progress, statuses[10].threshold), (50, 50));
     }
 
     #[test]

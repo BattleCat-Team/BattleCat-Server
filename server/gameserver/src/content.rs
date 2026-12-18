@@ -78,7 +78,7 @@ impl Ammo {
 }
 
 /// A weapon's `myWeaponGroup`. A dropped weapon's rounds go only to a weapon of the same group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub enum WeaponGroup {
     AssaultRifle,
     SubMachinegun,

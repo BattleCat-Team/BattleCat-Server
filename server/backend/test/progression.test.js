@@ -94,6 +94,7 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.equal(result.xpAfter, 6500);
     assert.ok(result.matchSkillRating > 100);
     assert.ok(result.newlyUnlocked.length >= 1, "should unlock Bronze mastery skin + badges");
+    assert.ok(result.newlyUnlocked.includes("0932610664625CB40000DCDB8890AE65"), "level 50 also unlocks the authored Pristine skin");
 
     const loaded = prog.get(user.id);
     assert.equal(loaded.level, 2);
@@ -157,6 +158,40 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Pyroclastic requires level 500 and the authored level 400 weapon class counts", () => {
+  const { weaponMastery: { challengeGroups } } = JSON.parse(fs.readFileSync(
+    new URL("../../../data/content/progression.json", import.meta.url), "utf8"));
+  const { weapons } = JSON.parse(fs.readFileSync(
+    new URL("../../../data/content/weapons/ammo.json", import.meta.url), "utf8"));
+  const acr = "6ACD23B05EDFC45A000330FD32B42D10";
+  const pyroclastic = "B335510964C8DDFD0002BFB1050C1625";
+  const progressions = new Map();
+  const inventory = new Set();
+  const auth = {
+    findAccount: (id) => ({ id }),
+    weaponProgressions: () => [...progressions.values()],
+    saveWeaponProgressions: (_, entries) => {
+      for (const entry of entries) progressions.set(entry.weapon_uid, entry);
+    },
+    inventory: () => [...inventory].map((store_uid) => ({ store_uid })),
+    grantItems: (_, items) => items.forEach((uid) => inventory.add(uid)),
+  };
+  const prog = createProgression(auth);
+  const to400 = 1500 * 399;
+  assert.ok(!prog.grantWeaponXp("player", acr, 1500 * 499).unlocked.includes(pyroclastic));
+  const qualifyingWeapons = Object.entries(challengeGroups.requirements).flatMap(([group, threshold]) =>
+    Object.keys(challengeGroups.weapons)
+      .filter((uid) => uid !== acr && weapons[uid].weaponGroup === group)
+      .slice(0, threshold - Number(weapons[acr].weaponGroup === group))
+  );
+  const last = qualifyingWeapons.pop();
+  for (const weapon of qualifyingWeapons) prog.grantWeaponXp("player", weapon, to400);
+  assert.ok(!inventory.has(pyroclastic));
+  assert.ok(prog.grantWeaponXp("player", last, to400).unlocked.includes(pyroclastic));
+  assert.ok(inventory.has(pyroclastic));
+  assert.ok(!prog.grantWeaponXp("player", last, 1).unlocked.includes(pyroclastic));
 });
 
 test("daily periods start at 09:00 UTC and draw one challenge per difficulty", () => {
