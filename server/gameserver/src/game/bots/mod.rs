@@ -3,10 +3,10 @@
 //! as a player's, so teams, scores, the kill feed and respawns treat it as a player.
 
 mod brain;
-pub(super) use brain::zone_crossing;
+pub(super) use brain::cover_crossing;
 pub(super) mod record;
 
-pub use brain::Objective;
+pub use brain::{Objective, Post};
 pub use brain::{OBJECTIVE_LEASH, zone_holds};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -349,17 +349,17 @@ impl Member {
     /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
     /// another's, whose body has the given share of a standing one's height.
     pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], collision: Option<&Collision>,
-        prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: Option<&crate::build::SpawnZone>,
+        collision: Option<&Collision>, prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let Some(mut brain) = self.brain.take() else { return Vec::new() };
-        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, spawn_barriers, collision, prep_move, in_sight, roam);
+        let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, spawn_barriers, cover, collision, prep_move, in_sight, roam);
         self.brain = Some(brain);
         events
     }
 
     fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], collision: Option<&Collision>,
-        prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: Option<&crate::build::SpawnZone>,
+        collision: Option<&Collision>, prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team, stagger_ms) = (self.build, self.server_clock(), self.team, (self.conn() as u64 % 3) * 33);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
         // A bot's client would finish each placement and spawn as soon as the server asks.
@@ -527,7 +527,7 @@ impl Member {
             health_ratio, kit, hurt_allies, hostile_devices };
         let allies: Vec<[f32; 3]> = others.iter().filter(|other| other.alive && other.team.is_some() && other.team == team && other.conn != self.conn)
             .map(|other| other.position).collect();
-        let world = brain::World { enemies: &enemies, allies: &allies, barriers, forbidden_zones, spawn_barriers,
+        let world = brain::World { enemies: &enemies, allies: &allies, barriers, forbidden_zones, spawn_barriers, cover,
             collision,
             navigation: super::navigation::for_map(build, plan.map) };
         let records = brain.think(&me, &world, roam);

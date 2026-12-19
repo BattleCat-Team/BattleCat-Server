@@ -22,6 +22,12 @@ const RESYNC: Duration = Duration::from_millis(500);
 /// Keep an occupant through small crossings of the moving cylinder's horizontal boundary.
 const OCCUPANT_EXIT_MARGIN: f32 = 0.2;
 
+/// How many bots of each team play the payload itself.
+const PUSHING_BOTS: usize = 3;
+const STOPPING_BOTS: usize = 3;
+/// Defenders keep to the payload this long after the last attacker left it.
+const DEFENDED_AFTER_PUSH: Duration = Duration::from_secs(6);
+
 /// What changed in one update.
 #[derive(Debug, Default, PartialEq)]
 pub struct Update {
@@ -184,7 +190,7 @@ impl Escort {
     /// - During preparation (`defenders_out && !attackers_out`): fan defenders out ahead and to both sides of the
     ///   payload along the spline so they hold crossfire angles when the doors open.
     /// - During play: both teams contest/push the payload, defenders also fan out across left/right flanks and deep
-    ///   overwatch ahead of the payload, and once 3+ attackers are pushing, extra attackers clear 14 m ahead.
+    ///   overwatch ahead of the payload, and the attackers who do not push clear the way 10 to 15 m ahead.
     pub fn objectives(&self) -> Vec<super::bots::Objective> {
         if self.delivered() { return Vec::new(); }
         // The way past the next checkpoint is shut until the payload arrives there.
@@ -217,18 +223,27 @@ impl Escort {
                 });
             }
         }
-        if self.attackers.len() >= 3 {
-            let clear = (self.distance + 14.).min(end);
-            if clear > self.distance + 2. {
-                objectives.push(super::bots::Objective {
-                    spot: self.point_at(clear),
-                    held_by: Some(self.defender()),
-                    captor: None,
-                    contested: false,
-                });
-            }
+        // The attackers who do not push clear the way on both sides.
+        for (ahead, lateral) in [(10., 4.), (15., -4.)] {
+            objectives.push(super::bots::Objective {
+                spot: self.offset_at((self.distance + ahead).min(end), lateral),
+                held_by: Some(self.defender()),
+                captor: None,
+                contested: false,
+            });
         }
         objectives
+    }
+
+    /// The bots that push or stop the payload itself. The defenders leave it to their holds ahead of it once no
+    /// attacker has been there for a while.
+    pub fn post(&self, now: Instant) -> Option<super::bots::Post> {
+        if self.delivered() || !self.attackers_out { return None; }
+        let pushed = self.last_escort.is_some_and(|last| now.saturating_duration_since(last) < DEFENDED_AFTER_PUSH);
+        let mut bots = [0; 2];
+        bots[self.attacker as usize] = PUSHING_BOTS;
+        if pushed { bots[self.defender() as usize] = STOPPING_BOTS; }
+        Some(super::bots::Post { bots, area: None })
     }
 
     fn offset_at(&self, dist: f32, lateral: f32) -> [f32; 3] {
@@ -708,10 +723,36 @@ mod tests {
         let cover = escort.payload_cover().unwrap();
         let [x, y, z] = escort.position();
         let (sin, cos) = escort.heading().sin_cos();
-        let crossing = |height| super::super::bots::zone_crossing(std::slice::from_ref(&cover),
+        let crossing = |height| super::super::bots::cover_crossing(Some(&cover),
             [x - 3. * cos, y + height, z + 3. * sin], [x + 3. * cos, y + height, z - 3. * sin]);
         assert!(crossing(1.3).is_some());
         assert!(crossing(2.2).is_none());
+    }
+
+    #[test]
+    fn the_payload_hides_nobody_who_stands_in_it() {
+        let mut escort = esperanza();
+        escort.open_defenders();
+        let cover = escort.payload_cover().unwrap();
+        let inside = escort.position();
+        let outside = [inside[0] + 8., inside[1] + 1.6, inside[2]];
+        let inside = [inside[0], inside[1] + 1.1, inside[2]];
+        assert_eq!(super::super::bots::cover_crossing(Some(&cover), outside, inside), None);
+        assert_eq!(super::super::bots::cover_crossing(Some(&cover), inside, outside), None);
+    }
+
+    #[test]
+    fn as_many_bots_stop_the_payload_as_push_it_until_it_is_left_alone() {
+        let mut escort = esperanza();
+        let mut now = crate::game::time::now();
+        assert!(escort.post(now).is_none(), "nobody plays it before its round starts");
+        escort.open_attackers(now);
+        let bots = |escort: &Escort, now| escort.post(now).unwrap().bots;
+        assert_eq!(bots(&escort, now), [PUSHING_BOTS, STOPPING_BOTS]);
+        run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
+        assert_eq!(bots(&escort, now), [PUSHING_BOTS, STOPPING_BOTS]);
+        run(&mut escort, &mut now, 7., &[(1, Team::Alpha, [9000.; 3])]);
+        assert_eq!(bots(&escort, now), [PUSHING_BOTS, 0], "the defenders hold ahead of a payload nobody pushes");
     }
 
     #[test]

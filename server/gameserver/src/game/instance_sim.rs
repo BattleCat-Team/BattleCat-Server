@@ -68,6 +68,10 @@ const CLUMP_RADIUS: f32 = 5.;
 const NEAR_PAYLOAD: f32 = 20.;
 /// Grouping metric for every mode: a living bot with at least two living teammates this close moves in a group of three or more.
 const GROUP_RADIUS: f32 = 10.;
+/// Teammates this close, on the ground plane, stand inside each other.
+const OVERLAP_RADIUS: f32 = 0.8;
+/// Soldiers this close to the payload's centre, on the ground plane, stand inside its body.
+const INSIDE_PAYLOAD: f32 = 0.95;
 
 #[derive(Debug, Clone)]
 pub struct SimConfig {
@@ -123,6 +127,13 @@ pub struct MatchReport {
     pub payload_samples: u64,
     pub near_payload: [u64; 2],
     pub uncontested_samples: u64,
+    /// Living bot samples with a teammate within `OVERLAP_RADIUS`, in any mode.
+    pub overlap_samples: u64,
+    /// Escort, over `payload_samples`: soldiers inside the payload's body, the attackers and defenders who count as at
+    /// the payload, and the samples in which it was pushed, contested and left alone.
+    pub inside_payload: u64,
+    pub at_payload: [u64; 2],
+    pub payload_states: [u64; 3],
     pub tick_mean_us: f64,
     pub tick_p95_us: f64,
     pub tick_max_us: f64,
@@ -274,6 +285,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut stuck: std::collections::BTreeMap<String, u32> = Default::default();
     let mut still_samples = 0u64;
     let (mut payload_samples, mut near_payload, mut uncontested_samples) = (0u64, [0u64; 2], 0u64);
+    let (mut overlap_samples, mut inside_payload, mut at_payload, mut payload_states) = (0u64, 0u64, [0u64; 2], [0u64; 3]);
     let mut stood: std::collections::HashMap<usize, ([f32; 3], Instant)> = Default::default();
     let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut last_state = None;
@@ -366,7 +378,12 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                         if distance(player.position.position, payload) <= NEAR_PAYLOAD {
                             near[usize::from(seat.member.team != Some(escort.attacker()))] += 1;
                         }
+                        let at = player.position.position;
+                        if (at[0] - payload[0]).hypot(at[2] - payload[2]) < INSIDE_PAYLOAD && (at[1] - payload[1]).abs() < 1.5 { inside_payload += 1; }
                     }
+                    let at = escort.occupancy();
+                    for side in 0..2 { at_payload[side] += at[side] as u64; }
+                    payload_states[match at { [0, _] => 2, [_, 0] => 0, _ => 1 }] += 1;
                     for side in 0..2 { near_payload[side] += near[side]; }
                     if near[0] > 0 && near[1] == 0 { uncontested_samples += 1; }
                 }
@@ -404,6 +421,8 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                     let near = living.iter().enumerate()
                         .filter(|&(other, &(t, p))| other != index && t == team && distance(p, at) < GROUP_RADIUS).count();
                     if near >= 2 { grouped_samples += 1; }
+                    if living.iter().enumerate().any(|(other, &(t, p))| other != index && t == team
+                        && (p[0] - at[0]).hypot(p[2] - at[2]) < OVERLAP_RADIUS && (p[1] - at[1]).abs() < 1.5) { overlap_samples += 1; }
                 }
             }
             if let Some(escort) = &instance.escort && let Some(current_round) = escort_rounds.last_mut() {
@@ -522,6 +541,10 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         payload_samples,
         near_payload,
         uncontested_samples,
+        overlap_samples,
+        inside_payload,
+        at_payload,
+        payload_states,
         tick_mean_us,
         tick_p95_us,
         tick_max_us,
@@ -556,12 +579,16 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
             let share = |n: u64| n as f64 / r.payload_samples as f64;
             println!("  within {NEAR_PAYLOAD} m of the payload: {:.2} attackers, {:.2} defenders on average; attackers without any defender {:.1}% of the time",
                 share(r.near_payload[0]), share(r.near_payload[1]), 100. * share(r.uncontested_samples));
+            println!("  at the payload: {:.2} attackers, {:.2} defenders, {:.2} inside its body; pushed {:.1}%, contested {:.1}%, left alone {:.1}% of the time",
+                share(r.at_payload[0]), share(r.at_payload[1]), share(r.inside_payload),
+                100. * share(r.payload_states[0]), 100. * share(r.payload_states[1]), 100. * share(r.payload_states[2]));
         }
         println!("  stuck bots: {:?} | standing still for over 8 s: {:.1}% of living samples",
             r.stuck, 100. * r.still_samples as f64 / r.group_samples.max(1) as f64);
         if r.group_samples > 0 {
             println!("  in a group of three or more: {:.1}% of {} living samples (two teammates within {GROUP_RADIUS} m)",
                 100. * r.grouped_samples as f64 / r.group_samples as f64, r.group_samples);
+            println!("  inside a teammate: {:.1}% of living samples (within {OVERLAP_RADIUS} m)", 100. * r.overlap_samples as f64 / r.group_samples as f64);
         }
         if r.travel_samples > 0 {
             println!("  clumped while travelling: {:.1}% of {} samples (teammate within {CLUMP_RADIUS} m, both over {CLUMP_AWAY} m from the payload)",

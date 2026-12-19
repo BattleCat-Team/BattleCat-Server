@@ -449,6 +449,14 @@ fn rewound_impact(positions: &[(u64, [f32; 3])], impact: [f32; 3], rewind: u64) 
 /// Why a reported player hit cannot have happened, beyond the offset bounds: its impact is off the
 /// reported segment, map collision separates the origin from every recent shooter position, or it lies between
 /// the origin and the impact.
+/// The living bots with their teams and feet positions.
+fn living_bots(members: &[Seat]) -> Vec<(usize, team::Team, [f32; 3])> {
+    members.iter().filter(|seat| seat.member.brain.is_some()).filter_map(|seat| {
+        let player = &seat.member.gameplay.as_ref()?.player;
+        player.alive().then_some((seat.member.conn(), seat.member.team?, player.position.position))
+    }).collect()
+}
+
 fn struck_soldiers<'a>(hits: &'a [super::actions::ProjectileHit], victims: &[(Id, usize, bool)], penetrates: bool)
     -> Vec<(&'a super::actions::ProjectileHit, usize, bool)> {
     let mut struck: Vec<(&super::actions::ProjectileHit, usize, bool)> = Vec::new();
@@ -1669,7 +1677,8 @@ impl Instance {
     }
 
     /// Each pellet damages the first hostile soldier it reports hitting, or each of them for a weapon that penetrates soldiers. Its reported body part
-    /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions.
+    /// selects the weapon's multiplier; the muzzle and impact must fit the server's positions. Escort's payload is no part
+    /// of that: the client's payload stops no rounds, so refusing hits across it makes soldiers near it invulnerable.
     fn damage_players(&mut self, shooter: usize, shot: &super::gameplay::AcceptedShot) {
         let opened = self.opened_checkpoints();
         let sender = &self.members[shooter].member;
@@ -1718,7 +1727,6 @@ impl Instance {
         let mut hits = HashMap::<usize, PlayerHit>::new();
         let mut shield_hits = Vec::new();
         let mut refused = Vec::new();
-        let payload = self.escort.as_ref().and_then(|escort| escort.payload_cover());
         for ray in &shot.action.rays {
             let (Some(_), Some(origin)) = (ray.shot, ray.origin) else { continue; };
             let struck = struck_soldiers(&ray.hits, &victims, weapon.penetrates_soldiers);
@@ -1753,9 +1761,6 @@ impl Instance {
                 };
                 let far = [origin[0] + dir[0] * 150., origin[1] + dir[1] * 150., origin[2] + dir[2] * 150.];
                 let mut stop = collision.and_then(|c| c.impact(origin, far, Query::Shot)).map_or(150., |at| distance(origin, at));
-                if let Some(fraction) = super::bots::zone_crossing(payload.as_slice(), origin, far) {
-                    stop = stop.min(fraction * 150.);
-                }
                 for barrier in &hostile_barriers {
                     if let Some((_, dist)) = barrier.hit_segment(origin, far) { stop = stop.min(dist); }
                 }
@@ -1868,7 +1873,6 @@ impl Instance {
                 continue;
             }
             for (hit, victim, hard_headed) in struck {
-                if super::bots::zone_crossing(payload.as_slice(), origin, hit.impact).is_some() { continue; }
                 let target = &self.members[victim].member;
                 let target_clock = target.server_clock();
                 let target_player = &target.gameplay.as_ref().expect("a victim plays").player;
@@ -2968,7 +2972,7 @@ impl Instance {
         if let Some(roam) = &mut self.roam {
             let roam = roam.get();
             roam.set_objectives(occupy.objectives());
-            roam.require_objective([true; 2]);
+            roam.set_post(Some(occupy.post()), &living_bots(&self.members));
         }
         if let Some((hill, team)) = update.captured {
             self.log.event("occupy-captured", json!({"instance": self.id, "hill": hill, "team": team}));
@@ -3330,12 +3334,14 @@ impl Instance {
     /// the attackers score the payload's current progress.
     fn push_payload(&mut self, now: Instant) {
         let Some(escort) = &mut self.escort else { return };
-        if let Some(roam) = &mut self.roam {
-            let roam = roam.get();
-            roam.set_objectives(escort.objectives());
-            roam.require_objective([false; 2]);
+        if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) {
+            if let Some(roam) = &mut self.roam {
+                let roam = roam.get();
+                roam.set_objectives(escort.objectives());
+                roam.set_post(None, &[]);
+            }
+            return;
         }
-        if !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let soldiers: Vec<_> = self.members.iter().filter_map(|seat| {
             let gameplay = seat.member.gameplay.as_ref().filter(|gameplay| gameplay.player.alive())?;
             Some((seat.member.conn(), seat.member.team?, gameplay.player.position.position))
@@ -3350,9 +3356,7 @@ impl Instance {
         if let Some(roam) = &mut self.roam {
             let roam = roam.get();
             roam.set_objectives(escort.objectives());
-            let mut required = [false; 2];
-            required[attacker as usize] = true;
-            roam.require_objective(required);
+            roam.set_post(escort.post(now), &living_bots(&self.members));
         }
         let flow = self.match_flow.as_mut().expect("a match world");
         flow.observe_objective(now, update.objective_active);
@@ -5343,7 +5347,7 @@ impl Instance {
                 .unwrap_or_default(),
         ];
         let payload = self.escort.as_ref().and_then(|escort| escort.payload_cover());
-        let spawn_barriers: Vec<_> = enemy_spawn_zones.iter().flatten().cloned().chain(payload.iter().cloned()).collect();
+        let spawn_barriers: Vec<_> = enemy_spawn_zones.iter().flatten().cloned().collect();
         // Closed checkpoint doors and enemy spawn rooms: routes go around them and no bot steps inside.
         let closed_doors = self.escort.as_ref().map(|escort| escort.closed_door_zones(crate::game::time::now())).unwrap_or_default();
         if !closed_doors.is_empty() {
@@ -5379,10 +5383,10 @@ impl Instance {
             let collision = match_collision;
             let roam = self.roam.as_mut().expect("bots roam their match").get();
             let mut timing = headless.then(sim::BotTiming::start);
-            let events = seat.member.bot_input(&snapshots, hostile_barriers, &devices, forbidden, &spawn_barriers, collision, prep_move,
+            let events = seat.member.bot_input(&snapshots, hostile_barriers, &devices, forbidden, &spawn_barriers, payload.as_ref(), collision, prep_move,
                 |from, to, scale| {
                     let check = || {
-                        super::bots::zone_crossing(payload.as_slice(), above(from, EYE_HEIGHT), above(to, BODY_HEIGHT * scale)).is_none()
+                        super::bots::cover_crossing(payload.as_ref(), above(from, EYE_HEIGHT), above(to, BODY_HEIGHT * scale)).is_none()
                             && collision.is_none_or(|collision| in_sight_of_body(collision, &clouds, from, to, scale))
                     };
                     match &timing { Some(timing) => timing.sight(check), None => check() }
@@ -5404,7 +5408,7 @@ impl Instance {
             if seat.member.brain.is_none() || seat.member.relayed_health == Some(0) { continue; }
             if !seat.member.gameplay.as_ref().is_some_and(|g| !g.player.alive()) { continue; }
             let roam = self.roam.as_mut().expect("bots roam their match").get();
-            let events = seat.member.bot_input(&[], &[], &[], &[], &[], None, false, |_, _, _| false, roam);
+            let events = seat.member.bot_input(&[], &[], &[], &[], &[], None, None, false, |_, _, _| false, roam);
             let conn = seat.member.conn();
             for event in events { self.handle(Input::Client { conn, event }); }
         }
@@ -8275,6 +8279,38 @@ mod tests {
             instance.members[0].member.team = Some(team::Team::Alpha);
             instance.damage_players(2, &stopped);
             assert_eq!(instance.members[1].member.health(), 100, "a hostile Mag Barrier still stops the round");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_players_hit_on_a_soldier_in_or_behind_the_payload_counts() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 60.)], 0);
+        instance.share();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == "esperanza").unwrap();
+        let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
+        let mut escort = super::super::escort::Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap());
+        escort.open_defenders();
+        let payload = escort.position();
+        instance.escort = Some(escort);
+        let entity = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+        let mut action = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body, LOCAL_PLAYER, None)
+            .unwrap().weapon_actions.remove(0);
+        for (place, past) in [("in the payload", 0.), ("behind it", 4.)] {
+            let feet = [payload[0] - 6., payload[1], payload[2]];
+            instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = feet;
+            let victim = &mut instance.members[1].member.gameplay.as_mut().unwrap().player;
+            victim.position.position = [payload[0] + past, payload[1], payload[2]];
+            victim.trail.clear();
+            victim.health = 100.;
+            let (origin, impact) = (above(feet, 1.2), above(victim.position.position, 1.2));
+            action.rays = vec![crate::game::actions::ProjectileRay { origin: Some(origin), end: impact, agents: vec![entity], shot: Some((1, 0)),
+                hits: vec![crate::game::actions::ProjectileHit { entity, impact, position: impact,
+                    part: Some(super::super::damage_feedback::body_part(crate::content::TargetPart::UpperBody)) }] }];
+            let shot = super::super::gameplay::AcceptedShot { action: action.clone(), rounds: 1, bonus: crate::build::CombatBonus::default() };
+            instance.damage_players(0, &shot);
+            assert!(instance.members[1].member.health() < 100, "the client's payload stops no rounds: a soldier {place} is hit");
         }
     }
 

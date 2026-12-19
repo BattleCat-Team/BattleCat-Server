@@ -126,6 +126,12 @@ impl Occupy {
         }]
     }
 
+    /// Every bot plays the hill and stands somewhere inside it.
+    pub fn post(&self) -> super::bots::Post {
+        let hill = &self.data.hills[self.current];
+        super::bots::Post { bots: [usize::MAX; 2], area: Some(crate::build::SpawnZone { floor: hill.floor, height: hill.height.max(3.), polygon: hill.polygon.clone() }) }
+    }
+
     /// Objective kill bonus: Defensive if the killer's team owns the active unlocked hill, Offensive otherwise.
     pub fn kill_bonus(&self, killer: Team, killer_feet: [f32; 3], victim_feet: [f32; 3]) -> Option<ObjectiveBonus> {
         if !matches!(self.stage, Stage::Active { .. }) { return None; }
