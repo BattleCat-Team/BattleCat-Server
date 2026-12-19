@@ -51,7 +51,7 @@ mod escort;
 mod trophy;
 mod weapon_drops;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -232,22 +232,30 @@ struct Sensor {
     refreshed: Option<u64>,
     /// The player's incarnation the targets were sent to; a new life resends them.
     incarnation: u64,
-    targets: HashMap<Id, bool>,
+    /// The sensor's flags per target (`team::sensor`).
+    targets: HashMap<Id, u8>,
+    /// The enemies on this player's minimap because they fired.
+    audible_enemies: HashSet<Id>,
 }
 
 impl Sensor {
     /// Records what the sensor sees now (None keeps the last state, initially not visible); returns the changes.
-    fn update(&mut self, seen: impl IntoIterator<Item = (Id, Option<bool>)>) -> Vec<(Id, bool)> {
+    fn update(&mut self, seen: impl IntoIterator<Item = (Id, Option<u8>)>) -> Vec<(Id, u8)> {
         let mut changed = Vec::new();
-        for (target, visible) in seen {
+        for (target, flags) in seen {
             let previous = self.targets.get(&target).copied();
-            let visible = visible.or(previous).unwrap_or(false);
-            if previous != Some(visible) {
-                self.targets.insert(target, visible);
-                changed.push((target, visible));
+            let flags = flags.or(previous).unwrap_or(0);
+            if previous != Some(flags) {
+                self.targets.insert(target, flags);
+                changed.push((target, flags));
             }
         }
         changed
+    }
+
+    /// Records whether an enemy is heard now; returns whether that changed.
+    fn hear(&mut self, enemy: Id, audible: bool) -> bool {
+        if audible { self.audible_enemies.insert(enemy) } else { self.audible_enemies.remove(&enemy) }
     }
 }
 

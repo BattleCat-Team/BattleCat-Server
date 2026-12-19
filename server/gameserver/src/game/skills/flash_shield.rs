@@ -189,6 +189,7 @@ impl FlashPulse {
             radius: self.radius,
             look_at_script: self.look_at_script,
             camera_node: self.camera_node,
+            explosion_node: None,
             duration_ms: self.duration_ms,
             min_duration_ms: self.min_duration_ms,
             distance_curve: self.distance_curve,

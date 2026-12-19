@@ -484,12 +484,14 @@ impl Instance {
     pub(super) fn flash_victims(&mut self) {
         let opened = self.opened_checkpoints();
         use super::super::skills::{Argument, StartRequest};
-        let flashes: Vec<(usize, super::super::skills::Grenade)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
+        let flashes: Vec<(usize, super::super::skills::Grenade, Id)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
             let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flashes());
-            flashes.into_iter().map(move |grenade| (index, grenade))
+            flashes.into_iter().map(move |(grenade, impact)| (index, grenade, impact))
         }).collect();
-        for (source, grenade) in flashes {
+        for (source, grenade, impact) in flashes {
             let crate::content::GrenadeEffect::Flash(flash) = grenade.effect else { continue };
+            // Observers need the impact graph before the answer below.
+            self.show(source);
             let member = &self.members[source].member;
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
             let position = grenade.position();
@@ -504,9 +506,22 @@ impl Instance {
                     member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
                 };
                 let Some(source_agent) = source_agent else { continue };
-                let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()) else { continue };
-                let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
-                if distance(origin, eyes) > flash.radius || collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight)) { continue; }
+                let graph = if victim == source { Some(impact) } else {
+                    member.remotes.get_mut(&thrower).and_then(|remote| remote.as_mut()?.take_flash(impact))
+                };
+                let reached_by = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()).filter(|gameplay| {
+                    let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
+                    distance(origin, eyes) <= flash.radius && !collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight))
+                });
+                let Some(gameplay) = reached_by else {
+                    // The look-at script plays the blast for the soldiers it reaches; everyone else sees and hears it
+                    // from the impact graph, which waits for this answer.
+                    if member.brain.is_none() && let (Some(graph), Some(node)) = (graph, flash.explosion_node) {
+                        let frames = super::super::events::wait_for_source(build, source_agent, graph, node, &member.ids);
+                        seat.send(("flash-blast", frames), &self.log);
+                    }
+                    continue;
+                };
                 if blinds && victim != source { reached += 1; }
                 if let Some(brain) = &member.brain {
                     if blinds {

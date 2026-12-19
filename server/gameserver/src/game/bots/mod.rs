@@ -575,6 +575,10 @@ impl Member {
         for command in commands {
             match command {
                 brain::BotCommand::Aim(_) | brain::BotCommand::Windup { .. } => {}
+                brain::BotCommand::MeleeSwing(swinging) => {
+                    events.push(event(AGENT_STREAM, build.events.health_snapshot,
+                        super::agent_state::melee_report(build, super::world::LOCAL_PLAYER, swinging)));
+                }
                 brain::BotCommand::NodeFinished { instance, node } => {
                     if let Some(opcode) = build.events.skill_node_finished {
                         events.push(event(AGENT_STREAM, opcode, record::node_finished(instance, node)));

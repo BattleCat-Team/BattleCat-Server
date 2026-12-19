@@ -48,6 +48,8 @@ pub struct Events {
     /// A node's output values, sent by the graph's owner (S3 42).
     pub graph_outputs: Option<u16>,
     pub melee_push: Option<u16>,
+    /// Puts an enemy on the minimap, or takes them off it (S3 524, handler `180c3b0`).
+    pub agent_perceived: Option<u16>,
     pub pulse_state: Option<u16>,
     pub metadata_sync: Option<u16>,
     pub skill_node_finished: Option<u16>,

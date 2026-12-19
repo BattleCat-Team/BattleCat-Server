@@ -133,7 +133,8 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Without
 - Rounds leave inside the weapon's hip-fire spread (`combat.json` `hipFire`). The client's spread (`sub_7FF72D897970`) is lerp(`mySpreadMin`, `mySpreadMax`, blend) + clamp((speed − `myMovementSpreadThreshold`) / `myMovementModifierSpeedCap`, 0, 1) × `myMovementModifier`, in degrees; the blend grows over `myTimeToMinAccuracyMS` while a round was fired within `mySpreadIncreaseTimeMS` and recovers over `myTimeToMaxAccuracyMS`. How the client draws a round inside the cone is not established: bots treat the angle as the half angle, weighted toward the centre unless the spread is uniform.
 - A reloading bot sends the client's own reload report (agent state bit 4 with clip and reserve), from which observers animate it.
 - A newly seen enemy is noticed after the profile's perception delay and fired at after its reaction plus a hesitation that cautious personalities draw out; a fought enemy back in sight after 300 ms needs the reacquire delay again. Turning follows the profile's spring, damper and top angular velocity.
-- A melee swing waits for the same reaction and needs the target within range, 1.2 m of height and 18°/22°/26° (Weak/Medium/Strong) of the bot's facing.
+- Bots with a melee (a raised shield, the Assassins' special melee) swing only at a target that has been in view without a break for 2.0/1.6/1.2 s (Weak/Medium/Strong), within 1.6 m, 1.2 m of height and 18°/22°/26° of the bot's facing. Everyone sees the swing; it hits 230 ms after it starts, if the target is still within 2 m.
+- Abilities used from the body, such as Firebomb, start with the same gesture as a player's. Firebomb goes off 600 ms after it.
 - Combat abilities wait for an enemy the bot sees, saw moments ago or is shot by; scans and cloaks may count enemies it only expects nearby.
 
 Bots shoot hitscan rounds from the hip; they do not aim down sights.

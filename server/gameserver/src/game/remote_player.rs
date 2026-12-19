@@ -132,6 +132,8 @@ pub struct Remote {
     /// Its deployed fields by graph instance, under this client's IDs, and whether they hold a shield.
     fields: HashMap<Id, (Id, bool, Option<WorldSkillObject>)>,
     grenades: HashMap<Id, GroundGrenade>,
+    /// Its flashbangs' impact graphs by the owner's, under this client's IDs, until they detonate.
+    flashes: HashMap<Id, Id>,
     /// Its pulsing graphs by the owner's graph instance, under this client's IDs.
     pulses: HashMap<Id, Id>,
     /// Its statuses by the owner's rule instance, under this client's IDs.
@@ -211,7 +213,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), device_scripts: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), device_scripts: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), flashes: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -238,6 +240,9 @@ impl Remote {
         frames
     }
 
+    /// This client's graph of the owner's detonated flashbang `instance`.
+    pub fn take_flash(&mut self, instance: Id) -> Option<Id> { self.flashes.remove(&instance) }
+
     /// What this client receives of the owner's use, translated for it. `clock` is this client's
     /// snapshot clock.
     pub fn render(&mut self, build: &Build, shown: &Shown, ids: &mut IdTable, handles: &mut npc::Handles, clock: i64)
@@ -262,6 +267,7 @@ impl Remote {
                     self.grenades.insert(*instance, GroundGrenade { instance: local, kind, object: None,
                         stop_on_removal: matches!(grenade.effect, content::GrenadeEffect::C4(_) | content::GrenadeEffect::Mine(_)) });
                 }
+                if matches!(grenade.effect, content::GrenadeEffect::Flash(_)) { self.flashes.insert(*instance, local); }
                 if grenade.pulse.is_some() || grenade.area_damage().is_some() { self.pulses.insert(*instance, local); }
                 frames
             }
@@ -298,6 +304,7 @@ impl Remote {
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
             Shown::GrenadeRemoved { instance } | Shown::GrenadeCancelled { instance } => {
+                if matches!(shown, Shown::GrenadeCancelled { .. }) { self.flashes.remove(instance); }
                 let pulse = self.pulses.remove(instance);
                 let mut frames = pulse.map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids));
                 if let Some(grenade) = self.grenades.remove(instance) {

@@ -93,6 +93,7 @@ pub enum WeaponGroup {
 /// for any other socket.
 #[derive(Debug, Deserialize)]
 pub struct Attachment {
+    name: String,
     tags: HashSet<u32>,
     #[serde(default)]
     pub magazine: i32,
@@ -235,6 +236,10 @@ pub struct Flash {
     pub radius: f32,
     pub look_at_script: Id,
     pub camera_node: i32,
+    /// The impact graph's `WaitForSource` (source Server) for the soldiers it affects. The graph plays its blast
+    /// only once this is answered, on clients whose soldier is not listed.
+    #[serde(default)]
+    pub explosion_node: Option<i32>,
     /// `GadgetDuration_Flashbang`.
     pub duration_ms: u64,
     pub min_duration_ms: u64,
@@ -1256,6 +1261,12 @@ impl Content {
         self.sockets.get(&weapon).map_or(&[], |entry| entry.default_modifiers.as_slice())
     }
 
+    /// Whether a weapon fitted with `modifiers` fires suppressed, through an attachment or its own barrel.
+    pub fn suppressed(&self, weapon: Id, mut modifiers: impl Iterator<Item = Id>) -> bool {
+        self.sockets.get(&weapon).is_some_and(|entry| entry.name.contains("suppressor"))
+            || modifiers.any(|modifier| self.attachments.get(&modifier).is_some_and(|attachment| attachment.name.contains("suppressor")))
+    }
+
     /// The attachment's socket index on the weapon, if exactly one socket fits.
     pub fn socket(&self, weapon: Id, modifier: Id) -> Option<(i32, &Attachment)> {
         let attachment = self.attachments.get(&modifier)?;
@@ -1364,6 +1375,7 @@ struct AttachmentFile {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SocketEntry {
+    name: String,
     sockets: Vec<HashSet<u32>>,
     #[serde(default)]
     default_modifiers: Vec<Id>,
@@ -1682,6 +1694,17 @@ mod tests {
                 assert!(get().ammo(uid).is_some(), "{} has no ammo data: {}", build.name, item["path"]);
             }
         }
+    }
+
+    #[test]
+    fn a_weapon_is_suppressed_by_its_attachment_or_its_own_barrel() {
+        let id = |guid| Id::from_guid(guid).unwrap();
+        let content = get();
+        let suppressor = *content.attachments.iter().find(|(_, attachment)| attachment.name.contains("suppressor")).unwrap().0;
+        let plain = *content.sockets.iter().find(|(_, entry)| !entry.name.contains("suppressor")).unwrap().0;
+        assert!(!content.suppressed(plain, std::iter::empty()));
+        assert!(content.suppressed(plain, [suppressor].into_iter()));
+        assert!(content.suppressed(id("6ACD23B05EE0327C0003EBF91045B641"), std::iter::empty()), "the M1911 with a suppressor");
     }
 
     #[test]

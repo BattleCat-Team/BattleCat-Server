@@ -79,6 +79,10 @@ const HIJACK_ALERT_SCRIPT: Id = Id { low: 0x5C42_1F5C_60F0_49CF, high: 0x0006_5F
 /// (the script's own `Script:ImpulseTimer` has duration 0 and otherwise stays active for the
 /// entire lifetime of the hijacked device).
 const HIJACK_ALERT_DURATION_MS: u64 = 4_000;
+/// Echelon's `factionattribute_trait011`, whose `NotRevealedWhenWeaponFired` keeps its shots off enemy minimaps.
+const LOW_PROFILE: Id = Id { low: 0x2705_1467_63BD_F713, high: 0x0003_015A_EA48_4FB1 };
+/// How long an unsuppressed shot keeps its shooter on minimaps.
+const AUDIBLE_SHOT_MS: u64 = 1_000;
 const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
@@ -845,6 +849,7 @@ impl Instance {
             self.weapon_drops.add(thrown, crate::game::time::now(), swappable);
         }
         let shots = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_shots()).unwrap_or_default();
+        if !shots.is_empty() { self.hear_shots(index, &shots); }
         for shot in shots {
             self.damage_deployments(index, &shot);
             self.damage_field_objects(index, &shot);
@@ -927,6 +932,8 @@ impl Instance {
 
     /// Refreshes each match player's visibility sensor: teammates are visible, enemies while they are in sight and
     /// no smoke cloud hides them. Only changes are sent; a dead observer or target keeps what the sensor last held.
+    /// A soldier whose unsuppressed shot is still heard also shows as firing on the minimaps of their team and,
+    /// unless Low Profile hides them, of their enemies.
     fn sense(&mut self) {
         let opened = self.opened_checkpoints();
         let clouds: Vec<_> = self.members.iter_mut().flat_map(|seat| {
@@ -934,8 +941,17 @@ impl Instance {
             let clouds = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.smoke_clouds(now));
             clouds.into_iter().map(move |(at, item, _)| (at, build.smoke_clouds[&item]))
         }).collect();
-        let soldiers: Vec<_> = self.members.iter().map(|seat| (seat.member.conn(), seat.member.team,
-            seat.member.gameplay.as_ref().map(|gameplay| (gameplay.player.position.position, gameplay.player.alive())))).collect();
+        let soldiers: Vec<_> = self.members.iter().map(|seat| {
+            let now = seat.member.server_clock();
+            (seat.member.conn(), seat.member.team, seat.member.gameplay.as_ref().map(|gameplay| {
+                let player = &gameplay.player;
+                let alive = player.alive();
+                let audible = alive && now < player.audible_until;
+                let hidden = player.applied.and_then(|applied| crate::content::get().faction(applied.faction))
+                    .is_some_and(|faction| faction.talents.iter().any(|talent| talent.id == LOW_PROFILE));
+                (player.position.position, alive, audible, audible && !hidden)
+            }))
+        }).collect();
         let log = &self.log;
         for seat in &mut self.members {
             let member = &mut seat.member;
@@ -950,23 +966,36 @@ impl Instance {
             }
             let collision = collision::for_map(member.build, plan.map, opened);
             let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
+            let mut heard = Vec::new();
             let seen: Vec<_> = soldiers.iter().filter_map(|&(conn, team, soldier)| {
                 let remote = member.remotes.get(&conn)?.as_ref()?;
-                let visible = if member.team.is_some() && team == member.team {
-                    Some(true)
+                let teammate = member.team.is_some() && team == member.team;
+                let revealed = soldier.is_some_and(|(_, _, _, revealed)| revealed);
+                heard.push((remote.entity, revealed && !teammate && team.is_some() && member.team.is_some()));
+                let flags = if teammate {
+                    let audible = soldier.is_some_and(|(_, _, audible, _)| audible);
+                    Some(team::VISIBLE | if audible { team::AUDIBLE_TEAMMATE } else { 0 })
                 } else {
                     match soldier {
-                        Some((target, true)) if observer_alive => Some(collision.is_some_and(|collision| sees(collision, &clouds, observer, target))),
+                        Some((target, true, ..)) if observer_alive => Some(
+                            if collision.is_some_and(|collision| sees(collision, &clouds, observer, target)) { team::VISIBLE } else { 0 }),
                         _ => None,
                     }
                 };
-                Some((remote.entity, visible))
+                Some((remote.entity, flags))
             }).collect();
             let changed = member.sensor.update(seen);
+            let mut audible = Vec::new();
+            for (enemy, heard) in heard {
+                if member.sensor.hear(enemy, heard) {
+                    audible.extend(super::events::enemy_audible(member.build, enemy, heard, &member.ids));
+                }
+            }
             if !changed.is_empty() {
                 let frames = team::sensor(member.build, LOCAL_PLAYER, &changed, &member.ids);
                 seat.send(("sensor", frames), log);
             }
+            if !audible.is_empty() { seat.send(("enemies-heard", audible), log); }
         }
     }
 
@@ -1263,6 +1292,14 @@ impl Instance {
         }
     }
 
+    /// An unsuppressed shot is heard: `sense` shows its shooter on minimaps until it fades.
+    fn hear_shots(&mut self, index: usize, shots: &[super::gameplay::AcceptedShot]) {
+        let member = &mut self.members[index].member;
+        let now = member.server_clock();
+        let Some(player) = member.gameplay.as_mut().map(|gameplay| &mut gameplay.player) else { return };
+        if shots.iter().any(|shot| !player.inventory.suppressed(shot.action.item)) { player.audible_until = now + AUDIBLE_SHOT_MS; }
+    }
+
     /// Answers Hijack's candidate list. A hostile standing device the aim names changes to the
     /// hijacker's team and healer when it lies within the aim's range and sight; a hijacker under a
     /// disruption or still on cooldown takes nothing.
@@ -1331,13 +1368,12 @@ impl Instance {
                     let now = member.server_clock();
                     let owner_conn = member.conn();
                     let gameplay = member.gameplay.as_mut().expect("device owner");
-                    let deployment = gameplay.player.abilities.take_over_deployment(conn, team);
+                    let (deployment, cooldown) = gameplay.player.abilities.take_over_deployment(conn, team, now);
                     let mut frames = Vec::new();
                     // Stop the original owner's deploy graph so their HUD immediately stops showing the hijacked
                     // turret as their active friendly device, and start their ability cooldown if applicable.
-                    if let Some(script) = deployment.cooldown_script() {
+                    if let Some((script, delay)) = cooldown {
                         frames.extend(super::skills::stop(member.build, LOCAL_PLAYER, deployment.instance, &member.ids));
-                        let delay = deployment.refill_delay(gameplay.player.abilities.refill());
                         let seq = gameplay.player.inventory.sequence();
                         frames.extend(super::actions::SkillCooldownAction::start(member.build, LOCAL_PLAYER, seq, script, delay as f32 / 1000., &member.ids).unwrap_or_default());
                     }
@@ -5112,24 +5148,29 @@ impl Instance {
                     frames.extend(super::skills::start(member.build, deployment.entity, script, instance, &member.ids));
                 }
                 frames.extend(team::message(member.build, deployment.entity, deployment.team(member.team), &member.ids));
-                // Start `skill_player_rapidribbon_metadata_state` now that the recreated entity is alive in the owner's world.
+                // Start `skill_player_rapidribbon_metadata_state` now that the recreated entity is alive in the owner's world,
+                // unless a teammate took the device back.
+                let hostile = deployment.team(member.team) != member.team;
                 let player = &mut member.gameplay.as_mut().expect("device owner").player;
                 let alert_instance = player.inventory.instance();
-                if let Some((previous, _)) = player.hijack_alert.replace((alert_instance, now + HIJACK_ALERT_DURATION_MS)) {
+                let alert = hostile.then_some((alert_instance, now + HIJACK_ALERT_DURATION_MS));
+                if let Some((previous, _)) = std::mem::replace(&mut player.hijack_alert, alert) {
                     frames.extend(super::skills::stop(member.build, LOCAL_PLAYER, previous, &member.ids));
                 }
-                frames.extend(super::events::announce(member.build, &mut member.ids, &[HIJACK_ALERT_SCRIPT, alert_instance]));
-                frames.extend(super::skills::StartRequest {
-                    actor: LOCAL_PLAYER,
-                    scripts: [HIJACK_ALERT_SCRIPT, Id::NULL, Id::NULL],
-                    instance: alert_instance,
-                    arguments: vec![super::skills::Argument {
-                        type_name: "RShared:Entity".to_owned(),
-                        text: format!("#&{}", deployment.entity.to_guid()),
-                    }],
-                    flags: 0,
-                    reused_instance: false,
-                }.message(&member.ids, member.build));
+                if hostile {
+                    frames.extend(super::events::announce(member.build, &mut member.ids, &[HIJACK_ALERT_SCRIPT, alert_instance]));
+                    frames.extend(super::skills::StartRequest {
+                        actor: LOCAL_PLAYER,
+                        scripts: [HIJACK_ALERT_SCRIPT, Id::NULL, Id::NULL],
+                        instance: alert_instance,
+                        arguments: vec![super::skills::Argument {
+                            type_name: "RShared:Entity".to_owned(),
+                            text: format!("#&{}", deployment.entity.to_guid()),
+                        }],
+                        flags: 0,
+                        reused_instance: false,
+                    }.message(&member.ids, member.build));
+                }
                 self.log.event("hijacked-device-recreated", json!({"instance": self.id, "owner": member.conn(), "controller": controller}));
                 self.members[index].send(("hijacked-device-view", frames), &self.log);
                 changed = true;
@@ -5465,8 +5506,12 @@ impl Instance {
         let log = &self.log;
         for seat in &mut self.members {
             if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
-                seat.member.sensor.targets.remove(&remote.entity);
-                let frames = remote.remove(seat.member.build, &seat.member.ids);
+                let Member { sensor, build, ids, .. } = &mut seat.member;
+                sensor.targets.remove(&remote.entity);
+                let mut frames = if sensor.hear(remote.entity, false) {
+                    super::events::enemy_audible(build, remote.entity, false, ids)
+                } else { Vec::new() };
+                frames.extend(remote.remove(build, ids));
                 seat.send(("remote-player-left", frames), log);
             }
         }
@@ -6362,9 +6407,9 @@ mod tests {
     fn sensors_change_only_on_new_sightings_and_keep_what_a_dead_view_last_saw() {
         let mut sensor = super::super::Sensor::default();
         let (a, b) = (Id { low: 0x30001, ..LOCAL_PLAYER }, Id { low: 0x30002, ..LOCAL_PLAYER });
-        assert_eq!(sensor.update([(a, Some(true)), (b, None)]), [(a, true), (b, false)], "unknown targets start hidden");
-        assert!(sensor.update([(a, Some(true)), (b, Some(false))]).is_empty(), "unchanged visibility is not resent");
-        assert_eq!(sensor.update([(a, None), (b, Some(true))]), [(b, true)]);
+        assert_eq!(sensor.update([(a, Some(2)), (b, None)]), [(a, 2), (b, 0)], "unknown targets start hidden");
+        assert!(sensor.update([(a, Some(2)), (b, Some(0))]).is_empty(), "unchanged visibility is not resent");
+        assert_eq!(sensor.update([(a, None), (b, Some(2))]), [(b, 2)]);
         assert!(sensor.update([(a, None), (b, None)]).is_empty(), "a dead observer or target keeps the last state");
     }
 
@@ -7351,6 +7396,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_flashbang_goes_off_for_players_its_look_at_does_not_reach() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        let flashbang = Id::from_guid("5C421F5C5FCDF5BA0002D89095A8DA37").unwrap();
+        // The thrower and one enemy stand far from the flash, another enemy next to it.
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 100.), (3, Bravo, 60.)], 0);
+        instance.share();
+        let mut request = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-frag-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let member = &mut instance.members[0].member;
+        request.item = equip_test_gadget(member, flashbang, &request);
+        request.object_ids = [Id { low: 0x700, ..LOCAL_PLAYER }, Id { low: 0x701, ..LOCAL_PLAYER }];
+        request.end.position = [60., 0., 3.];
+        request.end.elapsed_ms = 200;
+        request.fuse_ms = 1000;
+        let now = member.server_clock();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.abilities.on_throws(build, &mut player.inventory, std::slice::from_ref(&request), &mut member.ids, now, 0, [0.; 3]);
+        for queue in &mut queues { messages(queue); }
+        for step in 0..40 {
+            let member = &mut instance.members[0].member;
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            let frames = player.abilities.tick(build, &mut player.inventory, &mut member.ids, now + step * 100, 0);
+            instance.members[0].send(("tick", frames), &instance.log);
+            instance.show(0);
+            instance.flash_victims();
+        }
+        // An actor count, the actor and graph as table indices, then the node.
+        let node = |message: &crate::wire::Message| {
+            let mut r = crate::wire::Reader::new(&message.body);
+            r.int().unwrap(); r.uint().unwrap(); r.uint().unwrap();
+            r.int().unwrap()
+        };
+        let answers: Vec<Vec<i32>> = queues.iter_mut().map(|queue| messages(queue).iter()
+            .filter(|message| Some(message.opcode) == build.events.graph_outputs).map(node).collect()).collect();
+        assert_eq!(answers, [vec![7650], vec![7650], vec![]], "the near enemy gets the blast from its look-at script");
+        assert_eq!(instance.members[2].member.gameplay.as_ref().unwrap().flash_looks.len(), 1);
+        assert!(instance.members[0].member.gameplay.as_ref().unwrap().flash_looks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unsuppressed_shot_shows_its_shooter_on_minimaps_until_it_fades() {
+        use super::super::{events, team::{self, Team::{Alpha, Bravo}}};
+        use crate::wire::{Message, Writer};
+        let build = crate::build::season3();
+        let (perceived, sensor) = (build.events.agent_perceived.unwrap(), build.events.agent_visibility.unwrap());
+        // The enemy of the shooter, the shooter and their teammate; the last one fires too, as an Echelon.
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.), (3, Bravo, 20.)], 0);
+        for (slot, seat) in instance.members.iter_mut().enumerate() {
+            seat.member.gameplay.as_mut().unwrap().plan = Some(super::super::match_world::test_plan(build, 1, slot % 2, 0, 2));
+        }
+        instance.share();
+        instance.sense();
+        for queue in &mut queues { messages(queue); }
+        let action = input::decode(build, &Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        let shots = [super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() }];
+        let refresh = |instance: &mut Instance, queues: &mut Vec<Receiver<Outgoing>>| -> Vec<Vec<Message>> {
+            for seat in &mut instance.members { seat.member.sensor.refreshed = None; }
+            instance.sense();
+            queues.iter_mut().map(|queue| messages(queue).into_iter()
+                .filter(|message| message.opcode == perceived || message.opcode == sensor).collect()).collect()
+        };
+        let entity = |instance: &Instance, viewer: usize, conn: usize| instance.members[viewer].member.remotes[&conn].as_ref().unwrap().entity;
+
+        instance.hear_shots(1, &shots);
+        let seen = refresh(&mut instance, &mut queues);
+        let (enemy, mate) = (entity(&instance, 0, 2), entity(&instance, 2, 2));
+        let mut expected = Writer::with_ids(&instance.members[0].member.ids);
+        expected.id(enemy); expected.id(Id::NULL); expected.int(1); expected.boolean(true);
+        assert_eq!(seen[0].len(), 1);
+        assert_eq!((seen[0][0].opcode, &seen[0][0].body), (perceived, &expected.into_bytes()), "the enemy hears the shooter");
+        assert!(seen[1].is_empty(), "nobody hears themselves");
+        let firing = team::sensor(build, LOCAL_PLAYER, &[(mate, 2 | 4 | 16)], &instance.members[2].member.ids);
+        assert_eq!(seen[2].iter().map(|message| &message.body).collect::<Vec<_>>(), [&Message::parse(&firing).unwrap().body]);
+        assert!(refresh(&mut instance, &mut queues).iter().all(Vec::is_empty), "only changes are sent");
+
+        instance.members[1].member.gameplay.as_mut().unwrap().player.audible_until = 0;
+        let seen = refresh(&mut instance, &mut queues);
+        let off = events::enemy_audible(build, enemy, false, &instance.members[0].member.ids);
+        assert_eq!(seen[0].iter().map(|message| &message.body).collect::<Vec<_>>(), [&Message::parse(&off).unwrap().body]);
+        assert_eq!(seen[2].len(), 1, "the teammate's icon rests again");
+
+        // Echelon's Low Profile hides the shooter from enemies only.
+        instance.members[1].member.gameplay.as_mut().unwrap().player.applied.as_mut().unwrap().faction = 4;
+        instance.hear_shots(1, &shots);
+        let seen = refresh(&mut instance, &mut queues);
+        assert!(seen[0].is_empty());
+        assert_eq!(seen[2].len(), 1);
+
+        // A shooter who leaves while heard is taken off the list before their entity goes.
+        instance.members[1].member.gameplay.as_mut().unwrap().player.applied.as_mut().unwrap().faction = 1;
+        refresh(&mut instance, &mut queues);
+        for queue in &mut queues { messages(queue); }
+        instance.forget(2, None);
+        let left: Vec<_> = messages(&mut queues[0]).into_iter().map(|message| message.opcode).collect();
+        let at = |opcode| left.iter().position(|&sent| sent == opcode);
+        assert!(at(perceived).unwrap() < at(build.events.remove_entity).unwrap());
+    }
+
+    #[tokio::test]
     async fn hijack_refuses_devices_beyond_its_range_and_waits_for_its_cooldown() {
         use super::super::team::Team::{Alpha, Bravo};
         let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 200.)], 0);
@@ -7392,11 +7538,11 @@ mod tests {
         use super::super::team::Team::{Alpha, Bravo};
         // A Bravo owner's device taken over by the caster's team survives the caster's sweep ...
         let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.), (3, Alpha, 12.)], 1200);
-        instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(1, Some(Alpha));
+        instance.members[1].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(1, Some(Alpha), 0);
         instance.lockout();
         assert!(device_stands(&instance, 1) && device_stands(&instance, 2));
         // ... and an Alpha owner's device taken over by Bravo falls to it.
-        instance.members[2].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(2, Some(Bravo));
+        instance.members[2].member.gameplay.as_mut().unwrap().player.abilities.take_over_deployment(2, Some(Bravo), 0);
         instance.lockout();
         assert!(device_stands(&instance, 1) && !device_stands(&instance, 2));
     }

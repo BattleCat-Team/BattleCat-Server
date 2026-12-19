@@ -13,6 +13,7 @@
       "radius": 20,
       "lookAtScript": "5C421F5C5FD74E56000F952C1FE207CF",
       "cameraNode": 635,
+      "explosionNode": 7650,
       "durationMs": 4500,
       "minDurationMs": 500,
       "distanceCurve": [[0, 1], [5, 1], [20, 0]],

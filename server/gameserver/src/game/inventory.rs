@@ -600,6 +600,13 @@ impl Inventory {
         self.is_signature(item) || self.ability_weapon.as_ref().is_some_and(|weapon| weapon.item.instance == item) || self.is_sidearm(item)
     }
 
+    /// Whether the granted weapon `item` fires suppressed.
+    pub fn suppressed(&self, item: Id) -> bool {
+        self.weapons.iter().chain([&self.signature, &self.ability_weapon, &self.sidearm]).flatten()
+            .find(|weapon| weapon.item.instance == item)
+            .is_some_and(|weapon| content::get().suppressed(weapon.item.item_type, weapon.modifiers.iter().map(|modifier| modifier.item_type)))
+    }
+
     /// The drawn primary or secondary weapon.
     pub fn held_weapon(&self) -> Option<HeldWeapon> {
         let weapon = self.weapons[self.selected_weapon].as_ref()?;

@@ -150,6 +150,22 @@ pub fn windup_report(player: Id, previous: (bool, bool), current: (bool, bool)) 
     w.into_bytes()
 }
 
+/// The start or end of a melee swing, from which observers animate it: S3's lone swing field, S2's state bit.
+pub fn melee_report(build: &Build, player: Id, swinging: bool) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.raw_id(player);
+    w.byte(2);
+    if build.codec == crate::build::Codec::Season3 {
+        w.u64(MELEE_SWING_FIELD);
+        w.byte(u8::from(swinging));
+    } else {
+        w.u64(1);
+        w.uint(MELEE_SWING);
+        w.uint(if swinging { MELEE_SWING } else { 0 });
+    }
+    w.into_bytes()
+}
+
 pub fn report(body: &[u8], player: Id) -> anyhow::Result<Option<AgentState>> {
     let mut r = Reader::new(body);
     ensure!(r.raw_id()? == player, "agent report for another agent");
@@ -281,6 +297,15 @@ mod tests {
         expected.id(LOCAL_PLAYER);
         assert_eq!(message.body, expected.into_bytes());
         assert!(swing.translated(|_| None).is_none());
+    }
+
+    #[test]
+    fn a_bots_melee_report_is_the_clients_own() {
+        // A live client's swing start and end.
+        assert_eq!(melee_report(season3(), LOCAL_PLAYER, true), captured("028080808080800401"));
+        assert_eq!(melee_report(season3(), LOCAL_PLAYER, false), captured("028080808080800400"));
+        let s2 = report(&melee_report(season2(), LOCAL_PLAYER, true), LOCAL_PLAYER).unwrap().unwrap();
+        assert_eq!((s2.changed, s2.values), (MELEE_SWING, MELEE_SWING));
     }
 
     #[test]

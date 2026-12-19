@@ -100,6 +100,7 @@
     "validateTargets": 390,
     "validateCamera": 378,
     "meleePush": 195,
+    "agentPerceived": 524,
     "pulseState": 259,
     "metadataSync": 25,
     "skillObjectRequest": 367,

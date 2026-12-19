@@ -164,7 +164,8 @@ pub struct Abilities {
     /// EMP grenades that went off, for the world's next disruption pass.
     emp_pulses: Vec<Grenade>,
     /// Flashbangs that went off, for the world to start the look-at script on those they may blind.
-    flashes: Vec<Grenade>,
+    /// Detonated flashbangs with their impact graphs.
+    flashes: Vec<(Grenade, Id)>,
     /// Smoke clouds this player's grenades left, until they clear.
     smoke_clouds: Vec<(Grenade, u64)>,
     pub(super) projectiles: Vec<skills::ballistic::Flight>,
@@ -539,7 +540,7 @@ impl Abilities {
         let deployment = self.deployment.as_mut().expect("validated deployment hit");
         let destroyed = deployment.damage(damage, now);
         let delay = deployment.refill_delay(self.refill);
-        self.deployment_refill = self.deployment_refill.map(|(item, _)| (item, deployment.refill_at(delay)));
+        if let Some((_, at)) = self.deployment_refill.as_mut().filter(|_| !deployment.cooldown_started()) { *at = deployment.refill_at(delay); }
         if deployment.linked() { self.shown.push(Shown::DeploymentHealth(*deployment)); }
         destroyed
     }
@@ -634,11 +635,17 @@ impl Abilities {
         if let Some(deployment) = self.deployment.as_mut() { deployment.restart_animation(now); }
     }
 
-    pub fn take_over_deployment(&mut self, by: usize, team: Option<crate::game::team::Team>) -> Deployment {
+    /// The first hijack ends the owner's use of a device whose cooldown the server starts; nothing that happens to
+    /// the device afterwards, another hijack included, changes it. Returns that cooldown's script and length when it starts.
+    pub fn take_over_deployment(&mut self, by: usize, team: Option<crate::game::team::Team>, now: u64) -> (Deployment, Option<(Id, u64)>) {
+        let refill = self.refill;
         let deployment = self.deployment.as_mut().expect("hijacked deployment");
+        let cooldown = deployment.cooldown_script().filter(|_| !deployment.cooldown_started())
+            .map(|script| (script, deployment.refill_delay(refill)));
+        if let (Some((_, delay)), Some((_, at))) = (cooldown, &mut self.deployment_refill) { *at = now + delay; }
         deployment.take_over(by, team);
         self.shown.push(Shown::DeploymentTeam(*deployment));
-        *deployment
+        (*deployment, cooldown)
     }
 
     /// What a player who starts seeing this one needs of the uses still running.
@@ -936,7 +943,7 @@ impl Abilities {
         let Some(deployment) = self.deployment.as_mut().filter(|deployment| deployment.hunter().is_some()) else { return Vec::new() };
         deployment.attack(victim, now);
         let delay = deployment.refill_delay(self.refill);
-        if let Some((_, at)) = &mut self.deployment_refill { *at = deployment.refill_at(delay); }
+        if let Some((_, at)) = self.deployment_refill.as_mut().filter(|_| !deployment.cooldown_started()) { *at = deployment.refill_at(delay); }
         let deployment = *deployment;
         self.bot_route.path.clear();
         self.shown.push(Shown::DeploymentJump(deployment, target));
@@ -1107,7 +1114,7 @@ impl Abilities {
 
     pub fn take_emp_pulses(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.emp_pulses) }
 
-    pub fn take_flashes(&mut self) -> Vec<Grenade> { std::mem::take(&mut self.flashes) }
+    pub fn take_flashes(&mut self) -> Vec<(Grenade, Id)> { std::mem::take(&mut self.flashes) }
 
     /// The smoke clouds that have not cleared yet.
     pub fn smoke_clouds(&mut self, now: u64) -> Vec<([f32; 3], Id, content::Smoke)> {
@@ -1136,7 +1143,7 @@ impl Abilities {
         let Some((plan, patch, finished)) = deployment.fly(now, collision) else { return (Vec::new(), None); };
         if finished {
             let delay = deployment.refill_delay(self.refill);
-            if let Some((_, at)) = &mut self.deployment_refill { *at = deployment.refill_at(delay); }
+            if let Some((_, at)) = self.deployment_refill.as_mut().filter(|_| !deployment.cooldown_started()) { *at = deployment.refill_at(delay); }
         }
         if let Some(at) = patch { self.shown.push(Shown::DeploymentFire(*deployment, at)); }
         self.shown.push(Shown::DeploymentMoved(*deployment, plan.clone()));
@@ -1615,7 +1622,7 @@ impl Abilities {
         if let Some(deployment) = &mut self.deployment {
             if deployment.expired(server_clock) {
                 frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
-                if let Some(script) = deployment.cooldown_script()
+                if let Some(script) = deployment.cooldown_script().filter(|_| !deployment.cooldown_started())
                     && let Some((item, at)) = self.deployment_refill
                     && at > server_clock && inventory.ability().is_some_and(|(instance, _)| instance == item) {
                     frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script,
@@ -1687,7 +1694,7 @@ impl Abilities {
                     if server_clock < grenade.explode_at + PULSE_GRAPH_GRACE_MS { return true; }
                     frames.extend(skills::stop(build, LOCAL_PLAYER, instance, ids));
                 }
-                if grenade.object_kind.is_some() || grenade.direct_damage().is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, server_clock); }
+                if grenade.object_kind.is_some() || grenade.direct_damage().is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, instance, server_clock); }
                 if let Some(until) = smoke_until(build, &grenade, server_clock) {
                     active.cloud_until = Some(until);
                     return true;
@@ -1714,7 +1721,7 @@ impl Abilities {
                 self.status = Some(status);
             }
             if server_clock >= grenade.explode_at {
-                if grenade.object_kind.is_some() || grenade.direct_damage().is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, server_clock); }
+                if grenade.object_kind.is_some() || grenade.direct_damage().is_some() { detonate(build, &mut self.detonated, &mut self.emp_pulses, &mut self.flashes, &mut self.smoke_clouds, grenade, instance, server_clock); }
                 if let Some(until) = smoke_until(build, &grenade, server_clock) {
                     active.cloud_until = Some(until);
                     return true;
@@ -1808,6 +1815,7 @@ impl Abilities {
                 let deployment = Deployment::accepted(&authoritative, npc, weapon, input_clock, server_clock, instance, entity)
                     .with_hunter(build.spiderbot_hunter);
                 self.deployment_refill = Some((request.item, deployment.refill_at(deployment.refill_delay(self.refill))));
+                self.pending_view = None;
                 if let Some(previous) = self.deployment.replace(deployment) {
                     frames.extend(previous.remove(build, LOCAL_PLAYER, ids));
                     self.shown.push(Shown::DeploymentRemoved(previous));
@@ -1906,11 +1914,11 @@ fn smoke_until(build: &Build, grenade: &Grenade, now: u64) -> Option<u64> {
     matches!(grenade.effect, content::GrenadeEffect::Smoke(_)).then(|| now + build.smoke_clouds[&grenade.weapon()].duration_ms)
 }
 
-fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<Grenade>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, now: u64) {
+fn detonate(build: &Build, blasts: &mut Vec<Grenade>, emps: &mut Vec<Grenade>, flashes: &mut Vec<(Grenade, Id)>, smokes: &mut Vec<(Grenade, u64)>, grenade: Grenade, impact: Id, now: u64) {
     match grenade.effect {
         content::GrenadeEffect::Blast | content::GrenadeEffect::Mine(_) | content::GrenadeEffect::C4(_) => blasts.push(grenade),
         content::GrenadeEffect::Emp { .. } => emps.push(grenade),
-        content::GrenadeEffect::Flash { .. } => flashes.push(grenade),
+        content::GrenadeEffect::Flash { .. } => flashes.push((grenade, impact)),
         content::GrenadeEffect::Smoke(_) => smokes.push((grenade, smoke_until(build, &grenade, now).expect("a smoke grenade"))),
     }
 }
@@ -2117,6 +2125,37 @@ mod tests {
         assert!(!abilities.detonate_legion(build, &mut inventory, &mut ids, 18_751).is_empty());
         assert!(abilities.detonate_legion(build, &mut inventory, &mut ids, 18_751).is_empty());
         assert_eq!(abilities.deployment_refill.unwrap().1, 48_751);
+    }
+
+    #[test]
+    fn a_hijack_starts_the_owners_cooldown_once() {
+        use crate::game::team::Team::{Alpha, Bravo};
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-turret-throw-input")).unwrap();
+        let mut request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(5).unwrap();
+        let mut inventory = Inventory::starting_at(request.item.low);
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[0], faction.ultimate, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
+        abilities.tick(build, &mut inventory, &mut ids, 10_000, 0);
+        abilities.tick(build, &mut inventory, &mut ids, 10_001, 0);
+        let (_, cooldown) = abilities.take_over_deployment(2, Some(Bravo), 20_000);
+        let (_, delay) = cooldown.expect("the first hijack starts the cooldown");
+        assert_eq!(abilities.deployment_refill.unwrap().1, 20_000 + delay);
+        // A teammate takes it back and it is damaged: the owner's cooldown keeps running.
+        assert!(abilities.take_over_deployment(3, Some(Alpha), 30_000).1.is_none());
+        abilities.damage_deployment(1., 31_000);
+        assert_eq!(abilities.deployment_refill.unwrap().1, 20_000 + delay);
+        // Ready again while the taken turret still stands; a new one replaces it.
+        abilities.tick(build, &mut inventory, &mut ids, 20_000 + delay, 0);
+        assert!(abilities.deployment_refill.is_none() && abilities.deployment.is_some());
+        request.echo.sequence += 1;
+        request.object_ids[0].low += 1; request.object_ids[1].low += 1;
+        assert!(!abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 21_000 + delay,
+            request.input_clock as u64, request.origin).is_empty());
+        assert!(abilities.deployment.unwrap().taken_by().is_none());
     }
 
     #[test]

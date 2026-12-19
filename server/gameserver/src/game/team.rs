@@ -42,19 +42,22 @@ pub fn teammates(build: &Build, agents: &[Id], ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.teammates)
 }
 
-/// Sensor flag bit 1: the target is visible (`e8ecf0` keeps such targets in the sensor's visible set).
-const VISIBLE: u8 = 2;
+/// What a visibility sensor holds about a target. `BCVisibilitySensor:GetVisibleAgents` selects targets that have
+/// every bit of a mask (`2212e80`); `e8ecf0` keeps the `VISIBLE` ones in the sensor's visible set.
+pub const VISIBLE: u8 = 2;
+/// A firing teammate, whose minimap icon animates: audible (4) and friendly (16).
+pub const AUDIBLE_TEAMMATE: u8 = 4 | 16;
 
-/// What `owner`'s visibility sensor sees (S3 7, handler `17f1040` → `e8ecf0`): target agent and visible flag. Overhead
-/// labels list only these agents (`BCVisibilitySensor:GetVisibleAgents`). Targets not named keep their state.
-pub fn sensor(build: &Build, owner: Id, targets: &[(Id, bool)], ids: &IdTable) -> Vec<u8> {
+/// What `owner`'s visibility sensor sees (S3 7, handler `17f1040` → `e8ecf0`): target agent and flags. Overhead
+/// labels list only visible agents. Targets not named keep their state.
+pub fn sensor(build: &Build, owner: Id, targets: &[(Id, u8)], ids: &IdTable) -> Vec<u8> {
     let Some(delimiter) = build.events.agent_visibility else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
     w.id(owner);
     w.uint(targets.len() as u32);
-    for &(agent, visible) in targets {
+    for &(agent, flags) in targets {
         w.id(agent);
-        w.byte(if visible { VISIBLE } else { 0 });
+        w.byte(flags);
     }
     w.into_message(delimiter)
 }
@@ -68,11 +71,11 @@ mod tests {
     fn sensor_targets_match_the_original_reader() {
         let (teammate, enemy) = (Id { low: 0x30001, ..LOCAL_PLAYER }, Id { low: 0x30002, ..LOCAL_PLAYER });
         let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER, teammate, enemy]);
-        let event = Message::parse(&sensor(season3(), LOCAL_PLAYER, &[(teammate, true), (enemy, false)], &ids)).unwrap();
+        let event = Message::parse(&sensor(season3(), LOCAL_PLAYER, &[(teammate, VISIBLE), (enemy, 0)], &ids)).unwrap();
         assert_eq!(event.opcode, 7);
         // The native reader 21775b0 consumes it completely: owner, then entries (vtable 4cbd898) with flags 2 and 0.
         assert_eq!(event.body, fixture!("season3-sensor-targets"));
-        let season2 = Message::parse(&sensor(season2(), LOCAL_PLAYER, &[(teammate, true), (enemy, false)], &ids)).unwrap();
+        let season2 = Message::parse(&sensor(season2(), LOCAL_PLAYER, &[(teammate, VISIBLE), (enemy, 0)], &ids)).unwrap();
         assert_eq!((season2.opcode, season2.body), (5, event.body), "S2 5 shares S3 7's layout (`1a55320`)");
     }
 

@@ -106,6 +106,18 @@ const AEGIS_RADIUS: f32 = 3.0;
 const KILLSTAR_WINDUP_MS: u64 = 675;
 /// The most a melee target's feet lie above or below the bot's.
 const MELEE_HEIGHT: f32 = 1.2;
+/// How close a bot comes before it swings, short of a player's full melee range.
+const MELEE_REACH: f32 = 1.6;
+/// How far the target may step back during the swing and still be hit.
+const MELEE_FOLLOW: f32 = 0.4;
+/// How long a bot has its target in view before it may melee it: Weak, Medium, Strong.
+const MELEE_SIGHT_MS: [u64; 3] = [2000, 1600, 1200];
+/// A player's melee reaches its target 210-246 ms after the swing starts, and the swing lasts 1.1-1.5 s (live logs).
+const MELEE_STRIKE_MS: u64 = 230;
+const MELEE_SWING_MS: u64 = 1250;
+/// A player's Firebomb goes off about 600 ms after its gesture starts and is put away about 390 ms later (live logs).
+const FIREBOMB_WINDUP_MS: u64 = 600;
+const FIREBOMB_RECOVERY_MS: u64 = 390;
 /// A fought target out of sight this long is reacted to anew when it shows again.
 const REACQUIRE_GAP_MS: u64 = 300;
 const HEAD_HEIGHT: f32 = 1.62;
@@ -242,6 +254,15 @@ enum ThrowState {
     Recovery { until: u64, impact: Option<(u64, record::BotImpact)>, put_away: Option<Id> },
 }
 
+/// A melee swing under way.
+#[derive(Debug, Clone, Copy)]
+struct Swing {
+    conn: usize,
+    /// When it reaches its target; None once it has.
+    strike_at: Option<u64>,
+    ends_at: u64,
+}
+
 /// A hostile deployed device (Mag Barrier, El Remedio, Spiderbot, ADS) visible to bots for EMP / Lockout / Hijack.
 #[derive(Debug, Clone, Copy)]
 pub struct HostileDevice {
@@ -261,6 +282,8 @@ pub enum BotCommand {
     SkillStartPlaced { scripts: [Id; 3], instance: Id, flags: u8, weapon: Id, position: [f32; 3], facing: [f32; 3] },
     SkillRound { script: Id, instance: Id, weapon: Id, origin: [f32; 3], direction: [f32; 3] },
     Melee { target: Id, direction: [f32; 3], special: bool },
+    /// Starts or ends a melee swing, which observers animate.
+    MeleeSwing(bool),
     ContinuousFire { weapon: Id, firing: bool, direction: [f32; 3] },
     ValidateTargets { instance: Id, node: i32, entity: Id, position: [f32; 3], camera: [f32; 3] },
     /// Starts or stops aiming down sights (the agent report's state bit).
@@ -557,6 +580,8 @@ struct Target {
     conn: usize,
     since: u64,
     seen_at: u64,
+    /// Since when it has been in view without a break.
+    in_view_since: u64,
     position: [f32; 3],
     crouched: bool,
     velocity: [f32; 3],
@@ -728,6 +753,7 @@ pub struct Brain {
     throw_state: Option<ThrowState>,
     skill_drawn_at: Option<u64>,
     next_melee_at: u64,
+    swing: Option<Swing>,
     client_id_counter: u64,
     /// Rate-limiting and tactical spacing between utility deployments.
     next_utility_check: u64,
@@ -774,7 +800,7 @@ impl Brain {
             sniper_aim_since: None, shotgun_aim_since: None, marksman_aim_since: None, spread_blend: 0., last_round: 0,
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
-            throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
+            throw_state: None, skill_drawn_at: None, next_melee_at: 0, swing: None, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, next_smoke_at: 0, purifier_firing: false, purifier_sent_at: 0,
             killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_fire_state: (false, false), aiming: false,
             ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, sight_cache: std::collections::HashMap::new() }
@@ -950,6 +976,7 @@ impl Brain {
             self.shotgun_aim_since = None;
             self.marksman_aim_since = None;
             self.throw_state = None;
+            if self.swing.take().is_some() { self.commands.push(BotCommand::MeleeSwing(false)); }
             self.skill_drawn_at = None;
             self.blitz_shield = false;
             self.weapon_ready_at = 0;
@@ -1288,6 +1315,7 @@ impl Brain {
                 }
                 Some(soldier) if soldier.alive && soldier.in_sight && soldier.entity.is_some() => {
                     if now > target.seen_at + REACQUIRE_GAP_MS {
+                        target.in_view_since = now;
                         target.ready_at = target.ready_at.max(now + reacquire_ms);
                     }
                     let elapsed = now.saturating_sub(target.seen_at).max(1) as f32 / 1000.;
@@ -1398,7 +1426,7 @@ impl Brain {
         };
         let delay = self.reaction();
         self.flank = (self.random.unit() * 2. - 1.) * FLANK_ANGLE;
-        self.target = Some(Target { conn: soldier.conn, since: now, seen_at: now, position: soldier.position,
+        self.target = Some(Target { conn: soldier.conn, since: now, seen_at: now, in_view_since: now, position: soldier.position,
             crouched: soldier.crouched, velocity: [0.; 3],
             error: [0.; 2], error_until: now, aim_height, shooting: false, ready_at: now + (delay * 1000.) as u64, device: false });
         self.path.clear();
@@ -1415,7 +1443,7 @@ impl Brain {
     fn engage_device(&mut self, aim: [f32; 3], now: u64) {
         let delay = self.reaction();
         self.sprinting = false;
-        self.target = Some(Target { conn: usize::MAX, since: now, seen_at: now, position: aim, crouched: false, velocity: [0.; 3],
+        self.target = Some(Target { conn: usize::MAX, since: now, seen_at: now, in_view_since: now, position: aim, crouched: false, velocity: [0.; 3],
             error: [0.; 2], error_until: now, aim_height: 0., shooting: false, ready_at: now + (delay * 1000.) as u64, device: true });
         self.path.clear();
         self.routed_at = 0;
@@ -1952,7 +1980,7 @@ impl Brain {
                     roam.approaches.remove(&me.conn);
                 }
                 let mut preferred = if me.kit.held_shield && let Some((melee, _)) = me.kit.melee {
-                    melee.range * 0.85
+                    melee.range.min(MELEE_REACH) * 0.85
                 } else if me.kit.area_weapon.is_some() {
                     2.5
                 } else if me.kit.purifier.is_some() {
@@ -2635,7 +2663,7 @@ impl Brain {
         self.handle_skill_weapon(me, world);
         self.handle_flash_shield(me, world);
         self.handle_teleport(me, world);
-        if me.kit.blocks_fire || self.throw_state.is_some() || self.reload_until.is_some()
+        if me.kit.blocks_fire || self.throw_state.is_some() || self.swing.is_some() || self.reload_until.is_some()
             || !self.traverse.is_empty() || self.slide_left > 0 { return; }
         let forced = self.force_use;
         if forced.is_none() && (now < self.next_utility_check || now < self.next_utility_at) { return; }
@@ -2686,11 +2714,26 @@ impl Brain {
         }
     }
 
-    /// Swings at a visible target once the bot has reacted to it and turned to face it, as a player has to.
+    /// Swings at a target that has been in view for a while, once the bot has reacted to it and turned to face it.
+    /// The swing hits a moment after it starts, if the target is still within reach.
     fn try_melee(&mut self, me: &Me, world: &World) -> bool {
+        if self.swing.is_some_and(|swing| me.now >= swing.ends_at) {
+            self.swing = None;
+            self.commands.push(BotCommand::MeleeSwing(false));
+        }
         let Some((melee, special)) = me.kit.melee else { return false; };
-        if me.now < self.next_melee_at || self.throw_state.is_some() { return false; }
+        let reach = melee.range.min(MELEE_REACH);
+        let strikes = match &mut self.swing {
+            Some(swing) => {
+                if swing.strike_at.is_none_or(|at| me.now < at) { return false; }
+                swing.strike_at = None;
+                Some(swing.conn)
+            }
+            None => None,
+        };
+        if strikes.is_none() && (me.now < self.next_melee_at || self.throw_state.is_some()) { return false; }
         let Some(target) = self.target.filter(|target| target.seen_at == me.now && me.now >= target.ready_at) else { return false; };
+        if strikes.map_or(me.now < target.in_view_since + MELEE_SIGHT_MS[self.tier as usize], |conn| conn != target.conn) { return false; }
         let Some(entity) = world.enemies.iter().find(|enemy| enemy.conn == target.conn).and_then(|enemy| enemy.entity) else {
             return false;
         };
@@ -2700,11 +2743,17 @@ impl Brain {
             super::Difficulty::Strong => 26.,
         }.to_radians();
         let delta = sub(target.position, self.position);
-        if flat_length(delta) > melee.range || delta[1].abs() > MELEE_HEIGHT
+        let reach = if strikes.is_some() { (reach + MELEE_FOLLOW).min(melee.range) } else { reach };
+        if flat_length(delta) > reach || delta[1].abs() > MELEE_HEIGHT
             || angle_between(self.heading, delta[0].atan2(delta[2])).abs() > facing { return false; }
-        self.next_melee_at = me.now + melee.interval_ms;
-        self.next_round = self.next_round.max(self.next_melee_at);
-        self.commands.push(BotCommand::Melee { target: entity, direction: flat_unit(delta), special });
+        if strikes.is_some() {
+            self.commands.push(BotCommand::Melee { target: entity, direction: flat_unit(delta), special });
+        } else {
+            self.swing = Some(Swing { conn: target.conn, strike_at: Some(me.now + MELEE_STRIKE_MS), ends_at: me.now + MELEE_SWING_MS });
+            self.next_melee_at = me.now + melee.interval_ms.max(MELEE_SWING_MS);
+            self.next_round = self.next_round.max(self.next_melee_at);
+            self.commands.push(BotCommand::MeleeSwing(true));
+        }
         true
     }
 
@@ -3086,7 +3135,10 @@ impl Brain {
                 if (!forced && !should_use) || (!forced && !self.random.chance(chance)) { return false; }
                 let obj0 = if thrown.direct_damage.is_some() { self.fresh_client_id(me.conn) } else { Id::NULL };
                 let obj1 = self.fresh_client_id(me.conn);
-                self.emit_throw(me, item, [obj0, obj1], above(floor_pos, 1.0), forward, floor_pos, [0., 1., 0.], -1, 0, 0);
+                let (windup, recovery) = if thrown.firebomb.is_some() { (FIREBOMB_WINDUP_MS, FIREBOMB_RECOVERY_MS) } else { (400, 350) };
+                self.quick_deploy(me, false);
+                self.emit_throw_with_timing(me, item, [obj0, obj1], above(floor_pos, 1.0), forward, floor_pos, [0., 1., 0.], -1, 0, 0,
+                    windup, 0, recovery);
                 true
             }
             Mechanic::DeployedNpc(npc) => {
@@ -3415,6 +3467,13 @@ impl Brain {
             variant, counter: self.throw_counter }));
     }
 
+    /// Starts the gesture of an ability thrown from the body, or ends it with the throw.
+    fn quick_deploy(&mut self, me: &Me, thrown: bool) {
+        let Some(weapon) = &me.weapon else { return };
+        self.weapon_sequence += 1;
+        self.actions.push(Action::QuickDeploy { sequence: self.weapon_sequence, item: weapon.item, item_type: weapon.item_type, thrown });
+    }
+
     fn equip(&mut self, item: Id) {
         self.equip_sequence += 1;
         self.actions.push(Action::Equip { item, sequence: self.equip_sequence });
@@ -3466,6 +3525,7 @@ impl Brain {
                         }
                         self.actions.push(Action::Throw(throw));
                     }
+                    if matches!(mechanic, Some(Mechanic::ThrownScript(_))) { self.quick_deploy(me, true); }
                     if projectile.is_none() && me.kit.ability.is_some_and(|(item, _)| item == thrown) {
                         put_away = Some(thrown);
                     }
@@ -4021,7 +4081,7 @@ mod tests {
     fn a_bot_melees_only_after_reacting_and_turning_to_face_its_target() {
         let navigation = floor();
         let difficulty = super::super::Difficulty::Strong.values();
-        let reacted = 1000 + ((difficulty.perception_delay + difficulty.shoot_reaction) * 1000.) as u64;
+        let reacted = 1000 + (difficulty.perception_delay * 1000.) as u64 + MELEE_SIGHT_MS[2];
         // In front of and behind the bot, which faces +z, inside melee range.
         for position in [[0., 0., 1.5], [0., 0., -1.5]] {
             let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position, heading: 0., alive: true,
@@ -4031,11 +4091,16 @@ mod tests {
             let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
             // A Blitz Shield bot: it melees and closes to melee range.
             let kit = BotKit { melee: Some((MeleeCombat { damage: 50., range: 2.5, interval_ms: 800 }, false)), held_shield: true, ..BotKit::default() };
-            let swing = (0..60u64).map(|tick| 1000 + tick * 33).find(|&now| {
+            let mut until = |wanted: fn(&BotCommand) -> bool, from: u64| (0..150u64).map(|tick| from + tick * 33).find(|&now| {
                 brain.think(&Me { kit, ..me(now) }, &world, &mut roam);
-                brain.take_commands().iter().any(|command| matches!(command, BotCommand::Melee { .. }))
-            }).expect("the bot swings once it faces the enemy");
-            assert!(swing >= reacted, "swung at {swing} before reacting at {reacted}");
+                brain.take_commands().iter().any(wanted)
+            });
+            let swing = until(|command| matches!(command, BotCommand::MeleeSwing(true)), 1000).expect("the bot swings once it faces the enemy");
+            assert!(swing >= reacted, "swung at {swing} before watching its target until {reacted}");
+            let hit = until(|command| matches!(command, BotCommand::Melee { .. }), swing + 33).expect("the swing lands");
+            assert!((MELEE_STRIKE_MS..MELEE_STRIKE_MS + 200).contains(&(hit - swing)), "hit {} ms into the swing", hit - swing);
+            let end = until(|command| matches!(command, BotCommand::MeleeSwing(false)), hit + 33).expect("the swing ends");
+            assert!(end >= swing + MELEE_SWING_MS);
             let to = sub(position, brain.position);
             assert!(angle_between(brain.heading, to[0].atan2(to[2])).abs() <= 26_f32.to_radians());
         }
@@ -4294,7 +4359,7 @@ mod tests {
         // An enemy ready to be shot at shows up as the mantle starts.
         let world = World { enemies: &enemy, ..empty };
         let now = 1000 + tick * 33;
-        brain.target = Some(Target { conn: 2, since: 0, seen_at: now, position: enemy[0].position, crouched: false, velocity: [0.; 3],
+        brain.target = Some(Target { conn: 2, since: 0, seen_at: now, in_view_since: 0, position: enemy[0].position, crouched: false, velocity: [0.; 3],
             error: [0.; 2], error_until: u64::MAX, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false });
         let mut mantling = true;
         let (mut during, mut after) = (false, false);
@@ -4516,7 +4581,7 @@ mod tests {
         let crouched = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [6., 0., 0.], heading: 0., alive: true, crouched: true, shield_part: None, aegis: false, in_sight: true , cloaked: false};
         let world = World { enemies: &[crouched], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: Some(&collision), navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
-        let target = Target { conn: 2, since: 0, seen_at: 0, position: crouched.position, crouched: true, velocity: [0.; 3], error: [0.; 2],
+        let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: crouched.position, crouched: true, velocity: [0.; 3], error: [0.; 2],
             error_until: 0, aim_height: HEAD_HEIGHT, shooting: true, ready_at: 0, device: false };
         let brain = Brain::new(super::super::Difficulty::Medium, 1);
         assert!(brain.aim_point(&target)[1] < 1.4, "the crouched head lies below the roof");
@@ -4537,7 +4602,7 @@ mod tests {
         let spawn = crate::build::SpawnZone { floor: 0., height: 4., polygon: vec![[-5., -5.], [5., -5.], [5., 5.], [-5., 5.]] };
         let outside = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: 0., alive: true, crouched: false,
             shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let target = Target { conn: 2, since: 0, seen_at: 0, position: outside.position, crouched: false, velocity: [0.; 3], error: [0.; 2],
+        let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: outside.position, crouched: false, velocity: [0.; 3], error: [0.; 2],
             error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
         let barriers = [spawn];
         let world = World { enemies: &[outside], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &barriers, collision: None, navigation: None };
@@ -4695,7 +4760,7 @@ mod tests {
     fn bot_shots_are_blocked_by_aegis_dome_and_absorbed_by_held_shields() {
         let shield_id = Id { low: 0x1234, high: 0x5678 };
         let eye = [0., EYE_HEIGHT, 0.];
-        let target = Target { conn: 2, since: 0, seen_at: 0, position: [0., 0., 10.], crouched: false, velocity: [0.; 3],
+        let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: [0., 0., 10.], crouched: false, velocity: [0.; 3],
             error: [0.; 2], error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
         let [heading, pitch] = angles(eye, [0., CHEST_HEIGHT, 10.]);
         // Aegis dome blocks shots fired from outside the 3 m radius.

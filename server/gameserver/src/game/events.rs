@@ -34,6 +34,19 @@ pub fn agent_audio(build: &Build, agent: Id, sound: Id, ids: &IdTable) -> Vec<u8
     w.into_message(opcode)
 }
 
+/// Adds an enemy to the receiver's audible enemies, which its minimap draws, or removes them. The client keeps an
+/// enemy listed until it is told otherwise, and reads a listed agent unchecked: remove one before its entity.
+pub fn enemy_audible(build: &Build, enemy: Id, audible: bool, ids: &IdTable) -> Vec<u8> {
+    const AUDIBLE: i32 = 1; // 2 is a ping, which also names its source.
+    let Some(event) = build.events.agent_perceived else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(enemy);
+    w.id(Id::NULL);
+    w.int(AUDIBLE);
+    w.boolean(audible);
+    w.into_message(event)
+}
+
 pub fn remove_entity(build: &Build, entity: Id, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     w.uint(1); // UID list.

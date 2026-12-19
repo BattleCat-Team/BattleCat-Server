@@ -251,6 +251,9 @@ impl Deployment {
         refill.map_or(self.npc.cooldown_ms, |refill| refill.ability_ms)
     }
 
+    /// Whether a hijack already started the owner's cooldown.
+    pub fn cooldown_started(&self) -> bool { self.taken_by.is_some() && self.cooldown_script().is_some() }
+
     /// Devices the server removes at once (the v2 Spiderbot's server-only path, the drone, a destroyed turret)
     /// never reach their graph's own cooldown start, so the server starts the owner's HUD cooldown.
     pub fn cooldown_script(&self) -> Option<Id> {

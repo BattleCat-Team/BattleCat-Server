@@ -52,6 +52,9 @@ pub enum Action {
     Locomotion { sequence: u32, kind: i32 },
     Weapon(WeaponUse),
     WeaponWindup { sequence: u32, item: Id, item_type: Id, elapsed_ms: i32 },
+    /// The held weapon's `QuickDeploy` step for an ability thrown from the body. Observers play the ability's
+    /// draw from it, not from the equip.
+    QuickDeploy { sequence: u32, item: Id, item_type: Id, thrown: bool },
     Navigation { sequence: u32, mantle: Option<Mantle> },
     Throw(BotThrow),
     Equip { item: Id, sequence: u32 },
@@ -193,6 +196,17 @@ pub fn batch(build: &Build, records: &[Record], inventory: &Inventory) -> Vec<u8
                     w.uint(0);
                     w.uint(0);
                     write_weapon_tail(&mut w, *elapsed_ms);
+                }
+                Action::QuickDeploy { sequence, item, item_type, thrown } => {
+                    w.u16(build.actions.weapon);
+                    write_weapon_header(&mut w, *sequence, *item, *item_type);
+                    w.uint(0); // No ammunition change and no projectiles.
+                    w.uint(0);
+                    w.boolean(true);
+                    w.int(10);
+                    w.int(if *thrown { 10 } else { 3 });
+                    w.boolean(false);
+                    w.int(0);
                 }
                 Action::Navigation { sequence, mantle } => {
                     w.u16(build.actions.navigation);
@@ -507,6 +521,17 @@ mod tests {
         assert_eq!((request.action, request.item, request.item_type, request.slot), (3, item, el_remedio, 9),
             "as the client's request after a Mag Barrier throw");
         assert!(input::relay(build, &body, LOCAL_PLAYER, None, 100, &mut None, input::RelayOrigin::sender([0.; 3])).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_bots_quick_deploy_matches_a_players() {
+        let build = crate::build::season3();
+        let player = crate::wire::Message::parse(&fixture!("season3-biovida-draw-input")).unwrap();
+        let player = &input::decode(build, &player.body, LOCAL_PLAYER, Some(input::Checkpoint { sequence: 2870, clock: 0 })).unwrap().weapon_actions[0];
+        let record = Record { actions: vec![Action::QuickDeploy { sequence: 60, item: player.item, item_type: player.item_type, thrown: false }],
+            ..hit_round(build) };
+        let bot = &input::decode(build, &batch(build, &[record], &Inventory::default()), LOCAL_PLAYER, None).unwrap().weapon_actions[0];
+        assert_eq!(bot.presentation, player.presentation);
     }
 
     #[test]
