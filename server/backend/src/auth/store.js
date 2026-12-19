@@ -54,6 +54,22 @@ export function openAccountStore(directory) {
         quantity INTEGER NOT NULL CHECK (quantity > 0),
         PRIMARY KEY (profile_id, store_uid)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS booster_stock_used (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        store_uid TEXT NOT NULL,
+        PRIMARY KEY (profile_id, store_uid)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS boosters (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        kind INTEGER NOT NULL,
+        remaining_ms INTEGER NOT NULL CHECK (remaining_ms >= 0),
+        PRIMARY KEY (profile_id, kind)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS booster_usage (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        participation TEXT NOT NULL,
+        PRIMARY KEY (profile_id, participation)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS cosmetics (
         profile_id TEXT NOT NULL REFERENCES accounts(id),
         build TEXT NOT NULL,
@@ -406,6 +422,40 @@ export function openAccountStore(directory) {
         .run(id, profileId).changes !== 0,
       listAccounts: () => db.prepare("SELECT id, username, kind, banned FROM accounts ORDER BY username_key").all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
+      boosters(profileId) {
+        const remaining = [0, 0];
+        for (const row of db.prepare("SELECT kind, remaining_ms FROM boosters WHERE profile_id = ?").all(profileId))
+          remaining[row.kind - 2] = row.remaining_ms;
+        return remaining;
+      },
+      spentBoosterStock: profileId => db.prepare("SELECT store_uid FROM booster_stock_used WHERE profile_id = ?").all(profileId),
+      activateBooster(profileId, store, kind, durationMs, everyoneOwns) {
+        transaction(() => {
+          const stock = db.prepare("SELECT quantity FROM inventory WHERE profile_id = ? AND store_uid = ?").get(profileId, store);
+          if (stock) {
+            if (stock.quantity === 1)
+              db.prepare("DELETE FROM inventory WHERE profile_id = ? AND store_uid = ?").run(profileId, store);
+            else
+              db.prepare("UPDATE inventory SET quantity = quantity - 1 WHERE profile_id = ? AND store_uid = ?").run(profileId, store);
+          } else if (!everyoneOwns || db.prepare("SELECT 1 FROM booster_stock_used WHERE profile_id = ? AND store_uid = ?").get(profileId, store)) {
+            throw new Error("The XP booster is not owned");
+          }
+          db.prepare("INSERT OR IGNORE INTO booster_stock_used (profile_id, store_uid) VALUES (?, ?)").run(profileId, store);
+          db.prepare(`INSERT INTO boosters (profile_id, kind, remaining_ms) VALUES (?, ?, ?)
+            ON CONFLICT (profile_id, kind) DO UPDATE SET remaining_ms = remaining_ms + excluded.remaining_ms`)
+            .run(profileId, kind, durationMs);
+        });
+      },
+      useBoosters(profileId, participation, weaponMs, factionMs) {
+        transaction(() => {
+          const inserted = db.prepare("INSERT OR IGNORE INTO booster_usage (profile_id, participation) VALUES (?, ?)")
+            .run(profileId, participation).changes;
+          if (!inserted) return;
+          const deduct = db.prepare("UPDATE boosters SET remaining_ms = max(0, remaining_ms - ?) WHERE profile_id = ? AND kind = ?");
+          if (weaponMs) deduct.run(weaponMs, profileId, 2);
+          if (factionMs) deduct.run(factionMs, profileId, 3);
+        });
+      },
       grantItems(profileId, stores) {
         transaction(() => {
           const grant = db.prepare("INSERT OR IGNORE INTO inventory (profile_id, store_uid, quantity) VALUES (?, ?, 1)");
@@ -532,7 +582,7 @@ export function openAccountStore(directory) {
       resetPlayer(profileId) {
         transaction(() => {
           for (const table of [
-            "inventory", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts",
+            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts",
             "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
@@ -541,7 +591,7 @@ export function openAccountStore(directory) {
       deleteAccount(accountId) {
         transaction(() => {
           for (const table of [
-            "inventory", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "profile_entities",
+            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "profile_entities",
             "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);

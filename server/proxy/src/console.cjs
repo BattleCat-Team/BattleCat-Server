@@ -41,6 +41,11 @@ function createConsole({ address, state, settings, log }) {
     const [verb, ...args] = line.trim().split(/\s+/u);
     if (verb === "debug-match" && args.length === 4)
       return require("./debug-match.cjs").debugMatch(state, args[0], args[1], args[2], args[3].split(","));
+    if (verb === "booster-queue" && args.length === 2) {
+      const member = state.matchmaking.members.get(args[0]);
+      if (member?.profile !== args[1]) throw Error("XP boosters can only be activated while queueing");
+      return {};
+    }
     if (verb === "help" && !args.length) return HELP;
     if (verb === "matches" && !args.length) {
       const snapshot = state.matchmaking.snapshot();

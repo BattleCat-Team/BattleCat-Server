@@ -6,7 +6,8 @@ const path = require("node:path");
 const { BUILDS, DATA_DIRECTORY } = require("./build-policy.cjs");
 
 const STORE_ITEMS = Object.freeze(Object.fromEntries(BUILDS.map(build => [build.appBuildId, Object.freeze(JSON.parse(
-  fs.readFileSync(path.join(DATA_DIRECTORY, "builds", build.name, "store-items.json"), "utf8")).items.map(Object.freeze))])));
+  fs.readFileSync(path.join(DATA_DIRECTORY, "builds", build.name, "store-items.json"), "utf8")).items
+  .filter(item => item.name !== "Battle Pass XP Booster").map(Object.freeze))])));
 const CATEGORIES = Object.freeze([...new Set(Object.values(STORE_ITEMS).flat().map(item => item.category))].sort());
 
 /// The client parses UbiServices item IDs as Windows GUIDs (first three groups little-endian)

@@ -420,6 +420,10 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     deletePlayerStats: (profileId) => store.deletePlayerStats(profileId),
     deleteLastMatchResult: (profileId) => store.deleteLastMatchResult(profileId),
     deleteProgression: (profileId) => store.deleteProgression(profileId),
+    boosters: (profileId) => store.boosters(profileId),
+    spentBoosterStock: (profileId) => store.spentBoosterStock(profileId),
+    activateBooster: (...args) => store.activateBooster(...args),
+    useBoosters: (...args) => store.useBoosters(...args),
     resetPlayer: (profileId) => store.resetPlayer(profileId),
     deleteAccount: (accountId) => store.deleteAccount(accountId),
     setAccountBanned(accountId, banned) {

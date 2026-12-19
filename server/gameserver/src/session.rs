@@ -219,6 +219,23 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                     }.await;
                     if let Err(error) = result { connection.refused(&event, error); }
                     None
+                } else if Some(event.message.opcode) == connection.build().events.booster_activate {
+                    let result = async {
+                        anyhow::ensure!(world == WorldKind::Menu, "XP boosters can only be activated while queueing");
+                        let mut reader = crate::wire::Reader::new(&event.message.body);
+                        let store = reader.raw_id()?;
+                        reader.finish()?;
+                        server.proxy.check_booster_queue(&game_session, connection.profile()).await?;
+                        let activation = server.backend.activate_booster(connection.profile(), &connection.build().app_build_id, store).await?;
+                        anyhow::Ok(Choice::Booster { store, activation })
+                    }.await;
+                    match result {
+                        Ok(choice) => Some(instance::Input::Choice { conn, choice }),
+                        Err(error) => {
+                            connection.refused(&event, error);
+                            None
+                        }
+                    }
                 } else if let Some(request) = connection.choice_request(&event) {
                     match save(&connection, request, &server).await {
                         Ok(choice) => {
@@ -270,6 +287,7 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
     let profile = connection.profile();
     let build = &connection.build().app_build_id;
     match &mut choice {
+        Choice::Booster { .. } => unreachable!("boosters are validated against the queue before saving"),
         Choice::Cosmetic(slot, item) => server.backend.equip(profile, build, slot.name(), *item).await?,
         Choice::Outfit { character, outfit, .. } => server.backend.equip(profile, build, &outfit_key(*character), *outfit).await?,
         Choice::Loadout(saved) => {

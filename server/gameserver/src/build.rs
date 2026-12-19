@@ -34,6 +34,9 @@ pub struct Incendiary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Events {
+    pub booster_activate: Option<u16>,
+    pub booster_consumed: Option<u16>,
+    pub booster_status: Option<u16>,
     pub map_vote: u16,
     pub map_ballot: u16,
     pub map_vote_winner: Option<u16>,

@@ -88,6 +88,7 @@ pub struct ClientEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Choice {
     Cosmetic(Slot, Id),
+    Booster { store: Id, activation: crate::backend::BoosterActivation },
     /// A character's preferred outfit, from a faction request with this faction and sequence.
     Outfit { character: Id, outfit: Id, faction: i32, sequence: u32 },
     /// A custom loadout edit and the loadout it results in.
@@ -184,6 +185,8 @@ pub struct Member {
     stats: match_roster::Stats,
     /// Weapon XP accumulated per weapon item UID during the current match.
     match_weapon_xp: HashMap<Id, u32>,
+    booster_used_ms: [u64; 2],
+    last_booster_tick: Option<Instant>,
     match_character_xp: HashMap<Id, u32>,
     match_medal_kills: HashMap<Id, u32>,
     match_badge_stats: HashMap<&'static str, u32>,
@@ -277,7 +280,7 @@ impl Member {
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
-            match_character_xp: HashMap::new(), match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
+            match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
@@ -311,12 +314,12 @@ impl Member {
         if self.build.codec == crate::build::Codec::Season3 && self.world.kind == WorldKind::Match
             && let Some(character) = character.filter(|id| progression::config().character_mastery.contains_key(id))
         {
-            *self.match_character_xp.entry(character).or_default() += amount as u32;
+            character_xp = if self.player.boosters[1] > 0 { amount.saturating_mul(2) } else { amount };
+            *self.match_character_xp.entry(character).or_default() += character_xp as u32;
             let entry = self.player.progression.character_xp.entry(character).or_insert(0);
             let old_level = progression::character_level(*entry);
-            *entry = entry.saturating_add(amount as u32);
+            *entry = entry.saturating_add(character_xp as u32);
             let new_level = progression::character_level(*entry);
-            character_xp = amount;
             leveled_character = Some((character, (new_level > old_level).then_some(new_level)));
         }
         let mut frames = progression::xp_update(
@@ -428,6 +431,7 @@ impl Member {
         {
             return Vec::new();
         }
+        let amount = if self.player.boosters[0] > 0 { amount.saturating_mul(2) } else { amount };
         *self.match_weapon_xp.entry(weapon).or_insert(0) += amount;
         let entry = self.player.progression.weapons.entry(weapon).or_default();
         let old_level = entry.level.max(1);
@@ -468,13 +472,16 @@ impl Member {
         let playing = snapshot.state == InGame;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
         gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
-        gameplay.match_started = playing;
+        let changed_playing = std::mem::replace(&mut gameplay.match_started, playing) != playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
         let label = match snapshot.state {
             match_info::GameModeState::InGame => "match-in-game",
             _ => "match-state",
         };
         let mut frames = match_info::match_clock(self.build, snapshot);
+        if changed_playing && self.player.boosters != [0; 2] {
+            frames.extend(events::booster_status(self.build, self.player.boosters));
+        }
         let active = snapshot.overtime.is_some();
         let was_active = std::mem::replace(&mut self.overtime_active, active);
         if active || was_active {
@@ -689,6 +696,13 @@ impl Member {
 
     pub fn confirm(&mut self, choice: Choice) -> Outgoing {
         match choice {
+            Choice::Booster { store, activation } => {
+                self.player.boosters = activation.remaining;
+                if activation.stock == 0 { self.player.owned.retain(|&item| item != store); }
+                let mut frames = events::booster_consumed(self.build, &mut self.ids, store, activation.stock);
+                frames.extend(events::booster_status(self.build, self.player.boosters));
+                ("booster-activated", frames)
+            }
             Choice::Cosmetic(slot, item) => {
                 self.log.event("cosmetic-equipped", json!({"conn": self.conn, "key": slot.name(), "item": item.to_guid()}));
                 self.player.cosmetics.retain(|(saved, _)| *saved != slot);
@@ -985,6 +999,9 @@ impl Member {
             reply.extend(team::message(self.build, world::LOCAL_PLAYER, self.team, &self.ids));
         }
         reply.extend(enter_world);
+        if self.world.kind == WorldKind::Menu && self.player.boosters != [0; 2] {
+            reply.extend(events::booster_status(self.build, self.player.boosters));
+        }
         Some((label, reply))
     }
 

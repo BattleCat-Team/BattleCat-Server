@@ -488,6 +488,7 @@ impl Instance {
             let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flashes());
             flashes.into_iter().map(move |(grenade, impact)| (index, grenade, impact))
         }).collect();
+        let mut hits = Vec::new();
         for (source, grenade, impact) in flashes {
             let crate::content::GrenadeEffect::Flash(flash) = grenade.effect else { continue };
             // Observers need the impact graph before the answer below.
@@ -497,11 +498,27 @@ impl Instance {
             let position = grenade.position();
             let origin = above(position, 0.5);
             let (thrower, team) = (member.conn(), member.team);
-            let mut reached = 0;
             for (victim, seat) in self.members.iter_mut().enumerate() {
                 let member = &mut seat.member;
                 let (build, now) = (member.build, member.server_clock());
                 let blinds = victim == source || team.is_some() && member.team.is_some() && member.team != team;
+                let reaches = |gameplay: &super::super::gameplay::Gameplay| {
+                    let eyes = above(gameplay.player.position.position, EYE_HEIGHT);
+                    gameplay.player.alive() && distance(origin, eyes) <= flash.radius
+                        && !collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight))
+                };
+                if let Some(brain) = &member.brain {
+                    if blinds && let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| reaches(gameplay)) {
+                        let heading = brain.heading();
+                        let camera = above(gameplay.player.position.position, EYE_HEIGHT);
+                        let applied = gameplay.blind_bot(build, &mut member.ids, flash, position, camera,
+                            [heading.sin(), 0., heading.cos()], now);
+                        if applied && victim != source {
+                            hits.push((thrower, member.conn(), grenade.weapon(), position, camera));
+                        }
+                    }
+                    continue;
+                }
                 let source_agent = if victim == source { Some(LOCAL_PLAYER) } else {
                     member.remotes.get(&thrower).and_then(|remote| remote.as_ref()).map(|remote| remote.entity)
                 };
@@ -509,11 +526,7 @@ impl Instance {
                 let graph = if victim == source { Some(impact) } else {
                     member.remotes.get_mut(&thrower).and_then(|remote| remote.as_mut()?.take_flash(impact))
                 };
-                let reached_by = member.gameplay.as_mut().filter(|gameplay| gameplay.player.alive()).filter(|gameplay| {
-                    let eyes = above(gameplay.player.position.position, BODY_HEIGHT);
-                    distance(origin, eyes) <= flash.radius && !collision.is_some_and(|map| map.blocked(origin, eyes, Query::Sight))
-                });
-                let Some(gameplay) = reached_by else {
+                let Some(gameplay) = member.gameplay.as_mut().filter(|gameplay| reaches(gameplay)) else {
                     // The look-at script plays the blast for the soldiers it reaches; everyone else sees and hears it
                     // from the impact graph, which waits for this answer.
                     if member.brain.is_none() && let (Some(graph), Some(node)) = (graph, flash.explosion_node) {
@@ -522,17 +535,9 @@ impl Instance {
                     }
                     continue;
                 };
-                if blinds && victim != source { reached += 1; }
-                if let Some(brain) = &member.brain {
-                    if blinds {
-                        let heading = brain.heading();
-                        let camera = above(gameplay.player.position.position, EYE_HEIGHT);
-                        gameplay.blind_bot(build, &mut member.ids, flash, position, camera, [heading.sin(), 0., heading.cos()], now);
-                    }
-                    continue;
-                }
                 let instance = gameplay.player.inventory.instance();
-                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position, blinds, until: now + 5000 });
+                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position, blinds,
+                    grenade: (victim != source).then_some((thrower, grenade.weapon())), until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
                 frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
                     arguments: vec![
@@ -543,7 +548,6 @@ impl Instance {
                     ], flags: 0, reused_instance: false }.message(&member.ids, build));
                 seat.send(("flash-look", frames), &self.log);
             }
-            self.members[source].member.count_stat(super::super::progression::challenge_stat::DEVICE_STATUSES, reached);
         }
         let shield_flashes: Vec<(usize, super::super::skills::flash_shield::FlashPulse)> = self.members.iter_mut().enumerate().flat_map(|(index, seat)| {
             let flashes = seat.member.gameplay.as_mut().map_or_else(Vec::new, |gameplay| gameplay.player.abilities.take_flash_shield_flashes());
@@ -575,7 +579,7 @@ impl Instance {
                     continue;
                 }
                 let instance = gameplay.player.inventory.instance();
-                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, until: now + 5000 });
+                gameplay.flash_looks.push(super::super::talents::FlashLook { instance, flash, position: origin, blinds: true, grenade: None, until: now + 5000 });
                 let mut frames = super::super::events::announce(build, &mut member.ids, &[flash.look_at_script, instance]);
                 frames.extend(StartRequest { actor: LOCAL_PLAYER, scripts: [flash.look_at_script, Id::NULL, Id::NULL], instance,
                     arguments: vec![
@@ -591,8 +595,27 @@ impl Instance {
             let member = &mut seat.member;
             let (build, now) = (member.build, member.server_clock());
             let Some(gameplay) = member.gameplay.as_mut() else { continue };
+            let target = member.conn;
+            let position = above(gameplay.player.position.position, BODY_HEIGHT);
+            hits.extend(gameplay.flash_hits.drain(..).map(|(thrower, weapon, origin)| (thrower, target, weapon, origin, position)));
+            if member.brain.is_some() {
+                gameplay.blind = gameplay.blind.filter(|blind| now < blind.until);
+                continue;
+            }
             let frames = super::super::talents::Blind::tick(&mut gameplay.blind, build, &mut gameplay.player.inventory, &mut member.ids, now);
             if !frames.is_empty() { seat.send(("flash-blind", frames), &self.log); }
+        }
+        for (thrower, victim, weapon, origin, position) in hits {
+            self.log.event("flash-hit", json!({"instance": self.id, "thrower": thrower, "victim": victim}));
+            let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == thrower) else { continue };
+            let member = &mut seat.member;
+            member.count_stat(super::super::progression::challenge_stat::DEVICE_STATUSES, 1);
+            if member.brain.is_some() { continue; }
+            let Some(target) = member.remotes.get(&victim).and_then(|remote| remote.as_ref()).map(|remote| remote.entity) else { continue };
+            let hit = super::super::damage_feedback::Hit { source: LOCAL_PLAYER, target, weapon, origin, position,
+                part: crate::content::TargetPart::Body, damage: 0., health_lost: 0, killed: false };
+            let frames = hit.message_with_options(member.build, &mut member.ids, false, super::super::damage_feedback::DAMAGE_TYPE_INVALID, true);
+            seat.send(("flash-hit", frames), &self.log);
         }
     }
 

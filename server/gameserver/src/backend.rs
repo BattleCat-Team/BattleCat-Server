@@ -279,8 +279,15 @@ pub struct MatchCompleteAnswer {
     pub progression: ProgressionData,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct BoosterActivation {
+    pub remaining: [u64; 2],
+    pub stock: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct PlayerData {
+    pub boosters: [u64; 2],
     /// Owned store UIDs of the session's build.
     pub owned: Vec<Id>,
     /// Item UID of each equipped cosmetic.
@@ -297,6 +304,8 @@ pub struct PlayerData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayerAnswer {
+    #[serde(default)]
+    boosters: [u64; 2],
     owned: Vec<Id>,
     cosmetics: HashMap<String, Id>,
     loadouts: HashMap<usize, CustomLoadout>,
@@ -337,7 +346,7 @@ impl Backend {
             SelectedLoadout::Custom(index) => LoadoutId::Custom(index),
             SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
         });
-        let mut player = PlayerData { owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
+        let mut player = PlayerData { boosters: answer.boosters, owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
             challenge_locked: answer.challenge_locked.into_iter().collect(), ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
@@ -353,6 +362,15 @@ impl Backend {
         }
         player.cosmetics.sort_by_key(|(slot, _)| Slot::ALL.into_iter().chain(Slot::BADGES).position(|known| known == *slot));
         Ok(player)
+    }
+
+    pub async fn activate_booster(&self, profile: &str, build: &str, store: Id) -> anyhow::Result<BoosterActivation> {
+        serde_json::from_str(&self.ask(&format!("activate-booster {profile} {build} {}", store.to_guid())).await?)
+            .context("invalid XP booster activation answer")
+    }
+
+    pub async fn use_boosters(&self, profile: &str, participation: &str, used: [u64; 2]) -> anyhow::Result<()> {
+        self.ask(&format!("use-boosters {profile} {participation} {} {}", used[0], used[1])).await.map(drop)
     }
 
     /// Equips a cosmetic under its backend key (a slot name or an outfit key); the

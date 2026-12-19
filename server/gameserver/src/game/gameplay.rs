@@ -52,6 +52,7 @@ pub struct Gameplay {
     pub(super) disruption: Option<super::talents::Disruption>,
     pub(super) flash_looks: Vec<super::talents::FlashLook>,
     pub(super) blind: Option<super::talents::Blind>,
+    pub(super) flash_hits: Vec<(usize, Id, [f32; 3])>,
     /// The smoke status: its rule instance, its action and when it runs out unless renewed.
     pub(super) smoked: Option<(Id, Id, u64)>,
     pub(super) burning: Option<super::skills::fire::Burning>,
@@ -125,7 +126,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
@@ -139,7 +140,7 @@ impl Gameplay {
         player.position = plan.spawn;
         player.origin = plan.spawn.position;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -179,6 +180,9 @@ impl Gameplay {
         let distance = super::skills::ballistic::distance(look.position, player.position.position);
         let Some(duration) = look.flash.blind_ms(look.position, distance, camera, view) else { return Some(Vec::new()) };
         let until = now + duration;
+        if let Some((thrower, weapon)) = look.grenade {
+            self.flash_hits.push((thrower, weapon, look.position));
+        }
         Some(match self.blind.as_mut() {
             Some(blind) => {
                 blind.until = blind.until.max(until);
@@ -197,10 +201,10 @@ impl Gameplay {
     }
 
     /// Computes blind duration directly for a bot from its position and heading (bots have no client camera report).
-    pub fn blind_bot(&mut self, build: &Build, ids: &mut IdTable, flash: content::Flash, source_pos: [f32; 3], camera: [f32; 3], view: [f32; 3], now: u64) {
-        if !self.player.alive() { return; }
+    pub fn blind_bot(&mut self, build: &Build, ids: &mut IdTable, flash: content::Flash, source_pos: [f32; 3], camera: [f32; 3], view: [f32; 3], now: u64) -> bool {
+        if !self.player.alive() { return false; }
         let dist = super::skills::ballistic::distance(source_pos, self.player.position.position);
-        let Some(duration) = flash.blind_ms(source_pos, dist, camera, view) else { return };
+        let Some(duration) = flash.blind_ms(source_pos, dist, camera, view) else { return false };
         let until = now + duration;
         match self.blind.as_mut() {
             Some(blind) => blind.until = blind.until.max(until),
@@ -210,6 +214,7 @@ impl Gameplay {
                 self.blind = Some(super::talents::Blind { flash, instance, graph: None, until });
             }
         }
+        true
     }
 
     pub fn is_blinded(&self, now: u64) -> bool {

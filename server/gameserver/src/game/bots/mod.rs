@@ -3,6 +3,7 @@
 //! as a player's, so teams, scores, the kill feed and respawns treat it as a player.
 
 mod brain;
+pub(super) use brain::zone_crossing;
 pub(super) mod record;
 
 pub use brain::Objective;
@@ -488,7 +489,7 @@ impl Member {
             area_weapon,
             cloaked: player.abilities.is_cloaked(now),
             sonar_active,
-            blocks_fire: (player.abilities.blocks_gun_fire(now) && !flash_sidearm) || fire_status,
+            blocks_fire: blinded || (player.abilities.blocks_gun_fire(now) && !flash_sidearm) || fire_status,
             speed_scale: player.abilities.bot_speed_scale(now),
             holsters_primary: player.abilities.holsters_primary(now),
             skill_weapon,

@@ -43,6 +43,24 @@ function fixture(t) {
   return { auth, profile: auth.listAccounts()[0].id };
 }
 
+test("XP boosters spend stock once and only deduct reported match time", (t) => {
+  const { auth, profile } = fixture(t);
+  const inventory = createInventory(auth, { unlocks: ["Boosters"] });
+  const build = "main_1963";
+  const weapon = "41923D23FF2FF84EF001EC208D607E8D";
+  const battlePass = "41B22E72C7402233E3E2CE72162DEEA6";
+  assert.throws(() => inventory.activateBooster(profile, build, battlePass), /unavailable/u);
+  assert.deepEqual(inventory.activateBooster(profile, build, weapon), { remaining: [1_200_000, 0], stock: 0 });
+  assert.throws(() => inventory.activateBooster(profile, build, weapon), /not owned/u);
+  assert.deepEqual(inventory.player(profile, build).boosters, [1_200_000, 0]);
+  const participation = "0123456789ABCDEF0123456789ABCDEF-1";
+  inventory.useBoosters(profile, participation, 15_000, 0);
+  inventory.useBoosters(profile, participation, 15_000, 0);
+  assert.deepEqual(inventory.player(profile, build).boosters, [1_185_000, 0]);
+  inventory.reset(profile);
+  assert.equal(inventory.player(profile, build).boosters, undefined);
+});
+
 test("each build's catalog names its store items with the fields the SDK parser requires", () => {
   for (const build of builds) {
     const body = createStoreService({}, null)("GET", CATALOG_URL, { userId: "x", appBuildId: build }).body;

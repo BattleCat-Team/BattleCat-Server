@@ -108,6 +108,8 @@ export function createConsole({ address, auth, config, logger, partyService, fed
       }
       return inventory.player(profile, build);
     },
+    "activate-booster": (profile, build, store) => inventory.activateBooster(profile, build, store),
+    "use-boosters": (profile, participation, weaponMs, factionMs) => inventory.useBoosters(profile, participation, weaponMs, factionMs),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
     "select-loadout": (profile, build, kind, value) => (inventory.selectLoadout(profile, build, kind, value), {}),

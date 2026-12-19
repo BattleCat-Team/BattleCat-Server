@@ -108,6 +108,8 @@ pub struct FlashLook {
     pub position: [f32; 3],
     /// Only hostile victims get the status (its talent rule targets no friendly agents).
     pub blinds: bool,
+    /// Thrower and gadget item for hit confirmation after the camera report.
+    pub grenade: Option<(usize, Id)>,
     /// The script finishes 5 s after it starts.
     pub until: u64,
 }

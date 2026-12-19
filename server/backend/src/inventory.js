@@ -18,6 +18,14 @@ export const SLOTS = Object.freeze({
 });
 /// A character's preferred outfit is kept under this prefix and the character's GUID.
 const OUTFIT = "outfit.";
+const BOOSTERS = new Map([
+  ["41923D23FF2FF84EF001EC208D607E8D", [2, 20]],
+  ["4B1F57D2AD42278977582CFAEB1B2291", [2, 40]],
+  ["4969AFDFB7A756344038099C7D0325B8", [2, 60]],
+  ["4D5D0ACB26EA4FDD8A8EA34D7FEBF5A1", [3, 20]],
+  ["48E5A4CE4B5B47DF833BB51118C62DB9", [3, 40]],
+  ["42B230D87C879974FDC8CA8A56FF6994", [3, 60]],
+]);
 
 function slotCategory(slot) {
   if (Object.hasOwn(SLOTS, slot)) return SLOTS[slot];
@@ -137,8 +145,11 @@ export function createInventory(auth, config) {
 
   /// The store items of the build the player owns: their inventory and the unlocked categories.
   function owned(profileId, appBuildId) {
-    const inventory = new Set(auth.inventory(account(profileId).id).map((entry) => entry.store_uid));
-    return build(appBuildId).items.filter((item) => config.unlocks.includes(item.category) || inventory.has(item.store));
+    const id = account(profileId).id;
+    const inventory = new Set(auth.inventory(id).map((entry) => entry.store_uid));
+    const spent = new Set(auth.spentBoosterStock(id).map((row) => row.store_uid));
+    return build(appBuildId).items.filter((item) => inventory.has(item.store)
+      || (config.unlocks.includes(item.category) && !spent.has(item.store)));
   }
 
   // The client owns native defaults without a store inventory grant (myIsDefault).
@@ -157,6 +168,22 @@ export function createInventory(auth, config) {
 
   return Object.freeze({
     owned,
+    activateBooster(profileId, appBuildId, store) {
+      const id = account(profileId).id;
+      if (!BOOSTERS.has(store) || !build(appBuildId).items.some(item => item.store === store))
+        throw new Error("Unknown or unavailable XP booster");
+      const [kind, minutes] = BOOSTERS.get(store);
+      auth.activateBooster(id, store, kind, minutes * 60_000, config.unlocks.includes("Boosters"));
+      return { remaining: auth.boosters(id), stock: Number(owned(id, appBuildId).some(item => item.store === store)) };
+    },
+    useBoosters(profileId, participation, weaponMs, factionMs) {
+      const ms = [Number(weaponMs), Number(factionMs)];
+      if (!/^[0-9A-F]{32}-[0-9]{1,39}$/u.test(participation)
+        || ms.some(value => !Number.isSafeInteger(value) || value < 0 || value > 24 * 60 * 60_000))
+        throw new Error("Invalid booster usage");
+      auth.useBoosters(account(profileId).id, participation, ...ms);
+      return {};
+    },
     players: () => auth.listAccounts().map(({ id, username, kind, banned }) => ({ id, name: username, kind, banned: banned === 1 })),
     /// Per category: the player's own items and the category's items across all builds.
     summary(profileId) {
@@ -197,7 +224,8 @@ export function createInventory(auth, config) {
       const challengeLocked = [...byItem.values()]
         .filter((item) => CHALLENGE_REWARDS.has(item.store) && !item.default && !ownedStores.has(item.store)).map((item) => item.item);
       const selected = auth.selectedLoadout(id, appBuildId);
-      return { owned: items.map((item) => item.store), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
+      const boosters = auth.boosters(id);
+      return { owned: items.map((item) => item.store), ...(boosters.some(Boolean) && { boosters }), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
         loadouts: Object.fromEntries(loadouts), challengeLocked: [...new Set(challengeLocked)],
         selectedLoadout: selected ? { [selected.kind]: selected.kind === "custom" ? Number(selected.value) : selected.value } : null };
     },

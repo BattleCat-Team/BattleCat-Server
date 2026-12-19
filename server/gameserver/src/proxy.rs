@@ -48,6 +48,10 @@ impl Proxy {
         Ok(admitted)
     }
 
+    pub async fn check_booster_queue(&self, game_session: &str, profile: &str) -> anyhow::Result<()> {
+        self.ask(&format!("booster-queue {game_session} {profile}")).await.map(drop)
+    }
+
     pub async fn vote(&self, game_session: &str, vote: &crate::game::lobby::Vote) -> anyhow::Result<()> {
         self.ask(&format!("lobby-vote {game_session} {} {} {}", vote.map.to_guid(), vote.mode.to_guid(), vote.item_index)).await.map(drop)
     }

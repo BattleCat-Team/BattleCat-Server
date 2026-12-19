@@ -158,6 +158,24 @@ impl Escort {
         self.distance
     }
 
+    pub fn occupancy(&self) -> [usize; 2] {
+        [self.attackers.len(), self.defenders.len()]
+    }
+
+    pub fn stop(&mut self) {
+        self.speed = 0.;
+    }
+
+    /// The solid body of the payload, independent of its larger scoring cylinder.
+    pub fn payload_cover(&self) -> Option<crate::build::SpawnZone> {
+        if !self.preparation_started() { return None; }
+        let [x, y, z] = self.position();
+        let (sin, cos) = self.heading().sin_cos();
+        let polygon = [(-0.95, -1.6), (0.95, -1.6), (0.95, 1.6), (-0.95, 1.6)]
+            .map(|(side, along)| [x + cos * side + sin * along, z - sin * side + cos * along]).to_vec();
+        Some(crate::build::SpawnZone { floor: y, height: 1.8, polygon })
+    }
+
     pub fn delivered(&self) -> bool {
         self.distance >= self.length
     }
@@ -456,6 +474,17 @@ impl Escort {
         w.into_message(build.events.object_state)
     }
 
+    /// The victory scene can move the payload independently of the completed round.
+    pub fn victory_doors(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let mut states: Vec<_> = self.data.checkpoints.iter().flat_map(|checkpoint| &checkpoint.props)
+            .map(|&prop| (prop, 2, 0)).collect();
+        states.sort_unstable_by_key(|&(id, _, _)| (id.high, id.low));
+        states.dedup();
+        let mut w = Writer::with_ids(ids);
+        super::zone_control::write_timed_interactions(&mut w, &states);
+        w.into_message(build.events.object_state)
+    }
+
     /// Creates the payload where it stands and publishes the checkpoints and the HUD path.
     pub fn show(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
         let spawn = Spawn { position: self.position(), angle: self.heading() };
@@ -669,6 +698,20 @@ mod tests {
         assert!((escort.distance - at).abs() < 0.25, "a contest stops it");
         run(&mut escort, &mut now, 5., &[(1, Team::Alpha, [0.; 3]), (3, Team::Alpha, [0.; 3]), (4, Team::Alpha, [0.; 3])]);
         assert!((escort.distance - at - 13.).abs() < 0.4, "three attackers push it 1.3 times faster: {}", escort.distance - at);
+    }
+
+    #[test]
+    fn payload_cover_blocks_across_the_body_and_leaves_clear_shots_above() {
+        let mut escort = esperanza();
+        assert!(escort.payload_cover().is_none());
+        escort.open_defenders();
+        let cover = escort.payload_cover().unwrap();
+        let [x, y, z] = escort.position();
+        let (sin, cos) = escort.heading().sin_cos();
+        let crossing = |height| super::super::bots::zone_crossing(std::slice::from_ref(&cover),
+            [x - 3. * cos, y + height, z + 3. * sin], [x + 3. * cos, y + height, z - 3. * sin]);
+        assert!(crossing(1.3).is_some());
+        assert!(crossing(2.2).is_none());
     }
 
     #[test]

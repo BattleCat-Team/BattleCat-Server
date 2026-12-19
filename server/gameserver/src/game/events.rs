@@ -70,6 +70,41 @@ pub fn owned_store_items(build: &Build, items: &[Id], ids: &mut IdTable) -> Vec<
     frames
 }
 
+/// Active XP boosters. The native status starts the client presentation timer in a match and pauses it in the lobby.
+pub fn booster_status(build: &Build, remaining: [u64; 2]) -> Vec<u8> {
+    let Some(opcode) = build.events.booster_status else { return Vec::new(); };
+    let mut w = Writer::default();
+    w.boolean(false);
+    w.uint(remaining.iter().filter(|&&ms| ms > 0).count() as u32);
+    for (index, ms) in remaining.into_iter().enumerate().filter(|&(_, ms)| ms > 0) {
+        w.int(index as i32 + 2);
+        w.float(1.);
+        w.float(ms as f32 * 0.001);
+    }
+    w.uint(0);
+    w.into_message(opcode)
+}
+
+pub fn booster_consumed(build: &Build, ids: &mut IdTable, store: Id, stock: u32) -> Vec<u8> {
+    let Some(opcode) = build.events.booster_consumed else { return Vec::new(); };
+    let mut frames = announce(build, ids, &[store]);
+    let mut w = Writer::with_ids(ids);
+    w.int(0);
+    w.uint(1);
+    w.id(store);
+    w.uint(stock);
+    w.boolean(false);
+    frames.extend(w.into_message(opcode));
+    if stock == 0 {
+        let mut removed = Writer::with_ids(ids);
+        removed.uint(0);
+        removed.uint(1);
+        removed.id(store);
+        frames.extend(removed.into_message(build.events.owned_store_items));
+    }
+    frames
+}
+
 /// A cosmetic request: the local agent and the item UID, both raw. None for other events.
 pub fn equip_request(build: &Build, message: &crate::wire::Message) -> Option<anyhow::Result<(Slot, Id)>> {
     let badge = message.opcode == build.events.equip_badge;
