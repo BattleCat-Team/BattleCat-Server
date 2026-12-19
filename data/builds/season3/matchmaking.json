@@ -9351,7 +9351,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "7709FD6D65BD4BA400073BD7E4CC9215",
-        "timeOfDay": 43200,
+        "timeOfDay": 86399,
         "navmeshStates": [
           {
             "id": 1,
