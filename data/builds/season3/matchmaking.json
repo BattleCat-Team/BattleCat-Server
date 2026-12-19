@@ -3780,7 +3780,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "7709FD6D6667804A000A8B20E0B43D08",
-        "timeOfDay": 50400,
+        "timeOfDay": 86399,
         "navmeshStates": [
           {
             "id": 1,

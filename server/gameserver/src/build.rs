@@ -1135,17 +1135,6 @@ pub struct WeaponCombat {
     pub penetrates_soldiers: bool,
 }
 
-/// Authored shotgun pie spread (`myUsePieSpreadDistribution TRUE`): primary pellets land in an inner
-/// disc up to `primary_max` of the spread cone, secondary pellets in an outer ring from `secondary_min`
-/// to `1.0`, each in its own angular pie slice.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PieSpread {
-    pub primary_bullets: u32,
-    pub primary_max: f32,
-    pub secondary_min: f32,
-}
-
 /// A weapon's hip fire (its juice). Its spread is a cone that widens from `min` to `max` degrees over `grow_ms` of
 /// firing, counting each round for `increase_ms`, and narrows back over `recover_ms`. Movement faster than
 /// `movement_threshold` adds up to `movement` degrees, reached at `movement_speed_cap` more metres per second.
@@ -1171,9 +1160,6 @@ pub struct HipFire {
     pub air_min: Option<f32>,
     #[serde(default)]
     pub air_max: Option<f32>,
-    /// Authored shotgun pie spread distribution.
-    #[serde(default)]
-    pub pie: Option<PieSpread>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]

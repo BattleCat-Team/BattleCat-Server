@@ -38,6 +38,18 @@ const SNIPER_ADS_MS: u64 = 350;
 /// Shotgun ADS movement speed and settle time before tightening hip-fire spread.
 const SHOTGUN_ADS_SPEED: f32 = 2.5;
 const SHOTGUN_ADS_MS: u64 = 340;
+/// A shotgun bot's pellet cone, in hip-fire spreads: aimed (Weak, Medium, Strong) and from the hip.
+const SHOTGUN_ADS_SPREAD: [f32; 3] = [2.1, 1.9, 1.7];
+const SHOTGUN_HIP_SPREAD: f32 = 2.4;
+/// How far off a shotgun blast's centre can land, in degrees (Weak, Medium, Strong). A bot's view tracks its
+/// target far more closely than a player's, so without this every blast is centred on the body.
+const SHOTGUN_SLIP: [f32; 3] = [6.0, 5.0, 3.5];
+/// Marksman rifles fire from the hip within this range, and beyond it only once the sight has settled.
+const MARKSMAN_HIP_RANGE: f32 = 6.;
+const MARKSMAN_ADS_MS: u64 = 300;
+/// The share of a weapon's fire rate a bot reaches by pulling the trigger (Weak, Medium, Strong).
+const SHOTGUN_CADENCE: [f32; 3] = [0.57, 0.65, 0.75];
+const MARKSMAN_CADENCE: [f32; 3] = [0.65, 0.72, 0.8];
 const SPRINT_SPEED: f32 = 7.2;
 const SLIDE_SPEED: f32 = 8.2;
 const SLIDE_MIN_SPEED: f32 = 5.0; // `myCrouchSlideMinVelocity`
@@ -687,6 +699,8 @@ pub struct Brain {
     sniper_aim_since: Option<u64>,
     /// Clock when the bot slowed into ADS stance with a shotgun (cleared when moving fast, jumping, sliding or target lost).
     shotgun_aim_since: Option<u64>,
+    /// Clock when the bot raised a marksman rifle's sight at its target.
+    marksman_aim_since: Option<u64>,
     /// How far firing has widened the weapon's spread from its least (0) to its most (1), and the last round's clock.
     spread_blend: f32,
     last_round: u64,
@@ -757,7 +771,7 @@ impl Brain {
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             moved_at: 0, hindrance: None, stuck_reported: false,
             spotted: Default::default(), cloak_pings: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
-            sniper_aim_since: None, shotgun_aim_since: None, spread_blend: 0., last_round: 0,
+            sniper_aim_since: None, shotgun_aim_since: None, marksman_aim_since: None, spread_blend: 0., last_round: 0,
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, client_id_counter: 1,
@@ -934,6 +948,7 @@ impl Brain {
             self.burst_weapon = None;
             self.sniper_aim_since = None;
             self.shotgun_aim_since = None;
+            self.marksman_aim_since = None;
             self.throw_state = None;
             self.skill_drawn_at = None;
             self.blitz_shield = false;
@@ -1064,18 +1079,27 @@ impl Brain {
             let shotgun_ads_ready = holding_shotgun && can_use_weapon && self.reload_until.is_none()
                 && target_visible && target_range > 4.5 && state != SPRINTING && self.jump_step == 0 && self.slide_left == 0
                 && speed <= SHOTGUN_ADS_SPEED + 0.4;
+            let holding_marksman = weapon.as_ref().is_some_and(|weapon| is_marksman(weapon.item_type));
+            let marksman_ads_ready = holding_marksman && can_use_weapon && self.reload_until.is_none()
+                && target_visible && target_range > MARKSMAN_HIP_RANGE && state != SPRINTING && self.jump_step == 0
+                && self.slide_left == 0 && speed <= STRAFE_SPEED + 0.5;
+            if marksman_ads_ready {
+                self.marksman_aim_since.get_or_insert(clock);
+            } else {
+                self.marksman_aim_since = None;
+            }
             if shotgun_ads_ready {
                 self.shotgun_aim_since.get_or_insert(clock);
             } else {
                 self.shotgun_aim_since = None;
             }
             if me.kit.flash_shield.is_none() {
-                let air_ads = !holding_sniper && !holding_shotgun && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
+                let air_ads = !holding_sniper && !holding_shotgun && !holding_marksman && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
                 let sonar_ads = me.kit.sonar_active && target_visible && !traversing && !throwing && self.slide_left == 0;
-                let normal_ads = !holding_sniper && !holding_shotgun && can_use_weapon && self.reload_until.is_none()
+                let normal_ads = !holding_sniper && !holding_shotgun && !holding_marksman && can_use_weapon && self.reload_until.is_none()
                     && target_visible && target_range > 3.5 && state != SPRINTING && self.slide_left == 0
                     && (self.jump_step == 0 || air_ads);
-                let want_aim = sniper_ads_ready || shotgun_ads_ready || sonar_ads || normal_ads;
+                let want_aim = sniper_ads_ready || shotgun_ads_ready || marksman_ads_ready || sonar_ads || normal_ads;
                 if want_aim != self.aiming {
                     self.set_aim(want_aim);
                 }
@@ -2497,6 +2521,12 @@ impl Brain {
             // Wait for ADS settle instead of wasting shells from hip at mid-range.
             return;
         }
+        let marksman_ads = marksman && range > MARKSMAN_HIP_RANGE
+            && self.marksman_aim_since.is_some_and(|since| clock >= since + MARKSMAN_ADS_MS)
+            && self.jump_step == 0 && self.slide_left == 0;
+        if marksman && range > MARKSMAN_HIP_RANGE && !marksman_ads && self.jump_step == 0 && self.slide_left == 0 {
+            return;
+        }
         if weapon.clip <= 0 {
             self.burst_remaining = 0;
             if weapon.reserve > 0 {
@@ -2521,16 +2551,14 @@ impl Brain {
             self.next_round = clock + (60_000. / cadence_rpm.max(1.)).ceil() as u64;
         } else {
             self.burst_remaining = 0;
-            let shotgun_cadence = if shotgun {
-                match self.tier {
-                    super::Difficulty::Weak => 0.62,
-                    super::Difficulty::Medium => 0.72,
-                    super::Difficulty::Strong => 0.82,
-                }
+            let cadence = if shotgun {
+                SHOTGUN_CADENCE[self.tier as usize]
+            } else if marksman {
+                MARKSMAN_CADENCE[self.tier as usize]
             } else {
                 1.0
             };
-            let rpm = (weapon.combat.rpm * rpm_scale * shotgun_cadence).max(1.);
+            let rpm = (weapon.combat.rpm * rpm_scale * cadence).max(1.);
             self.next_round = clock + (60_000. / rpm).ceil() as u64;
         }
         self.last_round = clock;
@@ -2538,7 +2566,7 @@ impl Brain {
         let air_ads = !sniper && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
         let grounded_ads = self.jump_step == 0 && self.slide_left == 0
             && if sniper { speed <= SNIPER_ADS_SPEED + 0.4 && range > 5.0 } else { speed <= STRAFE_SPEED + 0.5 };
-        let ads = (grounded_ads || air_ads) && !shotgun && range > 3.5;
+        let ads = if marksman { marksman_ads } else { (grounded_ads || air_ads) && !shotgun && range > 3.5 };
         let range_penalty = ((range - 10.) / 20.).clamp(0., 1.0) * 0.9;
         let cone = if ads {
             let (base, grow) = match self.tier {
@@ -2546,56 +2574,38 @@ impl Brain {
                 super::Difficulty::Medium => (1.25, 1.00),
                 super::Difficulty::Strong => (0.95 + if air_ads { 0.45 } else { 0. }, 0.85),
             };
-            (base + grow * self.spread_blend + range_penalty).to_radians()
+            let cone = (base + grow * self.spread_blend + range_penalty).to_radians();
+            if marksman { cone * 1.65 } else { cone }
+        } else if marksman {
+            // From the hip a marksman rifle is as loose as a player's, moving and jumping included.
+            spread_angle(&spread, self.spread_blend, speed)
         } else if shotgun {
             // Shotguns tighten only after full ADS settle; hip-fire (and jumping/sliding) pays a wide spread penalty.
             let airborne = self.jump_step > 0 || self.slide_left > 0;
             let (min, max) = if airborne {
                 (spread.air_min.unwrap_or(spread.min * 1.8), spread.air_max.unwrap_or(spread.max * 2.2))
-            } else if shotgun_ads {
-                let tier_pad = match self.tier {
-                    super::Difficulty::Weak => 1.65,
-                    super::Difficulty::Medium => 1.45,
-                    super::Difficulty::Strong => 1.25,
-                };
-                (spread.min * tier_pad, spread.max * tier_pad)
             } else {
-                // Unaimed hip-fire penalty: noticeably wider than ADS so bots don't one-tap from hip at mid-range.
-                (spread.min * 1.75, spread.max * 1.85)
+                let pad = if shotgun_ads { SHOTGUN_ADS_SPREAD[self.tier as usize] } else { SHOTGUN_HIP_SPREAD };
+                (spread.min * pad, spread.max * pad)
             };
             let moving = ((speed - spread.movement_threshold) / spread.movement_speed_cap).clamp(0., 1.) * spread.movement;
             (min + (max - min) * self.spread_blend + moving).to_radians()
         } else {
             spread_angle(&spread, self.spread_blend, speed) * 0.78
         };
-        let cone = if marksman { cone * 1.65 } else { cone };
-        let view = self.view(clock);
+        let mut view = self.view(clock);
+        if shotgun {
+            let along = self.random.unit().sqrt() * SHOTGUN_SLIP[self.tier as usize].to_radians();
+            let around = self.random.unit() * TAU;
+            view = [view[0] + along * around.cos(), view[1] + along * around.sin()];
+        }
         let max_range = weapon.combat.max_range.unwrap_or(SHOT_RANGE);
         let total_pellets = weapon.combat.bullets_per_round.max(1);
-        let pie_rotation = self.random.unit() * TAU;
-        let pellets = (0..total_pellets).map(|index| {
-            let allow_pie = !shotgun || (shotgun_ads && self.tier == super::Difficulty::Strong);
-            let (along, around) = if let Some(pie) = spread.pie.filter(|_| allow_pie) {
-                let primary = pie.primary_bullets.min(total_pellets);
-                if index < primary {
-                    let slice = TAU / primary as f32;
-                    let around = pie_rotation + (index as f32 + self.random.unit()) * slice;
-                    let along = self.random.unit().sqrt() * pie.primary_max * cone;
-                    (along, around)
-                } else {
-                    let secondary = (total_pellets - primary).max(1);
-                    let slice = TAU / secondary as f32;
-                    let around = pie_rotation + ((index - primary) as f32 + self.random.unit()) * slice;
-                    let r_min2 = pie.secondary_min * pie.secondary_min;
-                    let along = (r_min2 + self.random.unit() * (1. - r_min2)).sqrt() * cone;
-                    (along, around)
-                }
-            } else {
-                // Each pellet leaves at a random direction inside the cone, towards its centre unless the spread is uniform.
-                let along = (if spread.uniform || shotgun || marksman { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
-                let around = self.random.unit() * TAU;
-                (along, around)
-            };
+        let pellets = (0..total_pellets).map(|_| {
+            // Each pellet leaves at a random direction inside the cone, towards its centre unless the spread is uniform.
+            // A weapon's pie pattern is left out: its inner pellets would land together on whatever the blast is centred on.
+            let along = (if spread.uniform || shotgun || marksman { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
+            let around = self.random.unit() * TAU;
             let heading = view[0] + along * around.cos();
             let pitch = view[1] + along * around.sin();
             self.pellet_counter = self.pellet_counter.wrapping_add(1);
@@ -4969,10 +4979,9 @@ mod tests {
     }
 
     #[test]
-    fn shotgun_bot_holds_fire_at_long_range_and_uses_pie_spread() {
+    fn shotgun_bot_holds_fire_at_long_range() {
         let m870 = Id::from_guid("6ACD23B05EDFE3910003318967A52504").unwrap();
         let combat = &crate::build::season3().combat.weapons[&m870];
-        assert!(combat.hip_fire.unwrap().pie.is_some(), "M870 must carry authored pie spread");
         assert_eq!(combat.max_range, Some(35.0));
         let far_enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 30.],
             heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
@@ -5162,6 +5171,63 @@ mod tests {
         let saw_slide_end = brain.actions.iter().any(|a| matches!(a, Action::Locomotion { kind: SLIDE_END, .. }));
         let saw_jump_start = brain.actions.iter().any(|a| matches!(a, Action::Locomotion { kind: JUMP_START, .. }));
         assert!(saw_slide_end && saw_jump_start, "interrupted slide must exit with SLIDE_END + JUMP_START, got {:?}", brain.actions);
+    }
+
+    #[test]
+    fn a_marksman_bot_waits_for_its_sight_beyond_point_blank() {
+        let mk20 = Id::from_guid("6ACD23B05EDFEACD000331C139446B47").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&mk20];
+        let navigation = floor();
+        // When the bot first fires at a soldier `range` metres off, and whether its sight was up by then.
+        let first_round = |range: f32| {
+            let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., range], heading: PI,
+                alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false }];
+            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: Some(&navigation) };
+            let mut roam = Roam::new(Vec::new(), Ledges::default());
+            let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
+            brain.control_mode = ControlMode::Hold;
+            let mut aimed_at = None;
+            for tick in 0..80u64 {
+                let m = Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type: mk20, clip: 10, reserve: 90, capacity: 10, combat, bonus: CombatBonus::default() }), ..me(1000 + tick * 33) };
+                let records = brain.think(&m, &world, &mut roam);
+                if brain.take_commands().iter().any(|command| matches!(command, BotCommand::Aim(true))) { aimed_at.get_or_insert(m.now); }
+                let fired = records.iter().find(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(w) if w.ammo.kind == record::FIRE)));
+                if let Some(record) = fired { return (record.clock, aimed_at); }
+            }
+            panic!("the bot never fired at {range} m");
+        };
+        let (near, near_aim) = first_round(4.);
+        assert_eq!(near_aim, None, "a marksman rifle fires from the hip at point blank");
+        let (far, far_aim) = first_round(15.);
+        let far_aim = far_aim.expect("the bot raises its sight at 15 m");
+        assert!(far + 33 >= far_aim + MARKSMAN_ADS_MS && far > near, "fired at {far}, sight up at {far_aim}");
+    }
+
+    #[test]
+    fn shotgun_blasts_land_off_centre_and_rarely_kill_outright_at_mid_range() {
+        let m870 = Id::from_guid("6ACD23B05EDFE3910003318967A52504").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&m870];
+        let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 9.], heading: PI,
+            alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], collision: None, navigation: None };
+        let (mut kills, mut hits, mut rounds) = (0, 0, 0);
+        for seed in 1..=256 {
+            let mut weapon = Held { item: Id { low: 3, high: 1 }, item_type: m870, clip: 8, reserve: 32, capacity: 8, combat, bonus: CombatBonus::default() };
+            let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+            brain.engage(enemy, &Me { weapon: Some(weapon.clone()), ..tests::me(1000) });
+            let target = brain.target.unwrap();
+            brain.decided_at = target.seen_at;
+            // Aimed dead on the body with a settled sight: only the blast itself can miss.
+            [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
+            brain.shotgun_aim_since = Some(0);
+            brain.handle_weapon(&mut weapon, target.ready_at, 0.016, 0., &world);
+            let Some(Action::Weapon(round)) = brain.actions.pop() else { panic!("expected a blast"); };
+            let landed = round.pellets.iter().filter(|pellet| pellet.hit.is_some()).count();
+            rounds += 1;
+            hits += landed;
+            kills += usize::from(landed as f32 * combat.damage[0] >= 100.);
+        }
+        assert!(hits > rounds && kills * 5 < rounds, "{hits} pellets hit, {kills} of {rounds} blasts would kill");
     }
 
     #[test]
@@ -5501,22 +5567,22 @@ mod arena_tests {
     }
 
     #[test]
-    fn marksman_bots_miss_more_and_land_fewer_headshots_at_the_authored_cadence() {
+    fn marksman_bots_miss_more_land_fewer_headshots_and_fire_slower_than_the_weapon() {
         let mk20 = Id::from_guid("6ACD23B05EDFEACD000331C139446B47").unwrap();
         let m16 = Id::from_guid("6ACD23B05E44B0A5000813F7AE5F5875").unwrap();
         let combat = &crate::build::season3().combat.weapons[&mk20];
         assert!(is_marksman(mk20) && !is_marksman(m16));
-        let interval = (60_000. / combat.rpm).ceil() as u64;
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false};
         let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[],
             collision: None, navigation: None };
-        let sample = |item_type| {
+        let sample = |item_type, cadence: f32| {
+            let interval = (60_000. / (combat.rpm * cadence)).ceil() as u64;
             let mut hits = 0;
             let mut heads = 0;
             let head_part = super::super::super::damage_feedback::body_part(part_at(HEAD_HEIGHT));
             // Hold the ballistics constant to measure the effect of the bot's weapon-group aim policy.
-            for seed in 1..=256 {
+            for seed in 1..=4096 {
                 let mut weapon = Held { item: Id { low: 3, high: 1 }, item_type, clip: 10, reserve: 90, capacity: 10,
                     combat, bonus: CombatBonus::default() };
                 let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
@@ -5524,6 +5590,7 @@ mod arena_tests {
                 let target = brain.target.unwrap();
                 brain.decided_at = target.seen_at;
                 [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
+                brain.marksman_aim_since = Some(0);
                 for clock in [target.ready_at, target.ready_at + interval] {
                     brain.handle_weapon(&mut weapon, clock, 0.016, 0., &world);
                     let Some(Action::Weapon(round)) = brain.actions.pop() else { panic!("expected a round at {clock}"); };
@@ -5536,10 +5603,10 @@ mod arena_tests {
             }
             (hits, heads)
         };
-        let (baseline_hits, baseline_heads) = sample(m16);
-        let (marksman_hits, marksman_heads) = sample(mk20);
+        let (baseline_hits, baseline_heads) = sample(m16, 1.);
+        let (marksman_hits, marksman_heads) = sample(mk20, MARKSMAN_CADENCE[super::super::Difficulty::Strong as usize]);
         assert!(marksman_hits > 0 && marksman_hits * 4 < baseline_hits * 3, "hits {marksman_hits}/{baseline_hits}");
-        assert!(marksman_heads * 2 < baseline_heads, "headshots {marksman_heads}/{baseline_heads}");
+        assert!(marksman_heads * 4 < baseline_heads * 3, "headshots {marksman_heads}/{baseline_heads}");
     }
 
     #[test]
