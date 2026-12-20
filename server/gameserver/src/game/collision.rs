@@ -357,16 +357,18 @@ impl Collision {
         Self { shape: Arc::new(Shape { triangles, nodes }), opened: 0, spawns: 0 }
     }
 
-    /// Tags the upright triangles inside each checkpoint's doors, by checkpoint; the floor beneath stays.
+    /// Tags the triangles inside each checkpoint's doors, by checkpoint. The floor beneath stays, and so does one above;
+    /// flat pieces in between belong to the door, such as the edges of a gate's braces.
     fn mark_doors<'a>(&mut self, checkpoints: impl Iterator<Item = &'a [CheckpointDoor]>) {
         let shape = Arc::get_mut(&mut self.shape).expect("doors are marked before the views share the tree");
         for (index, doors) in checkpoints.enumerate() {
             let door = u8::try_from(index + 1).expect("few checkpoints");
             for triangle in &mut shape.triangles {
                 let normal = cross(triangle.ab, triangle.ac);
-                if normal[1].abs() > 0.7 * dot(normal, normal).sqrt() { continue; }
+                let flat = normal[1].abs() > 0.7 * dot(normal, normal).sqrt();
                 let corners = [triangle.a, add(triangle.a, triangle.ab), add(triangle.a, triangle.ac)];
-                if doors.iter().any(|doorway| corners.iter().all(|&corner| in_door(doorway, corner))) {
+                if doors.iter().any(|doorway| corners.iter().all(|&corner| in_door(doorway, corner)
+                    && (!flat || (doorway.floor + 0.6..doorway.floor + doorway.height - 0.3).contains(&corner[1])))) {
                     triangle.door = door;
                 }
             }
@@ -836,6 +838,58 @@ mod tests {
             }
         }
         assert!(doorways > 100 && walled.is_empty(), "{doorways} doorways, blocked: {walled:#?}");
+    }
+
+    /// Where the payload's path passes each checkpoint's doors, as points 2.5 m before and behind, 1.3 m up.
+    fn payload_crossings() -> Vec<(&'static MatchMap, usize, Vec<(&'static CheckpointDoor, Vec3, Vec3)>)> {
+        let mut crossings = Vec::new();
+        for map in &crate::build::season3().matchmaking.maps {
+            let Some(escort) = map.loading.as_ref().and_then(|loading| loading.escort.as_ref()) else { continue };
+            for (index, checkpoint) in escort.checkpoints.iter().enumerate().filter(|(_, checkpoint)| !checkpoint.doors.is_empty()) {
+                let passed = checkpoint.doors.iter().filter_map(|door| {
+                    let along = [door.b[0] - door.a[0], 0., door.b[1] - door.a[1]];
+                    let length = dot(along, along).sqrt();
+                    let side = |p: Vec3| ((p[0] - door.a[0]) * along[2] - (p[2] - door.a[1]) * along[0]) / length;
+                    escort.path.windows(2).find_map(|step| {
+                        let (from, to) = (side(step[0]), side(step[1]));
+                        if from * to > 0. || from == to { return None; }
+                        let at = add(step[0], sub(step[1], step[0]).map(|d| d * from / (from - to)));
+                        let part = ((at[0] - door.a[0]) * along[0] + (at[2] - door.a[1]) * along[2]) / (length * length);
+                        let normal = [along[2] / length * 2.5, 0., -along[0] / length * 2.5];
+                        let at = add(at, [0., 1.3, 0.]);
+                        (0. ..=1.).contains(&part).then(|| (door, sub(at, normal), add(at, normal)))
+                    })
+                }).collect();
+                crossings.push((map, index, passed));
+            }
+        }
+        crossings
+    }
+
+    #[test]
+    fn the_payload_passes_through_every_checkpoint_door() {
+        let crossings = payload_crossings();
+        assert!(crossings.len() >= 20, "{} checkpoints with doors", crossings.len());
+        for (map, index, passed) in crossings {
+            let doors = escort_checkpoints(map)[index].doors.len();
+            assert_eq!(passed.len(), doors, "{} checkpoint {index}: a door stands beside the payload's path", map.key);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the installed data packs"]
+    fn rounds_pass_a_checkpoint_door_once_it_opens_and_not_before() {
+        let _ = load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let mut wrong = Vec::new();
+        for (map, index, passed) in payload_crossings() {
+            let view = |checkpoints: usize| for_map(crate::build::season3(), map, checkpoints).unwrap();
+            // Midway's second checkpoint also opens a door on the floor above the payload.
+            for (_, from, to) in passed.into_iter().filter(|(door, from, _)| from[1] > door.floor) {
+                if !view(index).blocked(from, to, Query::Shot) { wrong.push(format!("{} checkpoint {index} is open too early", map.key)); }
+                if view(index + 1).blocked(from, to, Query::Shot) { wrong.push(format!("{} checkpoint {index} stays shut", map.key)); }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

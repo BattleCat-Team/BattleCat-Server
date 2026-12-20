@@ -365,17 +365,28 @@ impl Gameplay {
     /// Assigns the authored sector for a one-life round and releases queued kit selections.
     pub(super) fn elimination_spawn(&mut self, spawn: content::Spawn, wait: bool) {
         self.spawn = spawn;
-        if wait {
-            self.initial_spawn = InitialSpawn::WaitingForRound;
-        } else if !self.spawned() {
-            self.initial_spawn = InitialSpawn::WaitingForCharacter;
-            if self.player.loadout.is_some() { self.player.phase = Phase::Playing; }
-        }
+        if wait { self.hold_spawn(); } else if !self.spawned() { self.release_spawn(); }
+    }
+
+    /// Keeps the player out of the world while their kit choices are stored.
+    pub(super) fn hold_spawn(&mut self) {
+        self.initial_spawn = InitialSpawn::WaitingForRound;
+    }
+
+    /// Lets a held player spawn with the kit they chose.
+    pub(super) fn release_spawn(&mut self) {
+        self.initial_spawn = InitialSpawn::WaitingForCharacter;
+        if self.player.loadout.is_some() { self.player.phase = Phase::Playing; }
     }
 
     /// Whether the player stands at their match spawn, from the pre-match placement on.
     pub fn placed(&self) -> bool {
         matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
+    }
+
+    /// Whether the client has finished the pre-match placement (`TeleportFinished`) or a later spawn.
+    pub fn placement_finished(&self) -> bool {
+        matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Requested | InitialSpawn::Completed)
     }
 
     /// Whether the player died after their first spawn completed; before it, health is still zero.

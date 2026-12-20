@@ -613,8 +613,8 @@ impl Instance {
             if member.brain.is_some() { continue; }
             let Some(target) = member.remotes.get(&victim).and_then(|remote| remote.as_ref()).map(|remote| remote.entity) else { continue };
             let hit = super::super::damage_feedback::Hit { source: LOCAL_PLAYER, target, weapon, origin, position,
-                part: crate::content::TargetPart::Body, damage: 0., health_lost: 0, killed: false };
-            let frames = hit.message_with_options(member.build, &mut member.ids, false, super::super::damage_feedback::DAMAGE_TYPE_INVALID, true);
+                part: crate::content::TargetPart::Body, damage: 0., health_lost: 1, killed: false };
+            let frames = hit.message_with_options(member.build, &mut member.ids, false, super::super::damage_feedback::DAMAGE_TYPE_PHYSICAL, true);
             seat.send(("flash-hit", frames), &self.log);
         }
     }

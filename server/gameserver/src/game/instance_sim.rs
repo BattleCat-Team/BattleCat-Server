@@ -103,6 +103,8 @@ pub struct MatchReport {
     pub in_game_secs: f64,
     pub total_mantles: u64,
     pub mantles_per_bot_min: f64,
+    /// Per team: how often its bots waited for company, fell back to cover and joined a push from another side.
+    pub tactics: [[u32; 3]; 2],
     pub kill_volumes: Vec<([f32; 3], f64)>,
     pub implausible_moves: u64,
     pub escort_rounds: Vec<EscortRoundReport>,
@@ -478,6 +480,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let mut team_deaths = [0i32; 2];
     let mut total_mantles = 0u64;
     let mut implausible_moves = 0u64;
+    let mut tactics = [[0u32; 3]; 2];
 
     for seat in &instance.members {
         if let Some(team) = seat.member.team {
@@ -486,6 +489,10 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         }
         if let Some(brain) = &seat.member.brain {
             total_mantles += u64::from(brain.mantles());
+            if let Some(team) = seat.member.team {
+                let used = brain.tactics();
+                for (total, count) in tactics[team as usize].iter_mut().zip([used.regroups, used.retreats, used.pushes]) { *total += count; }
+            }
         }
         if let Some(gameplay) = &seat.member.gameplay {
             implausible_moves += gameplay.implausible_moves;
@@ -525,6 +532,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         in_game_secs,
         total_mantles,
         mantles_per_bot_min,
+        tactics,
         kill_volumes,
         implausible_moves,
         escort_rounds,
@@ -567,6 +575,7 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
             r.team_kills[0], r.team_kills[1], r.team_deaths[0], r.team_deaths[1]);
         println!("  mantles: {} ({:.2}/bot-min), kill-volumes: {}, implausible-moves: {}",
             r.total_mantles, r.mantles_per_bot_min, r.kill_volumes.len(), r.implausible_moves);
+        println!("  tactics (waits for company, retreats, joint pushes): alpha {:?}, bravo {:?}", r.tactics[0], r.tactics[1]);
         println!("  ticks: {} total | mean {:.0} us | p95 {:.0} us | max {:.0} us",
             r.total_ticks, r.tick_mean_us, r.tick_p95_us, r.tick_max_us);
         for kv in &r.kill_volumes {

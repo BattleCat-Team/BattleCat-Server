@@ -2,6 +2,8 @@
 //! waypoints, fight the enemy it sees with the difficulty profile's spring-damped aim, aim
 //! error and shoot thresholds, reload and respawn.
 
+mod tactics;
+
 use std::f32::consts::{PI, TAU};
 
 use crate::build::{CameraShake, CombatBonus, HipFire, MeleeCombat, WeaponCombat};
@@ -12,6 +14,9 @@ use super::super::collision::{Collision, Query};
 use super::super::skills::Deployment;
 use super::super::team::Team;
 use super::super::navigation::{Ledge, Ledges, Leg, Navigation};
+pub use tactics::TacticCounts;
+use tactics::PUSH_RADIUS;
+
 use super::record::{self, Action, Ammo, BotThrow, Contact, Mantle, Record, SoldierHit, WeaponUse};
 
 /// Clients send an input record about every 16 ms.
@@ -462,6 +467,8 @@ pub struct Roam {
     leash: Option<f32>,
     /// Each bot's team and role, by connection.
     roles: std::collections::HashMap<usize, (Team, Role)>,
+    /// What the teams learned of the fight.
+    known: tactics::Knowledge,
 }
 
 /// A point soldiers must stand at. Its bots spread over it instead of meeting in its middle.
@@ -496,7 +503,7 @@ impl Roam {
         Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
             approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), post: None, posted: Default::default(), avoided: Default::default(), side: None,
             reachable: Default::default(), leash: None,
-            roles: Default::default() }
+            roles: Default::default(), known: Default::default() }
     }
 
     /// Sets the zones each team's routes go around; the navigation mesh, baked from static tiles, leaves them open.
@@ -542,9 +549,10 @@ impl Roam {
         self.route_weighted(can_mantle, navigation, from, to, &|_| 0.)
     }
 
+    /// `route` where ground counts as longer by `extra`, and by what the team knows of its danger.
     fn route_weighted(&self, can_mantle: bool, navigation: &Navigation, from: [f32; 3], to: [f32; 3], extra: &dyn Fn([f32; 3]) -> f32) -> Vec<Leg> {
         let avoided = self.side.map_or(&[][..], |team| &self.avoided[team as usize]);
-        navigation.route_over_avoiding(&self.ledges, can_mantle, from, to, extra, &|a, b| segment_enters_forbidden(avoided, a, b, ZONE_MARGIN))
+        navigation.route_over_avoiding(&self.ledges, can_mantle, from, to, &|p| extra(p) + self.danger_cost(p), &|a, b| segment_enters_forbidden(avoided, a, b, ZONE_MARGIN))
     }
 
     /// A route from `from` to `goal` that keeps off the ground cells the routes of `conn`'s teammates cross where
@@ -624,7 +632,8 @@ impl Roam {
         role
     }
 
-    fn decay(&mut self, now: u64) {
+    fn decay(&mut self) {
+        let now = self.known.clock;
         let elapsed = now.saturating_sub(self.at) as f32 / 1000.;
         self.at = now;
         for cost in &mut self.costs { *cost = (*cost - WAYPOINT_COST_DECAY * elapsed).max(0.); }
@@ -704,6 +713,8 @@ pub enum ForceUse {
 }
 
 pub struct Brain {
+    /// This bot's place in its match's roster.
+    pub(super) place: Option<super::Place>,
     tier: super::Difficulty,
     difficulty: BotDifficulty,
     control_mode: ControlMode,
@@ -836,6 +847,20 @@ pub struct Brain {
     /// The hit camera shake playing on the view: its start, amplitude and shake.
     flinch: Option<(u64, f32, CameraShake)>,
     last_damage_at: Option<u64>,
+    /// A way put off until a teammate comes along, and until when at most.
+    regroup: Option<(Vec<Leg>, u64)>,
+    next_regroup_at: u64,
+    retreat: Option<tactics::Retreat>,
+    next_retreat_at: u64,
+    next_push_at: u64,
+    /// Where a bot without an enemy in view looks, when it chose that, and whether it advances with its weapon up.
+    watch: Option<[f32; 3]>,
+    watched_at: u64,
+    wary: bool,
+    /// Heading swept while holding a point or standing idle without a target, and when to pick the next angle.
+    scan_heading: Option<f32>,
+    scan_until: u64,
+    tactics: TacticCounts,
     /// Cached line-of-sight results per enemy connection: `(visible, checked_at_ms)`.
     sight_cache: std::collections::HashMap<usize, (bool, u64)>,
 }
@@ -849,7 +874,7 @@ impl Brain {
             tactical: random.unit(),
             objective_drive: random.unit(),
         };
-        Self { tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
+        Self { place: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
@@ -862,7 +887,10 @@ impl Brain {
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, swing: None, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, next_smoke_at: 0, purifier_firing: false, purifier_sent_at: 0,
             killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_fire_state: (false, false), aiming: false,
-            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, last_damage_at: None, sight_cache: std::collections::HashMap::new() }
+            ultimate_instance: Id::NULL, teleport_asked_at: 0, flinch: None, last_damage_at: None,
+            regroup: None, next_regroup_at: 0, retreat: None, next_retreat_at: 0, next_push_at: 0, watch: None, watched_at: 0, wary: false,
+            scan_heading: None, scan_until: 0,
+            tactics: TacticCounts::default(), sight_cache: std::collections::HashMap::new() }
     }
 
     pub fn tier(&self) -> super::Difficulty { self.tier }
@@ -991,6 +1019,9 @@ impl Brain {
             "moveGoal": self.move_goal,
             "forceUse": self.force_use.map(|u| format!("{u:?}").to_lowercase()),
             "role": format!("{:?}", self.role).to_lowercase(),
+            "waiting": self.regroup.is_some(),
+            "retreating": self.retreat.is_some(),
+            "wary": self.wary,
         })
     }
 
@@ -1004,6 +1035,7 @@ impl Brain {
     /// The records since the previous call. A dead bot sends its dying action once and then nothing.
     pub fn think(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Vec<Record> {
         roam.side = me.team;
+        roam.known.caution = self.habits().caution;
         if self.incarnation != Some(me.incarnation) {
             (self.moved_at, self.hindrance, self.stuck_reported) = (me.now, None, false);
             roam.claims.remove(&me.conn);
@@ -1058,6 +1090,7 @@ impl Brain {
             self.progress = (self.position, me.now);
             self.hold = None;
             self.stand = None;
+            self.reset_tactics();
             self.role = match me.team {
                 Some(team) => {
                     let leaning = self.role_leaning();
@@ -1096,6 +1129,8 @@ impl Brain {
             self.killstar_cooling = false;
             if self.dying_sent || !me.active { return Vec::new(); }
             self.dying_sent = true;
+            self.report_killer(me, world, roam);
+            self.reset_tactics();
             self.target = None;
             self.locomotion += 1;
             self.actions.push(Action::Locomotion { sequence: self.locomotion, kind: DYING });
@@ -1238,7 +1273,8 @@ impl Brain {
         self.decided_at = now;
         if self.control_mode == ControlMode::Passive {
             self.target = None;
-            roam.decay(now);
+            self.reset_tactics();
+            roam.decay();
             if self.force_use.is_some() {
                 self.use_utility(me, world, roam);
             }
@@ -1459,8 +1495,10 @@ impl Brain {
                 self.engage_device(aim, now);
             }
         }
-        roam.decay(now);
-        if self.target.is_none() && !me.kit.blocks_fire && self.throw_state.is_none()
+        roam.decay();
+        self.report_target(me, world, roam);
+        let recovering = self.retreat.is_some() && self.target.is_some_and(|target| target.seen_at != now);
+        if (self.target.is_none() || recovering) && !me.kit.blocks_fire && self.throw_state.is_none()
             && self.reload_until.is_none() && let Some(weapon) = &me.weapon
             && weapon.clip < weapon.capacity / 2 && weapon.reserve > 0 {
             self.reload_until = Some(now + reload_duration_ms(weapon));
@@ -1469,6 +1507,51 @@ impl Brain {
         }
         self.use_utility(me, world, roam);
         self.plan_route(me, world, roam);
+        self.look_out(me, world, roam);
+        self.update_idle_scan(me.now, world, roam);
+    }
+
+    /// When standing on an objective or holding a spot without a visible enemy or corner to watch,
+    /// periodically sweeps open sightlines around the bot instead of staring statically at one direction.
+    fn update_idle_scan(&mut self, now: u64, world: &World, roam: &Roam) {
+        let on_point_or_hold = !roam.objectives.is_empty() || self.hold.is_some() || self.stand.is_some();
+        let idle = self.control_mode == ControlMode::Auto
+            && on_point_or_hold
+            && self.target.is_none()
+            && self.watch.is_none()
+            && self.facing.is_none()
+            && self.traverse.is_empty()
+            && self.path.is_empty();
+        if !idle {
+            self.scan_heading = None;
+            return;
+        }
+        if self.scan_heading.is_some() && now < self.scan_until {
+            return;
+        }
+        let eye = above(self.position, EYE_HEIGHT);
+        let current = self.scan_heading.unwrap_or(self.heading);
+        // Probe 8 compass directions so the bot looks down open lanes/approaches instead of staring at walls.
+        let mut best: Option<(f32, f32)> = None;
+        for step in 0..8 {
+            let base = step as f32 * (TAU / 8.);
+            let angle = (base + (self.random.unit() * 2. - 1.) * 0.22 + PI).rem_euclid(TAU) - PI;
+            let open = if let Some(collision) = world.collision {
+                let far = [eye[0] + angle.sin() * 18., eye[1], eye[2] + angle.cos() * 18.];
+                collision.obstacle(eye, far).map_or(18., |hit| distance(eye, hit))
+            } else {
+                18.
+            };
+            // Prefer open sightlines and turning away from the exact angle we were just holding.
+            let turn = angle_between(current, angle).abs();
+            let variety = if (0.55..=2.6).contains(&turn) { 4.5 } else { 0. };
+            let score = open + variety + self.random.unit() * 4.0;
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((score, angle));
+            }
+        }
+        self.scan_heading = best.map(|(_, angle)| angle);
+        self.scan_until = now + 1200 + self.random.below(1300) as u64;
     }
 
     fn engage(&mut self, soldier: Soldier, me: &Me) {
@@ -1536,11 +1619,12 @@ impl Brain {
     /// towards where the bot walks, or towards the primary objective when holding a nearby angle.
     fn aim(&mut self, dt: f32, now: u64, watch: Option<[f32; 3]>) {
         let difficulty = self.difficulty;
+        let sprinting = self.sprinting && !self.wary;
         let desired = match self.target {
             // A mantling soldier faces the wall it climbs.
             _ if self.facing.is_some() => [self.facing.unwrap(), 0.],
             // A sprinting bot looks where it runs.
-            Some(mut target) if !self.sprinting => {
+            Some(mut target) if !sprinting && (self.watch.is_none() || target.device || target.seen_at == self.decided_at) => {
                 if now >= target.error_until {
                     let progress = (now.saturating_sub(target.since) as f32 / 1000. / difficulty.max_aim_time.max(0.01)).min(1.);
                     let moving_device = target.device && dot(target.velocity, target.velocity) > 1.0;
@@ -1561,12 +1645,14 @@ impl Brain {
                 let [heading, pitch] = angles(above(self.position, EYE_HEIGHT), self.aim_point(&target));
                 [heading + target.error[0], pitch + target.error[1]]
             }
+            _ if self.traverse.is_empty() && self.watch.is_some() => angles(above(self.position, EYE_HEIGHT), self.watch.unwrap()),
             _ => {
                 let next = self.traverse.back().map(|&(at, _)| at)
                     .or_else(|| self.path.first().map(Leg::end))
                     .or_else(|| watch.filter(|&spot| flat_length(sub(spot, self.position)) > OBJECTIVE_HOLD_RADIUS));
                 let heading = next.map(|next| sub(next, self.position))
-                    .filter(|to| flat_length(*to) > 0.2).map_or(self.heading, |to| to[0].atan2(to[2]));
+                    .filter(|to| flat_length(*to) > 0.2)
+                    .map_or_else(|| self.scan_heading.unwrap_or(self.heading), |to| to[0].atan2(to[2]));
                 [heading, 0.]
             }
         };
@@ -1705,7 +1791,7 @@ impl Brain {
             .is_some_and(|to| flat_length(to) < 1e-3 || angle_between(self.heading, to[0].atan2(to[2])).abs() < SPRINT_TURN);
         // Soldiers cannot fire while they sprint: a bot that sees its target, or fired just now, does not sprint.
         let fighting = self.target.is_some_and(|target| target.seen_at + 100 >= clock) || clock < self.last_round + shoot_sprint_delay;
-        let sprint = can_sprint && !under_low_ceiling && self.sprinting && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
+        let sprint = can_sprint && !under_low_ceiling && self.sprinting && !self.wary && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
 
         // If a previous slide ended without a jump-cancel (e.g. under a low ceiling or into a traversal),
         // jump-cancel as soon as the bot is clear and grounded so remote observers cannot stay stuck sliding.
@@ -2038,6 +2124,8 @@ impl Brain {
             self.routed_at = now;
             return;
         }
+        if self.control_mode == ControlMode::Auto
+            && (self.wait_for_company(me, world, roam, floor_pos) || self.fall_back(me, world, roam, navigation, floor_pos)) { return; }
         if self.control_mode == ControlMode::Auto && roam.posted.contains_key(&me.conn)
             && let Some(objective) = roam.objectives.first().copied()
         {
@@ -2098,7 +2186,19 @@ impl Brain {
                 self.chasing = !visible || range > preferred;
                 // Sprint when closing a lost target, or when closing a far visible target between bursts.
                 self.sprinting = !visible || (range > preferred + 6. && now >= self.last_round + 400);
-                if self.chasing {
+                let side = if self.chasing && !target.device {
+                    let radius = if visible { (preferred * 0.75).min(range) } else { PUSH_RADIUS };
+                    self.push_side(me, world, roam, navigation, floor_pos, (target.conn, target.position), radius, visible)
+                } else {
+                    None
+                };
+                if self.chasing && !target.device { roam.push_from(me.conn, me.team, target.conn, side.unwrap_or(floor_pos)); }
+                if let Some(side) = side {
+                    // A teammate is on this enemy already: come at it from another side.
+                    self.tactics.pushes += 1;
+                    roam.claims.insert(me.conn, side);
+                    self.path = roam.spread_route(!self.blitz_shield, navigation, me.conn, floor_pos, side);
+                } else if self.chasing {
                     // Close the distance directly toward a spotted target without ducking behind cover
                     // or entering an enemy spawn room.
                     let goal = if visible && !in_forbidden(world.forbidden_zones, target.position, 0.8) {
@@ -2178,6 +2278,8 @@ impl Brain {
                 }
             }
             None => {
+                // Help a teammate with the enemy it fights.
+                if self.join_push(me, world, roam, navigation, floor_pos) { return; }
                 // Stay on an unheld objective until it is fully captured by our team.
                 if self.active_objective(me, roam, floor_pos).is_some() {
                     if self.path.is_empty() { self.sprinting = false; }
@@ -2506,7 +2608,7 @@ impl Brain {
         let mut candidates: Vec<_> = roam.open_points().map(|index| (&roam.points[index], &roam.bias[index]))
             .filter(|&(&point, _)| ANCHOR_RANGE.contains(&flat_length(sub(point, objective)))
                 && !in_forbidden(world.forbidden_zones, point, 0.8))
-            .map(|(&point, &bias)| (bias + roam.crowd(point, conn) + if exposed(point) { 10. } else { 0. }
+            .map(|(&point, &bias)| (bias + roam.crowd(point, conn) + 10. * roam.danger_cost(point) + if exposed(point) { 10. } else { 0. }
                 + 0.4 * flat_length(sub(point, team)) + 4. * self.random.unit(), point))
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -2523,7 +2625,7 @@ impl Brain {
                 FLANK_RANGE.contains(&flat_length(away)) && away[1].abs() < 6. && dot(flat_unit(away), own) < 0.64
                     && !in_forbidden(world.forbidden_zones, point, 0.8)
             })
-            .map(|point| (0.5 * distance(from, point) + roam.crowd(point, conn) + 10. * self.random.unit(), point))
+            .map(|point| (0.5 * distance(from, point) + roam.crowd(point, conn) + 10. * roam.danger_cost(point) + 10. * self.random.unit(), point))
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
         candidates.first().map(|&(_, point)| point)
@@ -2657,7 +2759,7 @@ impl Brain {
                 .filter(|&index| distance(points[index], self.position) > 10. && roam.on_mission(points[index], 0.)).collect();
             if order.is_empty() { order = open; }
             if order.is_empty() { order = (0..points.len()).collect(); }
-            let cost = |index: usize| roam.costs[index] + roam.bias[index] + crowd[index];
+            let cost = |index: usize| roam.costs[index] + roam.bias[index] + crowd[index] + 10. * roam.danger_cost(points[index]);
             order.sort_by(|&a, &b| cost(a).total_cmp(&cost(b)));
             order[self.random.below(order.len().min(4))]
         };

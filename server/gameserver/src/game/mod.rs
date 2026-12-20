@@ -53,7 +53,7 @@ mod weapon_drops;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde_json::json;
@@ -77,6 +77,18 @@ use world::{World, WorldKind};
 /// client's input and this request is allowed for, as for shot origins.
 const CAMERA_HEIGHT: f32 = 1.55;
 const CAMERA_TOLERANCE: f32 = 4.;
+/// How often the selection of a player who joins a running match is sent until the client answers it.
+const JOIN_SELECTION_RESEND_MS: u64 = 1000;
+
+/// The clients open the faction and loadout screens only in the match's selection state. Once open, they stay open
+/// in the running match as "Match already in progress" until the player confirms a kit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinSelection {
+    /// The client was sent the selection state, last until `resend`, instead of the match's own state.
+    Opening { resend: u64 },
+    /// The client follows the match while its player chooses.
+    Choosing,
+}
 
 pub struct ClientEvent {
     pub stream_type: u16,
@@ -163,6 +175,8 @@ pub struct Member {
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
     in_game_since: Option<u64>,
     overtime_active: bool,
+    /// How far a player who joined a running match is with choosing their kit.
+    join_selection: Option<JoinSelection>,
     /// This client has received the payload NPC and still needs its spline.
     escort_spline_pending: bool,
     /// The client has reported a completed spawn or acknowledged an authoritative respawn.
@@ -276,7 +290,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false,
+            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -469,8 +483,16 @@ impl Member {
 
     fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
         use match_info::GameModeState::*;
+        if matches!(self.join_selection, Some(JoinSelection::Opening { .. })) {
+            if matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) { return ("match-state", Vec::new()); }
+            self.join_selection = Some(JoinSelection::Choosing);
+        }
         let playing = snapshot.state == InGame;
         let gameplay = self.gameplay.as_mut().expect("match gameplay");
+        // The next round's own selection takes over.
+        if snapshot.state == FactionAndLoadoutSelection && self.join_selection.take().is_some() && gameplay.waiting_for_round() {
+            gameplay.release_spawn();
+        }
         gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
         let changed_playing = std::mem::replace(&mut gameplay.match_started, playing) != playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
@@ -488,6 +510,47 @@ impl Member {
             frames.extend(match_info::game_mode_overtime(self.build, snapshot.overtime));
         }
         (label, frames)
+    }
+
+    /// Opens the kit selection of a player who joins after the match's own. They stay out of the world until they
+    /// confirm it (`confirm_join_selection`).
+    fn select_to_join(&mut self) -> Vec<u8> {
+        let (_, frames) = self.match_state(&self.selection_state());
+        self.gameplay.as_mut().expect("match gameplay").hold_spawn();
+        self.join_selection = Some(JoinSelection::Opening { resend: self.server_clock() + JOIN_SELECTION_RESEND_MS });
+        frames
+    }
+
+    fn selection_state(&self) -> match_world::Snapshot {
+        let rules = self.match_plan().expect("a match member has a plan").rules;
+        let state = match_info::GameModeState::FactionAndLoadoutSelection;
+        match_world::Snapshot { state, duration: Duration::from_millis(rules.state_durations_ms[state as usize]),
+            elapsed: Duration::ZERO, paused: false, overtime: None }
+    }
+
+    /// The client reports its default loadout as the selection opens, the character once it is picked, and the
+    /// loadout again when the player confirms it.
+    fn confirm_join_selection(&mut self) {
+        let Some(selection) = self.join_selection else { return };
+        let Some(gameplay) = self.gameplay.as_mut().filter(|gameplay| gameplay.player.character().is_some()) else { return };
+        if gameplay.waiting_for_round() { gameplay.release_spawn(); }
+        if selection == JoinSelection::Choosing { self.join_selection = None; }
+    }
+
+    /// Lets a joining player follow the match, at `current`, once their selection is open. Before InGame the match's
+    /// states would close it, so they follow after their placement. A client whose world UI was not listening yet
+    /// gets the selection again.
+    fn join_match(&mut self, current: &match_world::Snapshot) -> Option<Outgoing> {
+        let Some(JoinSelection::Opening { resend }) = self.join_selection else { return None };
+        let (now, gameplay) = (self.server_clock(), self.gameplay.as_ref()?);
+        let opened = gameplay.player.loadout.is_some();
+        if gameplay.placement_finished() || opened && current.state == match_info::GameModeState::InGame {
+            self.join_selection = gameplay.waiting_for_round().then_some(JoinSelection::Choosing);
+            return Some(self.match_state(current));
+        }
+        if opened || now < resend { return None; }
+        self.join_selection = Some(JoinSelection::Opening { resend: now + JOIN_SELECTION_RESEND_MS });
+        Some(("match-state", match_info::match_clock(self.build, &self.selection_state())))
     }
 
     /// Where this player's S3 input positions are measured from.
@@ -1028,8 +1091,15 @@ impl Member {
     }
 
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
-        match loadout::selected(&event.message.body, self.build.custom_loadouts.count) {
+        let selected = loadout::selected(&event.message.body, self.build.custom_loadouts.count).map(|selection| match selection {
+            // A client in a running match names its first loadout as one for the next respawn.
+            Some(Selection::OnRespawn(loadout)) if self.join_selection.is_some() => Some(Selection::Now(loadout)),
+            selection => selection,
+        });
+        match selected {
             Ok(Some(Selection::Now(loadout))) => {
+                // Even a refused loadout ends the selection: the player keeps the default one.
+                self.confirm_join_selection();
                 if let Some(reason) = self.loadout_lock(loadout) {
                     return self.rejected(event, anyhow::anyhow!(reason));
                 }

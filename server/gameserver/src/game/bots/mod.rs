@@ -87,13 +87,41 @@ pub struct Roster {
     snipers: [usize; 2],
 }
 
-/// What a bot plays: its name index and look.
+/// What one bot takes of its match's roster, so a later bot keeps the team's limits.
+#[derive(Debug, Clone, Copy)]
+pub struct Place {
+    name: usize,
+    look: Result<usize, usize>,
+    sniper: bool,
+}
+
+/// What a bot plays: its name index, its hero (`Ok`) or ally (`Err`) index, and that look.
 struct Pick {
     name: usize,
+    index: Result<usize, usize>,
     look: &'static content::BotLook,
 }
 
 impl Roster {
+    /// The roster of the bots that still play, for bots that join a running match.
+    pub fn of<'a>(members: impl Iterator<Item = &'a Member>) -> Self {
+        let mut roster = Self::default();
+        for member in members {
+            let Some((brain, team)) = member.brain.as_ref().zip(member.team) else { continue };
+            let Some(place) = brain.place else { continue };
+            let team = team as usize;
+            match brain.tier() {
+                Difficulty::Weak => roster.weak[team] += 1,
+                Difficulty::Medium => roster.medium[team] += 1,
+                Difficulty::Strong => roster.strong[team] += 1,
+            }
+            roster.names.push(place.name);
+            match place.look { Ok(hero) => roster.heroes[team].push(hero), Err(look) => roster.looks[team].push(look) }
+            roster.snipers[team] += place.sniper as usize;
+        }
+        roster
+    }
+
     /// Picks a bot's difficulty for `team`: fixed for explicit presets, or a balanced random mix
     /// (up to 1 Strong, 2 Medium, 3 Weak per 6-slot team) drawn without replacement.
     pub fn difficulty(&mut self, preset: Preset, team: usize, seed: u64) -> Difficulty {
@@ -140,7 +168,7 @@ impl Roster {
             self.heroes[team].push(index);
             self.names.push(name);
             let hero = &bots.heroes[index];
-            return Ok(Pick { name, look: &hero.look });
+            return Ok(Pick { name, index: Ok(index), look: &hero.look });
         }
         let looks: Vec<usize> = (0..allies.profiles.len())
             .filter(|look| self.looks[team].iter().filter(|used| *used == look).count() < allies.max_per_team).collect();
@@ -148,7 +176,7 @@ impl Roster {
         let look = looks[brain.pick(looks.len())];
         self.looks[team].push(look);
         self.names.push(name);
-        Ok(Pick { name, look: &allies.profiles[look] })
+        Ok(Pick { name, index: Err(look), look: &allies.profiles[look] })
     }
 }
 
@@ -184,7 +212,9 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
         .filter(|ability| build.ability_mechanics.contains(ability)).collect();
     anyhow::ensure!(!abilities.is_empty(), "bot faction {} has no supported ability", look.faction);
     let ability = abilities[brain.pick(abilities.len())];
+    let snipers = roster.snipers[team];
     let loadout = bot_loadout(build, bots, difficulty, &plan, team, roster, &mut brain);
+    brain.place = Some(Place { name: pick.name, look: pick.index, sniper: roster.snipers[team] > snipers });
     let gameplay = member.gameplay.as_mut().expect("a match member plays");
     gameplay.player.choose_kit(look.faction, ability, look.character);
     gameplay.player.set_bot_loadout(loadout);
@@ -285,6 +315,7 @@ pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
 
 /// The roam goals of a match, built on a thread while bots finish their spawn and lineup.
 pub struct LazyRoam {
+    started: std::time::Instant,
     roam: Roam,
     pending: Option<std::sync::mpsc::Receiver<Roam>>,
 }
@@ -293,7 +324,12 @@ impl LazyRoam {
     pub fn start(build: &'static Build, plan: Plan) -> Self {
         let (sender, pending) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = sender.send(roam(build, &plan)); });
-        Self { roam: Roam::new(Vec::new(), Ledges::default()), pending: Some(pending) }
+        Self { started: super::time::now(), roam: Roam::new(Vec::new(), Ledges::default()), pending: Some(pending) }
+    }
+
+    /// Milliseconds since the match's bots started: the clock their shared knowledge runs on.
+    pub fn clock(&self) -> u64 {
+        super::time::since(self.started).as_millis() as u64
     }
 
     /// Bots can send input while the goals are still being built.

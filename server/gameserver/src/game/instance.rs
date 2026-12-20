@@ -326,6 +326,7 @@ fn in_sight(collision: &Collision, observer: [f32; 3], target: [f32; 3]) -> bool
 fn in_sight_of_body(collision: &Collision, clouds: &[([f32; 3], crate::content::SmokeCloud)], observer: [f32; 3], target: [f32; 3], scale: f32) -> bool {
     let eye = above(observer, EYE_HEIGHT);
     SIGHT_POINTS.iter().map(|&height| above(target, height * scale)).any(|point| !collision.blocked(eye, point, Query::Sight)
+        && !collision.blocked(eye, point, Query::Shot)
         && !clouds.iter().any(|&(at, cloud)| cloud.hides(at, eye, point)))
 }
 
@@ -768,7 +769,9 @@ impl Instance {
                     member.gameplay.as_mut().expect("a match member plays").spawn = spawns[plan.slot % spawns.len()];
                 }
             }
-            let (_, frames) = member.match_state(&snapshot);
+            let selects = matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) && !flow.elimination()
+                && member.brain.is_none() && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.loadout.is_none());
+            let frames = if selects { member.select_to_join() } else { member.match_state(&snapshot).1 };
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
             reply.extend(frames);
@@ -5302,6 +5305,37 @@ impl Instance {
         }
     }
 
+    /// Bots take the places of players who left or never finished loading, while the match runs.
+    /// A player who joins later takes one of these places back (`replace_bot_for_late_join`).
+    fn refill_bots(&mut self, now: Instant) {
+        use super::match_info::GameModeState::*;
+        let (Some(difficulty), Some(flow)) = (self.instances.bots, &self.match_flow) else { return };
+        // A one-life round has no respawn that a new bot could start from.
+        let snapshot = flow.current(now);
+        if self.roam.is_none() || flow.elimination() || !matches!(snapshot.state, PlayerPreparation | InGame) { return; }
+        let Some((build, plan)) = self.members.iter().find(|seat| seat.member.brain.is_none())
+            .and_then(|seat| Some((seat.member.build, seat.member.match_plan()?))) else { return };
+        for team in [team::Team::Alpha, team::Team::Bravo] {
+            let slots: Vec<usize> = self.members.iter().filter(|seat| seat.member.team == Some(team))
+                .filter_map(|seat| Some(seat.member.match_plan()?.slot)).collect();
+            let missing = (plan.capacity / 2).saturating_sub(slots.len());
+            for slot in (0..plan.capacity / 2).filter(|slot| !slots.contains(slot)).take(missing) {
+                let mut roster = super::bots::Roster::of(self.members.iter().map(|seat| &seat.member));
+                match super::bots::member(build, plan, slot * 2 + team as usize, difficulty, false, &mut roster, self.log.clone()) {
+                    Ok(mut member) => {
+                        self.log.event("bot-refilled", json!({"instance": self.id, "conn": member.conn(), "team": team,
+                            "name": member.admission.player.name}));
+                        member.match_state(&snapshot);
+                        let (outgoing, _) = channel(1);
+                        self.members.push(Seat { member, outgoing, slot: self.next_slot });
+                        self.next_slot += 1;
+                    }
+                    Err(error) => self.log.event("bot-failed", json!({"instance": self.id, "error": format!("{error:#}")})),
+                }
+            }
+        }
+    }
+
     /// Plays each bot's input of this tick as its client would send it.
     fn run_bots(&mut self) {
         let opened = self.opened_checkpoints();
@@ -5357,7 +5391,9 @@ impl Instance {
             let front = self.escort.is_some() || self.zone_control.is_some();
             let navigation = self.members.first().and_then(|seat| seat.member.match_plan()
                 .and_then(|plan| super::navigation::for_map(seat.member.build, plan.map)));
+            let clock = roam.clock();
             let roam = roam.get();
+            roam.observe(clock, snapshots.iter().map(|soldier| (soldier.conn, soldier.team, soldier.alive, soldier.position)));
             roam.set_leash(front.then_some(super::bots::OBJECTIVE_LEASH));
             roam.set_avoided(&enemy_spawn_zones, navigation);
         }
@@ -5490,8 +5526,10 @@ impl Instance {
         }
     }
 
-    /// Evicts one bot (preferring a dead or lowest-scoring bot on `team`) when a real player late-joins a match.
+    /// Evicts one bot (preferring a dead or lowest-scoring bot on `team`) when a real player takes its place.
+    /// Players of the starting roster join after the bots too, but their seats were left open.
     fn replace_bot_for_late_join(&mut self, joined_conn: usize, team: Option<team::Team>, capacity: usize) {
+        if self.members.iter().filter(|seat| seat.member.team == team).count() <= capacity / 2 { return; }
         let pick = |same_team: bool| -> Option<usize> {
             self.members.iter().enumerate()
                 .filter(|(_, seat)| seat.member.brain.is_some() && (!same_team || seat.member.team == team))
@@ -5637,6 +5675,7 @@ impl Instance {
         }
         // Bots play only with players (unless running headless in the match simulator).
         if !self.instances.headless && self.members.iter().all(|seat| seat.member.brain.is_some()) { self.members.clear(); }
+        self.refill_bots(crate::game::time::now());
         self.sync_match_roster(false);
         let loaded = self.members.iter().filter(|seat| seat.member.ready && (self.instances.headless || seat.member.brain.is_none())).count();
         let now = crate::game::time::now();
@@ -5689,8 +5728,30 @@ impl Instance {
                 let frames = seat.member.match_state(&snapshot);
                 seat.send(frames, &self.log);
             }
+            // Resend the full match roster when entering pre-match/start states so late joiners see a populated scoreboard
+            // during the lineup even if the initial PlayerReady roster arrived before their HUD initialized.
+            if entered && matches!(snapshot.state,
+                super::match_info::GameModeState::FactionAndLoadoutSelection
+                | super::match_info::GameModeState::RoundStart
+                | super::match_info::GameModeState::PlayerPreparation
+                | super::match_info::GameModeState::InGame) {
+                self.sync_match_roster(true);
+            }
             // The stage streams in with the presentation state, so the cutscene follows it.
             if entered && snapshot.state == super::match_info::GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
+        }
+        let mut resend_roster = false;
+        if let Some(flow) = &self.match_flow {
+            let snapshot = flow.current(now);
+            for seat in self.members.iter_mut().filter(|seat| matches!(seat.member.join_selection, Some(super::JoinSelection::Opening { .. }))) {
+                if let Some(frames) = seat.member.join_match(&snapshot) {
+                    seat.send(frames, &self.log);
+                    resend_roster = true;
+                }
+            }
+        }
+        if resend_roster {
+            self.sync_match_roster(true);
         }
         if let Some(flow) = &mut self.match_flow
             && let Some(joinable) = flow.poll_late_join_change(now)
@@ -5892,7 +5953,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_late_player_ready_receives_the_active_match_phase_without_disabling_physics_again() {
+    async fn a_late_player_chooses_a_kit_before_spawning_into_the_running_match() {
         use super::super::{match_info::GameModeState, match_world};
         use crate::wire::{FrameReader, Message, Reader};
         for build in [crate::build::season2(), crate::build::season3()] {
@@ -5917,9 +5978,43 @@ mod tests {
             let states: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap())
                 .map(|frame| Message::parse(&frame).unwrap()).filter(|m| m.opcode == build.events.game_mode_state)
                 .map(|m| Reader::new(&m.body).int().unwrap()).collect();
-            assert_eq!(states, [GameModeState::InGame as i32]);
-            let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
-            assert!(gameplay.match_started && !gameplay.spawned());
+            assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32], "only the selection state opens the faction screen");
+
+            let current = instance.match_flow.as_ref().unwrap().current(now);
+            let member = &mut instance.members[0].member;
+            let state = |frames: &[u8]| {
+                let mut reader = FrameReader::default();
+                reader.push(frames);
+                let message = Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
+                assert_eq!(message.opcode, build.events.game_mode_state);
+                Reader::new(&message.body).int().unwrap()
+            };
+            assert!(member.join_match(&current).is_none(), "the client gets time to answer");
+            member.join_selection = Some(super::super::JoinSelection::Opening { resend: 0 });
+            assert_eq!(state(&member.join_match(&current).unwrap().1), GameModeState::FactionAndLoadoutSelection as i32);
+
+            // The client reports its default loadout as the screen opens; the match's clock replaces the selection's.
+            let choose = |member: &mut Member| {
+                member.gameplay.as_mut().unwrap().on_loadout(build, crate::game::loadout::LoadoutId::Custom(0), &mut member.ids).unwrap();
+                member.confirm_join_selection();
+            };
+            choose(member);
+            assert_eq!(state(&member.join_match(&current).unwrap().1), GameModeState::InGame as i32);
+            assert!(member.join_match(&current).is_none());
+            let gameplay = member.gameplay.as_mut().unwrap();
+            assert!(gameplay.match_started && gameplay.waiting_for_round() && !gameplay.player.alive(), "nobody meets a player who is choosing");
+            let look = &crate::content::get().bots.allies.profiles[0];
+            gameplay.player.choose_kit(look.faction, crate::content::get().faction(look.faction).unwrap().abilities[0], look.character);
+            // The client's confirmation in a running match: the operation for the next respawn.
+            let mut body = crate::wire::Writer::default();
+            body.int(3); body.raw_id(Id::NULL); body.int(1); body.int(0);
+            body.raw_id(Id::NULL); body.raw_id(Id::NULL); body.boolean(true); body.int(crate::game::loadout::STANDARD);
+            let frame = body.into_message(build.events.profile_operation);
+            member.handle(&ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame }, 2000);
+            assert!(member.join_selection.is_none());
+            let gameplay = member.gameplay.as_ref().unwrap();
+            assert!(!gameplay.waiting_for_round() && gameplay.player.alive());
+            assert_eq!(gameplay.player.loadout, Some(crate::game::loadout::LoadoutId::Custom(1)), "the first spawn already has it");
         }
     }
 
@@ -6018,7 +6113,7 @@ mod tests {
         instance.handle(Input::Client { conn: 1, event: ClientEvent { stream_type: 2, message: Message::parse(&frame).unwrap(), frame } });
 
         let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
-        assert!(gameplay.match_started && !gameplay.spawned());
+        assert!(gameplay.waiting_for_round());
         assert!(plan.respawns[sector].iter().any(|spawn| spawn.position == gameplay.spawn.position));
         let mut frames = FrameReader::default();
         while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
@@ -6026,7 +6121,7 @@ mod tests {
             .map(|frame| Message::parse(&frame).unwrap()).collect();
         let states: Vec<_> = messages.iter().filter(|msg| msg.opcode == build.events.game_mode_state)
             .map(|msg| Reader::new(&msg.body).int().unwrap()).collect();
-        assert_eq!(states, [GameModeState::InGame as i32]);
+        assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
         assert!(messages.iter().any(|msg| msg.opcode == build.events.create_npc));
         for opcode in [build.events.game_mode_checkpoints, build.events.tracked_path,
             build.events.tracked_entities] {
@@ -6041,6 +6136,7 @@ mod tests {
         let member = &mut instance.members[0].member;
         let gameplay = member.gameplay.as_mut().unwrap();
         gameplay.on_loadout(build, crate::game::loadout::LoadoutId::Custom(0), &mut member.ids).unwrap();
+        gameplay.release_spawn();
         gameplay.respawn(build, gameplay.spawn, &mut member.ids, 1000).unwrap();
         instance.attach_escort_spline();
         assert!(queue.try_recv().is_err(), "server-side respawn precedes client confirmation");
@@ -9550,6 +9646,99 @@ mod tests {
             origin: [0.; 3], impact: [4., 1.2, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false,
         });
         assert_eq!(instance.members[0].member.stats.score - score_before, score_feedback::Kind::Kill.score(build));
+    }
+
+    #[tokio::test]
+    async fn the_starting_roster_keeps_full_teams_whatever_the_order_of_joining() {
+        use super::super::match_world;
+
+        let build = crate::build::season3();
+        let log = log("starting-roster-keeps-bots");
+        for teams in [[0, 1, 0], [0, 0, 0]] {
+            let mut sizes = [0; 2];
+            for team in teams { sizes[team] += 1; }
+            let mut slots = [0; 2];
+            let plans: Vec<_> = teams.iter().map(|&team| {
+                let slot = slots[team];
+                slots[team] += 1;
+                match_world::Plan { roster_size: teams.len(), roster_team_sizes: Some(sizes), ..match_world::test_plan(build, 1, team, slot, 12) }
+            }).collect();
+            let mut host = match_member(1, plans[0], &log);
+            host.bootstrap().unwrap();
+            let (outgoing, _queue) = channel(256);
+            let status = Arc::new(Mutex::new(Status {
+                world: WorldKind::Match, build: "season3", members: vec![1], joining: Vec::new(),
+                match_id: Some(plans[0].id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO,
+            }));
+            let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(super::super::bots::Preset::Random)));
+            let mut instance = Instance {
+                id: 1, match_flow: Some(match_world::Flow::new(plans[0], crate::game::time::now())),
+                members: vec![Seat { member: host, outgoing, slot: 0 }],
+                next_slot: 1, roam: None, zone_control: None, weapon_drops: Default::default(),
+                domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
+                status, log: log.clone(), instances,
+            };
+            instance.fill_bots(build, plans[0]);
+            for (index, &plan) in plans.iter().enumerate().skip(1) {
+                let member = match_member(index + 1, plan, &log);
+                let (outgoing, _queue) = channel(256);
+                let (answer, rx) = oneshot::channel();
+                instance.handle(Input::Join { member: Box::new(member), outgoing, answer });
+                assert!(rx.await.unwrap().is_ok());
+            }
+            for team in [team::Team::Alpha, team::Team::Bravo] {
+                assert_eq!(instance.members.iter().filter(|seat| seat.member.team == Some(team)).count(), 6, "{teams:?} {team:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn teams_stay_full_however_often_a_player_leaves_and_rejoins() {
+        use super::super::{bots, match_info::GameModeState, match_world};
+
+        let build = crate::build::season3();
+        let log = log("rejoins-keep-bots");
+        let host_plan = match_world::Plan { roster_size: 1, roster_team_sizes: Some([1, 0]), ..match_world::test_plan(build, 1, 0, 0, 12) };
+        let mut host = match_member(1, host_plan, &log);
+        host.bootstrap().unwrap();
+        let (outgoing, _queue) = channel(256);
+        let now = crate::game::time::now();
+        let mut flow = match_world::Flow::new(host_plan, now - Duration::from_secs(56));
+        flow.tick(now - Duration::from_secs(56), 1);
+        assert_eq!(flow.tick(now, 1).last().unwrap().state, GameModeState::InGame);
+        let status = Arc::new(Mutex::new(Status {
+            world: WorldKind::Match, build: "season3", members: vec![1], joining: Vec::new(),
+            match_id: Some(host_plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO,
+        }));
+        let instances = Arc::new(Instances::new(4, 30, HitChecks::Block).with_bots(Some(bots::Preset::Random)));
+        let mut instance = Instance {
+            id: 1, match_flow: Some(flow), members: vec![Seat { member: host, outgoing, slot: 0 }],
+            next_slot: 1, roam: None, zone_control: None, weapon_drops: Default::default(),
+            domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
+            status, log: log.clone(), instances,
+        };
+        instance.fill_bots(build, host_plan);
+        let check = |instance: &Instance, at: &str| for team in [team::Team::Alpha, team::Team::Bravo] {
+            let seats: Vec<_> = instance.members.iter().filter(|seat| seat.member.team == Some(team)).collect();
+            assert_eq!(seats.len(), 6, "{at}: {team:?}");
+            let strong = seats.iter().filter_map(|seat| seat.member.brain.as_ref()).filter(|brain| brain.tier() == bots::Difficulty::Strong).count();
+            assert!(strong <= 1, "{at}: {strong} strong bots on {team:?}");
+        };
+        check(&instance, "start");
+        for conn in 2..7 {
+            let plan = match_world::test_plan(build, 1, 1, 0, 12);
+            let (outgoing, _queue) = channel(256);
+            let (answer, rx) = oneshot::channel();
+            instance.handle(Input::Join { member: Box::new(match_member(conn, plan, &log)), outgoing, answer });
+            assert!(rx.await.unwrap().is_ok());
+            check(&instance, "joined");
+            instance.members.retain(|seat| seat.member.conn() != conn);
+            instance.forget(conn, None);
+            instance.refill_bots(now);
+            check(&instance, "left");
+        }
+        let names: std::collections::HashSet<_> = instance.members.iter().map(|seat| seat.member.admission.player.name.clone()).collect();
+        assert_eq!(names.len(), instance.members.len(), "every bot has its own name");
     }
 
     #[tokio::test]

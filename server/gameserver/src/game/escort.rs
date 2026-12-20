@@ -24,7 +24,7 @@ const OCCUPANT_EXIT_MARGIN: f32 = 0.2;
 
 /// How many bots of each team play the payload itself.
 const PUSHING_BOTS: usize = 3;
-const STOPPING_BOTS: usize = 3;
+const STOPPING_BOTS: usize = 2;
 /// Defenders keep to the payload this long after the last attacker left it.
 const DEFENDED_AFTER_PUSH: Duration = Duration::from_secs(6);
 
@@ -197,7 +197,7 @@ impl Escort {
         let end = self.data.checkpoints.get(self.reached).map_or(self.length, |next| (self.checkpoint_at(next) - 2.).max(self.distance));
         if !self.attackers_out {
             if !self.defenders_out { return Vec::new(); }
-            return [(6., -6.), (6., 6.), (12., -5.), (12., 5.), (16., 0.)].into_iter().map(|(ahead, lateral)| {
+            return [(12., -7.), (12., 7.), (17., -6.), (17., 6.), (21., 0.)].into_iter().map(|(ahead, lateral)| {
                 super::bots::Objective {
                     spot: self.offset_at((self.distance + ahead).min(end), lateral),
                     held_by: Some(self.attacker),
@@ -212,7 +212,7 @@ impl Escort {
             captor: (!self.attackers.is_empty()).then_some(self.attacker),
             contested: !self.attackers.is_empty() && !self.defenders.is_empty(),
         }];
-        for (ahead, lateral) in [(9., -7.), (9., 7.), (16., 0.)] {
+        for (ahead, lateral) in [(14., -8.), (14., 8.), (18., -5.), (18., 5.), (22., 0.)] {
             let dist = (self.distance + ahead).min(end);
             if dist > self.distance + 2. || lateral != 0. {
                 objectives.push(super::bots::Objective {
