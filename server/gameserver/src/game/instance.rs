@@ -86,6 +86,8 @@ const AUDIBLE_SHOT_MS: u64 = 1_000;
 const SENSOR_INTERVAL_MS: u64 = 100;
 /// Load and the slowest tick are published once per window.
 const LOAD_WINDOW: Duration = Duration::from_secs(1);
+/// How much experience a player can lose when the hosting PC disappears.
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 fn scale_xp_i32(amount: i32, factor: f32) -> i32 {
     if amount <= 0 || factor <= 0.0 { return 0; }
@@ -566,6 +568,7 @@ impl Instance {
         let mut ticks = tokio::time::interval(self.tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (mut window, mut busy, mut slowest) = (Instant::now(), Duration::ZERO, Duration::ZERO);
+        let mut reported = Instant::now();
         loop {
             tokio::select! {
                 input = inputs.recv() => {
@@ -603,8 +606,21 @@ impl Instance {
                 status.slowest_tick = slowest;
                 (window, busy, slowest) = (Instant::now(), Duration::ZERO, Duration::ZERO);
             }
+            if reported.elapsed() >= PROGRESS_INTERVAL {
+                self.report_progress();
+                reported = Instant::now();
+            }
         }
         self.log.event("instance-ended", json!({"instance": self.id}));
+    }
+
+    /// Tells the server what each player earned so far, in case this PC leaves before the match is recorded.
+    fn report_progress(&self) {
+        let Some(proxy) = &self.instances.proxy else { return };
+        let Some(plan) = self.members.iter().find_map(|seat| seat.member.match_plan()) else { return };
+        let players = self.members.iter().map(|seat| &seat.member).filter(|member| member.brain.is_none() && !member.match_persisted)
+            .map(|member| (member.admission.player.profile.clone(), member.earned())).collect::<serde_json::Map<_, _>>();
+        if !players.is_empty() { proxy.report_progress(&plan.instance(), players.into()); }
     }
 
     fn publish_members(&self) {
@@ -5697,8 +5713,7 @@ impl Instance {
             && let Some(proxy) = self.instances.proxy.clone()
             && let Some(plan) = self.members.iter().find_map(|seat| seat.member.match_plan())
         {
-            let guid = plan.id.to_guid();
-            let id = format!("{}-{}-{}-{}-{}", &guid[..8], &guid[8..12], &guid[12..16], &guid[16..20], &guid[20..]).to_lowercase();
+            let id = plan.instance();
             tokio::spawn(async move { let _ = proxy.report_match_joinable(&id, joinable).await; });
         }
         // A decided round freezes play: bots stop and devices, fires and blasts deal no more damage. The next

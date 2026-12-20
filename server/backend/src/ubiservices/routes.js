@@ -111,7 +111,10 @@ function sendFriendInvites([, profileId], request, auth) {
 /// [method, path pattern, handler(match, request)]; the first match answers.
 const ROUTES = [
   ["GET", /\/applications\/[^/]+\/parameters$/u, (_, { url }) => ok(applicationParameters(groups(url)))],
-  ["GET", /\/spaces\/[^/]+\/parameters$/u, (_, { url, headers }) => ok(spaceParameters(groups(url), headers["ubi-appbuildid"]))],
+  ["GET", /\/spaces\/[^/]+\/parameters$/u, (_, { url, headers, identity }, auth) => {
+    const attachmentsUnlocked = Boolean(identity && auth?.hasAttachmentsUnlocked?.(identity.userId));
+    return ok(spaceParameters(groups(url), headers["ubi-appbuildid"], { attachmentsUnlocked }));
+  }],
   ["GET", /\/spaces\/[^/]+\/eventsDefinitions$/u, () => ok(EVENT_DEFINITIONS)],
   ["GET", /(?:\/spaces\/[^/]+)?\/configs\/events$/u, () => ok(EVENT_CONFIG)],
   ["GET", /\/localization\/all$/u, (_, { headers }) => ok({

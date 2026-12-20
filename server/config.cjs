@@ -12,6 +12,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const developerValues = Object.create(null);
   const federationValues = Object.create(null);
   const discordValues = Object.create(null);
+  const p2pValues = Object.create(null);
   let section = "";
   if (fs.existsSync(filename)) {
     for (const raw of fs.readFileSync(filename, "utf8").split(/\r?\n/)) {
@@ -26,6 +27,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       else if (section === "developer") developerValues[key.toLowerCase()] = setting;
       else if (section === "federation") federationValues[key.toLowerCase()] = setting;
       else if (section === "discord") discordValues[key.toLowerCase()] = setting;
+      else if (section === "peertopeer") p2pValues[key.toLowerCase()] = setting;
       else values[key.toLowerCase()] = setting;
     }
   }
@@ -209,10 +211,36 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     if (!parsedRedirect || (!loopback && !secure) || parsedRedirect.username || parsedRedirect.password || parsedRedirect.search || parsedRedirect.hash)
       throw new Error("[Discord] RedirectURI must be http://127.0.0.1:<port>/<path> or an HTTPS URL without credentials or query");
   }
+  const p2pValue = (name, env, fallback) => environment[env] ?? p2pValues[name.toLowerCase()] ?? fallback;
+  const p2pFlag = (name, env, fallback) => {
+    const setting = String(p2pValue(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`[PeerToPeer] ${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
+  const p2pWhole = (name, env, fallback, min, max) => {
+    const text = String(p2pValue(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`[PeerToPeer] ${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const peerPort = p2pWhole("PeerPort", "XD_PEER_PORT", 11007, 1, 65534);
+  const stunServers = Object.freeze(String(p2pValue("StunServers", "XD_PEER_STUN_SERVERS", "")).split(",").map(s => s.trim()).filter(Boolean));
+  for (const entry of stunServers) {
+    if (!/^[A-Za-z0-9.-]+:\d{1,5}$/.test(entry)) throw new Error(`[PeerToPeer] StunServers entry ${entry} must be host:port`);
+  }
+  const p2p = Object.freeze({
+    enabled: p2pFlag("Enabled", "XD_PEER_ENABLED", false),
+    port: peerPort,
+    relay: p2pFlag("Relay", "XD_PEER_RELAY", true),
+    maxRelayed: p2pWhole("MaxRelayedPlayers", "XD_PEER_MAX_RELAYED", 32, 0, 10000),
+    relayKbit: p2pWhole("RelayKbitPerPlayer", "XD_PEER_RELAY_KBIT", 1500, 64, 100000),
+    stunServers,
+    bindLogins: p2pFlag("BindLoginsToAddress", "XD_PEER_BIND_LOGINS", true),
+  });
   const backend = Object.freeze({
     host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks,
     unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name, discordUrl, githubUrl,
-    publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort,
+    publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort, peerPort, p2p,
     tlsCert: path.resolve(certDirectory, value("Certificate", "TLS_CERT", "probe-server.pem")),
     tlsKey: path.resolve(certDirectory, value("PrivateKey", "TLS_KEY", "probe-server-key.pem")),
     authDataDirectory: path.resolve(directory, value("DataDirectory", "AUTH_DATA_DIRECTORY", "backend/data")),
@@ -241,12 +269,14 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
-// The services serve only the allowed builds whose data pack is installed.
-const packs = servedBuilds(BUILDS, configured.allowedBuilds, DATA_DIRECTORY);
+// In dedicated mode, serve only the allowed builds whose data pack is installed; P2P hosts fetch their own.
+const packs = configured.p2p.enabled
+  ? { served: configured.allowedBuilds, unserved: [] }
+  : servedBuilds(BUILDS, configured.allowedBuilds, DATA_DIRECTORY);
 const settings = Object.freeze({ ...configured, allowedBuilds: Object.freeze(packs.served) });
 const unservedBuilds = packs.unserved;
 const address = process.env.XD_GAMESERVER_ADDRESS || settings.publicAddress;
@@ -298,6 +328,13 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_ENDPOINTS: endpoints
       .map((b) => `${b.appBuildId}=${gameAddress}:${settings.gamePorts[b.name]}`)
       .join(","),
+    XD_PEER_ENABLED: String(settings.p2p.enabled),
+    ...(settings.p2p.enabled ? { XD_PEER_PORT: String(settings.p2p.port) } : {}),
+    XD_PEER_RELAY: String(settings.p2p.relay),
+    XD_PEER_MAX_RELAYED: String(settings.p2p.maxRelayed),
+    XD_PEER_RELAY_KBIT: String(settings.p2p.relayKbit),
+    XD_PEER_STUN_SERVERS: settings.p2p.stunServers.join(","),
+    XD_PEER_BIND_LOGINS: String(settings.p2p.bindLogins),
     // Byte-symmetric UUID avoids REST/native UUID byte-order differences.
     XD_LOCAL_PARTY_ID: "11111111-1111-1111-1111-111111111111",
     // Wait for the initial group channels before assigning; later channels must not replay it.

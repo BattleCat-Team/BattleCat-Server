@@ -2,8 +2,10 @@
 //! `xdr.<purpose>.<appBuildId>.<expiry>.<nonce>.<binding>.<profile>.<name>.<hmac>`. The binding is
 //! the SHA-256 of the client's login authentication; profile and name (hex UTF-8) identify the
 //! player the proxy verified and stay empty in matchmaking tokens; the HMAC-SHA256 key is
-//! XD_MATCHMAKING_KEY.
+//! XD_MATCHMAKING_KEY. A player's PC does not have the key: there the server checks tickets and
+//! issues the matchmaking tokens.
 
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
@@ -26,9 +28,33 @@ pub struct Player {
     pub name: String,
 }
 
+/// The two native leases a client joins with.
+pub struct Leases {
+    pub authentication: String,
+    pub ticket: String,
+}
+
+impl Leases {
+    pub fn read(join: &[u8]) -> anyhow::Result<Self> {
+        let mut reader = Reader::new(join);
+        let authentication = lease(&mut reader)?;
+        ensure!(!authentication.is_empty() && authentication.len() <= 1023 && authentication.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')), "invalid join authentication");
+        let ticket = lease(&mut reader)?;
+        ensure!(ticket.len() <= 1023 && ticket.bytes().all(|byte| byte.is_ascii_graphic()), "invalid join ticket");
+        Ok(Self { authentication, ticket })
+    }
+}
+
+/// Where a player's matchmaking tokens come from.
+enum Tokens {
+    Signed { key: hmac::Key, binding: String },
+    /// The last token the server issued; the session keeps it fresh.
+    Issued(Arc<Mutex<String>>),
+}
+
 pub struct Admission {
-    key: hmac::Key,
-    binding: String,
+    tokens: Tokens,
     build: &'static str,
     authentication: String,
     /// The proxy assigned this connection to a Practice instance.
@@ -64,8 +90,8 @@ impl Admission {
     #[cfg(test)]
     pub fn new(key: &[u8], build: &'static str, authentication: &str) -> Self {
         Self {
-            key: hmac::Key::new(hmac::HMAC_SHA256, key),
-            binding: hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref()),
+            tokens: Tokens::Signed { key: hmac::Key::new(hmac::HMAC_SHA256, key),
+                binding: hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref()) },
             build,
             authentication: authentication.to_owned(),
             practice: false,
@@ -79,7 +105,7 @@ impl Admission {
         use ring::rand::SecureRandom;
         let mut key = [0; 32];
         ring::rand::SystemRandom::new().fill(&mut key).expect("the system random source");
-        Self { key: hmac::Key::new(hmac::HMAC_SHA256, &key), binding: String::new(), build, authentication: String::new(),
+        Self { tokens: Tokens::Signed { key: hmac::Key::new(hmac::HMAC_SHA256, &key), binding: String::new() }, build, authentication: String::new(),
             practice: false, match_id: None, player }
     }
 
@@ -87,15 +113,22 @@ impl Admission {
 
     /// Both leases are required; only a signed menu or Practice grant can enter a world.
     pub fn verify(build: &'static Build, join: &[u8], key: &[u8; 32]) -> anyhow::Result<Self> {
-        let mut reader = Reader::new(join);
-        let authentication = lease(&mut reader)?;
-        ensure!(!authentication.is_empty() && authentication.len() <= 1023 && authentication.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')), "invalid join authentication");
-        let ticket = lease(&mut reader)?;
+        let Leases { authentication, ticket } = Leases::read(join)?;
         let key = hmac::Key::new(hmac::HMAC_SHA256, key);
         let binding = hex::encode(digest::digest(&digest::SHA256, authentication.as_bytes()).as_ref());
         let verified = Self::check_ticket(&key, &build.app_build_id, &binding, &ticket, now()).context("invalid join ticket")?;
-        let match_id = match verified.purpose.strip_prefix("match-") {
+        let player = verified.player.context("the join ticket has no player")?;
+        Self::admitted(build, authentication, verified.purpose, player, Tokens::Signed { key, binding })
+    }
+
+    /// A join the server verified for this PC.
+    pub fn issued(build: &'static Build, authentication: String, purpose: &str, player: Player, matchmaking_token: String) -> anyhow::Result<Self> {
+        ensure!(player.profile.len() == 36 && profile_id(&player.profile), "invalid join profile");
+        Self::admitted(build, authentication, purpose, player, Tokens::Issued(Arc::new(Mutex::new(matchmaking_token))))
+    }
+
+    fn admitted(build: &'static Build, authentication: String, purpose: &str, player: Player, tokens: Tokens) -> anyhow::Result<Self> {
+        let match_id = match purpose.strip_prefix("match-") {
             Some(id) => {
                 ensure!(id.len() == 36 && profile_id(id), "invalid signed match ID");
                 let id = Id::from_guid(&id.replace('-', ""))?;
@@ -103,32 +136,39 @@ impl Admission {
                 Some(id)
             }
             None => {
-                ensure!(matches!(verified.purpose, "menu" | "practice"), "a {} ticket cannot join", verified.purpose);
+                ensure!(matches!(purpose, "menu" | "practice"), "a {purpose} ticket cannot join");
                 None
             }
         };
-        let player = verified.player.context("the join ticket has no player")?;
         ensure!(!player.name.is_empty() && !player.name.chars().any(char::is_control), "invalid join player name");
-        Ok(Self { key, binding, build: &build.app_build_id, authentication, practice: verified.purpose == "practice", match_id, player })
+        Ok(Self { tokens, build: &build.app_build_id, authentication, practice: purpose == "practice", match_id, player })
+    }
+
+    /// The place of the token the server issued, to be replaced before it expires.
+    pub fn issued_token(&self) -> Option<Arc<Mutex<String>>> {
+        match &self.tokens { Tokens::Issued(token) => Some(token.clone()), Tokens::Signed { .. } => None }
     }
 
     pub fn issue_matchmaking_token(&self) -> anyhow::Result<MatchmakingToken> {
+        let (key, binding) = match &self.tokens {
+            Tokens::Signed { key, binding } => (key, binding),
+            Tokens::Issued(token) => return Ok(MatchmakingToken(token.lock().expect("matchmaking token").clone())),
+        };
         let mut nonce = [0u8; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
             .map_err(|_| anyhow::anyhow!("no secure random source for matchmaking token"))?;
-        Ok(MatchmakingToken(self.sign("mm", now() + LIFETIME_SECONDS, &nonce)))
+        Ok(MatchmakingToken(sign(key, binding, "mm", self.build, now() + LIFETIME_SECONDS, &nonce)))
     }
 
-    /// Signs a ticket without a player: the game server issues only matchmaking tokens.
-    fn sign(&self, purpose: &str, expiry: u64, nonce: &[u8; 16]) -> String {
-        let payload = format!("xdr.{purpose}.{}.{expiry}.{}.{}..", self.build, hex::encode(nonce), self.binding);
-        let signature = hmac::sign(&self.key, payload.as_bytes());
-        format!("{payload}.{}", hex::encode(signature.as_ref()))
+    #[cfg(test)]
+    fn signer(&self) -> (&hmac::Key, &str) {
+        match &self.tokens { Tokens::Signed { key, binding } => (key, binding), Tokens::Issued(_) => panic!("no ticket key") }
     }
 
     #[cfg(test)]
     fn verify_ticket<'a>(&self, ticket: &'a str, time: u64) -> Option<Verified<'a>> {
-        Self::check_ticket(&self.key, self.build, &self.binding, ticket, time)
+        let (key, binding) = self.signer();
+        Self::check_ticket(key, self.build, binding, ticket, time)
     }
 
     fn check_ticket<'a>(key: &hmac::Key, build: &str, binding: &str, ticket: &'a str, time: u64) -> Option<Verified<'a>> {
@@ -150,6 +190,13 @@ impl Admission {
         let player = (!parts[6].is_empty()).then(|| Player { profile: parts[6].to_owned(), name });
         Some(Verified { purpose: parts[1], player })
     }
+}
+
+/// Signs a ticket without a player: the game server issues only matchmaking tokens.
+fn sign(key: &hmac::Key, binding: &str, purpose: &str, build: &str, expiry: u64, nonce: &[u8; 16]) -> String {
+    let payload = format!("xdr.{purpose}.{build}.{expiry}.{}.{binding}..", hex::encode(nonce));
+    let signature = hmac::sign(key, payload.as_bytes());
+    format!("{payload}.{}", hex::encode(signature.as_ref()))
 }
 
 /// The token a client presents to the proxy's pvp_match service.
@@ -201,7 +248,8 @@ mod tests {
     fn proxy_and_game_server_share_the_ticket_format() {
         let admission = Admission::new(&[0x11; 32], &season3().app_build_id, "test-authentication");
         let ticket = "xdr.mm.main_1963.1791593600.22222222222222222222222222222222.b113f917e82e1132bbeace48ec28ec4ab027dd6444c7e336d3ce0d9e694c4c5c...0514e0256967f8f04d73b423d8b7ff6ba5d85e59c8441d0ea63e0edd18621c02";
-        assert_eq!(admission.sign("mm", 1791593600, &[0x22; 16]), ticket);
+        let (key, binding) = admission.signer();
+        assert_eq!(sign(key, binding, "mm", admission.build, 1791593600, &[0x22; 16]), ticket);
         let verified = admission.verify_ticket(ticket, 1791590000).unwrap();
         assert_eq!((verified.purpose, verified.player), ("mm", None));
         assert!(admission.verify_ticket(ticket, 1791593600).is_none(), "expired");
@@ -241,9 +289,10 @@ mod tests {
     /// A proxy ticket as tickets.cjs issues it.
     fn proxy_ticket(purpose: &str, build: &'static Build, authentication: &str, player: &Player) -> String {
         let issuer = Admission::new(&[0x11; 32], &build.app_build_id, authentication);
-        let payload = format!("xdr.{purpose}.{}.{}.{}.{}.{}.{}", build.app_build_id, now() + 60, "03".repeat(16), issuer.binding,
+        let (key, binding) = issuer.signer();
+        let payload = format!("xdr.{purpose}.{}.{}.{}.{binding}.{}.{}", build.app_build_id, now() + 60, "03".repeat(16),
             player.profile, hex::encode(player.name.as_bytes()));
-        format!("{payload}.{}", hex::encode(hmac::sign(&issuer.key, payload.as_bytes()).as_ref()))
+        format!("{payload}.{}", hex::encode(hmac::sign(key, payload.as_bytes()).as_ref()))
     }
 
     #[test]
@@ -261,6 +310,21 @@ mod tests {
                 assert!(Admission::verify(build, &join("login", &ticket), &[0x11; 32]).is_err());
             }
         }
+    }
+
+    #[test]
+    fn joins_the_server_verified_carry_its_tokens() {
+        let player = Player { profile: "12345678-1234-5678-9012-345678901299".into(), name: "Player".into() };
+        let issued = |purpose: &str, player: Player| Admission::issued(season3(), "login".into(), purpose, player, "first".into());
+        let admission = issued("menu", player.clone()).unwrap();
+        assert_eq!((admission.practice, admission.match_id, admission.issue_matchmaking_token().unwrap().0.as_str()), (false, None, "first"));
+        *admission.issued_token().unwrap().lock().unwrap() = "second".into();
+        assert_eq!(admission.issue_matchmaking_token().unwrap().0, "second");
+        assert!(issued("practice", player.clone()).unwrap().practice);
+        assert_eq!(issued("match-00000000-0000-0000-0000-000000000001", player.clone()).unwrap().match_id, Some(Id { low: 0, high: 1 }));
+        assert!(issued("mm", player.clone()).is_err());
+        assert!(issued("menu", Player { profile: String::new(), ..player }).is_err());
+        assert!(Leases::read(&join("login", "two words")).is_err(), "a ticket stays one word of the request");
     }
 
     #[test]

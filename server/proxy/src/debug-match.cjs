@@ -2,7 +2,7 @@
 const { playerHandoff } = require("./services/group.cjs");
 
 // Uses the authenticated group handoff also used by return-to-menu. No fabricated login tickets.
-function debugMatch(state, build, mode, map, profiles) {
+async function debugMatch(state, build, mode, map, profiles) {
   if (!profiles.length || profiles.length > 12 || new Set(profiles).size !== profiles.length)
     throw Error("Supply one to twelve distinct profiles");
   const players = profiles.map(profile => {
@@ -22,7 +22,7 @@ function debugMatch(state, build, mode, map, profiles) {
       lobby.members.set(claims.gameSessionId, { gameSession: claims.gameSessionId, profile: claims.profileId,
         name: claims.nameOnPlatform, authentication: follower.authenticationToken, channel: { push() {} }, follower });
     }
-    return state.allocations.start(lobby.id, true);
+    return await state.allocations.startHosted(lobby.id, true);
   } catch (error) {
     maker.lobbies.delete(lobby.id);
     throw error;

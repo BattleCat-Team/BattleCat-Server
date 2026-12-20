@@ -184,7 +184,9 @@ export function createInventory(auth, config) {
       auth.useBoosters(account(profileId).id, participation, ...ms);
       return {};
     },
-    players: () => auth.listAccounts().map(({ id, username, kind, banned }) => ({ id, name: username, kind, banned: banned === 1 })),
+    players: () => auth.listAccounts().map(({ id, username, kind, banned, attachments_unlocked }) => ({
+      id, name: username, kind, banned: banned === 1, attachmentsUnlocked: attachments_unlocked === 1,
+    })),
     /// Per category: the player's own items and the category's items across all builds.
     summary(profileId) {
       const inventory = new Set(auth.inventory(account(profileId).id).map((entry) => entry.store_uid));
@@ -198,6 +200,7 @@ export function createInventory(auth, config) {
     reset: (profileId) => auth.resetPlayer(account(profileId).id),
     remove: (profileId) => auth.deleteAccount(account(profileId).id),
     ban: (profileId, banned) => auth.setAccountBanned(account(profileId).id, banned),
+    setAttachmentsUnlocked: (profileId, unlocked) => auth.setAttachmentsUnlocked(account(profileId).id, unlocked),
     revoke: (profileId, name) => auth.revokeItems(account(profileId).id, categoryStores(category(name))),
     /// What the game server needs at join: owned store UIDs, the equipped cosmetics and the
     /// custom loadouts.

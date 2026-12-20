@@ -223,6 +223,8 @@ test("the proxy serves PoW-gated TLS, its list, pings and channel services", { t
     XD_GAMESERVER_ENDPOINTS: "main_1963=127.0.0.1:20003,s02_65=127.0.0.1:20002",
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "0",
     XD_PROXY_CONSOLE: "127.0.0.1:31374",
+    // Fixed world endpoints; hub-e2e.test.cjs covers players' own PCs.
+    XD_PEER_PORT: "",
   };
   proxy = spawn(process.execPath, [path.join(SERVER, "proxy/src/main.cjs"), path.join(root, "proxy"),
     "--proxy-list", "--pow-tls", "--compressed-main", "--persistent"], { env, stdio: ["ignore", "ignore", "pipe"] });

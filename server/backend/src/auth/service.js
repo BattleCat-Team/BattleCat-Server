@@ -430,6 +430,11 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
       return store.setBanned(accountId, banned, now());
     },
+    hasAttachmentsUnlocked: (accountId) => store.findById(accountId)?.attachments_unlocked === 1,
+    setAttachmentsUnlocked(accountId, unlocked) {
+      if (typeof unlocked !== "boolean") throw new TypeError("The attachments unlock value must be a boolean");
+      return store.setAttachmentsUnlocked(accountId, unlocked);
+    },
     close() {
       closePromise ??= (async () => {
         closed = true;

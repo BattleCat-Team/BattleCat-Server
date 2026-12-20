@@ -203,6 +203,12 @@ class Matchmaking {
     }
   }
 
+  /// Ends a queued player's search, with its party's.
+  drop(member) {
+    this.leave(member.channel);
+    member.channel.push(unavailable());
+  }
+
   edit(id, mode, map, capacity) {
     this.prune();
     const lobby = this.lobbies.get(id);

@@ -12,30 +12,34 @@ mod admin;
 mod backend;
 mod build;
 mod config;
+mod console;
 mod content;
 mod eventlog;
 mod game;
 #[cfg(test)]
 mod golden_tests;
 mod keel;
+mod peer;
 mod proxy;
 mod session;
 mod tickets;
 mod wire;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
 use serde_json::json;
 
-use crate::config::Config;
+use crate::config::{Config, Local};
 use crate::eventlog::{BackgroundLog, EventLog};
 
 pub struct Server {
     pub config: Config,
+    /// Verifies joins here; without it the server does.
+    pub matchmaking_key: Option<[u8; 32]>,
     pub backend: backend::Backend,
     pub proxy: proxy::Proxy,
     pub log: EventLog,
@@ -45,7 +49,41 @@ pub struct Server {
     pub listeners: Vec<(&'static build::Build, SocketAddr)>,
 }
 
-const USAGE: &str = "usage: battlecat-gameserver <log-dir> <build>=<address> ...";
+impl Server {
+    fn new(config: Config, matchmaking_key: Option<[u8; 32]>, max_worlds: usize, backend: backend::Backend, proxy: proxy::Proxy, log: EventLog,
+        listeners: Vec<(&'static build::Build, SocketAddr)>) -> Arc<Self> {
+        let instances = Arc::new(game::instance::Instances::new(max_worlds, config.tick_rate, config.hit_checks)
+            .with_bots(config.bots)
+            .with_bot_xp_multiplier(config.bot_xp_multiplier)
+            .with_collision_improvements(config.collision_improvements)
+            .with_lag_compensation(config.lag_compensation)
+            .with_netcode_debug(config.netcode_debug)
+            .with_backend(backend.clone())
+            .with_proxy(proxy.clone()));
+        Arc::new(Self { instances, backend, proxy, config, matchmaking_key, log, sessions: Default::default(), started: Instant::now(), listeners })
+    }
+
+    fn accept(self: &Arc<Self>, endpoint: quinn::Endpoint, build: &'static build::Build) {
+        let server = self.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                tokio::spawn(keel::serve_connection(incoming, build, server.clone()));
+            }
+        });
+    }
+
+    fn serve_admin(self: &Arc<Self>) {
+        let Some(bind) = self.config.admin.clone() else { return };
+        let server = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = admin::serve(bind, server.clone()).await {
+                server.log.event("admin-failed", json!({"error": format!("{error:#}")}));
+            }
+        });
+    }
+}
+
+const USAGE: &str = "usage: battlecat-gameserver <log-dir> <build>=<address> ... | battlecat-gameserver peer <options>";
 
 fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
     let (name, address) = arg.split_once('=').with_context(|| format!("{arg}: {USAGE}"))?;
@@ -53,20 +91,26 @@ fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
     Ok((build, address.parse().with_context(|| format!("invalid bind address {address}"))?))
 }
 
+/// Reads the game's data once; returns the maps without collision.
+fn load_data(data: &Path) -> anyhow::Result<Vec<String>> {
+    build::load(data)?;
+    content::load(data)?;
+    for build in build::all() { content::check_build(build)?; }
+    game::progression::load(data)?;
+    let missing_collision = game::collision::load(data)?;
+    game::navigation::load(data)?;
+    Ok(missing_collision)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("peer") { return peer::run(std::env::args().skip(2)).await; }
     // Map names in the settings refer to the game content, so it is read first.
-    let data = PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?);
-    build::load(&data)?;
-    content::load(&data)?;
-    for build in build::all() { content::check_build(build)?; }
-    game::progression::load(&data)?;
-    let missing_collision = game::collision::load(&data)?;
-    game::navigation::load(&data)?;
+    let missing_collision = load_data(&PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?))?;
     if std::env::args().nth(1).as_deref() == Some("simulate") {
         return game::instance::sim::run_cli(std::env::args().skip(2));
     }
-    let config = Config::from_env()?;
+    let (config, local) = (Config::read(&config::environment)?, Local::from_env()?);
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);
     let listeners = args.map(|arg| listener(&arg)).collect::<anyhow::Result<Vec<_>>>()?;
@@ -80,20 +124,8 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let backend = backend::Backend::new(config.backend.clone());
-    let proxy = proxy::Proxy::new(config.proxy);
-    let instances = Arc::new(game::instance::Instances::new(config.max_worlds, config.tick_rate, config.hit_checks)
-        .with_bots(config.bots)
-        .with_bot_xp_multiplier(config.bot_xp_multiplier)
-        .with_collision_improvements(config.collision_improvements)
-        .with_lag_compensation(config.lag_compensation)
-        .with_netcode_debug(config.netcode_debug)
-        .with_backend(backend.clone())
-        .with_proxy(proxy.clone()));
-    let server = Arc::new(Server { instances, backend, proxy, config,
-        log: EventLog::open(&log_dir)?, sessions: Default::default(),
-        started: Instant::now(), listeners: listeners.clone() });
-
+    let server = Server::new(config, Some(local.matchmaking_key), local.max_worlds, backend::Backend::new(local.backend),
+        proxy::Proxy::new(local.proxy), EventLog::open(&log_dir)?, listeners.clone());
     if !missing_collision.is_empty() {
         server.log.event("collision-missing", json!({"maps": missing_collision}));
     }
@@ -102,22 +134,10 @@ async fn main() -> anyhow::Result<()> {
         let endpoint = keel::server_endpoint(bind)?;
         server.log.event("listening", json!({"addr": bind.to_string(), "alpn": keel::ALPN, "build": build.name,
             "appBuildId": build.app_build_id, "protocolVersion": build.protocol_version}));
-        let (accepting, server) = (endpoint.clone(), server.clone());
-        tokio::spawn(async move {
-            while let Some(incoming) = accepting.accept().await {
-                tokio::spawn(keel::serve_connection(incoming, build, server.clone()));
-            }
-        });
+        server.accept(endpoint.clone(), build);
         endpoints.push(endpoint);
     }
-    if let Some(bind) = server.config.admin.clone() {
-        let server = server.clone();
-        tokio::spawn(async move {
-            if let Err(error) = admin::serve(bind, server.clone()).await {
-                server.log.event("admin-failed", json!({"error": format!("{error:#}")}));
-            }
-        });
-    }
+    server.serve_admin();
 
     tokio::signal::ctrl_c().await?;
     for endpoint in &endpoints {

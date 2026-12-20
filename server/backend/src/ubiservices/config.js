@@ -175,7 +175,7 @@ export function applicationParameters(groups) {
 }
 
 /// Every requested group is returned, with empty fields when unknown.
-export function spaceParameters(groups, appBuildId) {
+export function spaceParameters(groups, appBuildId, { attachmentsUnlocked = false } = {}) {
   const result = parameters(SPACE_GROUPS, groups);
   const fields = result.parameters["battlecat-baseFeatureSwitches"]?.fields;
   const features = PLAY_FEATURES.get(appBuildId);
@@ -184,5 +184,6 @@ export function spaceParameters(groups, appBuildId) {
       delete fields[name];
     for (const name of features) fields[name] = true;
   }
+  if (fields && attachmentsUnlocked) fields.attachmentLock = false;
   return result;
 }

@@ -420,6 +420,14 @@ impl Member {
         (xp, frames)
     }
 
+    /// The experience earned in this match, as the server keeps it for a match that is never recorded.
+    fn earned(&self) -> serde_json::Value {
+        let items = |earned: &HashMap<Id, u32>| earned.iter().filter(|(_, xp)| **xp != 0).map(|(id, xp)| (id.to_guid(), (*xp).into()))
+            .collect::<serde_json::Map<_, _>>();
+        serde_json::json!({"xp": (self.player.progression.xp - self.match_start_xp).max(0), "weapons": items(&self.match_weapon_xp),
+            "characters": items(&self.match_character_xp)})
+    }
+
     /// Awards weapon XP live during a match, updating the client's weapon XP map & fractional level ring
     /// (S3 47 / S2 44) and firing the Weapon Level Up HUD popup (S3 506) whenever the integer level increases.
     pub(super) fn award_weapon_xp(&mut self, weapon: Id, amount: u32) -> Vec<u8> {

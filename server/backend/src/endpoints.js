@@ -17,7 +17,7 @@ export function publicEndpoints(config) {
     throw new Error("Public address must be an IPv4 address or hostname players can reach");
   return Object.freeze({ origin: publicUrl.origin, websocketOrigin: websocket.origin,
     websocketUrl: `${websocket.origin}/v1/websocket`, proxyList: `${address}:${config.proxyListPort ?? 11001}`,
-    keyStore: `${address}:${config.keyStorePort ?? 11000}`, override: Boolean(config.publicBackendUrl) });
+    keyStore: `${address}:${config.keyStorePort ?? 11000}`, peer: `${address}:${config.peerPort ?? 11007}`, override: Boolean(config.publicBackendUrl) });
 }
 
 export function advertisedResponse(result, endpoints) {

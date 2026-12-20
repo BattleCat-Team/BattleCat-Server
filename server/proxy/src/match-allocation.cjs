@@ -14,7 +14,8 @@ const DEFAULT_POST_VOTE_WAIT_MS = 30000;
 const playerCount = count => packet(2, varint(count));
 
 class MatchAllocations {
-  constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, postVoteWaitMs = DEFAULT_POST_VOTE_WAIT_MS, clock = Date.now }) {
+  /// `hosts` chooses the player whose PC runs each match (p2p/hosts.cjs); without it every match runs on `gameServer`.
+  constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, hosts = null, postVoteWaitMs = DEFAULT_POST_VOTE_WAIT_MS, clock = Date.now }) {
     this.matchmaking = matchmaking;
     this.matches = matches;
     this.issuedTokens = issuedTokens;
@@ -24,6 +25,8 @@ class MatchAllocations {
     this.postVoteWaitMs = postVoteWaitMs;
     this.clock = clock;
     this.running = new Map();
+    this.hosts = hosts;
+    if (hosts) hosts.allocations = this;
     if (this.matchmaking) {
       this.matchmaking.onLateJoin = (members, selected, party) => this.lateJoin(members, selected, party);
     }
@@ -61,6 +64,7 @@ class MatchAllocations {
     const members = [...lobby.members.values()];
     const placements = placeTeams(members, lobby.capacity);
     if (!placements) throw Error("The roster cannot fit without splitting a party");
+    const hosting = this.hosts?.chosen(lobby);
     const rosterTeamSizes = [0, 0];
     for (const { team } of placements) rosterTeamSizes[team]++;
     // Complete every credential and placement before publishing any assignment.
@@ -70,7 +74,7 @@ class MatchAllocations {
           session.claims.profileId !== member.profile || session.claims.appBuildId !== lobby.build)
         throw Error("A queued player's login expired");
       if (this.matches.has(member.gameSession)) throw Error("A player already has a gameplay assignment");
-      const endpoint = resolveGameServer(this.gameServer, session);
+      const endpoint = hosting ? this.hosts.endpoint(hosting.host, member.profile) : resolveGameServer(this.gameServer, session);
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
@@ -115,6 +119,11 @@ class MatchAllocations {
         team: value.match.team, slot: value.match.slot, state: "loading", expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
       })) };
     this.running.set(matchId, record);
+    if (hosting) {
+      record.host = hosting.host.profile;
+      // The players' PCs must know their route to the host before the game uses it.
+      this.hosts.begin(record, hosting);
+    }
     maker.lobbies.delete(lobby.id);
     for (const { member, value } of pending) {
       this.matches.set(member.gameSession, value);
@@ -123,6 +132,27 @@ class MatchAllocations {
     }
     for (const { send } of pending) send?.();
     return this.view(record);
+  }
+
+  /// Starts a lobby's match as soon as its host is chosen (the consoles' start commands).
+  async startHosted(id, force = false) {
+    const lobby = this.matchmaking.lobbies.get(id);
+    if (this.hosts && lobby && !this.reason(lobby, force)) {
+      const election = await this.hosts.prepare(lobby).done;
+      if (election.state !== "ready") throw Error(election.reason);
+      this.dropUnreachable(lobby, election);
+    }
+    return this.start(id, force);
+  }
+
+  /// Players who can reach the host neither directly nor through the relay leave the lobby.
+  dropUnreachable(lobby, election) {
+    if (!election.unreachable.length) return;
+    for (const profile of election.unreachable.splice(0)) {
+      const member = [...lobby.members.values()].find(member => member.profile === profile);
+      if (member) this.matchmaking.drop(member);
+    }
+    this.hosts.rosterShrank(lobby, election);
   }
 
   report(gameSession, id, phase) {
@@ -188,6 +218,7 @@ class MatchAllocations {
     let chosen = null;
     for (const record of this.running.values()) {
       if (record.build !== build || !this.canLateJoin(record, now)) continue;
+      if (this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
       if (active.some(p => profiles.has(p.profile))) continue;
@@ -217,7 +248,7 @@ class MatchAllocations {
           session.claims.profileId !== member.profile || session.claims.appBuildId !== record.build)
         return null;
       if (this.matches.has(member.gameSession)) return null;
-      const endpoint = resolveGameServer(this.gameServer, session);
+      const endpoint = this.hosts ? this.hosts.endpointIn(record, member.profile) : resolveGameServer(this.gameServer, session);
       const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
@@ -260,6 +291,7 @@ class MatchAllocations {
       });
       this.matches.set(member.gameSession, value);
     }
+    this.hosts?.join(record, [...profiles]);
     return Buffer.concat([playerCount(rosterSize), leaderAssignment]);
   }
 
@@ -270,6 +302,26 @@ class MatchAllocations {
     const returned = this.returnPlayers(record, record.players);
     this.running.delete(id);
     return { id, returned };
+  }
+
+  /// Ends a match whose host is gone: everyone still in it returns to the menu.
+  abandon(id) {
+    const record = this.running.get(id);
+    if (!record) return 0;
+    this.running.delete(id);
+    return this.sendToMenu(record, record.players);
+  }
+
+  /// Returns each player who can still be told; the others are released so they can queue again.
+  sendToMenu(record, players) {
+    let returned = 0;
+    for (const player of players) {
+      try { returned += this.returnPlayers(record, [player]); }
+      catch {
+        if (this.matches.get(player.gameSession)?.match?.id === record.id) this.matches.delete(player.gameSession);
+      }
+    }
+    return returned;
   }
 
   returnParty(gameSession) {
@@ -316,12 +368,19 @@ class MatchAllocations {
 
   tick() {
     this.prune();
+    this.hosts?.tick(this.matchmaking.lobbies);
     for (const lobby of this.matchmaking.lobbies.values()) {
       if (lobby.ballot.state !== "ready" || lobby.startError || this.reason(lobby)) continue;
       // Publish the winner and wait for more real players before leaving the frontend.
       if (lobby.selectedAt === undefined) { lobby.selectedAt = this.clock(); continue; }
       const waitMs = lobby.members.size >= lobby.capacity ? FULL_LOBBY_WAIT_MS : this.postVoteWaitMs;
       if (this.clock() - lobby.selectedAt < waitMs) continue;
+      if (this.hosts) {
+        const election = this.hosts.prepare(lobby);
+        if (election.state !== "ready") continue;
+        this.dropUnreachable(lobby, election);
+        if (!this.matchmaking.lobbies.has(lobby.id) || this.reason(lobby) || this.hosts.prepare(lobby) !== election) continue;
+      }
       try { this.start(lobby.id); }
       catch (error) { lobby.startError = error.message; }
     }
@@ -329,6 +388,7 @@ class MatchAllocations {
 
   view(record) {
     return { id: record.id, lobby: record.lobby, build: record.build, map: record.map, mode: record.mode,
+      ...(record.host ? { host: record.host } : {}),
       capacity: record.capacity, playlist: record.playlist, joinable: this.canLateJoin(record, this.clock()),
       state: record.players.some(p => p.state === "loading") ? "loading" :
         record.players.some(p => p.state === "playing") ? "playing" : record.players.some(p => p.state === "ready") ? "ready" : "failed",

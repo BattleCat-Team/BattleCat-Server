@@ -25,13 +25,9 @@ const HELP = [
 const MAX_LINE = 1024;
 const limit = line => line.startsWith("playlist-save ") ? 65536 : MAX_LINE;
 
-function createConsole({ address, state, settings, log }) {
-  const separator = address.lastIndexOf(":");
-  const host = address.slice(0, separator).replace(/^\[(::1)\]$/u, "$1"), port = Number(address.slice(separator + 1));
-  if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
-    throw Error("XD_PROXY_CONSOLE must be a loopback host:port");
-
-  function run(line) {
+/// Runs one console line; starting a match answers once its host is chosen.
+function createCommands({ state, settings, log }) {
+  return function run(line) {
     if (line.startsWith("playlist-save ")) {
       const { build, ...input } = JSON.parse(line.slice(14));
       const result = state.playlists.save(build, input);
@@ -51,8 +47,10 @@ function createConsole({ address, state, settings, log }) {
       const snapshot = state.matchmaking.snapshot();
       if (state.allocations) {
         snapshot.running = state.allocations.snapshot();
+        if (state.hub) snapshot.peers = state.hub.snapshot();
         for (const lobby of snapshot.lobbies) lobby.startError = state.matchmaking.lobbies.get(lobby.id).startError ??
-          state.allocations.reason(state.matchmaking.lobbies.get(lobby.id), true);
+          state.allocations.reason(state.matchmaking.lobbies.get(lobby.id), true) ??
+          state.allocations.hosts?.reason(state.matchmaking.lobbies.get(lobby.id));
       }
       return snapshot;
     }
@@ -71,7 +69,7 @@ function createConsole({ address, state, settings, log }) {
     if (verb === "match-winner" && (args.length === 1 || args.length === 2))
       return state.matchmaking.finishVoting(args[0], args.length === 2 ? Number(args[1]) : undefined);
     if (verb === "match-start" && (args.length === 1 || (args.length === 2 && args[1] === "force")))
-      return state.allocations.start(args[0], args.length === 2);
+      return state.allocations.startHosted(args[0], args.length === 2);
     if (verb === "match-report" && args.length === 3) return state.allocations.report(args[0], args[1], args[2]);
     if (verb === "match-joinable" && args.length === 2 && ["0", "1", "true", "false"].includes(args[1]))
       return state.allocations.reportJoinable(args[0], args[1] === "1" || args[1] === "true");
@@ -102,10 +100,18 @@ function createConsole({ address, state, settings, log }) {
       return result;
     }
     throw Error(`unknown command ${JSON.stringify(line.trim())}; see help`);
-  }
+  };
+}
+
+function createConsole({ address, state, settings, log }) {
+  const separator = address.lastIndexOf(":");
+  const host = address.slice(0, separator).replace(/^\[(::1)\]$/u, "$1"), port = Number(address.slice(separator + 1));
+  if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw Error("XD_PROXY_CONSOLE must be a loopback host:port");
+  const run = createCommands({ state, settings, log });
 
   const server = net.createServer((socket) => {
-    let buffer = "", unwatch = null;
+    let buffer = "", unwatch = null, answers = Promise.resolve();
     socket.on("close", () => unwatch?.());
     socket.setEncoding("utf8");
     socket.on("error", () => socket.destroy());
@@ -128,10 +134,11 @@ function createConsole({ address, state, settings, log }) {
           return;
         }
         if (unwatch) { socket.destroy(); return; }
-        let answer;
-        try { answer = `ok ${JSON.stringify(run(line))}\n`; }
-        catch (error) { answer = `error ${error.message}\n`; }
-        socket.write(answer);
+        const result = (async () => run(line))();
+        // Answers keep the order of their commands.
+        answers = answers.then(() => result).then(value => `ok ${JSON.stringify(value)}\n`, error => `error ${error.message}\n`)
+          .then(answer => { if (!socket.destroyed) socket.write(answer); });
+        result.catch(() => {});
       }
       if (Buffer.byteLength(buffer) > limit(buffer)) socket.destroy();
     });
@@ -139,4 +146,4 @@ function createConsole({ address, state, settings, log }) {
   return { server, host, port };
 }
 
-module.exports = { createConsole };
+module.exports = { createConsole, createCommands };

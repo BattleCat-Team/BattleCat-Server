@@ -100,6 +100,8 @@ impl Sessions {
         self.0.lock().expect("admin sessions").remove(&conn);
     }
 
+    pub fn len(&self) -> usize { self.0.lock().expect("admin sessions").len() }
+
     fn list(&self) -> Value {
         let sessions = self.0.lock().expect("admin sessions");
         let mut ids: Vec<_> = sessions.keys().copied().collect();

@@ -1,4 +1,5 @@
-//! Process settings, read once from the environment at startup (server/config.cjs sets them).
+//! Settings, read once at startup: from the environment that server/config.cjs sets, or from the rules the
+//! server gives a player's PC.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -15,12 +16,9 @@ pub struct Config {
     pub menu_world: bool,
     pub runtime_delay: Duration,
     pub secondary_stream_delay: Duration,
-    pub matchmaking_key: [u8; 32],
     pub admin: Option<String>,
     pub trace: Option<String>,
     pub practice: Settings,
-    /// Running worlds (menus, Practice ranges and matches) this process hosts at once.
-    pub max_worlds: usize,
     /// World ticks per second.
     pub tick_rate: u32,
     pub hit_checks: HitChecks,
@@ -34,13 +32,35 @@ pub struct Config {
     pub lag_compensation: bool,
     /// Emits detailed netcode and lag-compensation telemetry events in gameserver.ndjson.
     pub netcode_debug: bool,
+}
+
+/// What only a game server next to the backend and the proxy has.
+pub struct Local {
+    pub matchmaking_key: [u8; 32],
     pub backend: String,
     pub proxy: SocketAddr,
+    /// Running worlds (menus, Practice ranges and matches) this process hosts at once.
+    pub max_worlds: usize,
+}
+
+pub fn environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+impl Local {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let text = environment;
+        Ok(Self {
+            matchmaking_key: matchmaking_key(text("XD_MATCHMAKING_KEY").as_deref())?,
+            backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
+            proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
+            max_worlds: whole(text("XD_GAMESERVER_MAX_WORLDS").as_deref(), "XD_GAMESERVER_MAX_WORLDS", 1, 100_000)? as usize,
+        })
+    }
 }
 
 impl Config {
-    pub fn from_env() -> anyhow::Result<Self> {
-        let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    pub fn read(text: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let delay = |name: &str| -> anyhow::Result<Duration> {
             let Some(value) = text(name) else { return Ok(Duration::ZERO) };
             let milliseconds = value.parse::<u64>().with_context(|| format!("{name} must be milliseconds"))?;
@@ -54,11 +74,9 @@ impl Config {
             menu_world: text("XD_GAMESERVER_WORLD").is_some_and(|kind| kind == "menu"),
             runtime_delay: delay("XD_GAMESERVER_RUNTIME_DELAY_MS")?,
             secondary_stream_delay: delay("XD_GAMESERVER_SECONDARY_STREAM_DELAY_MS")?,
-            matchmaking_key: matchmaking_key(text("XD_MATCHMAKING_KEY").as_deref())?,
             admin: text("XD_GAMESERVER_ADMIN"),
             trace: text("XD_GAMESERVER_TRACE"),
-            practice: practice_settings(&text)?,
-            max_worlds: whole(text("XD_GAMESERVER_MAX_WORLDS").as_deref(), "XD_GAMESERVER_MAX_WORLDS", 1, 100_000)? as usize,
+            practice: practice_settings(text)?,
             tick_rate: whole(text("XD_GAMESERVER_TICK_RATE").as_deref(), "XD_GAMESERVER_TICK_RATE", 1, 128)? as u32,
             hit_checks: hit_checks(text("XD_GAMESERVER_HIT_CHECKS").as_deref())?,
             bots: bots(text("XD_MATCH_BOTS").as_deref())?,
@@ -66,8 +84,6 @@ impl Config {
             collision_improvements: bool_flag(text("XD_COLLISION_IMPROVEMENTS").as_deref(), "XD_COLLISION_IMPROVEMENTS", true)?,
             lag_compensation: bool_flag(text("XD_LAG_COMPENSATION").as_deref(), "XD_LAG_COMPENSATION", true)?,
             netcode_debug: bool_flag(text("XD_NETCODE_DEBUG").as_deref(), "XD_NETCODE_DEBUG", false)?,
-            backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
-            proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
         })
     }
 }

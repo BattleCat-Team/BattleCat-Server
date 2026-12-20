@@ -47,7 +47,7 @@ class Chat {
   authenticate(channel, reader) {
     const lease = grant(reader);
     reader.number(1);
-    const session = this.issuedTokens.get(lease.token);
+    const session = (channel.tokens ?? this.issuedTokens).get(lease.token);
     if (!lease.remaining || !session || session.expires <= this.clock()) throw Error("Invalid chat session");
     if (channel.chatSession && channel.chatSession !== session &&
         (channel.chatSession.claims.gameSessionId !== session.claims.gameSessionId ||

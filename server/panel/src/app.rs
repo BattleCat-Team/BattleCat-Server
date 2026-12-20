@@ -1000,6 +1000,7 @@ impl App {
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
                 .and_then(|player| player["name"].as_str()).unwrap_or(&id).to_owned();
             let banned = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["banned"].as_bool() == Some(true));
+            let attachments_unlocked = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["attachmentsUnlocked"].as_bool() == Some(true));
             let active: Vec<u64> = self.sessions.iter().filter(|session| session.profile == id).map(|session| session.id).collect();
             ui.vertical(|ui| {
                 for session in self.sessions.iter().filter(|session| session.profile == id && session.world != "menu") {
@@ -1012,11 +1013,15 @@ impl App {
                     ui.label(RichText::new(&name).strong());
                     ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());
                     ui.horizontal(|ui| {
-                        for (label, verb, done) in [("Grant all", "grant", "Granted all items to"), ("Revoke all", "revoke", "Revoked all items from")] {
+                        for (label, verb, attach_verb, done) in [
+                            ("Grant all", "grant", "unlock-attachments", "Granted all items to"),
+                            ("Revoke all", "revoke", "lock-attachments", "Revoked all items from"),
+                        ] {
                             if ui.button(label).clicked() {
                                 for category in self.content.store.keys() {
                                     commands.push((format!("{verb} {id} {category}"), format!("{done} {name}")));
                                 }
+                                commands.push((format!("{attach_verb} {id}"), format!("{done} {name}")));
                             }
                         }
                     });
@@ -1073,6 +1078,16 @@ impl App {
                         }
                         None => {}
                     }
+                    ui.add_space(4.0);
+                    let mut attachments = attachments_unlocked;
+                    if ui.checkbox(&mut attachments, "Weapon attachments (all weapons)")
+                        .on_hover_text("Unlocks every weapon attachment regardless of weapon level. Applies on next game launch/sign-in.")
+                        .changed()
+                    {
+                        let (verb, done) = if attachments { ("unlock-attachments", "Unlocked weapon attachments for") } else { ("lock-attachments", "Relocked weapon attachments for") };
+                        commands.push((format!("{verb} {id}"), format!("{done} {name}")));
+                    }
+                    ui.add_space(4.0);
                     egui::Grid::new("player categories").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
                         for entry in &self.summary {
                             let (Some(category), Some(owned), Some(total)) =
@@ -1456,8 +1471,47 @@ fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String
                 }
             });
             ui.end_row();
+            ui.label("Hosting mode");
+            ui.vertical(|ui| {
+                ui.radio_value(&mut form.p2p_enabled, false, "Dedicated server")
+                    .on_hover_text("This server runs all menus, Practice worlds and matches locally.");
+                ui.radio_value(&mut form.p2p_enabled, true, "Peer-to-peer (player-hosted)")
+                    .on_hover_text("Players' PCs host menus, Practice and matches; this server handles sign-in, matchmaking, relay and progression.");
+            });
+            ui.end_row();
         });
     });
+    if form.p2p_enabled {
+        card(ui, |ui| {
+            ui.label(RichText::new("Peer-to-peer").strong());
+            ui.label(RichText::new("TCP + UDP on Peer port and UDP on Peer port + 1 must be reachable from players.").weak());
+            egui::Grid::new("p2p-settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
+                ui.label("Peer port");
+                ui.add(egui::DragValue::new(&mut form.peer_port).range(1..=65534));
+                ui.end_row();
+                ui.label("Relay");
+                ui.checkbox(&mut form.peer_relay, "Relay players who cannot connect directly");
+                ui.end_row();
+                if form.peer_relay {
+                    ui.label("Max relayed players");
+                    ui.add(egui::DragValue::new(&mut form.peer_max_relayed).range(0..=10000));
+                    ui.end_row();
+                    ui.label("Relay limit per player");
+                    ui.add(egui::DragValue::new(&mut form.peer_relay_kbit).range(64..=100000).suffix(" kbit/s"));
+                    ui.end_row();
+                }
+                ui.label("STUN servers (optional)");
+                ui.add(egui::TextEdit::singleline(&mut form.peer_stun_servers).desired_width(280.0)
+                    .hint_text("host:port, host:port"))
+                    .on_hover_text("Comma-separated STUN servers when this server is behind NAT or a tunnel.");
+                ui.end_row();
+                ui.label("Login binding");
+                ui.checkbox(&mut form.peer_bind_logins, "Bind logins to client IP address")
+                    .on_hover_text("Recommended unless players' IP addresses change mid-session.");
+                ui.end_row();
+            });
+        });
+    }
     if form.mode == AuthMode::Discord {
         card(ui, |ui| {
             ui.label(RichText::new("Discord OAuth2").strong());

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -94,22 +94,32 @@ function describeBody(buffer, includeText) {
   return result;
 }
 
-function discovery(config, auth) {
+/// The key of this server's certificate, which the match service shows too (SHA-256 of its public key).
+function certificateKey(file) {
+  const { publicKey } = new X509Certificate(readFileSync(file));
+  return createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
+}
+
+function discovery(config, auth, peerKey) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
+  const p2p = Boolean(config.p2p?.enabled);
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
-    protocol: "xdefiant-revival", protocolVersion: 1, ...(backendVersion && { version: backendVersion }),
+    // Version 2: players' PCs run the matches. Version 1: dedicated game server.
+    protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",
       websocket: config.endpoints?.websocketUrl ?? "wss://127.0.0.1:8443/v1/websocket",
       proxyList: config.endpoints?.proxyList ?? "127.0.0.1:11001",
+      ...(p2p && { peer: { address: config.endpoints?.peer ?? "127.0.0.1:11007", key: peerKey } }),
     },
   } };
 }
 
 export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), federationStore = null, antiExploit = null }) {
   const startedAt = Date.now();
+  const peerKey = config.p2p?.enabled && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
   const entityService = createEntityService(auth);
   const storeService = createStoreService(config, auth && createInventory(auth, config));
@@ -137,7 +147,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     const headers = request.headers;
     if (url.pathname === "/revival/v1/server") {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      return method === "GET" ? discovery(config, auth)
+      return method === "GET" ? discovery(config, auth, peerKey)
         : { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
     }
     if (isAuthPath(url.pathname)) {

@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 12) throw new Error("The account database was created by a newer server version");
+    if (version > 13) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -197,6 +197,13 @@ export function openAccountStore(directory) {
         ALTER TABLE accounts ADD COLUMN avatar_url TEXT;
         ALTER TABLE sessions ADD COLUMN discord_access_token TEXT;
         PRAGMA user_version = 12;`);
+    }
+    if (version < 13) {
+      const cols = db.prepare("PRAGMA table_info(accounts)").all().map(c => c.name);
+      if (!cols.includes("attachments_unlocked")) {
+        db.exec("ALTER TABLE accounts ADD COLUMN attachments_unlocked INTEGER NOT NULL DEFAULT 0 CHECK (attachments_unlocked IN (0, 1));");
+      }
+      db.exec("PRAGMA user_version = 13;");
     }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
@@ -420,7 +427,9 @@ export function openAccountStore(directory) {
       },
       deleteEntity: (id, profileId) => db.prepare("DELETE FROM profile_entities WHERE id = ? AND profile_id = ?")
         .run(id, profileId).changes !== 0,
-      listAccounts: () => db.prepare("SELECT id, username, kind, banned FROM accounts ORDER BY username_key").all(),
+      setAttachmentsUnlocked: (accountId, unlocked) =>
+        db.prepare("UPDATE accounts SET attachments_unlocked = ? WHERE id = ?").run(unlocked ? 1 : 0, accountId).changes !== 0,
+      listAccounts: () => db.prepare("SELECT id, username, kind, banned, attachments_unlocked FROM accounts ORDER BY username_key").all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       boosters(profileId) {
         const remaining = [0, 0];
@@ -586,6 +595,7 @@ export function openAccountStore(directory) {
             "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
+          db.prepare("UPDATE accounts SET attachments_unlocked = 0 WHERE id = ?").run(profileId);
         });
       },
       deleteAccount(accountId) {
