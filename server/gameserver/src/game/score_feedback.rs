@@ -136,7 +136,7 @@ impl Kind {
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
                 | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
                 | Kind::BountyDenied | Kind::HotShot => 1.,
-            Kind::Heal => 10.,
+            Kind::Heal => 50.,
             Kind::Blocking => 50.,
         }
     }
@@ -258,11 +258,13 @@ impl Popup {
     }
 
     /// Adds `amount` healed or blocked for `player`: each completed interval shows `record`. Returns the score earned
-    /// and the popup message, empty when no interval completed.
+    /// and the popup message, empty when no interval completed. Healing pools progress across teammates so multi-target
+    /// heals (like El Remedio) do not stack separate bars per player.
     pub fn accumulate(&mut self, build: &Build, player: usize, amount: f32, record: Record, now: u64, ids: &IdTable) -> (i32, Vec<u8>) {
-        let index = match self.progress.iter().position(|&(known, _)| known == player) {
+        let bucket = if self.kind == Kind::Heal { 0 } else { player };
+        let index = match self.progress.iter().position(|&(known, _)| known == bucket) {
             Some(index) => index,
-            None => { self.progress.push((player, 0.)); self.progress.len() - 1 }
+            None => { self.progress.push((bucket, 0.)); self.progress.len() - 1 }
         };
         let progress = &mut self.progress[index].1;
         *progress += amount;
@@ -347,11 +349,10 @@ mod tests {
         ids.add(&[TARGET]);
         let record = Record { target: TARGET, source: 0, clock: 1_000_000, streak: 0, kill_assist: false, savior: false, objective: None };
         let mut popup = Popup::new(Kind::Heal);
-        assert_eq!(popup.accumulate(build, 2, 8., record, 0, &ids), (0, Vec::new()));
-        assert_eq!(popup.accumulate(build, 3, 8., record, 0, &ids).0, 0, "progress is per teammate");
-        assert_eq!(popup.accumulate(build, 2, 4., record, 0, &ids).0, 25);
-        let (score, frames) = popup.accumulate(build, 2, 8., Record { savior: true, ..record }, 0, &ids);
-        assert_eq!(score, 40, "the 2 left over and 8 complete one interval, with Savior Healing");
+        assert_eq!(popup.accumulate(build, 2, 30., record, 0, &ids), (0, Vec::new()));
+        assert_eq!(popup.accumulate(build, 3, 25., record, 0, &ids).0, 25, "healing pools across teammates at 50 HP per event");
+        let (score, frames) = popup.accumulate(build, 2, 45., Record { savior: true, ..record }, 0, &ids);
+        assert_eq!(score, 40, "the 5 left over and 45 complete one interval, with Savior Healing");
         assert_eq!(Kind::Heal.score(crate::build::season2()), 10, "Season 2 scores healing lower");
         assert!(!frames.is_empty());
         assert_eq!(popup.bonus_totals, [(SAVIOR_HEALING, 15)]);

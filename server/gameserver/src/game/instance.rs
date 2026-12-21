@@ -6869,7 +6869,7 @@ mod tests {
         instance.share();
         let Some(Mechanic::DeployedNpc(remedio)) = crate::content::get().ability(Id::from_guid("2736EF8C5E3874D00004E7BEEE0A72DB").unwrap()).unwrap().mechanic else { panic!("El Remedio") };
         let heal: AreaHeal = remedio.area_heal.unwrap();
-        // Player 1's device heals player 2 for ten ticks.
+        // Player 1's device heals player 2 for fifteen ticks (60 HP -> 1 event at 50 HP interval).
         let heal_for = |instance: &mut Instance, healer: usize, under_fire: bool| {
             let member = &mut instance.members[1].member;
             let now = member.server_clock();
@@ -6877,11 +6877,11 @@ mod tests {
             gameplay.player.health = 10.;
             gameplay.player.attackers = if under_fire { vec![Attacker { conn: 3, damage: 20, at: now }] } else { Vec::new() };
             gameplay.area_healing = vec![AreaHealing { heal, healer, instance: LOCAL_PLAYER, graph: Some(LOCAL_PLAYER), until: now + 1, claimed_until: now + 1,
-                healed_until: now - 10 * heal.tick_ms, damage_sequence: gameplay.player.damage_sequence }];
+                healed_until: now - 15 * heal.tick_ms, damage_sequence: gameplay.player.damage_sequence }];
             instance.area_heal();
         };
-        let healed = 10. * heal.heal_per_tick;
-        let events = (healed / 10.).floor() as i32;
+        let healed = 15. * heal.heal_per_tick;
+        let events = (healed / 50.).floor() as i32;
         assert!(events > 0 && healed <= 90.);
         let score = |instance: &Instance, index: usize| instance.members[index].member.stats.score;
         heal_for(&mut instance, 2, false);

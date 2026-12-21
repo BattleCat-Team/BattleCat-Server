@@ -133,12 +133,13 @@ impl Instance {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
                 if !player.alive() || !player.can_be_tech_targeted(member.build) { return None; }
-                // Aim at the first body height in clear sight and line of fire: a low sight-only surface
-                // in front of the body must not hide a soldier whose head stands in the open.
+                // Match player-name visibility (`sees`: `SIGHT_POINTS` + `blocked_beyond_panes` + smoke)
+                // with crouched height scaling and a `Query::Shot` check so turrets don't shoot through solid glass/cover.
                 let map = collision?;
-                let impact = [BODY_HEIGHT, EYE_HEIGHT, 0.6].into_iter().map(|height| above(player.position.position, height))
-                    .find(|&point| !map.blocked(origin, point, Query::Sight)
-                        && !map.blocked(origin, point, Query::Shot)
+                let scale = if player.crouched { super::super::bots::CROUCHED_SCALE } else { 1. };
+                let impact = super::SIGHT_POINTS.into_iter().map(|height| above(player.position.position, height * scale))
+                    .find(|&point| !map.blocked_beyond_panes(origin, point, Query::Sight)
+                        && !map.blocked_beyond_panes(origin, point, Query::Shot)
                         && !smoke_clouds.iter().any(|&(at, cloud)| cloud.hides(at, origin, point)))?;
                 let range = distance(origin, impact);
                 (range <= turret.range).then_some((index, impact, range))

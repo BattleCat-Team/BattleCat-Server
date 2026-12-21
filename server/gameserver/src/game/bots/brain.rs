@@ -2407,17 +2407,30 @@ impl Brain {
     fn hold_post(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor_pos: [f32; 3], spot: [f32; 3]) {
         let now = me.now;
         let fighting = self.target.is_some_and(|target| target.seen_at == now);
+        // When an enemy contests the payload from its far side, payload cover blocks sight so `self.target` is None;
+        // actively reposition around the payload to get a sightline instead of idling at a blocked stand.
+        let hidden_contester = (!fighting && world.cover.is_some()).then(|| {
+            world.enemies.iter()
+                .filter(|e| e.alive && !e.cloaked && flat_length(sub(e.position, spot)) <= 10.
+                    && cover_crossing(world.cover, above(floor_pos, EYE_HEIGHT), above(e.position, CHEST_HEIGHT)).is_some())
+                .min_by(|a, b| distance(floor_pos, a.position).total_cmp(&distance(floor_pos, b.position)))
+                .map(|e| e.position)
+        }).flatten();
+        let active_fight = fighting || hidden_contester.is_some();
         self.chasing = false;
-        self.sprinting = self.target.is_none();
+        self.sprinting = !active_fight;
         let near = flat_length(sub(spot, floor_pos)) <= POST_REACH;
         let taken = |at: [f32; 3]| roam.posted.keys().filter(|&&conn| conn != me.conn).filter_map(|conn| roam.claims.get(conn))
             .any(|&claim| flat_length(sub(claim, at)) < STAND_ROOM * 0.6)
             || world.allies.iter().any(|&ally| flat_length(sub(ally, at)) < STAND_ROOM * 0.5 && flat_length(sub(floor_pos, at)) > 0.6);
-        let stand = self.stand.filter(|&(offset, until)| now < until && !taken(add(spot, offset)));
+        let stand_blocked = |at: [f32; 3]| hidden_contester.is_some_and(|enemy| {
+            cover_crossing(world.cover, above(at, EYE_HEIGHT), above(enemy, CHEST_HEIGHT)).is_some()
+        });
+        let stand = self.stand.filter(|&(offset, until)| now < until && !taken(add(spot, offset)) && !stand_blocked(add(spot, offset)));
         let offset = match stand {
             Some((offset, _)) => offset,
             None => {
-                let stay = if fighting { 900 + self.random.below(900) } else { 3500 + self.random.below(3500) };
+                let stay = if active_fight { 900 + self.random.below(900) } else { 3500 + self.random.below(3500) };
                 let offset = self.choose_stand(me.conn, world, roam, navigation, floor_pos, spot, near && fighting)
                     .map_or([0.; 3], |at| sub(at, spot));
                 self.stand = Some((offset, now + stay as u64));
@@ -2466,7 +2479,13 @@ impl Brain {
         let taken: Vec<[f32; 3]> = roam.posted.keys().filter(|&&other| other != conn).filter_map(|other| roam.claims.get(other)).copied()
             .chain(world.allies.iter().copied()).chain(world.enemies.iter().filter(|enemy| enemy.alive).map(|enemy| enemy.position))
             .filter(|&at| flat_length(sub(at, spot)) < 12.).collect();
-        let target = self.target.map(|target| target.position);
+        let target = self.target.map(|target| target.position).or_else(|| {
+            world.cover?;
+            world.enemies.iter()
+                .filter(|e| e.alive && !e.cloaked && flat_length(sub(e.position, spot)) <= 12.)
+                .min_by(|a, b| distance(from, a.position).total_cmp(&distance(from, b.position)))
+                .map(|e| e.position)
+        });
         let mut stands = Vec::new();
         for &ring in rings {
             let turn = self.random.unit() * PI;
@@ -2480,7 +2499,7 @@ impl Brain {
                 let walk = flat_length(sub(at, from));
                 let walk = if sidestep { (walk - 2.2).abs() } else { 0.6 * walk };
                 let hidden = target.is_some_and(|target| cover_crossing(world.cover, above(at, EYE_HEIGHT), above(target, CHEST_HEIGHT)).is_some());
-                stands.push((walk + crowd + if hidden { 5. } else { 0. } + 2. * self.random.unit(), at));
+                stands.push((walk + crowd + if hidden { 20. } else { 0. } + 2. * self.random.unit(), at));
             }
         }
         stands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -3352,8 +3371,12 @@ impl Brain {
         self.ultimate_instance = instance;
         if matches!(mechanic, Mechanic::EquippedTimed(_)) {
             self.equip(item);
-            // Prevent firing the previously held weapon on the activation tick before the server applies SkillStart.
+            if self.aiming { self.set_aim(false); }
+            // Prevent firing or ADSing the previously held weapon on the activation tick before the server applies SkillStart.
             self.weapon_ready_at = self.weapon_ready_at.max(me.now + 350);
+        } else if matches!(mechanic, Mechanic::DeployedField(_)) {
+            if self.aiming { self.set_aim(false); }
+            self.weapon_ready_at = self.weapon_ready_at.max(me.now + 500);
         }
         if let Mechanic::DeployedField(field) = mechanic && field.spawn_position.is_some() {
             let facing = [self.heading.sin(), 0., self.heading.cos()];
@@ -3513,6 +3536,8 @@ impl Brain {
                     self.blitz_shield = true;
                     self.path.clear();
                 }
+                if self.aiming { self.set_aim(false); }
+                self.weapon_ready_at = self.weapon_ready_at.max(me.now + 500);
                 let instance = self.fresh_client_id(me.conn);
                 self.commands.push(BotCommand::SkillStart {
                     scripts: [field.deploy_script, field.equip_script, field.equip_script],
@@ -3528,7 +3553,9 @@ impl Brain {
                     || !self.random.chance(chance)) { return false; }
                 let instance = self.fresh_client_id(me.conn);
                 self.equip(item);
+                if self.aiming { self.set_aim(false); }
                 self.skill_drawn_at = Some(me.now);
+                self.weapon_ready_at = self.weapon_ready_at.max(me.now + 900);
                 self.next_round = self.next_round.max(me.now + 900);
                 self.commands.push(BotCommand::SkillStart {
                     scripts: [timed.equip_script, timed.equip_script, Id::NULL], instance, flags: 0,
@@ -3536,7 +3563,9 @@ impl Brain {
                 true
             }
             Mechanic::Hijack(hijack) => {
-                // DedSec Hijack: only hijack a hostile device within clear line of sight and forward view cone.
+                // DedSec Hijack: avoid hijacking in the middle of an active gunfight against a visible enemy.
+                if !forced && self.target.is_some_and(|t| !t.device && t.seen_at == me.now) { return false; }
+                // Only hijack a hostile device within clear line of sight and forward view cone.
                 let eye = above(floor_pos, EYE_HEIGHT);
                 let max_range = hijack.range.min(25.);
                 let candidate = me.hostile_devices.iter()
@@ -3552,6 +3581,11 @@ impl Brain {
                 let Some(device) = candidate else { return false };
                 let Some(entity) = device.entity else { return false };
                 if !forced && !self.random.chance(chance) { return false; }
+                // Play the QuickDeploy arm animation for observers and lock ADS/firing during the hijack cast.
+                self.quick_deploy(me, false);
+                if self.aiming { self.set_aim(false); }
+                self.weapon_ready_at = self.weapon_ready_at.max(me.now + 700);
+                self.next_round = self.next_round.max(me.now + 700);
                 let instance = self.fresh_client_id(me.conn);
                 self.commands.push(BotCommand::SkillStart {
                     scripts: [hijack.equip_script, hijack.equip_script, Id::NULL],
