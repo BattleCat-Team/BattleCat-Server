@@ -715,6 +715,8 @@ pub enum ForceUse {
 pub struct Brain {
     /// This bot's place in its match's roster.
     pub(super) place: Option<super::Place>,
+    /// Last emitted input record for delta-compressing subsequent batches.
+    pub(super) last_record: Option<super::record::DeltaBase>,
     tier: super::Difficulty,
     difficulty: BotDifficulty,
     control_mode: ControlMode,
@@ -874,7 +876,7 @@ impl Brain {
             tactical: random.unit(),
             objective_drive: random.unit(),
         };
-        Self { place: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
+        Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
             pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,

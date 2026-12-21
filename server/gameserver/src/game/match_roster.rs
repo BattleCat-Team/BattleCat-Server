@@ -106,6 +106,53 @@ pub fn score(build: &Build, entity: Id, score: i32, ids: &IdTable) -> Vec<u8> {
     w.into_message(build.events.pvp_score)
 }
 
+/// Sends only changed fields when updating an existing roster entry.
+/// Native handler `sub_7FF72D68BCD0` applies each bit independently and merges only the included stat entries.
+fn diff_message(build: &Build, old: &Entry, entry: &Entry, ids: &IdTable) -> Vec<u8> {
+    let actions = &build.event_actions;
+    let mut changed_stats = Vec::with_capacity(4);
+    if old.stats.kills != entry.stats.kills { changed_stats.push((actions.kill, entry.stats.kills)); }
+    if old.stats.deaths != entry.stats.deaths { changed_stats.push((actions.death, entry.stats.deaths)); }
+    if old.stats.damage != entry.stats.damage { changed_stats.push((actions.damage, entry.stats.damage)); }
+    if old.stats.damage_received != entry.stats.damage_received {
+        changed_stats.push((actions.damage_received, entry.stats.damage_received));
+    }
+    let name_changed = old.name != entry.name;
+    let team_changed = old.team != entry.team;
+    let profile_changed = old.profile != entry.profile;
+    let respawn_changed = old.respawn_restricted != entry.respawn_restricted && entry.respawn_restricted.is_some();
+    let assists_changed = old.stats.assists != entry.stats.assists;
+    let equip_changed = old.equipment_needs_respawn != entry.equipment_needs_respawn;
+    let mask = if name_changed { 0x1 } else { 0 }
+        | if team_changed { 0x4 } else { 0 }
+        | if profile_changed { 0x10 } else { 0 }
+        | if respawn_changed { 0x20 } else { 0 }
+        | if assists_changed { 0x100 } else { 0 }
+        | if equip_changed { 0x2000 } else { 0 }
+        | if !changed_stats.is_empty() { 0x4_0000 } else { 0 };
+    if mask == 0 { return Vec::new(); }
+    let mut w = Writer::with_ids(ids);
+    w.u64(mask);
+    w.id(entry.entity);
+    if name_changed { LocText { guid: LITERAL_NAME, text: &entry.name, line_version: 0 }.write(&mut w); }
+    if team_changed { w.int(team::native(entry.team)); }
+    if profile_changed {
+        w.byte(2);
+        w.string(&entry.profile);
+    }
+    if respawn_changed && let Some(restricted) = entry.respawn_restricted { w.boolean(restricted); }
+    if assists_changed { w.int(entry.stats.assists); }
+    if equip_changed { w.boolean(entry.equipment_needs_respawn); }
+    if !changed_stats.is_empty() {
+        w.uint(changed_stats.len() as u32);
+        for (action, value) in changed_stats {
+            w.int(action);
+            w.float(value as f32);
+        }
+    }
+    w.into_message(build.events.match_player)
+}
+
 /// Sends changed entries, or all of them with `resend`.
 pub fn sync(build: &Build, entries: Vec<Entry>, previous: &mut Vec<Entry>, resend: bool, ids: &mut IdTable) -> Vec<u8> {
     let mut frames = Vec::new();
@@ -116,7 +163,10 @@ pub fn sync(build: &Build, entries: Vec<Entry>, previous: &mut Vec<Entry>, resen
         let old = previous.iter().find(|old| old.entity == entry.entity);
         if !resend && old == Some(entry) { continue; }
         frames.extend(events::announce(build, ids, &[LITERAL_NAME, entry.entity]));
-        frames.extend(message(build, entry, false, ids));
+        match (resend, old) {
+            (false, Some(prev)) => frames.extend(diff_message(build, prev, entry, ids)),
+            _ => frames.extend(message(build, entry, false, ids)),
+        }
         if entry.stats.score != old.map_or(0, |old| old.stats.score) || resend && entry.stats.score != 0 {
             frames.extend(score(build, entry.entity, entry.stats.score, ids));
         }

@@ -170,6 +170,8 @@ pub struct Member {
     started: Instant,
     /// The connection's round trip, measured by the session.
     latency: Arc<plausibility::Latency>,
+    /// Set once the client signals reliable-stream input mode (via BCZ4), suppressing redundant `inputReceipt` frames.
+    no_receipts: Arc<std::sync::atomic::AtomicBool>,
     /// Per-window netcode telemetry counters when `NetcodeDebug=true`.
     netcode: plausibility::NetcodeStats,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
@@ -290,7 +292,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
+            latency: Arc::default(), no_receipts: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -298,6 +300,11 @@ impl Member {
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
+    }
+
+    pub fn with_no_receipts(mut self, no_receipts: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.no_receipts = no_receipts;
+        self
     }
 
     pub fn conn(&self) -> usize {
@@ -1005,7 +1012,8 @@ impl Member {
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
         let suspicion = (practice.rejected_shots, practice.implausible_moves);
-        match practice.on_input(self.build, &event.message.body, &mut self.ids, server_clock) {
+        let suppress_receipts = self.no_receipts.load(std::sync::atomic::Ordering::Relaxed);
+        match practice.on_input_opts(self.build, &event.message.body, &mut self.ids, server_clock, suppress_receipts) {
             Ok(reply) => {
                 if (practice.rejected_shots, practice.implausible_moves) != suspicion {
                     self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,

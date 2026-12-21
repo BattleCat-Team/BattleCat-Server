@@ -479,11 +479,16 @@ impl Gameplay {
     /// fails to decode leaves the session unchanged.
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
+        self.on_input_opts(build, body, ids, server_clock, false)
+    }
+
+    pub fn on_input_opts(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64, suppress_receipts: bool)
+        -> anyhow::Result<Option<Vec<u8>>> {
         let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
             dropped_in, weapon_drop, shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
-        let mut reply = input::receipts(build, &batch.received_sequences);
+        let mut reply = if suppress_receipts { Vec::new() } else { input::receipts(build, &batch.received_sequences) };
         let checkpoint = batch.newest(player.input);
         let clock = match checkpoint {
             Some(checkpoint) => {

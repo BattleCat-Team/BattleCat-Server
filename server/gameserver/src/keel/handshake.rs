@@ -38,7 +38,7 @@ impl GameStream {
         Ok(Self { send, recv, frames: FrameReader::default(), _skipped: skipped, log, conn })
     }
 
-    pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<Vec<u8>> {
+    pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<(Vec<u8>, bool)> {
         let mut challenge = [0u8; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut challenge)
             .map_err(|_| anyhow::anyhow!("no secure random source"))?;
@@ -47,8 +47,9 @@ impl GameStream {
         let reply = self.receive().await?;
         ensure!(reply.opcode == opcode::PROOF_OF_WORK, "expected the PoW solution, got opcode {}", reply.opcode);
         let (tag, solution) = parse_proof_of_work_solution(&reply.body)?;
+        let supports_bcz4 = tag == 0x42;
         let valid = verify_proof_of_work(POW_DIFFICULTY, &challenge, &solution);
-        self.log.event("pow-solution", json!({"conn": self.conn, "tag": tag, "solution": hex::encode(&solution),
+        self.log.event("pow-solution", json!({"conn": self.conn, "tag": tag, "bcz4": supports_bcz4, "solution": hex::encode(&solution),
             "valid": valid}));
         self.send(&proof_of_work_result(valid), "pow-result").await?;
         ensure!(valid, "client PoW solution rejected");
@@ -59,7 +60,7 @@ impl GameStream {
         ensure!(join.opcode == opcode::CONNECT_GAME_SERVER,
             "expected the game-server join request, got opcode {}", join.opcode);
         self.log.event("join-request", json!({"conn": self.conn, "bytes": join.body.len()}));
-        Ok(join.body)
+        Ok((join.body, supports_bcz4))
     }
 
     pub async fn complete_join(&mut self) -> anyhow::Result<()> {

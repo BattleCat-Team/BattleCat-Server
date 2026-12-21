@@ -4,6 +4,7 @@ mod codec;
 mod frame;
 pub mod hex;
 mod id;
+pub mod lz4;
 
 pub use codec::{Reader, Writer, varint};
 pub use frame::{FrameReader, Message, message};

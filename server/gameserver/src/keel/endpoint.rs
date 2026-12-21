@@ -28,6 +28,9 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
     transport.max_idle_timeout(Some(Duration::from_secs(5).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(1)));
     transport.datagram_receive_buffer_size(Some(1 << 20));
+    transport.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
+    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    transport.send_window(4 * 1024 * 1024);
 
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(Arc::new(transport));

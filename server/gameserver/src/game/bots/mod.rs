@@ -601,9 +601,12 @@ impl Member {
                 _ => {}
             }
         }
+        if me.teleported {
+            brain.last_record = None;
+        }
         if !records.is_empty() {
             events.push(event(INPUT_STREAM, build.events.input_batch,
-                record::batch(build, &records, &player.inventory)));
+                record::batch_delta(build, &records, &player.inventory, &mut brain.last_record)));
         }
         // Observers animate a reload only from the agent report that starts it.
         if let Some((clip, reserve)) = brain.take_reload_started() {

@@ -157,88 +157,152 @@ pub struct SoldierHit {
     pub local: [f32; 3],
 }
 
-/// The batch body for `build.events.input_batch`. Booleans inside actions share one bit-packed stream.
+/// Compact snapshot of the last emitted bot record, used to delta-compress subsequent records.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeltaBase {
+    pub sequence: i32,
+    pub stick: [i16; 4],
+    pub yaw: u16,
+    pub pitch: i16,
+    pub offset: [f32; 3],
+    pub state: u8,
+}
+
+fn yaw_u16(heading: f32) -> u16 {
+    (heading.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 65536.) as u32 as u16
+}
+
+/// The batch body for `build.events.input_batch` (complete records, used by unit tests).
 pub fn batch(build: &Build, records: &[Record], inventory: &Inventory) -> Vec<u8> {
+    let mut none = None;
+    batch_inner(build, records, inventory, &mut none, false)
+}
+
+/// Delta-compressed bot input batch: the first record (or any record after a teleport/reset) is written
+/// complete (`0xff`, `delta = 0`), while subsequent records reference the previous record (`delta > 0`)
+/// and omit unchanged fields (including the 12 zero bytes of `flags & 16` and constant `STATE_TAIL`).
+pub fn batch_delta(build: &Build, records: &[Record], inventory: &Inventory, previous: &mut Option<DeltaBase>) -> Vec<u8> {
+    batch_inner(build, records, inventory, previous, true)
+}
+
+fn batch_inner(build: &Build, records: &[Record], inventory: &Inventory, previous: &mut Option<DeltaBase>, compress: bool) -> Vec<u8> {
     let base = records.first().expect("a batch holds a record").clock;
     let mut w = Writer::default();
     w.i64(base as i64);
     w.byte(u8::try_from(records.len()).expect("a batch holds few records"));
     for record in records {
-        w.byte(COMPLETE);
+        let yaw = yaw_u16(record.heading);
+        let delta = if compress {
+            previous
+                .filter(|prev| record.sequence > prev.sequence && (record.sequence - prev.sequence) <= 64)
+                .map(|prev| (record.sequence - prev.sequence) as u64)
+        } else {
+            None
+        };
+        let flags = match (delta, *previous) {
+            (Some(_), Some(prev)) => {
+                let mut f = 0u8;
+                if record.stick != prev.stick { f |= 1; }
+                if yaw != prev.yaw || record.pitch != prev.pitch { f |= 2; }
+                if record.offset != prev.offset { f |= 4; }
+                if record.state != prev.state { f |= 8; }
+                if !record.actions.is_empty() { f |= 64; }
+                f
+            }
+            _ => COMPLETE,
+        };
+        w.byte(flags);
         w.uint((record.sequence as u32) << 1 | 1);
-        w.uint(0);
+        w.uint(delta.unwrap_or(0) as u32);
         w.int(i32::try_from(record.clock - base).expect("a batch spans little time"));
-        for value in record.stick { w.int(value.into()); }
-        let yaw = (record.heading.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 65536.) as u32 as u16;
-        w.raw(&yaw.to_le_bytes());
-        w.int(record.pitch.into());
-        w.u16(LOOK_FIELD);
-        for value in record.offset { w.float(value); }
-        for _ in 0..3 { w.float(0.); }
-        w.int(0); // Health: the relay writes the server's.
-        w.byte(record.state);
-        w.byte(STATE_TAIL);
-        w.byte(u8::try_from(record.actions.len()).expect("a record holds few actions"));
-        for action in &record.actions {
-            match action {
-                Action::Locomotion { sequence, kind } => {
-                    w.u16(build.actions.basic);
-                    w.uint(*sequence);
-                    w.int(*kind);
-                }
-                Action::Weapon(weapon) => {
-                    w.u16(build.actions.weapon);
-                    write_weapon(&mut w, weapon);
-                }
-                Action::WeaponWindup { sequence, item, item_type, elapsed_ms } => {
-                    w.u16(build.actions.weapon);
-                    write_weapon_header(&mut w, *sequence, *item, *item_type);
-                    w.uint(0);
-                    w.uint(0);
-                    write_weapon_tail(&mut w, *elapsed_ms);
-                }
-                Action::QuickDeploy { sequence, item, item_type, thrown } => {
-                    w.u16(build.actions.weapon);
-                    write_weapon_header(&mut w, *sequence, *item, *item_type);
-                    w.uint(0); // No ammunition change and no projectiles.
-                    w.uint(0);
-                    w.boolean(true);
-                    w.int(10);
-                    w.int(if *thrown { 10 } else { 3 });
-                    w.boolean(false);
-                    w.int(0);
-                }
-                Action::Navigation { sequence, mantle } => {
-                    w.u16(build.actions.navigation);
-                    write_navigation(&mut w, *sequence, mantle.as_ref());
-                }
-                Action::Throw(throw) => {
-                    w.u16(build.actions.throw);
-                    write_throw(&mut w, throw);
-                }
-                Action::Equip { item, sequence } => {
-                    w.u16(build.actions.equip);
-                    inventory.write_bot_equip(&mut w, build.codec, *item, *sequence, false);
-                }
-                Action::PutAway { item, sequence } => {
-                    w.u16(build.actions.equip);
-                    inventory.write_bot_equip(&mut w, build.codec, *item, *sequence, true);
-                }
-                Action::Impact(impact) => {
-                    w.u16(build.actions.impact);
-                    w.uint(impact.sequence);
-                    for id in [LOCAL_PLAYER, impact.entity, Id::NULL] { w.raw_id(id); }
-                    for axis in impact.position { w.float(axis); }
-                    for _ in 0..9 { w.float(0.); }
-                    w.i64(impact.started_at);
-                    w.i64(impact.started_at + impact.elapsed_ms);
-                    w.byte(0);
-                    for _ in 0..4 { w.boolean(false); }
-                    w.byte(0);
+        if flags & 1 != 0 {
+            for value in record.stick { w.int(value.into()); }
+        }
+        if flags & 2 != 0 {
+            w.raw(&yaw.to_le_bytes());
+            w.int(record.pitch.into());
+            w.u16(LOOK_FIELD);
+        }
+        if flags & 4 != 0 {
+            for value in record.offset { w.float(value); }
+        }
+        if flags & 16 != 0 {
+            for _ in 0..3 { w.float(0.); }
+        }
+        if flags & 128 != 0 {
+            w.int(0); // Health: the relay writes the server's.
+        }
+        if flags & 8 != 0 {
+            w.byte(record.state);
+        }
+        if flags & 32 != 0 {
+            w.byte(STATE_TAIL);
+        }
+        if flags & 64 != 0 {
+            w.byte(u8::try_from(record.actions.len()).expect("a record holds few actions"));
+            for action in &record.actions {
+                match action {
+                    Action::Locomotion { sequence, kind } => {
+                        w.u16(build.actions.basic);
+                        w.uint(*sequence);
+                        w.int(*kind);
+                    }
+                    Action::Weapon(weapon) => {
+                        w.u16(build.actions.weapon);
+                        write_weapon(&mut w, weapon);
+                    }
+                    Action::WeaponWindup { sequence, item, item_type, elapsed_ms } => {
+                        w.u16(build.actions.weapon);
+                        write_weapon_header(&mut w, *sequence, *item, *item_type);
+                        w.uint(0);
+                        w.uint(0);
+                        write_weapon_tail(&mut w, *elapsed_ms);
+                    }
+                    Action::QuickDeploy { sequence, item, item_type, thrown } => {
+                        w.u16(build.actions.weapon);
+                        write_weapon_header(&mut w, *sequence, *item, *item_type);
+                        w.uint(0); // No ammunition change and no projectiles.
+                        w.uint(0);
+                        w.boolean(true);
+                        w.int(10);
+                        w.int(if *thrown { 10 } else { 3 });
+                        w.boolean(false);
+                        w.int(0);
+                    }
+                    Action::Navigation { sequence, mantle } => {
+                        w.u16(build.actions.navigation);
+                        write_navigation(&mut w, *sequence, mantle.as_ref());
+                    }
+                    Action::Throw(throw) => {
+                        w.u16(build.actions.throw);
+                        write_throw(&mut w, throw);
+                    }
+                    Action::Equip { item, sequence } => {
+                        w.u16(build.actions.equip);
+                        inventory.write_bot_equip(&mut w, build.codec, *item, *sequence, false);
+                    }
+                    Action::PutAway { item, sequence } => {
+                        w.u16(build.actions.equip);
+                        inventory.write_bot_equip(&mut w, build.codec, *item, *sequence, true);
+                    }
+                    Action::Impact(impact) => {
+                        w.u16(build.actions.impact);
+                        w.uint(impact.sequence);
+                        for id in [LOCAL_PLAYER, impact.entity, Id::NULL] { w.raw_id(id); }
+                        for axis in impact.position { w.float(axis); }
+                        for _ in 0..9 { w.float(0.); }
+                        w.i64(impact.started_at);
+                        w.i64(impact.started_at + impact.elapsed_ms);
+                        w.byte(0);
+                        for _ in 0..4 { w.boolean(false); }
+                        w.byte(0);
+                    }
                 }
             }
         }
         w.byte(RECORD_TAG);
+        *previous = Some(DeltaBase { sequence: record.sequence, stick: record.stick, yaw, pitch: record.pitch,
+            offset: record.offset, state: record.state });
     }
     w.into_bytes()
 }

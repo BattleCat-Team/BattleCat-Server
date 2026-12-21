@@ -1,6 +1,7 @@
 //! Handshake on stream 1, bootstrap/output on stream 2, ordered input from streams 2..4.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -18,7 +19,7 @@ use crate::game::world::{World, WorldKind};
 use crate::game::{Choice, ClientEvent, Input, Member, instance};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
 use crate::tickets::Admission;
-use crate::wire::{FrameReader, IdTable, Message, hex};
+use crate::wire::{FrameReader, IdTable, Message, hex, lz4};
 
 /// A named server event frame queued for stream 2 (the name only labels the log).
 pub type Outgoing = (&'static str, Vec<u8>);
@@ -34,6 +35,10 @@ const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const LATENCY_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
 const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
+
+fn stream_lz4_enabled() -> bool {
+    !matches!(std::env::var("XD_STREAM_LZ4").ok().as_deref(), Some("0" | "false" | "FALSE"))
+}
 
 pub async fn run(connection: quinn::Connection, build: &'static Build, server: Arc<Server>) {
     let conn = connection.stable_id();
@@ -54,7 +59,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
-    let join = game_stream.accept_join(build).await?;
+    let (join, supports_bcz4) = game_stream.accept_join(build).await?;
     let (admission, verified) = match &server.matchmaking_key {
         Some(key) => {
             let admission = Admission::verify(build, &join, key)?;
@@ -98,7 +103,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
         log.clone(), conn);
     let member = Member::new(build, world, IdTable::default(), admission, log.clone(), conn, config.practice, player, playlists);
     let latency = Arc::new(crate::game::plausibility::Latency::default());
-    let member = member.with_latency(latency.clone());
+    let no_receipts = Arc::new(AtomicBool::new(false));
+    let member = member.with_latency(latency.clone()).with_no_receipts(no_receipts.clone());
     let member = match plan { Some(plan) => member.with_match(plan), None => member };
     let capacity = plan.map_or_else(|| if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 }, |p| p.capacity);
     let (instance, instance_inputs, bootstrap) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
@@ -165,25 +171,44 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     if let Some(token) = issued_token { tasks.spawn(refresh_token(server.proxy.clone(), game_session, token)); }
 
     let mut outgoing_queue = Some(outgoing_queue);
+    let use_lz4 = stream_lz4_enabled() && supports_bcz4;
     for stream_type in RUNTIME_STREAMS {
         let mut stream = keel::open_typed_bi(connection, stream_type).await?;
         let stream_id = u64::from(stream.send.id());
         log.event("runtime-stream-opened", json!({"conn": conn, "streamId": stream_id, "type": stream_type}));
-        let announcement: &[u8] = if stream_type == 2 { &bootstrap } else { &RUNTIME_STREAM_ANNOUNCEMENT };
+        let mut s2c_encoder = None;
+        let encoded_bootstrap;
+        let announcement: &[u8] = if stream_type == 2 {
+            if use_lz4 {
+                let mut enc = lz4::StreamEncoder::default();
+                let mut buf = Vec::with_capacity(lz4::MAGIC.len() + bootstrap.len());
+                buf.extend_from_slice(&lz4::MAGIC);
+                enc.encode(&bootstrap, &mut buf);
+                s2c_encoder = Some(enc);
+                encoded_bootstrap = buf;
+                &encoded_bootstrap
+            } else {
+                &bootstrap
+            }
+        } else {
+            &RUNTIME_STREAM_ANNOUNCEMENT
+        };
         stream.send.write_all(announcement).await
             .with_context(|| format!("announce runtime stream type {stream_type}"))?;
         log.event("runtime-stream-announced", json!({"conn": conn, "streamId": stream_id, "type": stream_type,
-            "hex": hex::encode(announcement)}));
+            "lz4": s2c_encoder.is_some(), "wireBytes": announcement.len(),
+            "hex": hex::encode(if stream_type == 2 { &bootstrap } else { &RUNTIME_STREAM_ANNOUNCEMENT })}));
         let (send, recv, keep_open) = stream.into_parts();
         // Stream 2 carries the server events; the other send halves only stay open.
         let unused_send = match outgoing_queue.take() {
             Some(queue) => {
-                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take()));
+                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take(), s2c_encoder));
                 None
             }
             None => Some(send),
         };
-        let reader = RuntimeStream { conn, stream_type, connection: connection.clone(), recv, _keep_open: keep_open, _unused_send: unused_send };
+        let reader = RuntimeStream { conn, stream_type, connection: connection.clone(), recv, no_receipts: no_receipts.clone(),
+            _keep_open: keep_open, _unused_send: unused_send };
         tasks.spawn(read_events(reader, events.clone(), log.clone()));
         if stream_type == 2 && !config.secondary_stream_delay.is_zero() {
             log.event("secondary-runtime-stream-delay", json!({"conn": conn,
@@ -328,18 +353,70 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
     Ok(choice)
 }
 
+/// Short coalescing window for high-frequency movement/ack frames so 6v6 traffic packs into fewer
+/// QUIC writes (and compresses better) without delaying combat or lifecycle events.
+const COALESCE_WINDOW: Duration = Duration::from_millis(6);
+const COALESCE_FLUSH_BYTES: usize = 1000;
+
+fn is_coalesceable(name: &str) -> bool {
+    matches!(name, "remote-input" | "practice-input-checkpoint")
+}
+
 async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
-    progress: Option<tokio::sync::watch::Sender<&'static str>>) {
+    progress: Option<tokio::sync::watch::Sender<&'static str>>, mut encoder: Option<lz4::StreamEncoder>) {
     let mut batch = Vec::with_capacity(WRITE_BATCH);
+    let mut pending = Vec::with_capacity(WRITE_BATCH);
     let mut bytes = Vec::new();
+    let mut wire = Vec::new();
+    let (mut total_raw, mut total_wire, mut writes) = (0u64, 0u64, 0u64);
+    let mut last_report = Instant::now();
     while queue.recv_many(&mut batch, WRITE_BATCH).await != 0 {
         bytes.clear();
-        for (_, frames) in &batch { bytes.extend_from_slice(frames); }
-        if let Err(error) = send.write_all(&bytes).await {
+        let mut flush_now = false;
+        for (name, frames) in batch.drain(..) {
+            if !is_coalesceable(name) { flush_now = true; }
+            bytes.extend_from_slice(&frames);
+            pending.push((name, frames));
+        }
+        if !flush_now && bytes.len() < COALESCE_FLUSH_BYTES {
+            let deadline = tokio::time::Instant::now() + COALESCE_WINDOW;
+            while bytes.len() < COALESCE_FLUSH_BYTES && pending.len() < WRITE_BATCH {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() { break; }
+                match tokio::time::timeout(remaining, queue.recv_many(&mut batch, WRITE_BATCH - pending.len())).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        for (name, frames) in batch.drain(..) {
+                            if !is_coalesceable(name) { flush_now = true; }
+                            bytes.extend_from_slice(&frames);
+                            pending.push((name, frames));
+                        }
+                        if flush_now { break; }
+                    }
+                }
+            }
+        }
+        let payload: &[u8] = if let Some(enc) = &mut encoder {
+            wire.clear();
+            enc.encode(&bytes, &mut wire);
+            &wire
+        } else {
+            &bytes
+        };
+        if let Err(error) = send.write_all(payload).await {
             log.event("runtime-stream-error", json!({"conn": conn, "type": 2, "error": error.to_string()}));
             return;
         }
-        for (name, frames) in batch.drain(..) {
+        total_raw += bytes.len() as u64;
+        total_wire += payload.len() as u64;
+        writes += 1;
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            log.event("s2c-wire-stats", json!({"conn": conn, "rawBytes": total_raw, "wireBytes": total_wire,
+                "writes": writes, "lz4": encoder.is_some()}));
+            (total_raw, total_wire, writes) = (0, 0, 0);
+            last_report = Instant::now();
+        }
+        for (name, frames) in pending.drain(..) {
             log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
             let phase = match name {
                 "match-enter-world" => Some("ready"),
@@ -363,6 +440,7 @@ struct RuntimeStream {
     connection: quinn::Connection,
     stream_type: u16,
     recv: quinn::RecvStream,
+    no_receipts: Arc<AtomicBool>,
     _keep_open: KeepOpen,
     _unused_send: Option<quinn::SendStream>,
 }
@@ -371,6 +449,12 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
     let (conn, stream_type) = (stream.conn, stream.stream_type);
     let stream_id = u64::from(stream.recv.id());
     let mut frames = FrameReader::default();
+    let mut magic_probe: Vec<u8> = Vec::with_capacity(4);
+    let mut probe_done = false;
+    let mut decoder: Option<lz4::StreamDecoder> = None;
+    let mut decoded = Vec::new();
+    let (mut total_wire, mut total_raw) = (0u64, 0u64);
+    let mut last_report = Instant::now();
     loop {
         let chunk = match stream.recv.read_chunk(64 * 1024, true).await {
             Ok(Some(chunk)) => chunk,
@@ -384,7 +468,47 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
                 return;
             }
         };
-        frames.push(&chunk.bytes);
+        total_wire += chunk.bytes.len() as u64;
+        let mut incoming: &[u8] = &chunk.bytes;
+        if !probe_done {
+            while !incoming.is_empty() && magic_probe.len() < lz4::MAGIC.len() {
+                magic_probe.push(incoming[0]);
+                incoming = &incoming[1..];
+                if magic_probe[magic_probe.len() - 1] != lz4::MAGIC[magic_probe.len() - 1] {
+                    probe_done = true;
+                    frames.push(&magic_probe);
+                    magic_probe.clear();
+                    break;
+                }
+            }
+            if !probe_done && magic_probe.len() == lz4::MAGIC.len() {
+                probe_done = true;
+                magic_probe.clear();
+                decoder = Some(lz4::StreamDecoder::default());
+                stream.no_receipts.store(true, Ordering::Relaxed);
+                log.event("c2s-lz4-enabled", json!({"conn": conn, "type": stream_type}));
+            }
+        }
+        if let Some(dec) = &mut decoder {
+            dec.push(incoming);
+            decoded.clear();
+            if let Err(error) = dec.decode_into(&mut decoded) {
+                log.event("client-event-error", json!({"conn": conn, "type": stream_type, "error": format!("BCZ4 decode: {error:#}")}));
+                stream.connection.close(0u32.into(), b"invalid compressed runtime stream");
+                return;
+            }
+            total_raw += decoded.len() as u64;
+            frames.push(&decoded);
+        } else if probe_done {
+            total_raw += incoming.len() as u64;
+            frames.push(incoming);
+        }
+        if last_report.elapsed() >= Duration::from_secs(5) && total_wire > 0 {
+            log.event("c2s-wire-stats", json!({"conn": conn, "type": stream_type, "wireBytes": total_wire,
+                "rawBytes": total_raw, "lz4": decoder.is_some()}));
+            (total_wire, total_raw) = (0, 0);
+            last_report = Instant::now();
+        }
         loop {
             let frame = match frames.next_frame() {
                 Ok(Some(frame)) => frame,

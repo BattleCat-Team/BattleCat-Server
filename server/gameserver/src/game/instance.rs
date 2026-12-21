@@ -6721,8 +6721,12 @@ mod tests {
             instance.sync_match_roster(false);
             for (index, queue) in queues.iter_mut().enumerate() {
                 let sent = packets(queue, build.events.match_player); assert_eq!(sent.len(), 1);
-                entry(&instance.members[index].member, &sent[0], if index == 1 { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER } },
-                    "Player1", team::Team::Alpha, false);
+                let entity_id = if index == 1 { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + 1, ..LOCAL_PLAYER } };
+                let mut r = Reader::new(&sent[0].body);
+                assert_eq!(r.u64().unwrap(), 0x4, "team-only update sends minimal mask");
+                assert_eq!(r.uint().unwrap(), instance.members[index].member.ids.index(entity_id).unwrap());
+                assert_eq!(r.int().unwrap(), team::native(Some(team::Team::Alpha)));
+                r.finish().unwrap();
             }
             instance.members.remove(1); instance.forget(2, None);
             let departed = packets(&mut queues[0], build.events.match_player); assert_eq!(departed.len(), 1);
