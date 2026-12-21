@@ -33,6 +33,8 @@ const OUTGOING_CAPACITY: usize = 8192;
 const WRITE_BATCH: usize = 256;
 const SESSION_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const LATENCY_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a player's transport and stream counters are logged.
+const NETWORK_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
 const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
 
@@ -47,11 +49,30 @@ pub async fn run(connection: quinn::Connection, build: &'static Build, server: A
         server.log.event("session-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
     }
     server.sessions.unregister(conn);
+    server.log.event("net-path-total", path_report(conn, &quinn::ConnectionStats::default(), &connection.stats()));
     connection.close(0u32.into(), b"session ended");
     if let Some((game_session, id)) = match_lease
         && let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
         server.log.event("match-release-ended", json!({"conn": conn, "reason": error.to_string()}));
     }
+}
+
+/// What the transport did between two readings. Losses are packets this server sent: QUIC sends their data
+/// again, and the ordered stream waits for it. Packets lost on the way in are only known to the client.
+fn path_report(conn: usize, before: &quinn::ConnectionStats, now: &quinn::ConnectionStats) -> serde_json::Value {
+    let (old, path) = (&before.path, &now.path);
+    let sent = path.sent_packets.saturating_sub(old.sent_packets);
+    let lost = path.lost_packets.saturating_sub(old.lost_packets);
+    json!({"conn": conn, "sentPackets": sent, "lostPackets": lost,
+        "lossPercent": if sent == 0 { 0. } else { (lost as f64 * 10_000. / sent as f64).round() / 100. },
+        "lostBytes": path.lost_bytes.saturating_sub(old.lost_bytes),
+        "congestionEvents": path.congestion_events.saturating_sub(old.congestion_events),
+        "blackHoles": path.black_holes_detected.saturating_sub(old.black_holes_detected),
+        "sentBytes": now.udp_tx.bytes.saturating_sub(before.udp_tx.bytes),
+        "receivedPackets": now.udp_rx.datagrams.saturating_sub(before.udp_rx.datagrams),
+        "receivedBytes": now.udp_rx.bytes.saturating_sub(before.udp_rx.bytes),
+        "rttMs": path.rtt.as_millis() as u64, "minRttMs": path.min_rtt.as_millis() as u64,
+        "cwnd": path.cwnd, "mtu": path.current_mtu})
 }
 
 async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Arc<Server>,
@@ -119,12 +140,18 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let mut progress = (plan.is_some() || world.kind == WorldKind::Practice).then_some(progress);
     if world.kind != WorldKind::Menu {
         // Hits are rewound by the connection's round trip.
-        let connection = connection.clone();
+        let (connection, log) = (connection.clone(), log.clone());
         tasks.spawn(async move {
             let mut samples = tokio::time::interval(LATENCY_SAMPLE_INTERVAL);
+            let (mut reported, mut before) = (Instant::now(), connection.stats());
             loop {
                 samples.tick().await;
                 latency.sample(connection.rtt());
+                if reported.elapsed() >= NETWORK_REPORT_INTERVAL {
+                    let now = connection.stats();
+                    log.event("net-path-stats", path_report(conn, &before, &now));
+                    (reported, before) = (Instant::now(), now);
+                }
             }
         });
     }
@@ -369,6 +396,8 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
     let mut bytes = Vec::new();
     let mut wire = Vec::new();
     let (mut total_raw, mut total_wire, mut writes) = (0u64, 0u64, 0u64);
+    // The longest a write waited for the transport, and the most events left waiting behind one.
+    let (mut slowest_write, mut backlog) = (Duration::ZERO, 0usize);
     let mut last_report = Instant::now();
     while queue.recv_many(&mut batch, WRITE_BATCH).await != 0 {
         bytes.clear();
@@ -403,17 +432,22 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
         } else {
             &bytes
         };
+        let started = Instant::now();
         if let Err(error) = send.write_all(payload).await {
             log.event("runtime-stream-error", json!({"conn": conn, "type": 2, "error": error.to_string()}));
             return;
         }
+        slowest_write = slowest_write.max(started.elapsed());
+        backlog = backlog.max(queue.len());
         total_raw += bytes.len() as u64;
         total_wire += payload.len() as u64;
         writes += 1;
-        if last_report.elapsed() >= Duration::from_secs(5) {
+        if last_report.elapsed() >= NETWORK_REPORT_INTERVAL {
             log.event("s2c-wire-stats", json!({"conn": conn, "rawBytes": total_raw, "wireBytes": total_wire,
-                "writes": writes, "lz4": encoder.is_some()}));
+                "writes": writes, "lz4": encoder.is_some(), "maxWriteMs": slowest_write.as_millis() as u64,
+                "maxBacklog": backlog}));
             (total_raw, total_wire, writes) = (0, 0, 0);
+            (slowest_write, backlog) = (Duration::ZERO, 0);
             last_report = Instant::now();
         }
         for (name, frames) in pending.drain(..) {
@@ -536,6 +570,18 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_reports_cover_only_what_happened_since_the_previous_reading() {
+        let mut before = quinn::ConnectionStats::default();
+        (before.path.sent_packets, before.path.lost_packets, before.path.lost_bytes) = (1000, 40, 9000);
+        let mut now = before;
+        (now.path.sent_packets, now.path.lost_packets, now.path.lost_bytes) = (1400, 43, 9600);
+        let report = path_report(1, &before, &now);
+        assert_eq!((&report["sentPackets"], &report["lostPackets"], &report["lostBytes"]), (&json!(400), &json!(3), &json!(600)));
+        assert_eq!(report["lossPercent"], json!(0.75));
+        assert_eq!(path_report(1, &now, &now)["lossPercent"], json!(0.));
+    }
     use crate::wire::message;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
