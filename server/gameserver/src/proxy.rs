@@ -1,15 +1,16 @@
-//! The proxy's loopback console returns a verified player from Practice to the menu.
+//! The proxy's console admits players, follows lobbies and matches, and sends players back to the menu.
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::Arc;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 
-const TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_ANSWER: u64 = 1024;
+use crate::console::Console;
+use crate::peer::Link;
+
+const MAX_ANSWER: usize = 1024;
+const MAX_PLAYLISTS: usize = 262_144;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,14 +21,36 @@ pub struct Admission {
     pub r#match: Option<crate::game::match_world::Placement>,
 }
 
+/// The server's answer to a join it verified for a player's PC, which does not have the ticket key.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkedAdmission {
+    #[serde(flatten)]
+    admission: Admission,
+    profile: String,
+    purpose: String,
+    matchmaking_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssuedToken {
+    matchmaking_token: String,
+}
+
 #[derive(Clone)]
 pub struct Proxy {
-    address: SocketAddr,
+    console: Console,
 }
 
 impl Proxy {
     pub fn new(address: SocketAddr) -> Self {
-        Self { address }
+        Self { console: Console::Loopback { service: "proxy", address: address.to_string() } }
+    }
+
+    /// The proxy behind a player's link to the server.
+    pub fn linked(link: Arc<Link>) -> Self {
+        Self { console: Console::Link { service: "proxy", link } }
     }
 
     /// `profile` comes from the signed join ticket, never from the exit event.
@@ -52,6 +75,22 @@ impl Proxy {
         self.ask(&format!("booster-queue {game_session} {profile}")).await.map(drop)
     }
 
+    /// Admits a join whose leases only the server can verify.
+    pub async fn admit_linked(&self, build: &'static crate::build::Build, join: &[u8]) -> anyhow::Result<(crate::tickets::Admission, Admission)> {
+        let leases = crate::tickets::Leases::read(join)?;
+        let LinkedAdmission { admission, profile, purpose, matchmaking_token } = serde_json::from_str(
+            &self.console.ask(&format!("admit {} {} {}", leases.authentication, leases.ticket, build.app_build_id), MAX_ANSWER).await?)
+            .context("invalid admission answer from the server")?;
+        let player = crate::tickets::Player { profile, name: admission.name.clone() };
+        Ok((crate::tickets::Admission::issued(build, leases.authentication, &purpose, player, matchmaking_token)?, admission))
+    }
+
+    /// A fresh matchmaking token for a player whose join the server verified.
+    pub async fn matchmaking_token(&self, game_session: &str) -> anyhow::Result<String> {
+        let issued: IssuedToken = serde_json::from_str(&self.ask(&format!("matchmaking-token {game_session}")).await?)?;
+        Ok(issued.matchmaking_token)
+    }
+
     pub async fn vote(&self, game_session: &str, vote: &crate::game::lobby::Vote) -> anyhow::Result<()> {
         self.ask(&format!("lobby-vote {game_session} {} {} {}", vote.map.to_guid(), vote.mode.to_guid(), vote.item_index)).await.map(drop)
     }
@@ -64,57 +103,41 @@ impl Proxy {
         self.ask(&format!("match-joinable {id} {}", if joinable { "1" } else { "0" })).await.map(drop)
     }
 
+    /// Experience earned so far in a match a player hosts, which the server pays out if their PC disappears.
+    pub fn report_progress(&self, id: &str, players: serde_json::Value) {
+        if let Console::Link { link, .. } = &self.console && link.is_connected() {
+            link.send(serde_json::json!({"t": "progress", "match": id, "players": players}));
+        }
+    }
+
     pub async fn watch_lobby(&self, game_session: &str, build: &'static crate::build::Build, conn: usize,
         inputs: tokio::sync::mpsc::Sender<crate::game::instance::Input>) -> anyhow::Result<()> {
-        let mut stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(self.address)).await??;
-        stream.write_all(format!("lobby-watch {game_session}\n").as_bytes()).await?;
-        let mut reader = BufReader::new(stream);
-        loop {
-            let mut line = String::new();
-            (&mut reader).take(262_145).read_line(&mut line).await?;
-            ensure!(line.len() <= 262_144 && line.ends_with('\n'), "incomplete or oversized lobby update");
-            let value = line.strip_prefix("ok ").context("proxy refused the lobby watcher")?;
-            let snapshot: Option<crate::game::lobby::Snapshot> = serde_json::from_str(value)?;
+        let mut updates = self.console.watch_lobby(game_session).await?;
+        while let Some(update) = updates.recv().await {
+            let snapshot: Option<crate::game::lobby::Snapshot> = serde_json::from_str(&update?)?;
             if let Some(snapshot) = &snapshot { snapshot.validate(build)?; }
             if inputs.send(crate::game::instance::Input::Lobby { conn, snapshot }).await.is_err() { return Ok(()); }
         }
+        Err(crate::console::Unreachable.into())
     }
 
     pub async fn playlists(&self, build: &crate::build::Build) -> anyhow::Result<Vec<crate::game::playlists::Definition>> {
         let definitions: Vec<crate::game::playlists::Definition> = serde_json::from_str(
-            &self.exchange(&format!("playlist-menu {}", build.app_build_id), 262_144).await?)?;
+            &self.console.ask(&format!("playlist-menu {}", build.app_build_id), MAX_PLAYLISTS).await?)?;
         ensure!(definitions.len() <= 64, "too many playlists");
         for p in &definitions { p.validate(build)?; }
         Ok(definitions)
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {
-        self.exchange(command, MAX_ANSWER).await
-    }
-
-    async fn exchange(&self, command: &str, maximum: u64) -> anyhow::Result<String> {
-        let exchange = async {
-            let mut stream = TcpStream::connect(self.address).await?;
-            stream.write_all(format!("{command}\n").as_bytes()).await?;
-            let mut line = String::new();
-            BufReader::new(stream.take(maximum + 1)).read_line(&mut line).await?;
-            ensure!(line.len() as u64 <= maximum && line.ends_with('\n'), "incomplete or oversized proxy answer");
-            anyhow::Ok(line)
-        };
-        let line = tokio::time::timeout(TIMEOUT, exchange).await
-            .with_context(|| format!("the proxy console at {} did not answer", self.address))?
-            .with_context(|| format!("proxy console at {}", self.address))?;
-        match line.trim_end().split_once(' ') {
-            Some(("ok", value)) => Ok(value.to_owned()),
-            Some(("error", message)) => bail!("{message}"),
-            _ => bail!("invalid answer from the proxy console: {:?}", line.trim_end()),
-        }
+        self.console.ask(command, MAX_ANSWER).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     #[tokio::test]

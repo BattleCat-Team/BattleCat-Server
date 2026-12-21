@@ -11,6 +11,7 @@ use crate::Server;
 use crate::admin;
 use crate::backend::outfit_key;
 use crate::build::Build;
+use crate::console::Unreachable;
 use crate::eventlog::EventLog;
 use crate::game::connection::Connection;
 use crate::game::world::{World, WorldKind};
@@ -54,8 +55,15 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
     let join = game_stream.accept_join(build).await?;
-    let admission = Admission::verify(build, &join, &config.matchmaking_key)?;
-    let verified = server.proxy.admit(admission.authentication(), &admission.player, &build.app_build_id).await?;
+    let (admission, verified) = match &server.matchmaking_key {
+        Some(key) => {
+            let admission = Admission::verify(build, &join, key)?;
+            let verified = server.proxy.admit(admission.authentication(), &admission.player, &build.app_build_id).await?;
+            (admission, verified)
+        }
+        None => server.proxy.admit_linked(build, &join).await?,
+    };
+    let issued_token = admission.issued_token();
     let session = verified.session_id;
     let game_session = verified.game_session_id;
     let profile = admission.player.profile.clone();
@@ -95,8 +103,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let capacity = plan.map_or_else(|| if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 }, |p| p.capacity);
     let (instance, instance_inputs, bootstrap) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
     if let Some(plan) = plan {
-        let guid = plan.id.to_guid();
-        let id = format!("{}-{}-{}-{}-{}", &guid[..8], &guid[8..12], &guid[12..16], &guid[16..20], &guid[20..]).to_lowercase();
+        let id = plan.instance();
         server.proxy.report_match(&game_session, &id, "loading").await?;
         *match_lease = Some((game_session.clone(), id));
     }
@@ -132,7 +139,8 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
             let mut checks = tokio::time::interval(Duration::from_secs(20));
             loop {
                 let phase = *phases.borrow();
-                if let Err(error) = proxy.report_match(&game_session, &id, phase).await {
+                if let Err(error) = proxy.report_match(&game_session, &id, phase).await
+                    && !error.is::<Unreachable>() {
                     log.event("match-report-ended", json!({"conn": conn, "reason": error.to_string()}));
                     return;
                 }
@@ -146,12 +154,15 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     if world.kind == WorldKind::Menu {
         let (server, game_session, instance_inputs) = (server.clone(), game_session.clone(), instance_inputs.clone());
         tasks.spawn(async move {
-            if let Err(error) = server.proxy.watch_lobby(&game_session, build, conn, instance_inputs).await {
+            while let Err(error) = server.proxy.watch_lobby(&game_session, build, conn, instance_inputs.clone()).await {
+                if error.is::<Unreachable>() { continue; }
                 server.log.event("lobby-watch-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
+                return;
             }
         });
     }
-    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session, world.kind));
+    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session.clone(), world.kind));
+    if let Some(token) = issued_token { tasks.spawn(refresh_token(server.proxy.clone(), game_session, token)); }
 
     let mut outgoing_queue = Some(outgoing_queue);
     for stream_type in RUNTIME_STREAMS {
@@ -193,7 +204,19 @@ async fn watch_session(backend: &crate::backend::Backend, session: &str, profile
     checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         checks.tick().await;
-        backend.check_session(session, profile, build).await.context("game session is no longer authorized")?;
+        match backend.check_session(session, profile, build).await {
+            // The server is asked again when it is back.
+            Err(error) if error.is::<Unreachable>() => {}
+            checked => checked.context("game session is no longer authorized")?,
+        }
+    }
+}
+
+/// Keeps the matchmaking token the server issued for this player from expiring.
+async fn refresh_token(proxy: crate::proxy::Proxy, game_session: String, token: Arc<std::sync::Mutex<String>>) {
+    loop {
+        tokio::time::sleep(SESSION_CHECK_INTERVAL).await;
+        if let Ok(fresh) = proxy.matchmaking_token(&game_session).await { *token.lock().expect("matchmaking token") = fresh; }
     }
 }
 

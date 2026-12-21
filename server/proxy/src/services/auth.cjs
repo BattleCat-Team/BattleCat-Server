@@ -26,7 +26,8 @@ function parseLogin(body, verify) {
     claims,
   };
 }
-function authResponse(login, issuedTokens, key, tokenLimit = 32, verify) {
+/// `address` is where the player logs in from; login-tokens.cjs can hold the login to it.
+function authResponse(login, issuedTokens, key, tokenLimit = 32, verify, address) {
   if (!Number.isSafeInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > 40000) throw Error("Invalid session token limit");
   const { claims } = login;
   if (!Number.isSafeInteger(claims.exp)) throw Error("Invalid game session expiry");
@@ -54,6 +55,7 @@ function authResponse(login, issuedTokens, key, tokenLimit = 32, verify) {
     session.claims = claims;
     session.ticket = login.ticket;
   }
+  session.address = address;
   issuedTokens.set(authentication, session);
   issuedTokens.set(service, session);
   // Avoid a forced proxy re-login before the backend session needs renewal.

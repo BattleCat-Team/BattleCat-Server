@@ -538,3 +538,37 @@ test("unlock lists accept known categories only", () => {
   assert.deepEqual(storeItems.parseUnlocks(" Badges, Outfits ,Badges"), ["Badges", "Outfits"]);
   assert.throws(() => storeItems.parseUnlocks("Hats"), /Unknown store item categories: Hats/u);
 });
+
+test("weapon attachments can be unlocked and relocked per player", async (t) => {
+  const { auth, profile } = fixture(t);
+  const { ubiservicesResponse } = await import("../src/ubiservices/routes.js");
+  const inventory = createInventory(auth, { unlocks: [] });
+  const spaceParams = (userId) => ubiservicesResponse({
+    method: "GET",
+    url: new URL("https://local.invalid/v2/spaces/30101a43-422c-4c6b-ab19-e6ea319a5dfa/parameters?parameterGroups=battlecat-baseFeatureSwitches"),
+    headers: { "ubi-appbuildid": "main_1963" },
+    body: Buffer.alloc(0),
+    identity: { userId },
+  }, auth).body.parameters["battlecat-baseFeatureSwitches"].fields;
+
+  assert.equal(inventory.players().find((p) => p.id === profile).attachmentsUnlocked, false);
+  assert.equal(spaceParams(profile).attachmentLock, true);
+
+  inventory.setAttachmentsUnlocked(profile, true);
+  assert.equal(inventory.players().find((p) => p.id === profile).attachmentsUnlocked, true);
+  assert.equal(spaceParams(profile).attachmentLock, false);
+
+  // Other players remain unaffected.
+  auth.connect("OtherPlayer", "127.0.0.1");
+  const other = auth.listAccounts().find((a) => a.username === "OtherPlayer").id;
+  assert.equal(spaceParams(other).attachmentLock, true);
+
+  inventory.setAttachmentsUnlocked(profile, false);
+  assert.equal(inventory.players().find((p) => p.id === profile).attachmentsUnlocked, false);
+  assert.equal(spaceParams(profile).attachmentLock, true);
+
+  // Reset clears the per-player attachment unlock too.
+  inventory.setAttachmentsUnlocked(profile, true);
+  inventory.reset(profile);
+  assert.equal(inventory.players().find((p) => p.id === profile).attachmentsUnlocked, false);
+});

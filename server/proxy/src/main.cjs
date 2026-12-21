@@ -7,7 +7,8 @@ const { createLog, createCapture } = require("./log.cjs");
 const { createSecureContext, listen } = require("./pow-tls.cjs");
 const { proxyList } = require("./proxy-list.cjs");
 const { serveMain, servePing } = require("./multiplexer.cjs");
-const { createConsole } = require("./console.cjs");
+const { createConsole, createCommands } = require("./console.cjs");
+const { Hub } = require("./p2p/hub.cjs");
 const { Matchmaking } = require("./matchmaking.cjs");
 const { MatchAllocations } = require("./match-allocation.cjs");
 const { Playlists } = require("./playlists.cjs");
@@ -15,7 +16,7 @@ const { Chat } = require("./services/chat.cjs");
 const { playerHandoff } = require("./services/group.cjs");
 const { refreshProfilePresence } = require("./services/profile-cache.cjs");
 
-const settings = loadSettings();
+let settings = loadSettings();
 const log = createLog(path.resolve(process.argv[2] || path.join(SERVER_DIRECTORY, "logs", "proxy")));
 const authority = createGameAuthority(settings.authDirectory);
 // Session tokens outlive the login connection; services on later connections use them.
@@ -32,7 +33,12 @@ state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: s
     return login?.claims.gameSessionId === gameSession && login.expires > Date.now() &&
       !(state.matches.get(gameSession)?.expires > Date.now());
   } });
-state.allocations = new MatchAllocations({ matchmaking: state.matchmaking, matches: state.matches,
+if (settings.p2p) {
+  // Players' PCs run the worlds: the menu and Practice on their own, matches on the chosen host's.
+  state.hub = new Hub({ settings, state, authority, log, run: line => createCommands({ state, settings, log })(line) });
+  settings = Object.freeze({ ...settings, gameServer: session => state.hub.menuServer(session) });
+}
+state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels,
   postVoteWaitMs: settings.postVoteWaitMs });
 const lobbyTimer = setInterval(() => { state.matchmaking.prune(); state.allocations.tick(); }, 1000).unref();
@@ -81,6 +87,11 @@ const proxyConsole = settings.consoleAddress ? createConsole({ address: settings
 proxyConsole?.server.listen(proxyConsole.port, proxyConsole.host, () =>
   log("console-started", { host: proxyConsole.host, port: proxyConsole.port }));
 
+state.hub?.listen().catch(error => {
+  console.error(`The match service cannot start: ${error.message}`);
+  process.exit(1);
+});
+
 let stopping = false;
 async function stop() {
   if (stopping) return;
@@ -88,6 +99,7 @@ async function stop() {
   clearInterval(lobbyTimer);
   clearInterval(presenceTimer);
   for (const socket of connections) socket.destroy();
+  await state.hub?.close();
   await Promise.all([...servers, ...(proxyConsole ? [proxyConsole.server] : [])]
     .map((server) => new Promise((resolve) => server.close(resolve))));
   authority.close();

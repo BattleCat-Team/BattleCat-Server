@@ -1,13 +1,12 @@
-//! Loads and saves player inventories through the backend loopback console.
+//! Loads and saves player inventories through the backend's console.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::sync::Arc;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 
+use crate::console::Console;
 use crate::game::loadout::{CustomLoadout, LoadoutId};
 use crate::wire::Id;
 
@@ -321,18 +320,22 @@ enum SelectedLoadout {
     Preset(Id),
 }
 
-const TIMEOUT: Duration = Duration::from_secs(5);
 /// The answer for a player who owns every store item stays below this.
 const MAX_ANSWER: usize = 1 << 20;
 
 #[derive(Clone)]
 pub struct Backend {
-    address: String,
+    console: Console,
 }
 
 impl Backend {
     pub fn new(address: String) -> Self {
-        Self { address }
+        Self { console: Console::Loopback { service: "backend", address } }
+    }
+
+    /// The backend behind a player's link to the server.
+    pub fn linked(link: Arc<crate::peer::Link>) -> Self {
+        Self { console: Console::Link { service: "backend", link } }
     }
 
     pub async fn check_session(&self, session: &str, profile: &str, app_build_id: &str) -> anyhow::Result<()> {
@@ -438,28 +441,14 @@ impl Backend {
     }
 
     async fn ask(&self, command: &str) -> anyhow::Result<String> {
-        let exchange = async {
-            let mut stream = TcpStream::connect(&self.address).await?;
-            stream.write_all(format!("{command}\n").as_bytes()).await?;
-            let mut line = String::new();
-            BufReader::new(stream.take(MAX_ANSWER as u64 + 1)).read_line(&mut line).await?;
-            ensure!(line.len() <= MAX_ANSWER && line.ends_with('\n'), "incomplete or oversized backend answer");
-            anyhow::Ok(line)
-        };
-        let line = tokio::time::timeout(TIMEOUT, exchange).await
-            .with_context(|| format!("the backend console at {} did not answer", self.address))?
-            .with_context(|| format!("backend console at {}", self.address))?;
-        match line.trim_end().split_once(' ') {
-            Some(("ok", value)) => Ok(value.to_owned()),
-            Some(("error", message)) => bail!("{message}"),
-            _ => bail!("invalid answer from the backend console: {:?}", line.trim_end()),
-        }
+        self.console.ask(command, MAX_ANSWER).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 
     /// A console that answers one connection with `answer` and returns the command it got.

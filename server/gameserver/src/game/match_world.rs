@@ -40,6 +40,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The match's ID as the proxy writes it.
+    pub fn instance(&self) -> String {
+        let guid = self.id.to_guid();
+        format!("{}-{}-{}-{}-{}", &guid[..8], &guid[8..12], &guid[12..16], &guid[16..20], &guid[20..]).to_lowercase()
+    }
+
     pub fn admit(build: &'static Build, signed_id: Id, placement: Placement) -> anyhow::Result<Self> {
         ensure!(crate::tickets::profile_id(&placement.id) && placement.id.len() == 36, "invalid match ID");
         let id = Id::from_guid(&placement.id.replace('-', ""))?;

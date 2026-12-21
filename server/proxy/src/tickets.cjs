@@ -43,4 +43,11 @@ function verifyTicket(key, ticket, purpose, build, authentication, now = Math.fl
     createHmac("sha256", key).update(parts.slice(0, 8).join(".")).digest());
 }
 
-module.exports = { ticketKey, ticketPlayer, issueTicket, verifyTicket };
+/// A valid ticket's purpose and player, for a service that accepts several purposes; null otherwise.
+function openTicket(key, ticket, build, authentication, now) {
+  const parts = String(ticket).split(".");
+  if (!verifyTicket(key, ticket, parts[1], build, authentication, now)) return null;
+  return { purpose: parts[1], profile: parts[6], name: Buffer.from(parts[7], "hex").toString("utf8") };
+}
+
+module.exports = { openTicket, ticketKey, ticketPlayer, issueTicket, verifyTicket };

@@ -9,6 +9,7 @@ const { scheduleGroupRequest } = require("./services/group.cjs");
 const { handleMessaging } = require("./services/messaging.cjs");
 const { handleServerList } = require("./services/server-list.cjs");
 const { handleMatch } = require("./services/match.cjs");
+const { LoginTokens } = require("./login-tokens.cjs");
 
 const MESSAGE = Object.freeze({
   open: 0, openResult: 1, close: 2, data: 3, announce: 5, routingPolicy: 7, keepAlive: 9, keepAliveReply: 10,
@@ -38,26 +39,29 @@ function announcement(name) {
 /// Service handlers: (opcode, body, channel, context) -> { event, fields, response? }.
 const HANDLERS = Object.freeze({
   chat: (opcode, body, channel, { state }) => state.chat.handle(opcode, body, channel),
-  auth(opcode, body, channel, { settings, authority, state }) {
+  auth(opcode, body, channel, { settings, authority, state, address }) {
     if (opcode !== 0) return undefined;
     const login = parseLogin(body, authority.verify);
-    const response = authResponse(login, state.issuedTokens, settings.matchKey, settings.maxConnections * 4, authority.verify);
+    const response = authResponse(login, state.issuedTokens, settings.matchKey, settings.maxConnections * 4, authority.verify, address);
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
   },
-  profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, state.issuedTokens),
-  profile_cache_front: (opcode, body, channel, { state }) => handleProfileCache(opcode, body, channel, state.issuedTokens,
+  profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, channel.tokens),
+  profile_cache_front: (opcode, body, channel, { state }) => handleProfileCache(opcode, body, channel, channel.tokens,
     { channels: state.profileChannels, groupData: state.groupData }),
-  messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, state.issuedTokens),
+  messaging: (opcode, body, channel, { state }) => handleMessaging(opcode, body, channel, channel.tokens),
   server_list: (opcode, body, channel, { settings, state }) =>
-    handleServerList(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
+    handleServerList(opcode, body, channel, channel.tokens, { key: settings.matchKey, gameServer: settings.gameServer, matches: state.matches }),
   pvp_match: (opcode, body, channel, { settings, state }) =>
-    handleMatch(opcode, body, channel, state.issuedTokens, { key: settings.matchKey, gameServer: settings.gameServer,
+    handleMatch(opcode, body, channel, channel.tokens, { key: settings.matchKey, gameServer: settings.gameServer,
       matches: state.matches, practiceSessionMs: settings.practiceSessionMs, matchmaking: state.matchmaking }),
 });
 
 function serveMain(socket, context) {
   const { settings, state, log, port, id } = context;
   const write = (frame) => socket.write(lz4Literal(frame));
+  const address = socket.remoteAddress;
+  const tokens = settings.p2p?.bindLogins ? new LoginTokens(state.issuedTokens, address, session =>
+    log("login-address-mismatch", { port, id, player: session.claims.nameOnPlatform })) : state.issuedTokens;
   const channels = new Map();
   socket.on("close", () => {
     for (const opened of channels.values()) {
@@ -100,7 +104,7 @@ function serveMain(socket, context) {
     }
     if (opened.name === "group") {
       const delayMs = opcode === 42 ? settings.groupTokenDelayMs : 0;
-      scheduleGroupRequest(opcode, body, opened, state.issuedTokens,
+      scheduleGroupRequest(opcode, body, opened, tokens,
         () => ({ matchKey: settings.matchKey, gameServer: settings.gameServer, assignments,
           matches: state.matches, playerParty: state.matchmaking?.playerParty }), {
           delayMs,
@@ -110,7 +114,7 @@ function serveMain(socket, context) {
         });
       return;
     }
-    reply(opened.channel, HANDLERS[opened.name](opcode, body, opened, context));
+    reply(opened.channel, HANDLERS[opened.name](opcode, body, opened, { ...context, address }));
   };
 
   const open = (payload) => {
@@ -121,7 +125,7 @@ function serveMain(socket, context) {
     if (channels.size >= MAX_CHANNELS) throw Error("Channel count limit");
     const channel = accepted ? nextChannel++ : 0;
     if (accepted) {
-      const opened = { requestId, name, service, channel, pending: Buffer.alloc(0) };
+      const opened = { requestId, name, service, channel, tokens, pending: Buffer.alloc(0) };
       channels.set(channel, opened);
       if (name === "pvp_match" || name === "chat" || name === "profile_cache_front") opened.push = response => {
         if (name === "profile_cache_front" && socket.writableNeedDrain) return;

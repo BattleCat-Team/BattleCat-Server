@@ -186,6 +186,14 @@ pub struct Form {
     /// Store item category -> every player owns its items ([Unlocks]).
     pub unlocks: BTreeMap<String, bool>,
     pub unreleased_store_items: bool,
+    /// `[PeerToPeer]`: player-hosted matches instead of dedicated game servers.
+    pub p2p_enabled: bool,
+    pub peer_port: u16,
+    pub peer_relay: bool,
+    pub peer_max_relayed: u32,
+    pub peer_relay_kbit: u32,
+    pub peer_stun_servers: String,
+    pub peer_bind_logins: bool,
 }
 
 pub const LOG_LEVELS: [&str; 4] = ["debug", "info", "warn", "error"];
@@ -292,6 +300,13 @@ impl Form {
             lobby_minutes: number(settings, "LobbyMinutes", 15)?,
             unlocks: categories.keys().map(|category| (category.clone(), text(category, "false").eq_ignore_ascii_case("true"))).collect(),
             unreleased_store_items: text("UnreleasedStoreItems", "false").eq_ignore_ascii_case("true"),
+            p2p_enabled: flag(settings, "Enabled", false)?,
+            peer_port: number(settings, "PeerPort", 11007u16)?,
+            peer_relay: flag(settings, "Relay", true)?,
+            peer_max_relayed: number(settings, "MaxRelayedPlayers", 32u32)?,
+            peer_relay_kbit: number(settings, "RelayKbitPerPlayer", 1500u32)?,
+            peer_stun_servers: text("StunServers", ""),
+            peer_bind_logins: flag(settings, "BindLoginsToAddress", true)?,
         })
     }
 
@@ -383,6 +398,16 @@ impl Form {
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());
         }
+        if self.peer_port == 0 || self.peer_port == 65535 {
+            return Err("[PeerToPeer] PeerPort must be from 1 to 65534 (leaves room for STUN port + 1).".into());
+        }
+        settings.set("PeerToPeer", "Enabled", self.p2p_enabled.to_string());
+        settings.set("PeerToPeer", "PeerPort", self.peer_port.to_string());
+        settings.set("PeerToPeer", "Relay", self.peer_relay.to_string());
+        settings.set("PeerToPeer", "MaxRelayedPlayers", self.peer_max_relayed.to_string());
+        settings.set("PeerToPeer", "RelayKbitPerPlayer", self.peer_relay_kbit.to_string());
+        settings.set("PeerToPeer", "StunServers", self.peer_stun_servers.trim().to_owned());
+        settings.set("PeerToPeer", "BindLoginsToAddress", self.peer_bind_logins.to_string());
         settings.set("Developer", "UnreleasedStoreItems", self.unreleased_store_items.to_string());
         Ok(())
     }

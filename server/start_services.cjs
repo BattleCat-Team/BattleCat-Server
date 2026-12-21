@@ -77,16 +77,20 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
 );
 // The server announces its version first, so each build needs its own listener.
 (async () => {
-  if (!fs.existsSync(gameServerBinary))
-    throw new Error(
-      `Game server is missing. Build BattleCat.sln (Release|x64) in ${root} first.`,
-    );
-  for (const { build, reason } of unservedBuilds)
-    console.log(`${build} is not served: ${reason}. Install it on the panel's Data packs page.`);
-  if (!gameServerBuilds.length)
-    throw new Error("No season can be served. Install a data pack on the panel's Data packs page.");
+  const p2p = settings.p2p.enabled;
+  if (!p2p) {
+    if (!fs.existsSync(gameServerBinary))
+      throw new Error(
+        `Game server is missing. Build BattleCat.sln (Release|x64) in ${root} first.`,
+      );
+    for (const { build, reason } of unservedBuilds)
+      console.log(`${build} is not served: ${reason}. Install it on the panel's Data packs page.`);
+    if (!gameServerBuilds.length)
+      throw new Error("No season can be served. Install a data pack on the panel's Data packs page.");
+  }
   const ports = [settings.backendPort, settings.wsPort, settings.keyStorePort,
-    settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1];
+    settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1,
+    ...(p2p ? [settings.p2p.port] : [])];
   for (const port of ports)
     await portAvailable(port);
   fs.mkdirSync(logs, { recursive: true });
@@ -107,19 +111,25 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     root,
     env,
   );
-  const gameserver = launch(
-    "gameserver",
-    [
-      path.join(logs, "gameserver"),
-      ...gameServerBuilds.map((b) => `${b.name}=${listenAddress}:${b.port}`),
-    ],
-    root,
-    env,
-    gameServerBinary,
-  );
-  console.log(
-    `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}.`,
-  );
+  if (p2p) {
+    console.log(
+      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid} (peer-to-peer mode).`,
+    );
+  } else {
+    const gameserver = launch(
+      "gameserver",
+      [
+        path.join(logs, "gameserver"),
+        ...gameServerBuilds.map((b) => `${b.name}=${listenAddress}:${b.port}`),
+      ],
+      root,
+      env,
+      gameServerBinary,
+    );
+    console.log(
+      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}.`,
+    );
+  }
   console.log(
     `Logs: ${logs}\nKeep this window open. Ctrl+C stops all services.`,
   );

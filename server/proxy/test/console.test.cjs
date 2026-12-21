@@ -27,10 +27,10 @@ test("direct debug matches use authenticated group handoffs and reject busy/fore
     state.groupChannels.add({ playTokenRequest: request, groupSession: session, groupToken: `token${i}`,
       push: response => pushed.push({ response, request, game: claims.gameSessionId }) });
   }
-  assert.throws(() => debugMatch(state, "s02_65", "tdm", "arena", profiles), /No authenticated/);
-  assert.throws(() => debugMatch(state, "main_1963", "occupy", "arena", profiles), /not been reconstructed/);
+  await assert.rejects(debugMatch(state, "s02_65", "tdm", "arena", profiles), /No authenticated/);
+  await assert.rejects(debugMatch(state, "main_1963", "occupy", "arena", profiles), /not been reconstructed/);
   assert.equal(state.matchmaking.lobbies.size, 0);
-  const result = debugMatch(state, "main_1963", "tdm", "arena", profiles);
+  const result = await debugMatch(state, "main_1963", "tdm", "arena", profiles);
   assert.equal(result.players.length, 2);
   assert.deepEqual(result.players.map(p => p.team), [0, 1]);
   assert.equal(pushed.length, 2);
@@ -38,7 +38,7 @@ test("direct debug matches use authenticated group handoffs and reject busy/fore
     const match = state.matches.get(game);
     assert.deepEqual(response, serverPlayTokenResponse(request, request.subarray(0, 16), match.endpoint, match));
   }
-  assert.throws(() => debugMatch(state, "main_1963", "tdm", "arena", profiles), /already assigned/);
+  await assert.rejects(debugMatch(state, "main_1963", "tdm", "arena", profiles), /already assigned/);
 });
 
 test("host match commands prepare, edit and cancel a lobby through the loopback console", { timeout: 5000 }, async t => {
