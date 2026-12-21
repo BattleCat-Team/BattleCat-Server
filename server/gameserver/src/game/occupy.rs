@@ -126,10 +126,16 @@ impl Occupy {
         }]
     }
 
-    /// Every bot plays the hill and stands somewhere inside it.
+    /// One or two bots per team hold inside the hill while the rest defend its approaches and hunt opponents.
     pub fn post(&self) -> super::bots::Post {
         let hill = &self.data.hills[self.current];
-        super::bots::Post { bots: [usize::MAX; 2], area: Some(crate::build::SpawnZone { floor: hill.floor, height: hill.height.max(3.), polygon: hill.polygon.clone() }) }
+        let mut bots = [2usize; 2];
+        if matches!(self.stage, Stage::Active { .. }) && !self.state.contested && self.state.progress >= 1.
+            && let Some(owner) = self.state.owner
+        {
+            bots[owner as usize] = 1;
+        }
+        super::bots::Post { bots, area: Some(crate::build::SpawnZone { floor: hill.floor, height: hill.height.max(3.), polygon: hill.polygon.clone() }) }
     }
 
     /// Objective kill bonus: Defensive if the killer's team owns the active unlocked hill, Offensive otherwise.

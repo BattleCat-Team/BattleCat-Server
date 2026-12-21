@@ -23,10 +23,10 @@ const RESYNC: Duration = Duration::from_millis(500);
 const OCCUPANT_EXIT_MARGIN: f32 = 0.2;
 
 /// How many bots of each team play the payload itself.
-const PUSHING_BOTS: usize = 2;
+const PUSHING_BOTS: usize = 1;
 const STOPPING_BOTS: usize = 2;
 /// Defenders keep to the payload this long after the last attacker left it.
-const DEFENDED_AFTER_PUSH: Duration = Duration::from_secs(6);
+const DEFENDED_AFTER_PUSH: Duration = Duration::from_secs(10);
 
 /// What changed in one update.
 #[derive(Debug, Default, PartialEq)]
@@ -212,7 +212,7 @@ impl Escort {
             captor: (!self.attackers.is_empty()).then_some(self.attacker),
             contested: !self.attackers.is_empty() && !self.defenders.is_empty(),
         }];
-        for (ahead, lateral) in [(14., -8.), (14., 8.), (18., -5.), (18., 5.), (22., 0.)] {
+        for (ahead, lateral) in [(9., -7.), (9., 7.), (14., -6.), (14., 6.), (19., 0.)] {
             let dist = (self.distance + ahead).min(end);
             if dist > self.distance + 2. || lateral != 0. {
                 objectives.push(super::bots::Objective {
@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(bots(&escort, now), [PUSHING_BOTS, STOPPING_BOTS]);
         run(&mut escort, &mut now, 10., &[(1, Team::Alpha, [0.; 3])]);
         assert_eq!(bots(&escort, now), [PUSHING_BOTS, STOPPING_BOTS]);
-        run(&mut escort, &mut now, 7., &[(1, Team::Alpha, [9000.; 3])]);
+        run(&mut escort, &mut now, 11., &[(1, Team::Alpha, [9000.; 3])]);
         assert_eq!(bots(&escort, now), [PUSHING_BOTS, 0], "the defenders hold ahead of a payload nobody pushes");
     }
 

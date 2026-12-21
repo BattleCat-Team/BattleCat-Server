@@ -77,6 +77,10 @@ pub struct Gameplay {
     pub(super) selection_open: bool,
     pub(super) match_started: bool,
     initial_spawn: InitialSpawn,
+    /// Follow-up `finish_spawn_loading` (`release_control`) scheduled after initial spawn or respawn so any
+    /// client-side race with `SetPositionAndHeading` or deferred `OnKillerChanged` cannot leave loading mode stuck on.
+    clear_loading_pending: bool,
+    clear_loading_at: Option<u64>,
     pub player: Player,
     shots: Vec<AcceptedShot>,
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
@@ -128,7 +132,7 @@ impl Gameplay {
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
-            initial_spawn: InitialSpawn::Completed,
+            initial_spawn: InitialSpawn::Completed, clear_loading_pending: false, clear_loading_at: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
@@ -142,7 +146,7 @@ impl Gameplay {
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            initial_spawn: InitialSpawn::WaitingForCharacter, clear_loading_pending: false, clear_loading_at: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
@@ -335,6 +339,7 @@ impl Gameplay {
     pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return Vec::new(); }
         self.initial_spawn = InitialSpawn::Completed;
+        if self.plan.is_some() { self.clear_loading_pending = true; }
         events::finish_spawn_loading(build, LOCAL_PLAYER, ids)
     }
 
@@ -410,6 +415,8 @@ impl Gameplay {
         // `ExitAfterlife` does not clear it either, so clear the gate here once `InitialSpawnState == 2`.
         if self.plan.is_some() {
             frames.extend(events::finish_spawn_loading(build, LOCAL_PLAYER, ids));
+            self.clear_loading_pending = false;
+            self.clear_loading_at = Some(server_clock + 600);
         }
         if let Some(stations) = &mut self.stations { frames.extend(stations.position(build, ids, spawn.position)); }
         Ok(frames)
@@ -423,6 +430,16 @@ impl Gameplay {
         }
         let clock = player.clock.now(server_clock);
         let mut frames = self.popup.tick(build, server_clock, ids);
+        if self.clear_loading_pending {
+            self.clear_loading_pending = false;
+            self.clear_loading_at = Some(server_clock + 600);
+        }
+        if let Some(due) = self.clear_loading_at && server_clock >= due {
+            self.clear_loading_at = None;
+            if self.plan.is_some() && self.initial_spawn == InitialSpawn::Completed && player.alive() {
+                frames.extend(events::finish_spawn_loading(build, LOCAL_PLAYER, ids));
+            }
+        }
         frames.extend(self.assist_popup.tick(build, server_clock, ids));
         frames.extend(self.heal_popup.tick(build, server_clock, ids));
         frames.extend(self.blocking_popup.tick(build, server_clock, ids));

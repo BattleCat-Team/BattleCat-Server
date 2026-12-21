@@ -174,8 +174,8 @@ const OBJECTIVE_HOLD_RADIUS: f32 = 2.5;
 /// An anchor holds an angle on the objective from this far away, a few seconds at a time, and gives the spot up
 /// once the objective moved `ANCHOR_LEASH` away. It chases only targets within `ANCHOR_CHASE` of its spot.
 const ANCHOR_RANGE: std::ops::RangeInclusive<f32> = 12. ..=30.;
-const ANCHOR_HOLD_MS: u64 = 7000;
-const ANCHOR_HOLD_SPAN_MS: usize = 6000;
+const ANCHOR_HOLD_MS: u64 = 3000;
+const ANCHOR_HOLD_SPAN_MS: usize = 3000;
 const ANCHOR_LEASH: f32 = 32.;
 /// A smoke cloud never lands this near an objective (a flag, a payload): its cloud and the sightline over the point
 /// stay clear for everyone who fights for it.
@@ -1611,8 +1611,8 @@ impl Brain {
     fn aim_point(&self, target: &Target) -> [f32; 3] {
         if target.device { return target.position; }
         let range = distance(self.position, target.position);
-        // Short lead scaled down at close range so bots track strafing humans instead of overshooting.
-        let lead = self.difficulty.anticipation.clamp(0., 0.14) * (range / 12.).clamp(0.15, 1.0);
+        // Scale lead down to zero at close range so bots do not instantaneously pre-track strafe reversals.
+        let lead = self.difficulty.anticipation.clamp(0., 0.14) * ((range - 4.) / 12.).clamp(0., 1.0);
         let height = target.aim_height * body_scale(target.crouched);
         std::array::from_fn(|axis| target.position[axis] + target.velocity[axis] * lead + if axis == 1 { height } else { 0. })
     }
@@ -1638,11 +1638,26 @@ impl Brain {
                         }
                     } else { 0. };
                     let range = distance(self.position, target.position);
-                    // Scale angular aim error gently down past 15 m so bots can contest mid/long-range fights.
+                    // Scale angular aim error gently down past 15 m so bots can contest mid/long-range fights,
+                    // while adding realistic tracking slip at close range and against fast lateral movement.
                     let range_scale = if range > 15. { (15. / range).powf(0.45).max(0.55) } else { 1.0 };
+                    let close_slip_deg = if !target.device {
+                        let close_factor = 1. - (range / 12.).clamp(0., 1.);
+                        let to = sub(target.position, self.position);
+                        let flat = flat_length(to).max(1.5);
+                        let lateral = (target.velocity[0] * (-to[2] / flat) + target.velocity[2] * (to[0] / flat)).abs();
+                        let angular_deg_s = (lateral / flat).to_degrees();
+                        let (base_close, motion_mult, max_slip) = match self.tier {
+                            super::Difficulty::Weak => (2.4, 0.13, 7.0),
+                            super::Difficulty::Medium => (1.7, 0.095, 5.2),
+                            super::Difficulty::Strong => (1.1, 0.065, 3.8),
+                        };
+                        (close_factor * base_close + angular_deg_s * motion_mult).min(max_slip)
+                    } else { 0. };
                     for axis in 0..2 {
                         let base = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress) * range_scale;
-                        let bound = (base + extra_deg).to_radians();
+                        let axis_slip = if axis == 0 { close_slip_deg } else { close_slip_deg * 0.55 };
+                        let bound = (base + extra_deg + axis_slip).to_radians();
                         target.error[axis] = (self.random.unit() * 2. - 1.) * bound;
                     }
                     target.error_until = now + (difficulty.imperfect_target_duration * 1000.) as u64;
@@ -1662,11 +1677,7 @@ impl Brain {
                 [heading, 0.]
             }
         };
-        let close_boost = self.target.map_or(1., |t| {
-            let r = distance(self.position, t.position);
-            1. + 0.35 * (1. - (r / 10.).clamp(0., 1.))
-        });
-        let turn_speed = difficulty.max_aim_angular_velocity * close_boost;
+        let turn_speed = difficulty.max_aim_angular_velocity;
         let limit = if self.sniper_aim_since.is_some() {
             turn_speed.min(SNIPER_MAX_TURN_DEG_PER_SEC)
         } else {
@@ -2286,9 +2297,24 @@ impl Brain {
             None => {
                 // Help a teammate with the enemy it fights.
                 if self.join_push(me, world, roam, navigation, floor_pos) { return; }
-                // Stay on an unheld objective until it is fully captured by our team.
-                if self.active_objective(me, roam, floor_pos).is_some() {
-                    if self.path.is_empty() { self.sprinting = false; }
+                // Stay on an unheld objective until it is fully captured, patrolling within the ring instead of standing still.
+                if let Some(spot) = self.active_objective(me, roam, floor_pos) {
+                    if self.path.is_empty() {
+                        self.sprinting = false;
+                        if now >= self.routed_at + 1800 {
+                            let goal = (0..5).filter_map(|_| {
+                                let angle = self.random.unit() * TAU;
+                                let radius = 0.8 + self.random.unit() * (OBJECTIVE_HOLD_RADIUS - 0.9);
+                                let candidate = [spot[0] + angle.sin() * radius, spot[1], spot[2] + angle.cos() * radius];
+                                navigation.snap(candidate).filter(|&at| !in_cover(world.cover, at, COVER_MARGIN)
+                                    && !in_forbidden(world.forbidden_zones, at, 0.8))
+                            }).max_by(|&a, &b| flat_length(sub(a, floor_pos)).total_cmp(&flat_length(sub(b, floor_pos))));
+                            if let Some(goal) = goal.filter(|&g| flat_length(sub(g, floor_pos)) > 0.7) {
+                                self.path = navigation.route(floor_pos, goal).into_iter().map(Leg::Walk).collect();
+                                self.routed_at = now;
+                            }
+                        }
+                    }
                     return;
                 }
                 // Higher-tier bots respond when an enemy is actively capturing, clearing or contesting an objective,
@@ -2436,7 +2462,7 @@ impl Brain {
         let offset = match stand {
             Some((offset, _)) => offset,
             None => {
-                let stay = if active_fight { 900 + self.random.below(900) } else { 3500 + self.random.below(3500) };
+                let stay = if active_fight { 900 + self.random.below(900) } else { 1800 + self.random.below(1800) };
                 let offset = self.choose_stand(me.conn, world, roam, navigation, floor_pos, spot, near && fighting)
                     .map_or([0.; 3], |at| sub(at, spot));
                 self.stand = Some((offset, now + stay as u64));
@@ -2503,7 +2529,14 @@ impl Brain {
                     || in_forbidden(world.forbidden_zones, at, 0.8) { continue; }
                 let crowd: f32 = taken.iter().map(|&other| 12. * (1. - flat_length(sub(other, at)) / STAND_ROOM).max(0.)).sum();
                 let walk = flat_length(sub(at, from));
-                let walk = if sidestep { (walk - 2.2).abs() } else { 0.6 * walk };
+                let walk = if sidestep {
+                    (walk - 2.2).abs()
+                } else if area.is_some() && flat_length(sub(from, spot)) <= POST_REACH {
+                    // On a hill, pick a different spot to patrol rather than standing glued to the same tile.
+                    (walk - 3.2).abs()
+                } else {
+                    0.6 * walk
+                };
                 let hidden = target.is_some_and(|target| cover_crossing(world.cover, above(at, EYE_HEIGHT), above(target, CHEST_HEIGHT)).is_some());
                 stands.push((walk + crowd + if hidden { 20. } else { 0. } + 2. * self.random.unit(), at));
             }
@@ -2678,20 +2711,45 @@ impl Brain {
             let mid_bonus = if is_domination && idx == 1 { -8. } else { 0. };
             distance(obj.spot, self.position) + roam.crowd(obj.spot, conn) + threat_bonus + neutral_bonus + mid_bonus
         };
-        let objective = if is_domination && owned_count >= 2 && self.random.chance(0.75) {
-            // Defend our 2-cap: prioritize any threatened owned flag, otherwise patrol our owned flags (preferring B).
-            roam.objectives.iter().enumerate()
+        let (objective, defending_owned) = if is_domination && owned_count >= 2 && self.random.chance(0.75) {
+            // Defend our 2-cap: prioritize any threatened owned flag, otherwise patrol around our owned flags (preferring B).
+            let chosen = roam.objectives.iter().enumerate()
                 .filter(|(_, o)| o.held_by == me.team || o.contested || o.captor.is_some_and(|c| Some(c) != me.team))
                 .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
-                .map(|(_, o)| o.spot)?
+                .map(|(_, o)| o)?;
+            let threatened = chosen.contested || chosen.captor.is_some_and(|c| Some(c) != me.team);
+            (chosen.spot, !threatened)
         } else {
-            roam.objectives_of(conn).iter().enumerate()
+            let chosen = roam.objectives_of(conn).iter().enumerate()
                 .filter(|(_, objective)| objective.held_by.is_none() || objective.held_by != me.team)
                 .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
-                .map(|(_, o)| o.spot)?
+                .map(|(_, o)| o)?;
+            (chosen.spot, false)
         };
-        let goal = self.spread_objective(objective, world);
+        let goal = if defending_owned {
+            self.patrol_around_objective(objective, conn, world, roam)
+        } else {
+            self.spread_objective(objective, world)
+        };
         Some((objective, goal))
+    }
+
+    /// Picks a defensive patrol point around an owned flag (6..=16 m away) so defenders screen approaches and
+    /// look for opponents instead of bunching up directly on the flag pole.
+    fn patrol_around_objective(&mut self, objective: [f32; 3], conn: usize, world: &World, roam: &Roam) -> [f32; 3] {
+        let mut candidates: Vec<_> = roam.open_points().map(|index| roam.points[index])
+            .filter(|&point| {
+                let away = sub(point, objective);
+                (6. ..=16.).contains(&flat_length(away)) && away[1].abs() < 4.5
+                    && !in_forbidden(world.forbidden_zones, point, 0.8)
+            })
+            .map(|point| {
+                let away_from_me = if flat_length(sub(point, self.position)) < 3.5 { 12. } else { 0. };
+                (roam.crowd(point, conn) + away_from_me + 6. * self.random.unit(), point)
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates.first().map(|&(_, point)| point).unwrap_or_else(|| self.spread_objective(objective, world))
     }
 
     fn spread_objective(&mut self, objective: [f32; 3], world: &World) -> [f32; 3] {
@@ -5222,7 +5280,7 @@ mod tests {
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
         let (mut slides, mut jumps, mut shots) = (0, 0, 0);
-        for tick in 0..300u64 {
+        for tick in 0..900u64 {
             let mut actor = me(1000 + tick * 33);
             actor.weapon = Some(Held { item: Id { low: 1, high: 1 }, item_type, clip: 30, reserve: 120, capacity: 30, combat, bonus: CombatBonus::default() });
             for record in brain.think(&actor, &world, &mut roam) {

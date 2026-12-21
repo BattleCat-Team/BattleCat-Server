@@ -217,19 +217,19 @@
  "difficulties": {
   "weak": {
    "aimSpring": [
-    38,
-    52
+    32,
+    44
    ],
    "aimDamper": [
-    6.8,
-    8.2
+    6.4,
+    7.6
    ],
-   "maxAimAngularVelocity": 185,
-   "imperfectTargetDuration": 0.42,
-   "maxAimTime": 1.0,
+   "maxAimAngularVelocity": 165,
+   "imperfectTargetDuration": 0.45,
+   "maxAimTime": 1.05,
    "bestAim": [
-    0.7,
-    0.5
+    0.95,
+    0.7
    ],
    "worstAim": [
     4.5,
@@ -257,19 +257,19 @@
   },
   "medium": {
    "aimSpring": [
-    52,
-    60
+    44,
+    52
    ],
    "aimDamper": [
-    8.0,
-    8.8
+    7.4,
+    8.2
    ],
-   "maxAimAngularVelocity": 215,
-   "imperfectTargetDuration": 0.34,
-   "maxAimTime": 0.85,
+   "maxAimAngularVelocity": 190,
+   "imperfectTargetDuration": 0.36,
+   "maxAimTime": 0.9,
    "bestAim": [
-    0.5,
-    0.38
+    0.7,
+    0.52
    ],
    "worstAim": [
     3.6,
@@ -297,19 +297,19 @@
   },
   "strong": {
    "aimSpring": [
-    68,
-    72
+    58,
+    62
    ],
    "aimDamper": [
-    9.0,
-    9.5
+    8.4,
+    8.8
    ],
-   "maxAimAngularVelocity": 260,
-   "imperfectTargetDuration": 0.25,
-   "maxAimTime": 0.65,
+   "maxAimAngularVelocity": 225,
+   "imperfectTargetDuration": 0.28,
+   "maxAimTime": 0.72,
    "bestAim": [
-    0.35,
-    0.25
+    0.5,
+    0.36
    ],
    "worstAim": [
     2.8,
