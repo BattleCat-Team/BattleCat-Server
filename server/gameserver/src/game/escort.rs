@@ -23,7 +23,7 @@ const RESYNC: Duration = Duration::from_millis(500);
 const OCCUPANT_EXIT_MARGIN: f32 = 0.2;
 
 /// How many bots of each team play the payload itself.
-const PUSHING_BOTS: usize = 3;
+const PUSHING_BOTS: usize = 2;
 const STOPPING_BOTS: usize = 2;
 /// Defenders keep to the payload this long after the last attacker left it.
 const DEFENDED_AFTER_PUSH: Duration = Duration::from_secs(6);
@@ -223,8 +223,8 @@ impl Escort {
                 });
             }
         }
-        // The attackers who do not push clear the way on both sides.
-        for (ahead, lateral) in [(10., 4.), (15., -4.)] {
+        // The attackers who do not push clear the way and create crossfires on both flanks.
+        for (ahead, lateral) in [(10., 8.), (15., -9.), (20., 7.), (22., -8.)] {
             objectives.push(super::bots::Objective {
                 spot: self.offset_at((self.distance + ahead).min(end), lateral),
                 held_by: Some(self.defender()),

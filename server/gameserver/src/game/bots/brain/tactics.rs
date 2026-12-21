@@ -25,9 +25,9 @@ pub(super) struct Habits {
 
 /// By difficulty: weak, medium, strong.
 const HABITS: [Habits; 3] = [
-    Habits { caution: 0.5, regroup_ms: 0, recall_ms: 0, wary_range: 0., retreat_health: 0., retreat_chance: 0., recover_ms: 0, pushers: 1 },
-    Habits { caution: 1.5, regroup_ms: 1800, recall_ms: 2500, wary_range: 14., retreat_health: 0.35, retreat_chance: 0.55, recover_ms: 5500, pushers: 2 },
-    Habits { caution: 2.5, regroup_ms: 3000, recall_ms: 4500, wary_range: 20., retreat_health: 0.45, retreat_chance: 0.85, recover_ms: 6500, pushers: 3 },
+    Habits { caution: 1.0, regroup_ms: 1400, recall_ms: 1500, wary_range: 10., retreat_health: 0.28, retreat_chance: 0.35, recover_ms: 4500, pushers: 2 },
+    Habits { caution: 1.8, regroup_ms: 2400, recall_ms: 3000, wary_range: 16., retreat_health: 0.38, retreat_chance: 0.60, recover_ms: 5500, pushers: 2 },
+    Habits { caution: 2.5, regroup_ms: 3200, recall_ms: 4500, wary_range: 22., retreat_health: 0.45, retreat_chance: 0.85, recover_ms: 6500, pushers: 3 },
 ];
 
 /// Ground this near a fallen teammate is dangerous, for this long.
@@ -37,8 +37,8 @@ const DANGER_MS: u64 = 15_000;
 const DANGER_LEAD: f32 = 13.;
 const COMPANY: f32 = 11.;
 /// A teammate this near may still come along.
-const COMPANY_COMING: f32 = 40.;
-const REGROUP_GAP_MS: u64 = 15_000;
+const COMPANY_COMING: f32 = 55.;
+const REGROUP_GAP_MS: u64 = 8_000;
 /// Enemies known of within this range are worth watching for.
 const WATCH_RANGE: f32 = 45.;
 const WATCH_STEP: f32 = 1.2;
@@ -252,7 +252,7 @@ impl Brain {
         let habits = self.habits();
         if habits.regroup_ms == 0 || disturbed || self.path.is_empty() || me.now < self.next_regroup_at || me.team.is_none()
             || company(COMPANY) || !company(COMPANY_COMING) || roam.danger(floor) > 0.25 { return false; }
-        if roam.danger(point_along(floor, &self.path, DANGER_LEAD)) < 0.5 { return false; }
+        if roam.danger(point_along(floor, &self.path, DANGER_LEAD)) < 0.35 { return false; }
         self.next_regroup_at = me.now + REGROUP_GAP_MS;
         self.tactics.regroups += 1;
         self.sprinting = false;
@@ -478,7 +478,7 @@ mod tests {
             assert_eq!(brain.path.len(), 1, "it goes on the way it was on");
             true
         };
-        assert!(waits(Difficulty::Medium) && waits(Difficulty::Strong) && !waits(Difficulty::Weak));
+        assert!(waits(Difficulty::Medium) && waits(Difficulty::Strong) && waits(Difficulty::Weak));
     }
 
     #[test]
@@ -505,6 +505,7 @@ mod tests {
         assert!(retreats(Difficulty::Strong, 0.3) >= 12);
         assert!(retreats(Difficulty::Medium, 0.3) >= 5);
         assert_eq!(retreats(Difficulty::Strong, 0.8), 0);
+        assert!(retreats(Difficulty::Weak, 0.2) >= 2);
         assert_eq!(retreats(Difficulty::Weak, 0.3), 0);
     }
 
@@ -521,7 +522,7 @@ mod tests {
             brain.look_out(&Me { team: Some(Team::Alpha), ..me(20_000) }, &world, &roam);
             brain.watch.filter(|_| brain.wary)
         };
-        assert_eq!(watch(Difficulty::Weak), None);
+        assert!(watch(Difficulty::Weak).is_some(), "even weak bots watch nearby known corners");
         let spot = watch(Difficulty::Strong).expect("a strong bot has its weapon up");
         assert!(!collision.blocked(above([-5., 0., -2.], EYE_HEIGHT), spot, Query::Sight), "{spot:?} is not in view");
     }
@@ -539,8 +540,9 @@ mod tests {
         let spot = side(Difficulty::Strong, &roam).unwrap();
         let bearing = (spot[0] - target.1[0]).atan2(spot[2] - target.1[2]);
         assert!(angle_between(bearing, PI).abs() >= PUSH_ANGLE - 0.01, "{spot:?}");
-        assert_eq!(side(Difficulty::Weak, &roam), None);
+        assert!(side(Difficulty::Weak, &roam).is_some(), "weak bots can join a 2-man push");
         roam.push_from(3, Some(Team::Alpha), 9, spot);
+        assert_eq!(side(Difficulty::Weak, &roam), None, "two are enough for a weak bot");
         assert_eq!(side(Difficulty::Medium, &roam), None, "two are enough for a medium bot");
         assert!(side(Difficulty::Strong, &roam).is_some());
     }

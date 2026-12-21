@@ -1635,8 +1635,12 @@ impl Brain {
                             super::Difficulty::Strong => 1.8,
                         }
                     } else { 0. };
+                    let range = distance(self.position, target.position);
+                    // Scale angular aim error gently down past 15 m so bots can contest mid/long-range fights.
+                    let range_scale = if range > 15. { (15. / range).powf(0.45).max(0.55) } else { 1.0 };
                     for axis in 0..2 {
-                        let bound = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress + extra_deg).to_radians();
+                        let base = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress) * range_scale;
+                        let bound = (base + extra_deg).to_radians();
                         target.error[axis] = (self.random.unit() * 2. - 1.) * bound;
                     }
                     target.error_until = now + (difficulty.imperfect_target_duration * 1000.) as u64;

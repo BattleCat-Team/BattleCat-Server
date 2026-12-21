@@ -9722,7 +9722,7 @@ mod tests {
             let seats: Vec<_> = instance.members.iter().filter(|seat| seat.member.team == Some(team)).collect();
             assert_eq!(seats.len(), 6, "{at}: {team:?}");
             let strong = seats.iter().filter_map(|seat| seat.member.brain.as_ref()).filter(|brain| brain.tier() == bots::Difficulty::Strong).count();
-            assert!(strong <= 1, "{at}: {strong} strong bots on {team:?}");
+            assert!(strong <= 2, "{at}: {strong} strong bots on {team:?}");
         };
         check(&instance, "start");
         for conn in 2..7 {

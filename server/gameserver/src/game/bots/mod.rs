@@ -123,7 +123,7 @@ impl Roster {
     }
 
     /// Picks a bot's difficulty for `team`: fixed for explicit presets, or a balanced random mix
-    /// (up to 1 Strong, 2 Medium, 3 Weak per 6-slot team) drawn without replacement.
+    /// (up to 2 Strong, 3 Medium, 1 Weak per 6-slot team) drawn without replacement.
     pub fn difficulty(&mut self, preset: Preset, team: usize, seed: u64) -> Difficulty {
         match preset {
             Preset::Fixed(difficulty) => difficulty,
@@ -132,9 +132,9 @@ impl Roster {
                 x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
                 x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
                 let mixed = (x ^ (x >> 31)) as usize;
-                let rem_s = 1usize.saturating_sub(self.strong[team]);
-                let rem_m = 2usize.saturating_sub(self.medium[team]);
-                let rem_w = 3usize.saturating_sub(self.weak[team]);
+                let rem_s = 2usize.saturating_sub(self.strong[team]);
+                let rem_m = 3usize.saturating_sub(self.medium[team]);
+                let rem_w = 1usize.saturating_sub(self.weak[team]);
                 let total = rem_s + rem_m + rem_w;
                 if total == 0 {
                     return if mixed.is_multiple_of(2) { Difficulty::Medium } else { Difficulty::Weak };
@@ -674,34 +674,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn random_preset_mixes_difficulties_with_at_most_one_strong_bot_per_team() {
-        let mut saw_weak = false;
-        let mut saw_medium = false;
-        let mut saw_strong = false;
-        let mut both_teams_got_strong = false;
+    fn random_preset_mixes_difficulties_with_two_strong_three_medium_one_weak() {
         for match_seed in 0..50u64 {
             let mut roster = Roster::default();
-            let mut strong_counts = [0usize; 2];
+            let mut counts = [[0usize; 3]; 2];
             for slot in 0..12u64 {
                 let team = (slot % 2) as usize;
                 let d = roster.difficulty(Preset::Random, team, match_seed * 100 + slot);
-                match d {
-                    Difficulty::Weak => saw_weak = true,
-                    Difficulty::Medium => saw_medium = true,
-                    Difficulty::Strong => {
-                        saw_strong = true;
-                        strong_counts[team] += 1;
-                    }
-                }
+                counts[team][d as usize] += 1;
             }
-            assert!(strong_counts[0] <= 1, "team 0 had {} strong bots", strong_counts[0]);
-            assert!(strong_counts[1] <= 1, "team 1 had {} strong bots", strong_counts[1]);
-            if strong_counts[0] == 1 && strong_counts[1] == 1 {
-                both_teams_got_strong = true;
+            for team in 0..2 {
+                assert_eq!(counts[team], [1, 3, 2], "team {team} expected [1 weak, 3 medium, 2 strong]");
             }
         }
-        assert!(saw_weak && saw_medium && saw_strong && both_teams_got_strong,
-            "expected all difficulties and independent per-team strong cap");
     }
 
     #[test]
