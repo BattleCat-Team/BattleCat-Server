@@ -2315,9 +2315,8 @@ impl Instance {
             let player = &mut member.gameplay.as_mut().expect("a shooter plays").player;
             let streak = if player.alive() {
                 player.streak += 1;
-                if player.applied.is_some_and(|applied| member.build.revved.contains_key(&applied.faction)) && !hit.melee
-                    && (member.build.combat.weapons.contains_key(&weapon) || member.build.projectile_weapons.contains_key(&weapon)) {
-                    player.revved_kills = player.revved_kills.saturating_add(1);
+                if !hit.melee && (member.build.combat.weapons.contains_key(&weapon) || member.build.projectile_weapons.contains_key(&weapon)) {
+                    player.count_revved_kills(member.build, 1);
                 }
                 member.stats.longest_streak = member.stats.longest_streak.max(player.streak);
                 player.streak

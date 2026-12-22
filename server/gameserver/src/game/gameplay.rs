@@ -619,6 +619,7 @@ impl Gameplay {
                             let record_stats = stations.inside_classic();
                             echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
                                 ids, server_clock, player.snapshot_clock(build, server_clock)));
+                            player.count_revved_kills(build, stations.targets.take_kills());
                             if let Some(horde) = stations.horde.as_mut() {
                                 echoes.extend(horde.on_shot(build, action, rounds, bonus, popup, ids, server_clock, player.snapshot_clock(build, server_clock)));
                             }

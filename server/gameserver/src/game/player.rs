@@ -464,6 +464,13 @@ impl Player {
         frames
     }
 
+    /// Kills with a weapon raise the Rev Meter of a faction that has one.
+    pub(super) fn count_revved_kills(&mut self, build: &Build, kills: u32) {
+        if self.applied.is_some_and(|applied| build.revved.contains_key(&applied.faction)) {
+            self.revved_kills = self.revved_kills.saturating_add(kills);
+        }
+    }
+
     /// The Rev Meter's rate-of-fire bonus for the held weapon, for the server's cadence check. The client's
     /// talent script applies this bonus and the reload bonus itself from the kills it is told about: bonuses
     /// replicated on top of that add up, and doubled both.

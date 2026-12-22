@@ -9,6 +9,8 @@ use super::{actions::{ProjectileRay, WeaponAction}, damage_feedback, data_storag
 pub struct Targets {
     targets: Vec<Target>,
     stats: Stats,
+    /// Targets shot down since the last `take_kills`.
+    kills: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +101,8 @@ impl Targets {
         frames
     }
 
+    pub fn take_kills(&mut self) -> u32 { std::mem::take(&mut self.kills) }
+
     /// Called only for a new, inventory-accepted shot that consumed ammunition.
     pub fn on_shot(&mut self, build: &Build, action: &WeaponAction, rounds: i32, bonus: CombatBonus,
         record_stats: bool, popup: &mut score_feedback::Popup, ids: &mut IdTable, now: u64, clock: i64) -> Vec<u8> {
@@ -132,8 +136,15 @@ impl Targets {
             let previous = target.health.ceil() as i32;
             let applied_damage = damage.min(target.health);
             target.health = (target.health - damage).max(0.);
-            frames.extend(events::health_snapshot(build, target.entity, clock, target.health.ceil() as i32, ids));
             let origin = ray.origin.unwrap();
+            if target.health == 0. {
+                // As for a soldier: the client's kill listeners, such as Highwaymen's Rev Meter, need the killer.
+                self.kills += 1;
+                frames.extend(damage_feedback::KillSync { victim: target.entity, attacker: super::world::LOCAL_PLAYER,
+                    weapon: action.item_type, clock, position: target.definition.spawn.position }.message(build, ids));
+            } else {
+                frames.extend(events::health_snapshot(build, target.entity, clock, target.health.ceil() as i32, ids));
+            }
             frames.extend(damage_feedback::Hit {
                 source: super::world::LOCAL_PLAYER, target: target.entity, weapon: action.item_type,
                 origin, position: std::array::from_fn(|axis| origin[axis] + fraction * (ray.end[axis] - origin[axis])),
@@ -347,6 +358,10 @@ mod tests {
                 if index == 3 { assert!(damage < 12., "lethal damage is limited to remaining health"); }
             }
             assert_eq!(notifications, 1);
+            let killed = damage_feedback::KillSync { victim: targets.targets[0].entity, attacker: LOCAL_PLAYER, weapon: action.item_type,
+                clock: now as i64, position: targets.targets[0].definition.spawn.position }.message(season3(), &mut ids);
+            assert_eq!(frames.windows(killed.len()).any(|window| window == killed), index == 3, "the lethal hit names the killer");
+            assert_eq!(targets.take_kills(), u32::from(index == 3));
             if index == 3 {
                 let kill = score_feedback::Record { streak: 0, kill_assist: false, savior: false, objective: None, target: targets.targets[0].entity,
                     source: season3().event_sources.headshot_kill, clock: now as i64 };
