@@ -12,7 +12,7 @@ mod data_storage;
 mod damage_feedback;
 mod score_feedback;
 mod events;
-mod input;
+pub(crate) mod input;
 pub mod instance;
 mod inventory;
 pub mod loadout;
@@ -61,7 +61,7 @@ use serde_json::json;
 use crate::backend::{PlayerData, Slot, outfit_key};
 use crate::build::Build;
 use crate::eventlog::EventLog;
-use crate::session::Outgoing;
+use crate::session::Reply;
 use crate::tickets::Admission;
 use crate::wire::{Id, IdTable, Message, hex};
 
@@ -172,6 +172,10 @@ pub struct Member {
     latency: Arc<plausibility::Latency>,
     /// Set once the client signals reliable-stream input mode (via BCZ4), suppressing redundant `inputReceipt` frames.
     no_receipts: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the client takes other players' movement in packets (`netcode`).
+    packets: bool,
+    /// Actions of this player that arrived after newer movement; they go with the next records other players get.
+    late_actions: Vec<(u16, actions::Echo)>,
     /// Per-window netcode telemetry counters when `NetcodeDebug=true`.
     netcode: plausibility::NetcodeStats,
     /// Session time at which the match began (the first loadout); its played time sets a new time left.
@@ -292,7 +296,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), no_receipts: Arc::default(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
+            latency: Arc::default(), no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -304,6 +308,11 @@ impl Member {
 
     pub fn with_no_receipts(mut self, no_receipts: Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.no_receipts = no_receipts;
+        self
+    }
+
+    pub fn with_packets(mut self, packets: bool) -> Self {
+        self.packets = packets;
         self
     }
 
@@ -496,7 +505,7 @@ impl Member {
 
     fn match_plan(&self) -> Option<match_world::Plan> { self.gameplay.as_ref()?.plan }
 
-    fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Outgoing {
+    fn match_state(&mut self, snapshot: &match_world::Snapshot) -> Reply {
         use match_info::GameModeState::*;
         if matches!(self.join_selection, Some(JoinSelection::Opening { .. })) {
             if matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) { return ("match-state", Vec::new()); }
@@ -555,7 +564,7 @@ impl Member {
     /// Lets a joining player follow the match, at `current`, once their selection is open. Before InGame the match's
     /// states would close it, so they follow after their placement. A client whose world UI was not listening yet
     /// gets the selection again.
-    fn join_match(&mut self, current: &match_world::Snapshot) -> Option<Outgoing> {
+    fn join_match(&mut self, current: &match_world::Snapshot) -> Option<Reply> {
         let Some(JoinSelection::Opening { resend }) = self.join_selection else { return None };
         let (now, gameplay) = (self.server_clock(), self.gameplay.as_ref()?);
         let opened = gameplay.player.loadout.is_some();
@@ -727,7 +736,7 @@ impl Member {
     }
 
     /// The client reports its own agent's state bits; the other members see them on its soldier.
-    fn on_agent_report(&mut self, event: &ClientEvent) -> Option<Outgoing> {
+    fn on_agent_report(&mut self, event: &ClientEvent) -> Option<Reply> {
         match agent_state::report(&event.message.body, world::LOCAL_PLAYER) {
             Ok(Some(state)) => {
                 self.state.merge(state);
@@ -748,7 +757,7 @@ impl Member {
     }
 
     /// Advances the player's time-driven world state.
-    pub fn tick(&mut self, server_clock: u64) -> Option<Outgoing> {
+    pub fn tick(&mut self, server_clock: u64) -> Option<Reply> {
         let gameplay = self.gameplay.as_mut()?;
         let mut frames = gameplay.tick(self.build, &mut self.ids, server_clock);
         if self.brain.is_some() {
@@ -772,7 +781,7 @@ impl Member {
         None
     }
 
-    pub fn confirm(&mut self, choice: Choice) -> Outgoing {
+    pub fn confirm(&mut self, choice: Choice) -> Reply {
         match choice {
             Choice::Booster { store, activation } => {
                 self.player.boosters = activation.remaining;
@@ -844,7 +853,7 @@ impl Member {
     }
 
     /// Handles one client event; `server_clock` is the session time in milliseconds.
-    pub fn handle(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    pub fn handle(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let events = &self.build.events;
         let opcode = event.message.opcode;
         if opcode == events.input_batch && self.gameplay.is_some() {
@@ -960,7 +969,7 @@ impl Member {
     }
 
     /// The camera must lie at the player's eyes, within the tolerance shots get for their origin.
-    fn on_camera_info(&mut self, event: &ClientEvent, event_id: u16) -> Option<Outgoing> {
+    fn on_camera_info(&mut self, event: &ClientEvent, event_id: u16) -> Option<Reply> {
         let info = match skills::camera::CameraInfo::parse(&event.message.body, world::LOCAL_PLAYER) {
             Ok(info) => info,
             Err(error) => return self.rejected(event, error),
@@ -973,7 +982,7 @@ impl Member {
         Some(("camera-validated", frames))
     }
 
-    fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    fn on_skill_start(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         match skills::StartRequest::parse(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) => {
                 let reply = self.gameplay.as_mut()?.player.on_skill_start(self.build, &request, &mut self.ids, server_clock);
@@ -987,7 +996,7 @@ impl Member {
         }
     }
 
-    fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    fn on_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let previous = self.gameplay.as_ref()?.player.input;
         let origin = self.input_origin();
         let reply = self.on_practice_input(event, server_clock);
@@ -1007,13 +1016,14 @@ impl Member {
         }
     }
 
-    fn on_practice_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    fn on_practice_input(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let practice = self.gameplay.as_mut()?;
         let before = practice.player.character();
         let previous_origin = practice.player.clock_origin();
         let suspicion = (practice.rejected_shots, practice.implausible_moves);
         let suppress_receipts = self.no_receipts.load(std::sync::atomic::Ordering::Relaxed);
-        match practice.on_input_opts(self.build, &event.message.body, &mut self.ids, server_clock, suppress_receipts) {
+        match practice.on_input_opts(self.build, &event.message.body, &mut self.ids, server_clock, suppress_receipts,
+            event.stream_type == crate::netcode::PACKET_INPUT) {
             Ok(reply) => {
                 if (practice.rejected_shots, practice.implausible_moves) != suspicion {
                     self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,
@@ -1037,7 +1047,7 @@ impl Member {
         }
     }
 
-    fn on_player_ready(&mut self, server_clock: u64) -> Option<Outgoing> {
+    fn on_player_ready(&mut self, server_clock: u64) -> Option<Reply> {
         if self.ready {
             // A menu reload can clear the server-ready confirmation after the first reply.
             return (self.world.kind == WorldKind::Menu).then(|| ("enter-world", events::enter_world(self.build)));
@@ -1106,7 +1116,7 @@ impl Member {
         items.iter().any(|item| self.player.challenge_locked.contains(item)).then_some("loadout contains a locked challenge reward")
     }
 
-    fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let selected = loadout::selected(&event.message.body, self.build.custom_loadouts.count).map(|selection| match selection {
             // A client in a running match names its first loadout as one for the next respawn.
             Some(Selection::OnRespawn(loadout)) if self.join_selection.is_some() => Some(Selection::Now(loadout)),
@@ -1149,7 +1159,7 @@ impl Member {
     }
 
     /// The client requests a respawn; the server chooses its position.
-    fn on_exit_afterlife(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Outgoing> {
+    fn on_exit_afterlife(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         match ExitAfterlife::request(&event.message.body, world::LOCAL_PLAYER) {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
@@ -1187,7 +1197,7 @@ impl Member {
         }
     }
 
-    fn rejected(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Outgoing> {
+    fn rejected(&self, event: &ClientEvent, error: anyhow::Error) -> Option<Reply> {
         self.log.event("client-event-error", json!({"conn": self.conn, "type": event.stream_type,
             "delimiter": event.message.opcode, "error": format!("{error:#}")}));
         None

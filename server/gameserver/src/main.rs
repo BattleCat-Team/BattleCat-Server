@@ -19,6 +19,7 @@ mod game;
 #[cfg(test)]
 mod golden_tests;
 mod keel;
+mod netcode;
 mod peer;
 mod proxy;
 mod session;

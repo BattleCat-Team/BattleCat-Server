@@ -17,7 +17,7 @@ use crate::eventlog::EventLog;
 use crate::wire::hex;
 
 pub use endpoint::{ALPN, server_endpoint};
-pub use streams::{KeepOpen, open_typed_bi};
+pub use streams::{KeepOpen, datagram, datagram_payload, open_typed_bi, open_unreliable};
 
 const MAX_LOGGED_BYTES: usize = 16 * 1024;
 
@@ -41,7 +41,9 @@ pub async fn serve_connection(incoming: quinn::Incoming, build: &'static Build, 
         .map(|protocol| String::from_utf8_lossy(&protocol).into_owned());
     log.event("connected", json!({"conn": id, "remote": remote, "alpn": alpn, "build": build.name,
         "maxDatagram": connection.max_datagram_size()}));
-    tokio::spawn(crate::session::run(connection.clone(), build, server.clone()));
+    // The session takes the datagrams once it uses them.
+    let (datagrams, received) = tokio::sync::mpsc::channel(1024);
+    tokio::spawn(crate::session::run(connection.clone(), received, build, server.clone()));
 
     loop {
         tokio::select! {
@@ -60,8 +62,11 @@ pub async fn serve_connection(incoming: quinn::Incoming, build: &'static Build, 
                 Err(error) => { closed(log, id, error); break; }
             },
             datagram = connection.read_datagram() => match datagram {
-                Ok(bytes) => log.event("datagram", json!({"conn": id, "bytes": bytes.len(),
-                    "hex": hex::encode(&bytes[..bytes.len().min(MAX_LOGGED_BYTES)])})),
+                // A full queue loses a datagram, as the network may.
+                Ok(bytes) => if let Err(tokio::sync::mpsc::error::TrySendError::Closed(bytes)) = datagrams.try_send(bytes.to_vec()) {
+                    log.event("datagram", json!({"conn": id, "bytes": bytes.len(),
+                        "hex": hex::encode(&bytes[..bytes.len().min(MAX_LOGGED_BYTES)])}));
+                },
                 Err(error) => { closed(log, id, error); break; }
             },
         }

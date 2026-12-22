@@ -41,6 +41,8 @@ impl<'a> Writer<'a> {
         self.buf
     }
 
+    pub fn len(&self) -> usize { self.buf.len() }
+
     pub fn into_message(self, opcode: u16) -> Vec<u8> {
         super::message(opcode, &self.buf)
     }
@@ -72,6 +74,8 @@ impl<'a> Writer<'a> {
 
     /// Panics for an ID missing from the table: it must have been announced first.
     pub fn id(&mut self, id: Id) {
+        #[cfg(test)]
+        if id.high >= RECORDED { return self.u64(id.low); }
         match self.ids {
             Some(table) => {
                 let index = table.index(id).unwrap_or_else(|| panic!("{id:?} is not in the ID table"));
@@ -130,11 +134,17 @@ pub struct Reader<'a> {
     offset: usize,
     bool_byte: u8,
     bool_bit: u8,
+    /// Reads what a server wrote about this soldier: IDs are indexes there, and stay so when written again.
+    #[cfg(test)]
+    pub recorded: Option<u32>,
 }
+
+#[cfg(test)]
+pub const RECORDED: u64 = u64::MAX - 1;
 
 impl<'a> Reader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, offset: 0, bool_byte: 0, bool_bit: 8 }
+        Self { data, offset: 0, bool_byte: 0, bool_bit: 8, #[cfg(test)] recorded: None }
     }
 
     pub fn varint(&mut self) -> anyhow::Result<u64> {
@@ -209,6 +219,11 @@ impl<'a> Reader<'a> {
     }
 
     pub fn raw_id(&mut self) -> anyhow::Result<Id> {
+        #[cfg(test)]
+        if let Some(soldier) = self.recorded {
+            let low = self.varint()?;
+            return Ok(Id { high: RECORDED + u64::from(low == u64::from(soldier)), low });
+        }
         let high = self.varint()?;
         Ok(Id { high, low: self.varint()? })
     }

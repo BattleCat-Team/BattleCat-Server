@@ -18,11 +18,38 @@ use crate::game::connection::Connection;
 use crate::game::world::{World, WorldKind};
 use crate::game::{Choice, ClientEvent, Input, Member, instance};
 use crate::keel::{self, KeepOpen, handshake::GameStream};
+use crate::netcode;
 use crate::tickets::Admission;
 use crate::wire::{FrameReader, IdTable, Message, hex, lz4};
 
-/// A named server event frame queued for stream 2 (the name only labels the log).
-pub type Outgoing = (&'static str, Vec<u8>);
+/// A named event for one client (the name only labels the log).
+pub type Reply = (&'static str, Vec<u8>);
+
+/// A named event queued for a client, with what the packets (`netcode`) need to know about it.
+pub type Outgoing = (&'static str, Frames);
+
+/// The frames of an event for stream 2.
+#[derive(Debug, Clone, Default)]
+pub struct Frames {
+    pub bytes: Vec<u8>,
+    /// The movement the frames hold after the first `announced` bytes. It goes in a packet instead where the client
+    /// takes those.
+    pub movement: Option<Box<netcode::Movement>>,
+    pub announced: usize,
+    pub note: Option<netcode::Note>,
+}
+
+impl From<Vec<u8>> for Frames {
+    fn from(bytes: Vec<u8>) -> Self { Self { bytes, ..Self::default() } }
+}
+
+impl std::ops::Deref for Frames {
+    type Target = Vec<u8>;
+    fn deref(&self) -> &Vec<u8> { &self.bytes }
+}
+
+mod packets;
+use packets::Packets;
 
 const RUNTIME_STREAMS: [u16; 3] = [2, 3, 4];
 const QUEUE_CAPACITY: usize = 32;
@@ -42,10 +69,10 @@ fn stream_lz4_enabled() -> bool {
     !matches!(std::env::var("XD_STREAM_LZ4").ok().as_deref(), Some("0" | "false" | "FALSE"))
 }
 
-pub async fn run(connection: quinn::Connection, build: &'static Build, server: Arc<Server>) {
+pub async fn run(connection: quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: Arc<Server>) {
     let conn = connection.stable_id();
     let mut match_lease = None;
-    if let Err(error) = serve(&connection, build, &server, &mut match_lease).await {
+    if let Err(error) = serve(&connection, datagrams, build, &server, &mut match_lease).await {
         server.log.event("session-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
     }
     server.sessions.unregister(conn);
@@ -75,12 +102,12 @@ fn path_report(conn: usize, before: &quinn::ConnectionStats, now: &quinn::Connec
         "cwnd": path.cwnd, "mtu": path.current_mtu})
 }
 
-async fn serve(connection: &quinn::Connection, build: &'static Build, server: &Arc<Server>,
+async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: &Arc<Server>,
     match_lease: &mut Option<(String, String)>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
-    let (join, supports_bcz4) = game_stream.accept_join(build).await?;
+    let (join, support) = game_stream.accept_join(build).await?;
     let (admission, verified) = match &server.matchmaking_key {
         Some(key) => {
             let admission = Admission::verify(build, &join, key)?;
@@ -125,7 +152,11 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     let member = Member::new(build, world, IdTable::default(), admission, log.clone(), conn, config.practice, player, playlists);
     let latency = Arc::new(crate::game::plausibility::Latency::default());
     let no_receipts = Arc::new(AtomicBool::new(false));
-    let member = member.with_latency(latency.clone()).with_no_receipts(no_receipts.clone());
+    let use_lz4 = stream_lz4_enabled() && support.bcz4;
+    let features = if use_lz4 && support.packets && build.codec == crate::build::Codec::Season3 && connection.max_datagram_size().is_some() {
+        netcode::Features::enabled()
+    } else { netcode::Features::default() };
+    let member = member.with_latency(latency.clone()).with_no_receipts(no_receipts.clone()).with_packets(features.movement);
     let member = match plan { Some(plan) => member.with_match(plan), None => member };
     let capacity = plan.map_or_else(|| if world.kind == WorldKind::Practice { config.practice.players_per_world } else { 1 }, |p| p.capacity);
     let (instance, instance_inputs, bootstrap) = server.instances.join(world.kind, capacity, member, outgoing, log.clone()).await?;
@@ -198,7 +229,10 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
     if let Some(token) = issued_token { tasks.spawn(refresh_token(server.proxy.clone(), game_session, token)); }
 
     let mut outgoing_queue = Some(outgoing_queue);
-    let use_lz4 = stream_lz4_enabled() && supports_bcz4;
+    let (mut packets, mut incoming) = if features.any() {
+        let (packets, incoming) = packets::open(connection, datagrams, features, build);
+        (Some(packets), Some(incoming))
+    } else { (None, None) };
     for stream_type in RUNTIME_STREAMS {
         let mut stream = keel::open_typed_bi(connection, stream_type).await?;
         let stream_id = u64::from(stream.send.id());
@@ -210,6 +244,7 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
                 let mut enc = lz4::StreamEncoder::default();
                 let mut buf = Vec::with_capacity(lz4::MAGIC.len() + bootstrap.len());
                 buf.extend_from_slice(&lz4::MAGIC);
+                if features.any() { lz4::control(&features.hello(), &mut buf); }
                 enc.encode(&bootstrap, &mut buf);
                 s2c_encoder = Some(enc);
                 encoded_bootstrap = buf;
@@ -229,13 +264,13 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
         // Stream 2 carries the server events; the other send halves only stay open.
         let unused_send = match outgoing_queue.take() {
             Some(queue) => {
-                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take(), s2c_encoder));
+                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take(), s2c_encoder, packets.take().filter(|_| features.any())));
                 None
             }
             None => Some(send),
         };
         let reader = RuntimeStream { conn, stream_type, connection: connection.clone(), recv, no_receipts: no_receipts.clone(),
-            _keep_open: keep_open, _unused_send: unused_send };
+            packets: if stream_type == 4 { incoming.take() } else { None }, _keep_open: keep_open, _unused_send: unused_send };
         tasks.spawn(read_events(reader, events.clone(), log.clone()));
         if stream_type == 2 && !config.secondary_stream_delay.is_zero() {
             log.event("secondary-runtime-stream-delay", json!({"conn": conn,
@@ -243,6 +278,14 @@ async fn serve(connection: &quinn::Connection, build: &'static Build, server: &A
             tokio::time::sleep(config.secondary_stream_delay).await;
         }
     }
+    // The client takes packets once this stream exists; its own stream carries nothing else.
+    let _packet_stream = if features.any() {
+        let mut stream = keel::open_unreliable(connection, netcode::STREAM_TYPE).await?;
+        stream.send.write_all(&RUNTIME_STREAM_ANNOUNCEMENT).await.context("announce the packet stream")?;
+        log.event("packet-stream-opened", json!({"conn": conn, "streamId": u64::from(stream.send.id()), "movement": features.movement,
+            "input": features.input, "compact": features.compact, "rounded": features.rounded, "maxDatagram": connection.max_datagram_size()}));
+        Some(stream)
+    } else { None };
     drop(events);
     tokio::select! {
         result = game_stream.drain() => result,
@@ -384,13 +427,15 @@ async fn save(connection: &Connection, request: anyhow::Result<Choice>, server: 
 /// QUIC writes (and compresses better) without delaying combat or lifecycle events.
 const COALESCE_WINDOW: Duration = Duration::from_millis(6);
 const COALESCE_FLUSH_BYTES: usize = 1000;
+/// How long the last movement may stay unconfirmed when nothing follows it.
+const PROBE_AFTER: Duration = Duration::from_millis(200);
 
 fn is_coalesceable(name: &str) -> bool {
     matches!(name, "remote-input" | "practice-input-checkpoint")
 }
 
 async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
-    progress: Option<tokio::sync::watch::Sender<&'static str>>, mut encoder: Option<lz4::StreamEncoder>) {
+    progress: Option<tokio::sync::watch::Sender<&'static str>>, mut encoder: Option<lz4::StreamEncoder>, mut packets: Option<Packets>) {
     let mut batch = Vec::with_capacity(WRITE_BATCH);
     let mut pending = Vec::with_capacity(WRITE_BATCH);
     let mut bytes = Vec::new();
@@ -399,9 +444,26 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
     // The longest a write waited for the transport, and the most events left waiting behind one.
     let (mut slowest_write, mut backlog) = (Duration::ZERO, 0usize);
     let mut last_report = Instant::now();
-    while queue.recv_many(&mut batch, WRITE_BATCH).await != 0 {
+    loop {
+        let mut probe = false;
+        // News from the client can call for a packet by itself: actions that were lost go again at once.
+        let received = match &packets {
+            Some(link) => tokio::select! {
+                received = queue.recv_many(&mut batch, WRITE_BATCH) => Some(received),
+                () = link.news() => None,
+                // Nothing followed the last movement, so nothing told yet whether it arrived.
+                () = tokio::time::sleep(PROBE_AFTER), if link.waits() => { probe = true; None }
+            },
+            None => Some(queue.recv_many(&mut batch, WRITE_BATCH).await),
+        };
+        if received == Some(0) { break; }
+        if let Some(link) = &mut packets && received.is_none() {
+            link.take_news();
+            if probe { link.probe(); }
+            if link.is_empty() { continue; }
+        }
         bytes.clear();
-        let mut flush_now = false;
+        let mut flush_now = received.is_none();
         for (name, frames) in batch.drain(..) {
             if !is_coalesceable(name) { flush_now = true; }
             bytes.extend_from_slice(&frames);
@@ -425,7 +487,11 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
                 }
             }
         }
-        let payload: &[u8] = if let Some(enc) = &mut encoder {
+        let payload: &[u8] = if let (Some(link), Some(enc)) = (&mut packets, &mut encoder) {
+            wire.clear();
+            link.write(&pending, enc, &mut wire, &log);
+            &wire
+        } else if let Some(enc) = &mut encoder {
             wire.clear();
             enc.encode(&bytes, &mut wire);
             &wire
@@ -433,7 +499,7 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
             &bytes
         };
         let started = Instant::now();
-        if let Err(error) = send.write_all(payload).await {
+        if !payload.is_empty() && let Err(error) = send.write_all(payload).await {
             log.event("runtime-stream-error", json!({"conn": conn, "type": 2, "error": error.to_string()}));
             return;
         }
@@ -445,7 +511,7 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
         if last_report.elapsed() >= NETWORK_REPORT_INTERVAL {
             log.event("s2c-wire-stats", json!({"conn": conn, "rawBytes": total_raw, "wireBytes": total_wire,
                 "writes": writes, "lz4": encoder.is_some(), "maxWriteMs": slowest_write.as_millis() as u64,
-                "maxBacklog": backlog}));
+                "maxBacklog": backlog, "packets": packets.as_mut().map(Packets::statistics)}));
             (total_raw, total_wire, writes) = (0, 0, 0);
             (slowest_write, backlog) = (Duration::ZERO, 0);
             last_report = Instant::now();
@@ -475,6 +541,7 @@ struct RuntimeStream {
     stream_type: u16,
     recv: quinn::RecvStream,
     no_receipts: Arc<AtomicBool>,
+    packets: Option<packets::Incoming>,
     _keep_open: KeepOpen,
     _unused_send: Option<quinn::SendStream>,
 }
@@ -490,7 +557,19 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
     let (mut total_wire, mut total_raw) = (0u64, 0u64);
     let mut last_report = Instant::now();
     loop {
-        let chunk = match stream.recv.read_chunk(64 * 1024, true).await {
+        let read = match &mut stream.packets {
+            // The stream first: a datagram in the same UDP packet was sent after it.
+            Some(packets) => tokio::select! {
+                biased;
+                chunk = stream.recv.read_chunk(64 * 1024, true) => chunk,
+                Some(datagram) = packets.datagrams.recv() => {
+                    if let Some(frame) = packets.datagram(conn, &datagram, &log) && !deliver(conn, netcode::PACKET_INPUT, frame, &stream.connection, &events, &log).await { return; }
+                    continue;
+                }
+            },
+            None => stream.recv.read_chunk(64 * 1024, true).await,
+        };
+        let chunk = match read {
             Ok(Some(chunk)) => chunk,
             Ok(None) => {
                 log.event("runtime-stream-finished", json!({"conn": conn, "streamId": stream_id, "type": stream_type}));
@@ -518,7 +597,7 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
             if !probe_done && magic_probe.len() == lz4::MAGIC.len() {
                 probe_done = true;
                 magic_probe.clear();
-                decoder = Some(lz4::StreamDecoder::default());
+                decoder = Some(lz4::StreamDecoder::with_controls(stream.packets.is_some()));
                 stream.no_receipts.store(true, Ordering::Relaxed);
                 log.event("c2s-lz4-enabled", json!({"conn": conn, "type": stream_type}));
             }
@@ -532,7 +611,22 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
                 return;
             }
             total_raw += decoded.len() as u64;
-            frames.push(&decoded);
+            let mut at = 0;
+            for (place, packet) in std::mem::take(&mut dec.controls) {
+                frames.push(&decoded[at..place]);
+                at = place;
+                if !deliver_all(conn, stream_type, &mut frames, &stream.connection, &events, &log).await { return; }
+                match stream.packets.as_mut().expect("controls need packets").ordered(&packet) {
+                    Ok(None) => {}
+                    Ok(Some(frame)) => if !deliver(conn, netcode::PACKET_INPUT, frame, &stream.connection, &events, &log).await { return; },
+                    Err(error) => {
+                        log.event("client-event-error", json!({"conn": conn, "type": stream_type, "error": format!("packet: {error:#}")}));
+                        stream.connection.close(0u32.into(), b"invalid movement packet");
+                        return;
+                    }
+                }
+            }
+            frames.push(&decoded[at..]);
         } else if probe_done {
             total_raw += incoming.len() as u64;
             frames.push(incoming);
@@ -543,28 +637,34 @@ async fn read_events(mut stream: RuntimeStream, events: Sender<Input>, log: Even
             (total_wire, total_raw) = (0, 0);
             last_report = Instant::now();
         }
-        loop {
-            let frame = match frames.next_frame() {
-                Ok(Some(frame)) => frame,
-                Ok(None) => break,
-                Err(error) => {
-                    log.event("client-event-error", json!({"conn": conn, "type": stream_type, "error": format!("{error:#}")}));
-                    stream.connection.close(0u32.into(), b"invalid runtime frame");
-                    return;
-                }
-            };
-            let message = Message::parse(&frame);
-            log.event("client-event", json!({"conn": conn, "type": stream_type, "hex": hex::encode(&frame),
-                "delimiter": message.as_ref().ok().map(|m| m.opcode)}));
-            let Ok(message) = message else {
-                stream.connection.close(0u32.into(), b"invalid runtime message");
-                return;
-            };
-            if events.send(Input::Client(ClientEvent { stream_type, frame, message })).await.is_err() {
-                return;
+        if !deliver_all(conn, stream_type, &mut frames, &stream.connection, &events, &log).await { return; }
+    }
+}
+
+/// Passes on every complete frame; false when the session is over.
+async fn deliver_all(conn: usize, stream_type: u16, frames: &mut FrameReader, connection: &quinn::Connection, events: &Sender<Input>, log: &EventLog) -> bool {
+    loop {
+        match frames.next_frame() {
+            Ok(Some(frame)) => if !deliver(conn, stream_type, frame, connection, events, log).await { return false; },
+            Ok(None) => return true,
+            Err(error) => {
+                log.event("client-event-error", json!({"conn": conn, "type": stream_type, "error": format!("{error:#}")}));
+                connection.close(0u32.into(), b"invalid runtime frame");
+                return false;
             }
         }
     }
+}
+
+async fn deliver(conn: usize, stream_type: u16, frame: Vec<u8>, connection: &quinn::Connection, events: &Sender<Input>, log: &EventLog) -> bool {
+    let message = Message::parse(&frame);
+    log.event("client-event", json!({"conn": conn, "type": stream_type, "hex": hex::encode(&frame),
+        "delimiter": message.as_ref().ok().map(|m| m.opcode)}));
+    let Ok(message) = message else {
+        connection.close(0u32.into(), b"invalid runtime message");
+        return false;
+    };
+    events.send(Input::Client(ClientEvent { stream_type, frame, message })).await.is_ok()
 }
 
 #[cfg(test)]

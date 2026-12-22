@@ -5,6 +5,8 @@ use anyhow::{Context, bail, ensure};
 
 use crate::build::{Build, Codec};
 use crate::content::{self, Spawn};
+use crate::netcode::Movement;
+use crate::wire::compact::{movement as compact, native};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, DashAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
@@ -31,6 +33,8 @@ pub struct Record {
 #[derive(Debug, Default, PartialEq)]
 pub struct Batch {
     pub records: Vec<Record>,
+    /// The batch's own newest record in S3, also when newer input came before it.
+    pub own: Option<Checkpoint>,
     /// Every received record, including retransmissions already retired from prediction.
     pub received_sequences: Vec<i32>,
     /// Native positions keyed by input sequence: world coordinates in S2, offsets in S3.
@@ -242,6 +246,7 @@ fn decode_season3(build: &Build, body: &[u8], player: Id, latest: Option<Checkpo
         r.byte()?; // Record tag.
         batch.states.push(state);
         batch.received_sequences.push(sequence);
+        if batch.own.is_none_or(|own| sequence > own.sequence) { batch.own = Some(Checkpoint { sequence, clock }); }
         if newest.is_none_or(|newest| sequence > newest.sequence && clock >= newest.clock) {
             if let Some(position) = position { batch.positions.push((sequence, position)); }
             if let Some(heading) = heading { batch.headings.push((sequence, heading)); }
@@ -260,6 +265,8 @@ pub struct Relayed {
     codec: Codec,
     /// The batch's base clock as sent.
     base: Vec<u8>,
+    /// What was added to the sender's positions.
+    origin: [f32; 3],
     records: Vec<RelayedRecord>,
 }
 
@@ -351,6 +358,16 @@ impl Relayed {
         }
     }
 
+    /// Puts actions that arrived after newer movement in front of this batch's own.
+    pub fn lead_with(&mut self, late: &mut Vec<(u16, Echo)>) {
+        if late.is_empty() { return; }
+        let Some(record) = self.records.first_mut() else { return };
+        let actions = record.actions.get_or_insert_with(Vec::new);
+        let most = late.len().min(usize::from(u8::MAX) - actions.len().min(usize::from(u8::MAX)));
+        actions.splice(..0, late.drain(..most));
+        record.head[0] |= native::ACTIONS;
+    }
+
     /// The batch as one receiver sees it; actions naming an ID without a counterpart there are left out.
     pub fn translated(&self, translate: impl Fn(Id) -> Option<Id>) -> Relayed {
         let records = self.records.iter().map(|record| RelayedRecord {
@@ -358,7 +375,7 @@ impl Relayed {
                 .filter_map(|(index, echo)| Some((*index, echo.translated(&translate)?))).collect()),
             ..record.clone()
         }).collect();
-        Relayed { codec: self.codec, base: self.base.clone(), records }
+        Relayed { base: self.base.clone(), records, ..*self }
     }
 
     /// The records this receiver can play next, each with its trailing playback byte; None when
@@ -374,7 +391,7 @@ impl Relayed {
             let byte = playback.play(&record)?;
             Some((record, byte))
         }).collect();
-        (!records.is_empty()).then(|| Played { codec: self.codec, base: self.base.clone(), records })
+        (!records.is_empty()).then(|| Played { codec: self.codec, base: self.base.clone(), origin: self.origin, seed: playback.seed, records })
     }
 }
 
@@ -388,6 +405,8 @@ impl Relayed {
 /// DELTA-42. S3 reconstructs a missing first base from the owner's received state history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Playback {
+    /// The sequence playback started after.
+    seed: i32,
     newest: i32,
     /// The first complete record this receiver was sent.
     first: Option<i32>,
@@ -396,7 +415,7 @@ pub struct Playback {
 impl Playback {
     /// Playback that continues after `sequence`, the soldier's creation seed (+888).
     pub fn after(sequence: i32) -> Self {
-        Self { newest: sequence, first: None }
+        Self { seed: sequence, newest: sequence, first: None }
     }
 
     fn play(&mut self, record: &RelayedRecord) -> Option<u8> {
@@ -419,6 +438,8 @@ impl Playback {
 pub struct Played {
     codec: Codec,
     base: Vec<u8>,
+    origin: [f32; 3],
+    seed: i32,
     records: Vec<(RelayedRecord, u8)>,
 }
 
@@ -426,6 +447,17 @@ impl Played {
     /// IDs the actions reference; they must be in the receiver's table first.
     pub fn ids(&self) -> Vec<Id> {
         self.records.iter().flat_map(|(record, _)| record.actions.iter().flatten()).flat_map(|(_, echo)| echo.ids()).collect()
+    }
+
+    /// The same records for the datagram format, which S3 clients with the current patch take instead of `write`.
+    pub fn movement(&self, entity: u32, ids: &IdTable) -> anyhow::Result<Movement> {
+        ensure!(self.codec == Codec::Season3, "only Season 3 has movement datagrams");
+        let base = Reader::new(&self.base).i64()?;
+        let records = self.records.iter().map(|(record, _)| Ok(compact::Record {
+            state: native::read_head(&mut Reader::new(&record.head), base)?,
+            actions: record.actions.iter().flatten().map(|(index, echo)| echo.action(*index, ids)).collect(),
+        })).collect::<anyhow::Result<_>>()?;
+        Ok(Movement { entity, seed: self.seed, message: compact::Message { base, origin: self.origin.map(f32::to_bits), records } })
     }
 
     /// Booleans inside the actions share the writer's bit-packed bytes, as in the client's batch.
@@ -475,12 +507,20 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, input: 
 /// request queues a second draw; keep the later action 3 so the soldier can put it away.
 /// Unsupported abilities stay out because their equip animation cannot finish without a use.
 fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
+    #[cfg(test)]
+    if request.item.high >= crate::wire::RECORDED { return true; }
     if request.c4_swap { return false; }
     match content::get().ability(request.item_type) {
         Some(ability) => build.ability_mechanics.contains(&request.item_type) && ability.mechanic.is_some()
             && !(request.action == 0 && matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_)))),
         None => !super::inventory::skill_slot(request.slot),
     }
+}
+
+/// The actions other players see from a batch whose movement is outdated.
+pub fn late_actions(build: &Build, body: &[u8], player: Id) -> anyhow::Result<Vec<(u16, Echo)>> {
+    let relayed = relay(build, body, player, None, 0, &mut None, RelayOrigin::sender([0.; 3]))?;
+    Ok(relayed.into_iter().flat_map(|relayed| relayed.records).flat_map(|record| record.actions.unwrap_or_default()).collect())
 }
 
 /// An S3 batch re-encoded for another client: a receiver has no baseline for compressed
@@ -521,7 +561,7 @@ pub fn relay(build: &Build, body: &[u8], player: Id, latest: Option<Checkpoint>,
     let origin = origin.shown();
     let mut r = Reader::new(body);
     let base = r.i64()?;
-    let mut out = Relayed { codec: build.codec, base: body[..r.position()].to_vec(), records: Vec::new() };
+    let mut out = Relayed { codec: build.codec, base: body[..r.position()].to_vec(), origin, records: Vec::new() };
     let count = r.byte()?;
     let mut newest = latest;
     let mut sent = *relayed;
@@ -594,7 +634,7 @@ fn relay_season2(build: &Build, body: &[u8], player: Id, health: i32, relayed: &
     r.uint()?; // The receiver gets the remote soldier's numeric handle instead.
     let count = r.byte()?;
     ensure!(count != 0, "empty input batch");
-    let mut out = Relayed { codec: build.codec, base: Vec::new(), records: Vec::new() };
+    let mut out = Relayed { codec: build.codec, base: Vec::new(), origin, records: Vec::new() };
     let mut sent = *relayed;
     for _ in 0..count {
         let start = r.position();
@@ -703,6 +743,34 @@ pub fn ack(build: &Build, player: Id, checkpoint: Checkpoint, server_clock: u64,
         w.float(spawn.angle);
     }
     w.into_message(build.events.input_ack)
+}
+
+/// Reads a recorded relayed message: the soldier, the records as the server had them, and their trailing bytes.
+#[cfg(test)]
+pub fn recorded(body: &[u8]) -> anyhow::Result<(u32, compact::Message, Vec<u8>)> {
+    let build = crate::build::season3();
+    let mut r = Reader::new(body);
+    let (entity, base) = (r.uint()?, r.i64()?);
+    r.recorded = Some(entity);
+    let soldier = Id { high: crate::wire::RECORDED + 1, low: u64::from(entity) };
+    let ids = IdTable::default();
+    let mut records = Vec::new();
+    let mut tails = Vec::new();
+    for _ in 0..r.byte()? {
+        let state = native::read_head(&mut r, base)?;
+        let mut actions = Vec::new();
+        if state.flags & native::ACTIONS != 0 {
+            for _ in 0..r.byte()? {
+                let index = r.u16()?;
+                let echo = relayed_action(build, &mut r, index, soldier, Checkpoint { sequence: state.sequence, clock: state.clock })?;
+                actions.push(echo.context("a relayed action")?.action(index, &ids));
+            }
+        }
+        tails.push(r.byte()?);
+        records.push(compact::Record { state, actions });
+    }
+    r.finish()?;
+    Ok((entity, compact::Message { base, origin: [0; 3], records }, tails))
 }
 
 #[cfg(test)]
@@ -951,12 +1019,12 @@ mod tests {
         assert!(relayed.play(&mut playback).is_none());
         let record = |sequence, base| RelayedRecord { sequence, base, offset: 0, complete_head: None, head: Vec::new(), alternate_position: None,
             after_position_bool: Vec::new(), actions: None };
-        let later = Relayed { codec: Codec::Season3, base: vec![0], records: vec![record(119, None), record(120, Some(119))] };
+        let later = Relayed { codec: Codec::Season3, base: vec![0], origin: [0.; 3], records: vec![record(119, None), record(120, Some(119))] };
         let played = later.play(&mut playback).unwrap();
         assert_eq!(played.records.iter().map(|(record, byte)| (record.sequence, *byte)).collect::<Vec<_>>(), [(119, 0x82), (120, 0x81)]);
         assert!(later.play(&mut playback).is_none(), "each record plays once");
         // Another receiver that already played 118 continues from there.
-        let mut synced = Playback { newest: 118, first: Some(100) };
+        let mut synced = Playback { seed: 0, newest: 118, first: Some(100) };
         assert_eq!(later.play(&mut synced).unwrap().records[0].1, 0x81);
     }
 
@@ -977,7 +1045,7 @@ mod tests {
         let mut w = Writer::with_ids(&ids); w.id(remote); played.write(&mut w);
         assert_eq!(w.into_bytes(), fixture!("season3-late-observer-relay-raw"));
         assert!(view.play(&mut playback).is_none(), "the expanded state plays once");
-        let mut continuing = Playback { newest: 117, first: Some(100) };
+        let mut continuing = Playback { seed: 0, newest: 117, first: Some(100) };
         let ordinary = view.play(&mut continuing).unwrap();
         assert_eq!(ordinary.records[0].0.base, Some(117), "existing receivers keep their original delta bytes");
         assert_eq!(ordinary.records[0].0.head, relayed.records[0].head);
@@ -989,7 +1057,7 @@ mod tests {
         let dying = BasicAction { agent: LOCAL_PLAYER, clock: 0, sequence: 9, kind: crate::game::actions::DYING }.echo();
         let record = |sequence, actions| RelayedRecord { sequence, base: Some(sequence - 1), offset: 0, complete_head: Some(vec![0xff]),
             head: vec![0x02], alternate_position: None, after_position_bool: Vec::new(), actions };
-        let batch = |records| Relayed { codec: Codec::Season3, base: vec![0], records };
+        let batch = |records| Relayed { codec: Codec::Season3, base: vec![0], origin: [0.; 3], records };
         let mut before = batch(vec![record(8, None)]);
         assert_eq!(before.carry_health(0, basic), None, "the dying action has not arrived");
         assert_eq!(before.carry_health(100, basic), Some(8));

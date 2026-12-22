@@ -840,8 +840,14 @@ pub fn standing(build: &Build, entity: Id, spawn: Spawn, health: i32, clock: u64
 
 /// Another player's input batch, translated for this client, driving their agent.
 pub fn relayed_input(build: &Build, entity: Id, relayed: &Played, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
+    Ok(relayed_frames(build, entity, relayed, ids, false)?.bytes)
+}
+
+/// The same with the movement itself, for a receiver that takes `packets`.
+pub fn relayed_frames(build: &Build, entity: Id, relayed: &Played, ids: &mut IdTable, packets: bool) -> anyhow::Result<crate::session::Frames> {
     let delimiter = build.events.relayed_input.context("input relay is not reconstructed for this build")?;
     let mut frames = events::announce(build, ids, &relayed.ids());
+    let announced = frames.len();
     let mut w = Writer::with_ids(ids);
     match build.codec {
         Codec::Season2 => w.uint(u32::try_from(entity.low).expect("server agent handle")),
@@ -849,7 +855,8 @@ pub fn relayed_input(build: &Build, entity: Id, relayed: &Played, ids: &mut IdTa
     }
     relayed.write(&mut w);
     frames.extend(w.into_message(delimiter));
-    Ok(frames)
+    let movement = packets.then(|| relayed.movement(ids.index(entity).context("the soldier has no ID index")?, ids)).transpose()?;
+    Ok(crate::session::Frames { bytes: frames, announced, movement: movement.map(Box::new), note: None })
 }
 
 #[cfg(test)]

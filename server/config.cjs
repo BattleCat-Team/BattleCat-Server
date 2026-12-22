@@ -104,6 +104,12 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     throw new Error("BotXpMultiplier must be a number from 0.0 to 1.0");
   const collisionImprovements = flag("CollisionImprovements", "XD_COLLISION_IMPROVEMENTS", true);
   const lagCompensation = flag("LagCompensation", "XD_LAG_COMPENSATION", true);
+  const network = Object.freeze({
+    datagramMovement: flag("DatagramMovement", "XD_DATAGRAM_MOVEMENT", false),
+    datagramInput: flag("DatagramInput", "XD_DATAGRAM_INPUT", false),
+    compactFormat: flag("CompactFormat", "XD_COMPACT_FORMAT", false),
+    positionRounding: flag("PositionRounding", "XD_POSITION_ROUNDING", false),
+  });
   // [Unlocks] <Category>=true gives every player that category's store items; the rest stay locked.
   const unlocked = [];
   for (const [name, setting] of Object.entries(unlockValues)) {
@@ -269,7 +275,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -358,6 +364,10 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),
     XD_COLLISION_IMPROVEMENTS: String(settings.collisionImprovements),
     XD_LAG_COMPENSATION: String(settings.lagCompensation),
+    XD_DATAGRAM_MOVEMENT: String(settings.network.datagramMovement),
+    XD_DATAGRAM_INPUT: String(settings.network.datagramInput),
+    XD_COMPACT_FORMAT: String(settings.network.compactFormat),
+    XD_POSITION_ROUNDING: String(settings.network.positionRounding),
     XD_FEDERATION_ROLE: settings.federation.role,
     XD_MONGO_URL: settings.federation.mongoUrl,
     XD_MONGO_DATABASE: settings.federation.mongoDatabase,

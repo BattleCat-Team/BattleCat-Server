@@ -116,6 +116,8 @@ pub(super) struct AcceptedShot {
     /// For a round that arrived after its shooter's death: when it would have arrived without a delay
     /// spike, in milliseconds after the death. `plausibility::late_round_hits` decides whom it still hits.
     pub late: Option<i64>,
+    /// How long the round was held up behind newer movement, in milliseconds.
+    pub held: u64,
 }
 
 impl Default for Gameplay {
@@ -482,10 +484,12 @@ impl Gameplay {
     /// fails to decode leaves the session unchanged.
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
-        self.on_input_opts(build, body, ids, server_clock, false)
+        self.on_input_opts(build, body, ids, server_clock, false, false)
     }
 
-    pub fn on_input_opts(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64, suppress_receipts: bool)
+    /// `packet`: the batch came in a movement packet (`netcode`). One with actions can arrive after newer movement; the
+    /// checks then judge its actions by the time it was held up, as if the movement had been held up with it.
+    pub fn on_input_opts(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64, suppress_receipts: bool, packet: bool)
         -> anyhow::Result<Option<Vec<u8>>> {
         let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
             dropped_in, weapon_drop, shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
@@ -500,6 +504,17 @@ impl Gameplay {
                 player.clock.observe(checkpoint.clock, server_clock)
             }
             None => player.clock.now(server_clock),
+        };
+        let held = batch.own.zip(player.input).filter(|_| packet && checkpoint.is_none())
+            .and_then(|(own, newest)| u64::try_from(newest.clock.saturating_sub(own.clock)).ok())
+            .filter(|held| *held <= super::plausibility::MAX_INPUT_PAUSE_MS).unwrap_or(0);
+        if held > 0 {
+            shot_budget.hold(server_clock, held);
+            player.arrivals.record_held(server_clock, held);
+        }
+        // Where the player was at the time of the batch's actions.
+        let acted_at = if held == 0 { player.position.position } else {
+            player.trail.sample_at(server_clock, held, player.current_pose(server_clock)).position
         };
         player.on_faction_requests(&batch.faction_requests);
         let mut echoes = Vec::new();
@@ -554,7 +569,7 @@ impl Gameplay {
                             && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until)
                             && server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
                                 .is_some_and(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock)) {
-                            shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late) });
+                            shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late), held });
                         }
                         continue;
                     }
@@ -590,7 +605,7 @@ impl Gameplay {
                         if let Some(config) = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.projectile()).filter(|config| config.round_scripts[0] == Id::NULL) {
                             if rounds != 1 || player.abilities.projectiles.len() >= 16 { continue; }
                             if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin
-                                && super::skills::ballistic::distance(origin, player.position.position) <= 4.
+                                && super::skills::ballistic::distance(origin, acted_at) <= 4.
                                 && let Some(flight) = super::skills::ballistic::Flight::new(action.item_type, config, origin, ray.end, server_clock) {
                                 player.abilities.projectiles.push(flight);
                             }
@@ -599,7 +614,7 @@ impl Gameplay {
                         if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin {
                             player.abilities.aim_flame(origin, ray.end);
                         }
-                        shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: None });
+                        shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: None, held });
                         echoes.extend(player.abilities.end_status(build, ids, server_clock));
                         if let Some(stations) = stations.as_mut() {
                             let record_stats = stations.inside_classic();
@@ -635,15 +650,15 @@ impl Gameplay {
                 if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation) { continue; }
                 let Some(weapon) = player.inventory.dropped_weapon(request.item) else { continue };
                 let Some(variant) = content::get().drop_variant(weapon.loadout.item_type) else { continue };
-                if !super::weapon_drops::plausible(&request, player.position.position, variant) { continue; }
+                if !super::weapon_drops::plausible(&request, acted_at, variant) { continue; }
                 *dropped_in = Some(player.incarnation);
                 *weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
                 echoes.extend(events::announce(build, ids, &request.echo.ids()));
                 echoes.extend(request.confirmation(ids, build, clock));
                 player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
             }
-            let raw_input_clock = checkpoint.map_or(clock as i64, |cp| cp.clock);
-            let position = player.position.position;
+            let raw_input_clock = checkpoint.or(batch.own.filter(|_| held > 0)).map_or(clock as i64, |cp| cp.clock);
+            let position = acted_at;
             let last_input = player.input;
             let origin = player.origin;
             let can_move = player.position_correction.is_none() && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed);
@@ -1272,6 +1287,46 @@ mod tests {
             let shots = game.take_shots();
             assert_eq!(shots.len(), usize::from(died != Some(499)), "died at {died:?}");
             assert_eq!(shots.first().and_then(|shot| shot.late), late);
+        }
+    }
+
+    /// A lost packet holds up only the actions behind it, while movement in datagrams goes on. The checks must take
+    /// these rounds as they do when the whole input stops for that long.
+    #[test]
+    fn rounds_held_up_behind_newer_movement_count_like_those_after_a_pause() {
+        let build = season3();
+        let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let batch = input::decode(build, &body, LOCAL_PLAYER, None).unwrap();
+        let (shot, own) = (&batch.weapon_actions[0], batch.newest(None).unwrap());
+        let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
+        let preset = content::get().loadout(assault).unwrap();
+        let bare = content::Loadout { primary: content::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() }, ..preset.clone() };
+        let weapon = &build.combat.weapons[&shot.item_type];
+        // (in a packet, how far the movement is ahead, held up)
+        for (packet, ahead, held) in [(true, 211, 211), (false, 211, 0), (true, 0, 0), (true, -50, 0), (true, 60_000, 0)] {
+            let mut table = ids();
+            let mut game = Gameplay::default();
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, assault.into(), &mut table).unwrap().unwrap();
+            game.player.inventory = Inventory::starting_at(shot.item.low);
+            game.player.inventory.grant(build, LOCAL_PLAYER, &bare, &mut table).unwrap();
+            let now = 10_000;
+            for step in (0..=30).rev() {
+                let clock = own.clock + ahead - step * 11;
+                game.shot_budget.arrive(now - step as u64 * 11);
+                game.player.arrivals.record(now - step as u64 * 11, clock);
+                game.player.input = Some(input::Checkpoint { sequence: own.sequence + 20 - step as i32, clock });
+            }
+            // The last round before the loss.
+            assert!(game.shot_budget.take(weapon, crate::build::CombatBonus::default(), 1, now - 211));
+            assert_eq!(game.player.arrivals.jitter(), 0);
+            let input = game.player.input;
+            game.on_input_opts(build, &body, &mut table, now, true, packet).unwrap();
+            assert_eq!(game.player.input, input, "the movement stays the newer one");
+            let shots = game.take_shots();
+            assert_eq!((shots.len(), shots[0].held), (1, held), "packet {packet}, {ahead} ms");
+            assert_eq!(game.shot_budget.take(weapon, crate::build::CombatBonus::default(), 3, now), held > 0, "the rest of the burst");
+            assert_eq!(game.player.arrivals.jitter(), held, "a delay spike widens the rewind");
         }
     }
 

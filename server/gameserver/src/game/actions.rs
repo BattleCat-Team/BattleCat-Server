@@ -347,6 +347,18 @@ impl Echo {
         }
     }
 
+    /// The same as `write_in_record` for S3, with the booleans apart.
+    pub fn action(&self, index: u16, ids: &IdTable) -> crate::wire::compact::movement::Action {
+        let (mut w, mut bits) = (Writer::with_ids(ids), Vec::new());
+        for field in &self.fields[2..] {
+            match field {
+                Field::Bool(value) => bits.push((u16::try_from(w.len()).expect("a short action"), *value)),
+                field => write_field(&mut w, *field),
+            }
+        }
+        crate::wire::compact::movement::Action { index, bytes: w.into_bytes(), bits }
+    }
+
     pub fn message(&self, delimiter: u16, ids: &IdTable, codec: Codec) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
         for (index, field) in self.fields.iter().enumerate() {

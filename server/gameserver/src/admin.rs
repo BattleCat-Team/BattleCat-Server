@@ -240,7 +240,7 @@ async fn command(line: &str, server: &Server) -> anyhow::Result<Value> {
     match action {
         Action::Frames(frames) => {
             for (id, session) in &targets {
-                session.outgoing.upgrade().with_context(|| format!("session {id} closed"))?.try_send(("admin", frames.clone())).map_err(|error| anyhow::anyhow!("session {id} unavailable: {error}"))?;
+                session.outgoing.upgrade().with_context(|| format!("session {id} closed"))?.try_send(("admin", frames.clone().into())).map_err(|error| anyhow::anyhow!("session {id} unavailable: {error}"))?;
             }
             Ok(json!({"bytes": frames.len(), "sessions": ids}))
         }

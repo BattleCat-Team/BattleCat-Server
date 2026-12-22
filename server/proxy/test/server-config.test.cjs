@@ -58,6 +58,15 @@ test("hit checks block by default and can only log", t => {
   assert.throws(() => loadServerConfig(directory(t, ""), { XD_GAMESERVER_HIT_CHECKS: "off" }));
 });
 
+test("movement packets are off unless the host turns each part on", t => {
+  assert.deepEqual({ ...loadServerConfig(directory(t, ""), {}).network },
+    { datagramMovement: false, datagramInput: false, compactFormat: false, positionRounding: false });
+  const root = directory(t, "[Network]\nDatagramMovement=true\nCompactFormat=true\n");
+  assert.deepEqual({ ...loadServerConfig(root, { XD_DATAGRAM_INPUT: "1", XD_COMPACT_FORMAT: "false" }).network },
+    { datagramMovement: true, datagramInput: true, compactFormat: false, positionRounding: false });
+  assert.throws(() => loadServerConfig(root, { XD_POSITION_ROUNDING: "maybe" }));
+});
+
 test("match lobby lifetime comes from host settings and rejects invalid limits", t => {
   assert.equal(loadServerConfig(directory(t, ""), {}).lobbyMinutes, 15);
   const root = directory(t, "[Matches]\nLobbyMinutes=45\n");

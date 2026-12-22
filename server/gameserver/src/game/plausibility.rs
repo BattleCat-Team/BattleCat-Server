@@ -12,7 +12,7 @@ const RATE_TOLERANCE: f32 = 1.15;
 const BURST_ROUNDS: f32 = 3.;
 /// The longest pause in a player's inputs after which the rounds fired during it may arrive together
 /// (production stalls of about 1.1 s; older rounds hit nothing past the rewind limit anyway).
-const MAX_INPUT_PAUSE_MS: u64 = 2000;
+pub const MAX_INPUT_PAUSE_MS: u64 = 2000;
 /// Horizontal speed no movement exceeds for long (server policy, above sprinting and sliding).
 const MAX_SPEED: f32 = 10.;
 /// Horizontal distance that may arrive together; a longer jump is a teleport.
@@ -110,6 +110,12 @@ impl Arrivals {
         while self.samples.front().is_some_and(|&(time, _)| at.saturating_sub(time) > ARRIVAL_WINDOW_MS) {
             self.samples.pop_front();
         }
+    }
+
+    /// An input that newer ones overtook because it was held up for `held` milliseconds: a delay spike like any other.
+    pub fn record_held(&mut self, at: u64, held: u64) {
+        if self.samples.len() == TRAIL_CAPACITY { self.samples.pop_front(); }
+        self.samples.push_back((at, at as i64 - self.input + held as i64));
     }
 
     /// When an input of the client's clock `input` would have arrived without a delay spike: the session
@@ -320,11 +326,13 @@ pub struct ShotBudget {
 impl ShotBudget {
     /// An input batch with a new record arrived at `now`.
     pub fn arrive(&mut self, now: u64) {
-        if self.arrived > 0 {
-            let pause = now.saturating_sub(self.arrived).min(MAX_INPUT_PAUSE_MS);
-            self.held_until = self.held_until.max(now + pause);
-        }
+        if self.arrived > 0 { self.hold(now, now.saturating_sub(self.arrived)); }
         self.arrived = now;
+    }
+
+    /// Rounds that arrive from `now` on were held up for `pause` milliseconds.
+    pub fn hold(&mut self, now: u64, pause: u64) {
+        self.held_until = self.held_until.max(now + pause.min(MAX_INPUT_PAUSE_MS));
     }
 
     /// Takes `rounds` that arrived at `now`; false when the weapon cannot fire that fast.

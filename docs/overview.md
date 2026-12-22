@@ -32,12 +32,15 @@ Layers, from bytes to gameplay:
 
 - `wire`: encoding of values, IDs and event frames
 - `keel`: QUIC transport and handshake
+- `netcode`, `wire/compact`: movement packets for clients that know them
 - `session`: one client connection; forwards client events to the player's world
 - `game`: worlds, players, input, inventory, abilities and game modes
 
 **Worlds.** Menu, Practice and match worlds each run as an instance: one task that owns its state and members, with a fixed tick. See [multiplayer.md](multiplayer.md).
 
 **Messages.** The client sends input batches (movement records and actions) on streams 2-4; the server sends everything on stream 2. Events refer to GUIDs by their index in a per-connection ID table, so every new GUID is announced before the event that uses it.
+
+**Movement packets.** Streams are ordered, so one lost packet holds up everything after it. Clients that say so in their handshake answer (tag `0x43`, Season 3) can get other players' movement, and send their own, in QUIC datagrams instead. Each packet tells which packets of the other side arrived; movement is written as the difference from the newest record the receiver confirmed, and actions repeat until they are confirmed, so every action reaches the game once and in order. Everything else stays on the streams, with small control messages that keep both in order. The client patch turns the packets back into the game's own messages. `[Network]` in `server.ini` turns the parts on; `netcode/viewer.rs` is the client's side in Rust, and the client's C++ port is checked against traces from the server's tests (`traces` in `netcode/tests.rs`). A change to the format or to `wire/compact/table.bin` needs a new `netcode::VERSION`.
 
 **Players.** Every join needs a signed proxy ticket with the player's profile and name. The backend checks the login session at join and every 30 seconds; logout, bans and expiry end the connection. Inventory, cosmetics and loadouts come from the backend ([store.md](store.md)).
 

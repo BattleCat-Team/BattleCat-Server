@@ -156,9 +156,22 @@ pub struct StreamDecoder {
     in_pos: usize,
     /// Uncompressed history (at most DICT_SIZE bytes).
     dict: Vec<u8>,
+    /// Whether an empty chunk starts a control message; otherwise it is an error.
+    takes_controls: bool,
+    /// Control messages decoded by the last call, each with its place in the output.
+    pub controls: Vec<(usize, Vec<u8>)>,
+}
+
+/// A control message for the patched client, between the chunks of a stream: an empty chunk, then the length.
+pub fn control(message: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&u16::try_from(message.len()).expect("a short control message").to_le_bytes());
+    out.extend_from_slice(message);
 }
 
 impl StreamDecoder {
+    pub fn with_controls(takes_controls: bool) -> Self { Self { takes_controls, ..Self::default() } }
+
     pub fn push(&mut self, data: &[u8]) {
         if self.in_pos != 0 {
             self.in_buf.drain(..self.in_pos);
@@ -175,6 +188,14 @@ impl StreamDecoder {
             let header = u16::from_le_bytes([self.in_buf[self.in_pos], self.in_buf[self.in_pos + 1]]);
             let compressed = (header & 0x8000) != 0;
             let raw_len = (header & 0x7fff) as usize;
+            if header == 0 && self.takes_controls {
+                if avail < 4 { break; }
+                let length = usize::from(u16::from_le_bytes([self.in_buf[self.in_pos + 2], self.in_buf[self.in_pos + 3]]));
+                if avail < 4 + length { break; }
+                self.controls.push((out.len(), self.in_buf[self.in_pos + 4..self.in_pos + 4 + length].to_vec()));
+                self.in_pos += 4 + length;
+                continue;
+            }
             ensure!(raw_len > 0, "empty BCZ4 chunk");
 
             if compressed {

@@ -18,6 +18,15 @@ mod opcode {
     pub const CONNECT_GAME_SERVER: u16 = 0;
 }
 
+/// What the client's patch understands, from the tag it puts in the solution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Support {
+    /// Compressed runtime streams.
+    pub bcz4: bool,
+    /// Movement in datagrams (`netcode`).
+    pub packets: bool,
+}
+
 /// The server-opened game stream (Keel stream type 1).
 pub struct GameStream {
     send: quinn::SendStream,
@@ -38,7 +47,7 @@ impl GameStream {
         Ok(Self { send, recv, frames: FrameReader::default(), _skipped: skipped, log, conn })
     }
 
-    pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<(Vec<u8>, bool)> {
+    pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<(Vec<u8>, Support)> {
         let mut challenge = [0u8; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut challenge)
             .map_err(|_| anyhow::anyhow!("no secure random source"))?;
@@ -47,9 +56,10 @@ impl GameStream {
         let reply = self.receive().await?;
         ensure!(reply.opcode == opcode::PROOF_OF_WORK, "expected the PoW solution, got opcode {}", reply.opcode);
         let (tag, solution) = parse_proof_of_work_solution(&reply.body)?;
-        let supports_bcz4 = tag == 0x42;
+        let packets = tag == crate::netcode::CLIENT_TAG;
+        let support = Support { bcz4: packets || tag == 0x42, packets };
         let valid = verify_proof_of_work(POW_DIFFICULTY, &challenge, &solution);
-        self.log.event("pow-solution", json!({"conn": self.conn, "tag": tag, "bcz4": supports_bcz4, "solution": hex::encode(&solution),
+        self.log.event("pow-solution", json!({"conn": self.conn, "tag": tag, "bcz4": support.bcz4, "packets": support.packets, "solution": hex::encode(&solution),
             "valid": valid}));
         self.send(&proof_of_work_result(valid), "pow-result").await?;
         ensure!(valid, "client PoW solution rejected");
@@ -60,7 +70,7 @@ impl GameStream {
         ensure!(join.opcode == opcode::CONNECT_GAME_SERVER,
             "expected the game-server join request, got opcode {}", join.opcode);
         self.log.event("join-request", json!({"conn": self.conn, "bytes": join.body.len()}));
-        Ok((join.body, supports_bcz4))
+        Ok((join.body, support))
     }
 
     pub async fn complete_join(&mut self) -> anyhow::Result<()> {

@@ -13,7 +13,8 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::sync::oneshot;
 
 use crate::eventlog::EventLog;
-use crate::session::Outgoing;
+use crate::netcode::Note;
+use crate::session::{Frames, Outgoing, Reply};
 use crate::wire::Id;
 
 use super::world::{LOCAL_PLAYER, WorldKind};
@@ -526,7 +527,15 @@ struct DeploymentView {
 
 impl Seat {
     /// A member whose queue is full falls behind the world; dropping its queue ends the session.
-    fn send(&self, reply: Outgoing, log: &EventLog) -> bool {
+    fn send(&self, (name, frames): Reply, log: &EventLog) -> bool { self.deliver((name, frames.into()), log) }
+
+    /// Sends an event about another player's soldier, which that soldier's movement must not overtake.
+    fn send_about(&self, name: &'static str, frames: Vec<u8>, note: impl FnOnce(u32) -> Note, soldier: Id, log: &EventLog) -> bool {
+        let note = self.member.ids.index(soldier).map(note);
+        self.deliver((name, Frames { note, ..frames.into() }), log)
+    }
+
+    fn deliver(&self, reply: Outgoing, log: &EventLog) -> bool {
         if self.member.brain.is_some() { return true; }
         match self.outgoing.try_send(reply) {
             Ok(()) => true,
@@ -753,6 +762,13 @@ impl Instance {
                 }
                 if relayed.as_ref().is_some_and(|(previous, _, _, _)| *previous == member.input_checkpoint()) {
                     relayed = None;
+                    // Datagrams overtook this batch while it was sent again: its movement is outdated, its actions are not.
+                    if event.stream_type == crate::netcode::PACKET_INPUT {
+                        match input::late_actions(member.build, &event.message.body, LOCAL_PLAYER) {
+                            Ok(actions) => member.late_actions.extend(actions),
+                            Err(error) => self.log.event("remote-input-unsupported", json!({"conn": conn, "error": format!("{error:#}")})),
+                        }
+                    }
                 }
                 reply
             }
@@ -1707,7 +1723,7 @@ impl Instance {
         let Some(weapon) = sender.build.combat.weapons.get(&shot.action.item_type) else { return; };
         if shot.action.rays.len() > shot.rounds as usize * weapon.bullets_per_round as usize { return; }
         let player = &sender.gameplay.as_ref().expect("a shooter plays").player;
-        let trail = player.positions(sender.server_clock()).filter(|&(age, _)| age <= SHOOTER_WINDOW_MS).map(|(_, at)| at).collect::<Vec<_>>();
+        let trail = player.positions(sender.server_clock()).filter(|&(age, _)| age <= SHOOTER_WINDOW_MS + shot.held).map(|(_, at)| at).collect::<Vec<_>>();
         let shooter_rtt = sender.latency.rtt();
         let shooter_jitter = player.arrivals.jitter();
         let lag_comp = self.instances.lag_compensation;
@@ -3655,6 +3671,7 @@ impl Instance {
             }
         };
         relayed.complete_from(&sender.gameplay.as_ref().expect("gameplay").player.input_history, health, origin);
+        relayed.lead_with(&mut sender.late_actions);
         if sender.relayed_health != Some(health) {
             let carried = if let Some(seq) = relayed.carry_health(health, sender.build.actions.basic) {
                 Some(seq)
@@ -3692,8 +3709,8 @@ impl Instance {
             let Some(Some(remote)) = seat.member.remotes.get_mut(&conn) else { continue };
             let entity = remote.entity;
             let Some(played) = view.play(&mut remote.playback) else { continue };
-            match remote_player::relayed_input(seat.member.build, entity, &played, &mut seat.member.ids) {
-                Ok(frames) => { seat.send(("remote-input", frames), log); }
+            match remote_player::relayed_frames(seat.member.build, entity, &played, &mut seat.member.ids, seat.member.packets) {
+                Ok(frames) => { seat.deliver(("remote-input", frames), log); }
                 Err(error) => log.event("remote-input-unsupported", json!({"conn": seat.member.conn(), "error": format!("{error:#}")})),
             }
         }
@@ -3749,7 +3766,8 @@ impl Instance {
                 }
             }
             if !frames.is_empty() {
-                seat.send(("remote-use", frames), log);
+                let soldier = seat.member.remotes[&conn].as_ref().expect("a shown soldier").entity;
+                seat.send_about("remote-use", frames, Note::About, soldier, log);
             }
         }
         if deployments { self.sync_teams(); }
@@ -3795,7 +3813,10 @@ impl Instance {
                     // A soldier created before its owner deploys keeps a broken pose until it respawns (S2, live).
                     Some(Some(remote)) if remote.incarnation != other.incarnation || remote.deployed != other.deployed => {
                         match seat.member.respawn_remote(other) {
-                            Ok(frames) => { seat.send(("remote-respawn", frames), log); }
+                            Ok(frames) => {
+                                let soldier = seat.member.remotes[&other.conn].as_ref().expect("a shown soldier").entity;
+                                seat.send_about("remote-respawn", frames, Note::Resets, soldier, log);
+                            }
                             Err(error) => log.event("remote-respawn-failed", json!({"conn": seat.member.conn(), "other": other.conn,
                                 "error": format!("{error:#}")})),
                         }
@@ -3831,7 +3852,7 @@ impl Instance {
                             }
                         }
                         log.event("remote-player-shown", json!({"conn": seat.member.conn(), "other": other.conn, "entity": entity.to_guid()}));
-                        seat.send(("remote-player", frames), log);
+                        seat.send_about("remote-player", frames, |soldier| Note::Creates(soldier, other.sequence), entity, log);
                     }
                     Err(error) => {
                         // Without player creation for this build the others stay hidden; trying again would repeat the error.
@@ -5608,7 +5629,7 @@ impl Instance {
                     super::events::enemy_audible(build, remote.entity, false, ids)
                 } else { Vec::new() };
                 frames.extend(remote.remove(build, ids));
-                seat.send(("remote-player-left", frames), log);
+                seat.send_about("remote-player-left", frames, Note::Resets, remote.entity, log);
             }
         }
         self.sync_teams();
@@ -7657,7 +7678,7 @@ mod tests {
         for queue in &mut queues { messages(queue); }
         let action = input::decode(build, &Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body,
             LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
-        let shots = [super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None }];
+        let shots = [super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 }];
         let refresh = |instance: &mut Instance, queues: &mut Vec<Receiver<Outgoing>>| -> Vec<Vec<Message>> {
             for seat in &mut instance.members { seat.member.sensor.refreshed = None; }
             instance.sense();
@@ -8054,7 +8075,7 @@ mod tests {
                 assert_eq!(message.opcode, build.events.health_snapshot);
                 let remote = instance.members[index].member.remotes[&1].as_ref().unwrap();
                 let expected = state.snapshot(build, remote.entity, &instance.members[index].member.ids);
-                assert_eq!(frames, expected);
+                assert_eq!(*frames, expected);
                 assert!(queue.try_recv().is_err());
             }
             // Keep aiming for a later join, without starting a historical reload there.
@@ -8348,7 +8369,7 @@ mod tests {
             }
             assert!(deployment.hit(&ray, 10.).is_some());
             action.rays = vec![ray];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 };
             for index in [0, 2] { instance.members[index].member.team = Some(super::super::team::Team::Alpha); }
             instance.damage_deployments(2, &shot);
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(deployment));
@@ -8369,7 +8390,7 @@ mod tests {
                 };
                 let expected = team::message(build, entity, Some(team::Team::Bravo), &seat.member.ids);
                 let mut sent = Vec::new();
-                while let Ok((_, frames)) = queue.try_recv() { sent.extend(frames); }
+                while let Ok((_, frames)) = queue.try_recv() { sent.extend(frames.bytes); }
                 assert!(sent.windows(expected.len()).any(|bytes| bytes == expected), "existing shields change team in every view");
             }
             instance.damage_deployments(2, &shot);
@@ -8433,11 +8454,42 @@ mod tests {
             instance.members[0].member.latency.sample(Duration::from_millis(160));
             instance.members[0].member.gameplay.as_mut().unwrap().player.health = 0.;
             instance.members[1].member.gameplay.as_mut().unwrap().player.health = 1.;
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: Some(fired + 80) };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: Some(fired + 80), held: 0 };
             instance.damage_players(0, &shot);
             let alive = instance.members[1].member.gameplay.as_ref().unwrap().player.alive();
             assert_eq!(alive, !hits, "fired {fired} ms after the death, bot {bot}");
             assert_eq!(instance.members[0].member.stats.kills, i32::from(hits), "the dead shooter gets the kill");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_round_held_up_behind_newer_movement_is_checked_where_it_was_fired() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        // (held up, hits): the shooter ran on after the round, which then arrived 211 ms late.
+        for (held, hits) in [(211, true), (0, false)] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 8.)], 0);
+            instance.share();
+            let entity = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+            let at = |index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.position.position;
+            let (feet, target) = (at(0), at(1));
+            let chest = |feet: [f32; 3]| [feet[0], feet[1] + 1.2, feet[2]];
+            let mut action = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body, LOCAL_PLAYER, None)
+                .unwrap().weapon_actions.remove(0);
+            let part = Some(Id::from_guid("4F12F96F5E5D4C6E000309340E9B0F55").unwrap());
+            action.rays = vec![super::super::actions::ProjectileRay { origin: Some(chest(feet)), end: chest(target), agents: vec![entity],
+                shot: Some((2, 0)), hits: vec![super::super::actions::ProjectileHit { entity, position: chest(target), part, impact: chest(target) }] }];
+            instance.members[0].member.started -= Duration::from_secs(5);
+            let now = instance.members[0].member.server_clock();
+            let player = &mut instance.members[0].member.gameplay.as_mut().unwrap().player;
+            player.trail.clear();
+            player.trail.record(now - 300, feet);
+            player.position.position = [feet[0] - 2. * MUZZLE_TOLERANCE, feet[1], feet[2]];
+            player.trail.record(now, player.position.position);
+            instance.members[1].member.gameplay.as_mut().unwrap().player.health = 1.;
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held };
+            instance.damage_players(0, &shot);
+            assert_eq!(instance.members[1].member.gameplay.as_ref().unwrap().player.alive(), !hits, "held up for {held} ms");
         }
     }
 
@@ -8467,7 +8519,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay { origin: Some(origin), end: impact, agents: vec![entity], shot: Some((1, 0)),
                 hits: vec![crate::game::actions::ProjectileHit { entity, impact, position: impact,
                     part: Some(super::super::damage_feedback::body_part(crate::content::TargetPart::UpperBody)) }] }];
-            let shot = super::super::gameplay::AcceptedShot { action: action.clone(), rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
+            let shot = super::super::gameplay::AcceptedShot { action: action.clone(), rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 };
             instance.damage_players(0, &shot);
             assert!(instance.members[1].member.health() < 100, "the client's payload stops no rounds: a soldier {place} is hit");
         }
@@ -8656,7 +8708,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay {
                 origin: Some([0.5, 1., -4.]), end: [0.5, 1., 4.], agents: vec![viewed_wire], shot: Some((1, 0)), hits: Vec::new(),
             }];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 };
             instance.damage_deployments(1, &shot);
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 1);
 
@@ -9003,7 +9055,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay {
                 origin: Some([0., 0.2, -3.]), end: [0., 0.2, 3.], agents: vec![ads2_remote], shot: Some((1, 0)), hits: Vec::new(),
             }];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None, held: 0 };
             instance.damage_deployments(1, &shot);
             assert_ne!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(ads2),
                 "ADS 0.5x0.5x0.5 hitbox is shootable by bullets");
@@ -9400,7 +9452,7 @@ mod tests {
             for q in &mut queues { opcodes(q); }
             let weapon = crate::content::get().loadouts[0].primary.item_type;
 
-            let hit_flag_nibble = |queue: &mut tokio::sync::mpsc::Receiver<(&'static str, Vec<u8>)>| {
+            let hit_flag_nibble = |queue: &mut tokio::sync::mpsc::Receiver<Outgoing>| {
                 let mut reader = crate::wire::FrameReader::default();
                 while let Ok((_, bytes)) = queue.try_recv() { reader.push(&bytes); }
                 let msg = std::iter::from_fn(|| reader.next_frame().unwrap())
