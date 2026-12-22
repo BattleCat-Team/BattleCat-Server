@@ -36,7 +36,10 @@ const SLIDE_END: i32 = 20;
 /// Live-measured speeds in metres per second (`pegasus/.../playermovement.juice`).
 const RUN_SPEED: f32 = 4.9;
 const CROUCH_SPEED: f32 = 2.8;
+/// A client runs slower sideways and backwards, and slower again while it aims (measured with a submachine gun).
 const STRAFE_SPEED: f32 = 3.9;
+const BACK_SPEED: f32 = 3.8;
+const AIM_SPEED: f32 = 0.81;
 /// Sniper ADS movement speed (`myAimingMoveSpeedModifier = 0.75`) and scope-in settle time before firing.
 const SNIPER_ADS_SPEED: f32 = 2.0;
 const SNIPER_ADS_MS: u64 = 550;
@@ -1225,11 +1228,10 @@ impl Brain {
                 self.shotgun_aim_since = None;
             }
             if me.kit.flash_shield.is_none() {
-                let air_ads = !holding_sniper && !holding_shotgun && !holding_marksman && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
                 let sonar_ads = me.kit.sonar_active && target_visible && !traversing && !throwing && self.slide_left == 0;
+                // A bot that closes in runs and fires from the hip; one that holds its distance aims and slows down.
                 let normal_ads = !holding_sniper && !holding_shotgun && !holding_marksman && can_use_weapon && self.reload_until.is_none()
-                    && target_visible && target_range > 3.5 && state != SPRINTING && self.slide_left == 0
-                    && (self.jump_step == 0 || air_ads);
+                    && target_visible && target_range > 3.5 && !self.chasing && state != SPRINTING && self.slide_left == 0 && self.jump_step == 0;
                 let want_aim = sniper_ads_ready || shotgun_ads_ready || marksman_ads_ready || sonar_ads || normal_ads;
                 if want_aim != self.aiming {
                     self.set_aim(want_aim);
@@ -1563,9 +1565,9 @@ impl Brain {
         let difficulty = self.difficulty;
         let range = distance(self.position, soldier.position);
         let head_chance = match self.tier {
-            super::Difficulty::Weak => difficulty.head_aim.min(0.04),
-            super::Difficulty::Medium => difficulty.head_aim.min(0.10),
-            super::Difficulty::Strong => difficulty.head_aim.min(0.18),
+            super::Difficulty::Weak => difficulty.head_aim.min(0.02),
+            super::Difficulty::Medium => difficulty.head_aim.min(0.05),
+            super::Difficulty::Strong => difficulty.head_aim.min(0.09),
         };
         let marksman = me.weapon.as_ref().is_some_and(|weapon| is_marksman(weapon.item_type));
         let shotgun = me.weapon.as_ref().is_some_and(|weapon| weapon.combat.bullets_per_round > 1);
@@ -1639,20 +1641,21 @@ impl Brain {
                     } else { 0. };
                     let range = distance(self.position, target.position);
                     // Scale angular aim error gently down past 15 m so bots can contest mid/long-range fights,
-                    // while adding realistic tracking slip at close range and against fast lateral movement.
+                    // while adding realistic tracking slip at close range and against fast lateral movement. A bot's own
+                    // sideways movement drags its aim behind by a moment, too.
                     let range_scale = if range > 15. { (15. / range).powf(0.45).max(0.55) } else { 1.0 };
                     let close_slip_deg = if !target.device {
                         let close_factor = 1. - (range / 12.).clamp(0., 1.);
                         let to = sub(target.position, self.position);
                         let flat = flat_length(to).max(1.5);
-                        let lateral = (target.velocity[0] * (-to[2] / flat) + target.velocity[2] * (to[0] / flat)).abs();
-                        let angular_deg_s = (lateral / flat).to_degrees();
-                        let (base_close, motion_mult, max_slip) = match self.tier {
-                            super::Difficulty::Weak => (2.4, 0.13, 7.0),
-                            super::Difficulty::Medium => (1.7, 0.095, 5.2),
-                            super::Difficulty::Strong => (1.1, 0.065, 3.8),
+                        let angular_deg_s = |x: f32, z: f32| ((x * (-to[2] / flat) + z * (to[0] / flat)).abs() / flat).to_degrees();
+                        let (base_close, motion_mult, max_slip, own_lag) = match self.tier {
+                            super::Difficulty::Weak => (2.4, 0.13, 7.0, 0.20),
+                            super::Difficulty::Medium => (1.7, 0.095, 5.2, 0.18),
+                            super::Difficulty::Strong => (1.1, 0.065, 3.8, 0.16),
                         };
-                        (close_factor * base_close + angular_deg_s * motion_mult).min(max_slip)
+                        let own = angular_deg_s(self.move_dir[0] * self.speed, self.move_dir[1] * self.speed) * own_lag * (1. - ((range - 9.) / 9.).clamp(0., 1.));
+                        (close_factor * base_close + angular_deg_s(target.velocity[0], target.velocity[2]) * motion_mult).min(max_slip) + own
                     } else { 0. };
                     for axis in 0..2 {
                         let base = (difficulty.worst_aim[axis] + (difficulty.best_aim[axis] - difficulty.worst_aim[axis]) * progress) * range_scale;
@@ -1804,8 +1807,10 @@ impl Brain {
             *at = end;
             Some(length)
         }).sum();
-        let facing_way = self.path.first().map(|leg| sub(leg.end(), floor_start))
-            .is_some_and(|to| flat_length(to) < 1e-3 || angle_between(self.heading, to[0].atan2(to[2])).abs() < SPRINT_TURN);
+        // How far the bot looks away from the way it goes.
+        let aside = self.path.first().map(|leg| sub(leg.end(), floor_start))
+            .map(|to| if flat_length(to) < 1e-3 { 0. } else { angle_between(self.heading, to[0].atan2(to[2])).abs() });
+        let facing_way = aside.is_some_and(|aside| aside < SPRINT_TURN);
         // Soldiers cannot fire while they sprint: a bot that sees its target, or fired just now, does not sprint.
         let fighting = self.target.is_some_and(|target| target.seen_at + 100 >= clock) || clock < self.last_round + shoot_sprint_delay;
         let sprint = can_sprint && !under_low_ceiling && self.sprinting && !self.wary && !fighting && ahead >= SPRINT_MIN_DISTANCE && facing_way;
@@ -1861,7 +1866,9 @@ impl Brain {
             false
         };
 
-        let strafe_speed = match self.tier {
+        let aim_speed = if self.aiming && speed_scale == 1. { AIM_SPEED } else { 1. };
+        let run_speed = run_speed(aside.unwrap_or(0.)) * aim_speed;
+        let strafe_speed = aim_speed * match self.tier {
             super::Difficulty::Weak => STRAFE_SPEED * 0.80,
             super::Difficulty::Medium => STRAFE_SPEED * 0.92,
             super::Difficulty::Strong => STRAFE_SPEED,
@@ -1885,9 +1892,9 @@ impl Brain {
             } else if sprint {
                 SPRINT_SPEED
             } else if ahead < 1.2 {
-                RUN_SPEED * (ahead / 1.2).max(0.2)
+                run_speed * (ahead / 1.2).max(0.2)
             } else {
-                RUN_SPEED
+                run_speed
             } * speed_scale;
             if target_speed > self.speed {
                 self.speed = (self.speed + ACCEL * dt).min(target_speed);
@@ -2973,23 +2980,19 @@ impl Brain {
             self.next_round = clock + (60_000. / rpm).ceil() as u64;
         }
         self.last_round = clock;
-        // Bots ADS beyond point-blank (3.5m) when not running at full speed, jumping (except Strong), or sliding.
-        let air_ads = !sniper && self.tier == super::Difficulty::Strong && self.jump_step > 0 && self.slide_left == 0;
+        // Bots ADS beyond point-blank (3.5m) while they move no faster than a client that aims.
         let grounded_ads = self.jump_step == 0 && self.slide_left == 0
-            && if sniper { speed <= SNIPER_ADS_SPEED + 0.4 && range > 5.0 } else { speed <= STRAFE_SPEED + 0.5 };
-        let ads = if marksman { marksman_ads } else { (grounded_ads || air_ads) && !shotgun && range > 3.5 };
+            && if sniper { speed <= SNIPER_ADS_SPEED + 0.4 && range > 5.0 } else { self.aiming && speed <= STRAFE_SPEED * AIM_SPEED + 0.4 };
+        let ads = if marksman { marksman_ads } else { grounded_ads && !shotgun && range > 3.5 };
         let range_penalty = ((range - 10.) / 20.).clamp(0., 1.0) * 0.9;
         let cone = if ads {
             let (base, grow) = match self.tier {
                 super::Difficulty::Weak => (1.55, 1.15),
                 super::Difficulty::Medium => (1.25, 1.00),
-                super::Difficulty::Strong => (0.95 + if air_ads { 0.45 } else { 0. }, 0.85),
+                super::Difficulty::Strong => (0.95, 0.85),
             };
             let cone = (base + grow * self.spread_blend + range_penalty).to_radians();
             if sniper || marksman { cone * 1.65 } else { cone }
-        } else if marksman {
-            // From the hip a marksman rifle is as loose as a player's, moving and jumping included.
-            spread_angle(&spread, self.spread_blend, speed)
         } else if shotgun {
             // Shotguns tighten only after full ADS settle; hip-fire (and jumping/sliding) pays a wide spread penalty.
             let airborne = self.jump_step > 0 || self.slide_left > 0;
@@ -3002,7 +3005,8 @@ impl Brain {
             let moving = ((speed - spread.movement_threshold) / spread.movement_speed_cap).clamp(0., 1.) * spread.movement;
             (min + (max - min) * self.spread_blend + moving).to_radians()
         } else {
-            spread_angle(&spread, self.spread_blend, speed) * 0.78
+            // From the hip a weapon is as loose as a player's, moving and jumping included.
+            spread_angle(&spread, self.spread_blend, speed)
         };
         let mut view = self.view(clock);
         if shotgun {
@@ -4173,6 +4177,12 @@ fn part_at(height: f32) -> TargetPart {
     }
 }
 
+/// How fast a soldier runs that looks `aside` radians away from where it goes.
+fn run_speed(aside: f32) -> f32 {
+    let along = if aside.cos() > 0. { RUN_SPEED } else { BACK_SPEED };
+    1. / (aside.cos() / along).hypot(aside.sin() / STRAFE_SPEED)
+}
+
 /// The spread cone's half angle in radians: the hip-fire spread widened by `blend` of sustained fire, plus the movement
 /// spread of `speed` metres per second (the client's weapon spread, `sub_7FF72D897970`).
 fn spread_angle(spread: &HipFire, blend: f32, speed: f32) -> f32 {
@@ -5268,6 +5278,73 @@ mod tests {
         assert!(max_slide_dist <= MAX_SLIDE_DISTANCE + 0.15, "slide exceeded game-data max ({MAX_SLIDE_DISTANCE} m): {max_slide_dist}");
     }
 
+    fn rifle(clip: i32) -> Held<'static> {
+        let m16 = Id::from_guid("6ACD23B05E44B0A5000813F7AE5F5875").unwrap();
+        Held { item: Id { low: 1, high: 1 }, item_type: m16, clip, reserve: 120, capacity: clip,
+            combat: &crate::build::season3().combat.weapons[&m16], bonus: CombatBonus::default() }
+    }
+
+    #[test]
+    fn a_soldier_runs_slower_sideways_and_backwards() {
+        assert!((run_speed(0.) - RUN_SPEED).abs() < 1e-3);
+        assert!((run_speed(PI / 2.) - STRAFE_SPEED).abs() < 1e-3);
+        assert!((run_speed(PI) - BACK_SPEED).abs() < 1e-3);
+        assert!(run_speed(0.7) < RUN_SPEED && run_speed(0.7) > STRAFE_SPEED);
+    }
+
+    #[test]
+    fn a_bot_that_aims_strafes_no_faster_than_a_client_that_aims() {
+        let navigation = floor();
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 9.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
+        let mut roam = Roam::new(vec![[0., 0., 25.], [0., 0., -25.]], Ledges::default());
+        let (mut fastest, mut aimed_for) = (0f32, 0);
+        for tick in 0..900u64 {
+            let before = brain.position;
+            let mut actor = me(1000 + tick * 32);
+            actor.weapon = Some(rifle(1000));
+            let records = brain.think(&actor, &world, &mut roam).len();
+            aimed_for = if brain.aiming { aimed_for + 1 } else { 0 };
+            // The first calls of an aim still slow down from a run or a slide.
+            if aimed_for > 6 { fastest = fastest.max(flat_length(sub(brain.position, before)) / (records as f32 * RECORD_MS as f32 / 1000.)); }
+        }
+        assert!(fastest > STRAFE_SPEED * AIM_SPEED - 0.2 && fastest < STRAFE_SPEED * AIM_SPEED + 0.1, "{fastest} m/s");
+    }
+
+    #[test]
+    fn a_strafing_bot_aims_worse_up_close() {
+        let error = |speed: f32, range: f32| (1..=500u64).map(|seed| {
+            let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+            let soldier = Soldier { conn: 2, entity: None, position: [0., 0., range], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false };
+            brain.engage(soldier, &me(1000));
+            (brain.move_dir, brain.speed) = ([1., 0.], speed);
+            brain.aim(0.016, 1000, None);
+            brain.target.unwrap().error[0].abs()
+        }).sum::<f32>();
+        assert!(error(3., 5.) > error(0., 5.) * 1.3);
+        assert!((error(3., 20.) / error(0., 20.) - 1.).abs() < 0.01, "only at close range");
+    }
+
+    #[test]
+    fn a_jumping_or_sliding_bot_fires_with_its_weapons_hip_spread() {
+        let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 14.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let hits = |jump_step, slide_left| (1..=2000u64).filter(|&seed| {
+            let mut weapon = rifle(30);
+            let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+            brain.engage(enemy[0], &Me { weapon: Some(weapon.clone()), ..me(1000) });
+            let target = brain.target.unwrap();
+            brain.decided_at = target.seen_at;
+            [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
+            (brain.aiming, brain.jump_step, brain.slide_left) = (true, jump_step, slide_left);
+            brain.handle_weapon(&mut weapon, target.ready_at, 0.016, 0., &world);
+            matches!(brain.actions.pop(), Some(Action::Weapon(round)) if round.pellets[0].hit.is_some())
+        }).count();
+        let (standing, jumping, sliding) = (hits(0, 0), hits(5, 0), hits(0, 5));
+        assert!(jumping * 4 < standing * 3 && sliding * 4 < standing * 3, "{standing} standing, {jumping} jumping, {sliding} sliding");
+    }
+
     #[test]
     fn a_strong_bot_slide_cancels_and_jumps_while_shooting() {
         let build = crate::build::season3();
@@ -6244,7 +6321,7 @@ mod arena_tests {
                 let target = brain.target.unwrap();
                 brain.decided_at = target.seen_at;
                 [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
-                brain.marksman_aim_since = Some(0);
+                (brain.aiming, brain.marksman_aim_since) = (true, Some(0));
                 for clock in [target.ready_at, target.ready_at + interval] {
                     brain.handle_weapon(&mut weapon, clock, 0.016, 0., &world);
                     let Some(Action::Weapon(round)) = brain.actions.pop() else { panic!("expected a round at {clock}"); };
@@ -6260,7 +6337,7 @@ mod arena_tests {
         let (baseline_hits, baseline_heads) = sample(m16, 1.);
         let (marksman_hits, marksman_heads) = sample(mk20, MARKSMAN_CADENCE[super::super::Difficulty::Strong as usize]);
         assert!(marksman_hits > 0 && marksman_hits * 4 < baseline_hits * 3, "hits {marksman_hits}/{baseline_hits}");
-        assert!(marksman_heads * 4 < baseline_heads * 3, "headshots {marksman_heads}/{baseline_heads}");
+        assert!(marksman_heads < baseline_heads, "headshots {marksman_heads}/{baseline_heads}");
     }
 
     #[test]

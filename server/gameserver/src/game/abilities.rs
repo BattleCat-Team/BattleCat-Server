@@ -1153,9 +1153,17 @@ impl Abilities {
 
     pub fn fly_turret(&mut self, build: &Build, now: u64, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {
         let Some(deployment) = self.deployment.as_mut() else { return Vec::new(); };
-        let Some(plan) = deployment.fly_turret(now, collision) else { return Vec::new(); };
+        let flying = !deployment.hovering();
+        let plan = deployment.fly_turret(now, collision);
+        let mut frames = Vec::new();
+        if flying && deployment.hovering() {
+            frames.extend(deployment.turret_metadata(build, ids));
+            self.shown.push(Shown::DeploymentHovers(*deployment));
+        }
+        let Some(plan) = plan else { return frames; };
         self.shown.push(Shown::DeploymentMoved(*deployment, plan.clone()));
-        plan.encode(build, ids, crate::game::npc::MotionPlan::MIN_ELAPSED_MS)
+        frames.extend(plan.encode(build, ids, crate::game::npc::MotionPlan::MIN_ELAPSED_MS));
+        frames
     }
 
     pub fn fly_legion(&mut self, build: &Build, target: usize, goal: [f32; 3], now: u64, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {

@@ -50,6 +50,8 @@ pub enum Shown {
     LegionDetonated(Deployment, Id),
     /// Legion locked on to a target: the warning metadata.
     LegionDetected(Deployment),
+    /// A flying turret has ended its flight.
+    DeploymentHovers(Deployment),
     /// The drone's flame graph starts a fire patch at this point.
     DeploymentFire(Deployment, [f32; 3]),
     DeploymentAim(Deployment, Option<npc::WeaponAim>),
@@ -418,6 +420,13 @@ impl Remote {
                 Some(view) => {
                     *view = deployment.with_ids(view.instance, view.entity);
                     super::npc::MotionPlan { entity: view.entity, ..plan.clone() }.encode(build, ids, super::npc::MotionPlan::MIN_ELAPSED_MS)
+                }
+                None => Vec::new(),
+            },
+            Shown::DeploymentHovers(deployment) => match self.deployments.get_mut(&deployment.instance) {
+                Some(view) => {
+                    *view = deployment.with_ids(view.instance, view.entity);
+                    view.turret_metadata(build, ids)
                 }
                 None => Vec::new(),
             },

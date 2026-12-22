@@ -603,6 +603,28 @@ pub struct FlyingTurret {
     pub speed: f32,
     pub acceleration: f32,
     pub wall_padding: f32,
+    /// The network ID of `Skill018_IsMoving`: true on the way out, false once it hovers.
+    pub moving_metadata: i32,
+    pub evasion: Evasion,
+}
+
+/// How a flying turret moves between points around the end of its flight (`CalculateHoverMechEvasionPoints`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Evasion {
+    /// A point's distance from the end of the flight, the least one a wall may leave, and the room kept to that wall.
+    pub reach: f32,
+    pub min_reach: f32,
+    pub padding: f32,
+    /// Without a target it drifts at this speed.
+    pub drift_speed: f32,
+    /// With one it darts from point to point and waits in between.
+    pub dart_speed: f32,
+    pub dart_acceleration: f32,
+    pub dart_deceleration: f32,
+    pub dart_pauses_ms: [u64; 5],
+    /// How long after losing its target it goes on darting.
+    pub lose_target_ms: u64,
 }
 
 /// Active Defense System (`skill017`) catcher parameters on a deployed NPC.

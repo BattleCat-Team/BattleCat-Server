@@ -81,7 +81,19 @@
       "distance": 25,
       "speed": 13,
       "acceleration": 8,
-      "wallPadding": 2
+      "wallPadding": 2,
+      "movingMetadata": 60,
+      "evasion": {
+        "reach": 5.25,
+        "minReach": 1,
+        "padding": 0.65,
+        "driftSpeed": 1.5,
+        "dartSpeed": 60,
+        "dartAcceleration": 25,
+        "dartDeceleration": 40,
+        "dartPausesMs": [200, 200, 400, 200, 600],
+        "loseTargetMs": 2000
+      }
     },
     "turret": {
       "range": 30,

@@ -43,6 +43,92 @@ struct DroneFlight {
     reported_hit: Option<[f32; 3]>,
 }
 
+/// A flying turret at the end of its flight: it moves between the corners of a triangle around `anchor` for the
+/// rest of its life.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Hover {
+    anchor: [f32; 3],
+    /// None until it starts to move; a corner too close to a wall is None.
+    corners: Option<[Option<[f32; 3]>; 3]>,
+    /// The corner it moves to, and the leg there: its start, end and first moment.
+    next: usize,
+    from: [f32; 3],
+    to: [f32; 3],
+    leg_at: u64,
+    darting: bool,
+    darts: usize,
+}
+
+impl Hover {
+    fn at(anchor: [f32; 3], now: u64) -> Self {
+        Self { anchor, corners: None, next: 0, from: anchor, to: anchor, leg_at: now, darting: false, darts: 0 }
+    }
+
+    /// Lays out the corners, each pulled in by the walls in its way.
+    fn begin(&mut self, yaw: f32, config: crate::content::Evasion, clearance: f32, now: u64,
+        collision: Option<&crate::game::collision::Collision>) {
+        let anchor = self.anchor;
+        self.corners = Some(std::array::from_fn(|corner| {
+            let angle = yaw + corner as f32 * std::f32::consts::TAU / 3.;
+            let along = |reach: f32| [anchor[0] + angle.sin() * reach, anchor[1], anchor[2] + angle.cos() * reach];
+            let reach = collision.map_or(config.reach, |map| {
+                let open = map.obstacle(anchor, along(config.reach + config.padding))
+                    .map_or(config.reach, |wall| super::ballistic::distance(anchor, wall) - config.padding);
+                map.clear_travel(anchor, along(open.max(0.)), clearance)
+            });
+            (reach >= config.min_reach).then(|| along(reach))
+        }));
+        self.depart(anchor, now, collision);
+    }
+
+    fn corner(&self, index: usize) -> Option<[f32; 3]> { self.corners.and_then(|corners| corners[index]) }
+
+    /// Starts the next leg at `from`; a corner that walls hide from there is reached through the anchor.
+    fn depart(&mut self, from: [f32; 3], at: u64, collision: Option<&crate::game::collision::Collision>) {
+        let goal = self.corner(self.next).unwrap_or(self.anchor);
+        let blocked = from != self.anchor && collision.is_some_and(|map| map.obstacle(from, goal).is_some());
+        (self.from, self.to, self.leg_at) = (from, if blocked { self.anchor } else { goal }, at);
+    }
+
+    /// Where it is at `now`, and how fast it goes there.
+    fn step(&mut self, config: crate::content::Evasion, engaged: bool, at: [f32; 3], now: u64,
+        collision: Option<&crate::game::collision::Collision>) -> ([f32; 3], f32) {
+        if engaged != self.darting {
+            self.darting = engaged;
+            self.depart(at, now, collision);
+        }
+        let length = super::ballistic::distance(self.from, self.to);
+        let time = now.saturating_sub(self.leg_at) as f32 / 1000.;
+        let (travelled, speed, duration) = if self.darting {
+            let (up, down) = (config.dart_acceleration, config.dart_deceleration);
+            let top = (2. * length * up * down / (up + down)).sqrt().min(config.dart_speed);
+            let (rise, fall) = (top / up, top / down);
+            let duration = rise + fall + (length - 0.5 * top * (rise + fall)).max(0.) / top.max(0.1);
+            let left = duration - time;
+            if time < rise { (0.5 * up * time * time, up * time, duration) }
+            else if left > fall { (0.5 * top * rise + top * (time - rise), top, duration) }
+            else { (length - 0.5 * down * left.max(0.).powi(2), down * left.max(0.), duration) }
+        } else {
+            (config.drift_speed * time, config.drift_speed, length / config.drift_speed)
+        };
+        if time < duration {
+            let share = travelled / length;
+            return (std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * share), speed);
+        }
+        let arrived = self.to;
+        let pause = if self.darting {
+            self.darts += 1;
+            config.dart_pauses_ms[(self.darts - 1) % config.dart_pauses_ms.len()]
+        } else { 0 };
+        if self.corner(self.next).is_none_or(|corner| corner == arrived) {
+            let after = (1..=3).map(|step| (self.next + step) % 3).find(|&corner| self.corner(corner).is_some());
+            self.next = after.unwrap_or(self.next);
+        }
+        self.depart(arrived, now + pause, collision);
+        (arrived, speed)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase { Flying, Spawning, Linked }
 
@@ -87,6 +173,8 @@ pub struct Deployment {
     prey: Option<(usize, u64)>,
     /// Where Legion climbs to when it first locks on, before it chases (the deploy graph's `popUpPosition`).
     pop_up: Option<[f32; 3]>,
+    /// A flying turret's movement once its flight has ended.
+    hover: Option<Hover>,
     catches: u32,
     disrupted_until: u64,
     paused_at: Option<u64>,
@@ -122,7 +210,7 @@ impl Deployment {
             launch_yaw, landing_rotation, counter: request.counter, health: f32::from(npc.max_health), npc, weapon, taken_by: None,
             pos: drone.map_or(if npc.flying_turret.is_some() { above(request.end.position, npc.spawn_height) } else { request.end.position },
                 |drone| drone.origin), stepped_at: deploy_at, linked_at: 0, animated: false, yaw, drone,
-            next_shot: 0, turret_firing: false, tracking: super::turret::Tracking::new(yaw), hunter: None, prey: None, pop_up: None, catches: 0, disrupted_until: 0, paused_at: None }
+            next_shot: 0, turret_firing: false, tracking: super::turret::Tracking::new(yaw), hunter: None, prey: None, pop_up: None, hover: None, catches: 0, disrupted_until: 0, paused_at: None }
     }
 
     /// The build's v1 Spiderbot behavior, for a Spiderbot.
@@ -444,6 +532,8 @@ impl Deployment {
         self.resume_movement(now);
         self.paused_at.get_or_insert(now);
         self.disrupted_until = self.disrupted_until.max(now + duration_ms);
+        // An EMP ends a flying turret's flight where it catches it.
+        if self.npc.flying_turret.is_some() { self.hover.get_or_insert(Hover::at(self.pos, now)); }
     }
 
     fn resume_movement(&mut self, now: u64) {
@@ -453,6 +543,7 @@ impl Deployment {
             self.linked_at += paused;
             self.stepped_at = now;
             if let Some((_, started)) = self.prey.as_mut() { *started += paused; }
+            if let Some(hover) = self.hover.as_mut() { hover.leg_at += paused; }
         }
     }
 
@@ -515,33 +606,42 @@ impl Deployment {
         Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to, speed, self.yaw))
     }
 
+    /// Flies out in a straight line, then hovers there; it never follows its target.
     pub fn fly_turret(&mut self, now: u64, collision: Option<&crate::game::collision::Collision>)
         -> Option<crate::game::npc::MotionPlan> {
-        self.resume_movement(now);
         let config = self.npc.flying_turret?;
-        if self.disrupted(now) { return None; }
-        if !self.linked() || !self.alive() || self.expired(now) { return None; }
-        let origin = above(self.end.position, self.npc.spawn_height);
-        let direction = [self.launch_yaw.sin(), 0., self.launch_yaw.cos()];
-        let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
-        let range = collision.and_then(|map| map.obstacle(origin, goal))
-            .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
         // The forward stopping distance is not the drone's body clearance.
         let [width, _, depth] = self.npc.hitboxes[0].size;
         let clearance = width.hypot(depth) * 0.5;
-        let range = collision.map_or(range, |map| {
-            let end = std::array::from_fn(|i| origin[i] + direction[i] * range);
-            map.clear_travel(origin, end, clearance)
-        });
-        let time = now.saturating_sub(self.linked_at) as f32 / 1000.;
-        let accelerating = time.min(config.speed / config.acceleration);
-        let distance = (0.5 * config.acceleration * accelerating * accelerating + config.speed * (time - accelerating)).min(range);
-        let to = std::array::from_fn(|i| origin[i] + direction[i] * distance);
+        self.resume_movement(now);
+        if self.disrupted(now) || !self.linked() || !self.alive() || self.expired(now) { return None; }
         let from = self.pos;
-        self.pos = to;
-        if super::ballistic::distance(from, to) < 0.001 { return None; }
-        Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, to,
-            (config.acceleration * time).min(config.speed).max(0.1), self.yaw))
+        let engaged = self.tracking.engaged(now, config.evasion.lose_target_ms);
+        let speed = if let Some(hover) = self.hover.as_mut() {
+            if hover.corners.is_none() { hover.begin(self.launch_yaw, config.evasion, clearance, now, collision); }
+            if let Some(yaw) = engaged { self.yaw = yaw; }
+            let (at, speed) = hover.step(config.evasion, engaged.is_some(), from, now, collision);
+            self.pos = at;
+            speed
+        } else {
+            let origin = above(self.end.position, self.npc.spawn_height);
+            let direction = [self.launch_yaw.sin(), 0., self.launch_yaw.cos()];
+            let goal = std::array::from_fn(|i| origin[i] + direction[i] * config.distance);
+            let range = collision.and_then(|map| map.obstacle(origin, goal))
+                .map_or(config.distance, |at| (super::ballistic::distance(origin, at) - config.wall_padding).max(0.));
+            let range = collision.map_or(range, |map| {
+                let end = std::array::from_fn(|i| origin[i] + direction[i] * range);
+                map.clear_travel(origin, end, clearance)
+            });
+            let time = now.saturating_sub(self.linked_at) as f32 / 1000.;
+            let accelerating = time.min(config.speed / config.acceleration);
+            let distance = 0.5 * config.acceleration * accelerating * accelerating + config.speed * (time - accelerating);
+            self.pos = std::array::from_fn(|i| origin[i] + direction[i] * distance.min(range));
+            if distance >= range { self.hover = Some(Hover::at(self.pos, now)); }
+            (config.acceleration * time).min(config.speed)
+        };
+        if super::ballistic::distance(from, self.pos) < 0.001 { return None; }
+        Some(crate::game::npc::MotionPlan::segment(self.entity, now, from, self.pos, speed.max(0.1), self.yaw).facing(self.yaw))
     }
 
     /// The turret's settings while it stands; it tracks every tick and fires on its own cadence.
@@ -702,9 +802,16 @@ impl Deployment {
             &[(config.detected_metadata, events::MetaValue::Bool(true))], ids))
     }
 
-    /// The acquire time every client's alert graph reads before it switches the turret to Combat.
-    fn turret_metadata(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
-        self.npc.turret.filter(|_| self.npc.flying_turret.is_none()).map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
+    /// Whether a flying turret has ended its flight.
+    pub fn hovering(&self) -> bool { self.hover.is_some_and(|hover| hover.corners.is_some()) }
+
+    /// The acquire time every client's alert graph reads before it switches the turret to Combat, or whether a
+    /// flying turret is on its way out.
+    pub fn turret_metadata(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        if let Some(flying) = self.npc.flying_turret {
+            return events::metadata_sync(build, self.entity, &[(flying.moving_metadata, events::MetaValue::Bool(!self.hovering()))], ids);
+        }
+        self.npc.turret.map_or_else(Vec::new, |turret| events::metadata_sync(build, self.entity,
             &[(build.turret_acquire_metadata.expect("checked with the build"), events::MetaValue::Float(turret.acquire_ms as f32 / 1000.))], ids))
     }
 
@@ -1036,7 +1143,7 @@ mod tests {
             phase: Phase::Spawning, launch_yaw: 0.25, landing_rotation: [0.25, 0., 0.], counter: 1, health: 400., npc, weapon: MAG_BARRIER, taken_by: None,
             end: TrajectoryEnd { position: [1., 2., 3.], direction: [0., 0., 1.], normal: [0., 1., 0.], elapsed_ms: 0 },
             pos: [1., 2., 3.], stepped_at: 0, linked_at: 0, animated: false, yaw: 0.25, drone: None,
-            next_shot: 0, turret_firing: false, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };
+            next_shot: 0, turret_firing: false, tracking: super::super::turret::Tracking::new(0.25), hunter: None, prey: None, pop_up: None, hover: None, origin: [0.; 3], catches: 0, disrupted_until: 0, paused_at: None };
         ids.add(&[Id::NULL, LOCAL_PLAYER, barrier.entity, barrier.instance, npc.npc_template]);
         assert_eq!(barrier.spawn(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-create"));
         assert_eq!(barrier.remove(season3(), LOCAL_PLAYER, &ids), fixture!("season3-barrier-npc-remove"));
@@ -1073,6 +1180,54 @@ mod tests {
         let origin = device.position();
         for now in (100..2100).step_by(33) { device.fly_turret(now, Some(&collision)); }
         assert!(super::super::ballistic::distance(device.position(), origin) > 5.);
+    }
+
+    #[test]
+    fn stolas_hovers_where_its_flight_ends_and_darts_between_corners_while_it_has_a_target() {
+        use super::super::ballistic::distance;
+        let solid = crate::game::collision::Blocks { sight: true, shots: true };
+        // A wall ahead stops the flight at z = 18; one beside it cuts the triangle short at x = 3.
+        let collision = crate::game::collision::Collision::new([
+            ([[-40., -40., 20.], [40., -40., 20.], [0., 90., 20.]], solid),
+            ([[3., -40., -40.], [3., -40., 60.], [3., 90., 10.]], solid),
+        ]);
+        let ability = crate::content::get().ability(Id::from_guid("3AB3094D62EC7C86000492DBA7C3C2B2").unwrap()).unwrap();
+        let Some(crate::content::Mechanic::DeployedNpc(npc)) = ability.mechanic else { panic!("Stolas") };
+        let evasion = npc.flying_turret.unwrap().evasion;
+        let frame = Message::parse(&fixture!("season3-stolas-throw-input")).unwrap();
+        let mut request = input::decode(season3(), &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        request.end.elapsed_ms = 0;
+        request.end.position = [0.; 3];
+        request.direction = [0., 0., 1.];
+        let mut device = Deployment::accepted(&request, npc, ability.item, request.input_clock, 0,
+            Id { low: 0x201, ..LOCAL_PLAYER }, Id { low: 0x200, ..LOCAL_PLAYER });
+        device.phase = Phase::Linked;
+        device.linked_at = 1;
+        let mut now = 0;
+        while !device.hovering() { now += 33; device.fly_turret(now, Some(&collision)); assert!(now < 5000); }
+        let anchor = device.hover.unwrap().anchor;
+        assert!((anchor[2] - 18.).abs() < 0.01, "{anchor:?}");
+        let mut fastest = |device: &mut Deployment, target: bool, until: u64| {
+            let mut fastest = 0f32;
+            while now < until {
+                now += 33;
+                let from = device.position();
+                if target { device.track_target(npc.turret.unwrap(), Some((2, [-10., 2., 0.])), now); }
+                device.fly_turret(now, Some(&collision));
+                let at = device.position();
+                fastest = fastest.max(distance(from, at) / 0.033);
+                assert!(distance(at, anchor) <= evasion.reach + 0.01, "it stays around the end of its flight: {at:?}");
+                assert!(at[0] < 2.5 && at[1] == anchor[1], "it keeps off the wall beside it: {at:?}");
+            }
+            fastest
+        };
+        let drifting = fastest(&mut device, false, 9000);
+        assert!((drifting - evasion.drift_speed).abs() < 0.05, "{drifting}");
+        let darting = fastest(&mut device, true, 15_000);
+        assert!((8. ..20.).contains(&darting), "{darting}");
+        assert!((device.yaw - (-10f32 - device.pos[0]).atan2(-device.pos[2])).abs() < 0.2, "it faces its target");
+        fastest(&mut device, false, 15_000 + evasion.lose_target_ms + 100);
+        assert!((fastest(&mut device, false, 20_000) - evasion.drift_speed).abs() < 0.05, "it calms down after losing its target");
     }
 
     #[test]
@@ -1168,10 +1323,17 @@ mod tests {
             assert_eq!(device.prey, Some((2, 7500)));
             assert_eq!(device.linked_at, 6001);
             assert_eq!(device.expires_at, expected.expires_at, "EMP does not extend a device's lifetime");
-            let actual = device.fly_turret(8100, None);
-            let normal = expected.fly_turret(2100, None);
-            assert_eq!(actual.is_some(), normal.is_some());
-            assert_eq!(device.position(), expected.position(), "no movement jump after the stun");
+            let caught = device.position();
+            device.fly_turret(8100, None);
+            expected.fly_turret(2100, None);
+            if npc.flying_turret.is_some() {
+                assert_eq!(device.position(), caught, "the stun ended its flight");
+                device.fly_turret(9100, None);
+                assert!((super::super::ballistic::distance(device.position(), caught) - 1.5).abs() < 0.01, "and it hovers there");
+                assert!(super::super::ballistic::distance(expected.position(), caught) > 10.);
+            } else {
+                assert_eq!(device.position(), expected.position(), "no movement jump after the stun");
+            }
             assert_eq!(device.standing_turret(8100).is_some(), npc.turret.is_some());
             assert_eq!(device.legion(8100).is_some(), npc.legion.is_some());
             assert!(device.damage(100., 8100), "ordinary damage still destroys both drones");

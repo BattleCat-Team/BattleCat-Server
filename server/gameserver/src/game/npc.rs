@@ -227,6 +227,13 @@ impl MotionPlan {
         Self::through(entity, plan_id, from, &[to], speed, heading, None)
     }
 
+    /// The same path while looking one way instead of along it.
+    pub fn facing(mut self, heading: f32) -> Self {
+        self.facing = [heading.sin(), 0., heading.cos()];
+        for point in &mut self.points { (point.start_facing, point.end_facing) = (self.facing, self.facing); }
+        self
+    }
+
     /// A path from `from` through `waypoints` at `speed` m/s; a point's time and distance count from `from`.
     pub fn through(entity: Id, plan_id: u64, from: [f32; 3], waypoints: &[[f32; 3]], speed: f32, heading: f32, run_animation: Option<&'static str>) -> Self {
         let mut points = vec![MotionPoint { position: from, start_facing: [0.; 3], end_facing: [0.; 3], time_ms: 0, speed, distance: 0., animation: None }];

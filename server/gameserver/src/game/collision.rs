@@ -1013,8 +1013,9 @@ mod tests {
         ] {
             assert!(world.blocked([x - 4.0, y, z], [x + 4.0, y, z], Query::Sight),
                 "Dumbo {name} at ({x}, {y}, {z}) must block sight");
-            assert!(world.blocked([x - 4.0, y, z], [x + 4.0, y, z], Query::Shot),
-                "Dumbo {name} at ({x}, {y}, {z}) must block shots");
+            // Below the windows: shots pass those.
+            assert!(world.blocked([x - 4.0, 0.7, z], [x + 4.0, 0.7, z], Query::Shot),
+                "Dumbo {name} at ({x}, 0.7, {z}) must block shots");
         }
     }
 

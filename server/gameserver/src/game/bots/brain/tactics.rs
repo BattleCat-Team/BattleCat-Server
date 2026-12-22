@@ -221,7 +221,7 @@ impl Brain {
             let open = !collision.blocked(eye, above(enemy, CHEST_HEIGHT), Query::Sight);
             let spot = if open { Some(above(enemy, CHEST_HEIGHT)) } else { last_in_view(collision, eye, floor, route.into_iter(), WATCH_RANGE) };
             // A bot does not walk backwards for an enemy it leaves behind.
-            if let Some(spot) = spot.filter(|&spot| walk <= habits.wary_range && (self.retreat.is_some() || turn(spot) < 100_f32.to_radians())) {
+            if let Some(spot) = spot.filter(|&spot| walk <= habits.wary_range && turn(spot) < 100_f32.to_radians()) {
                 (self.watch, self.wary) = (Some(spot), true);
                 return;
             }
@@ -260,8 +260,8 @@ impl Brain {
         true
     }
 
-    /// Gives up a losing fight for the nearest cover, facing the enemy on the way, and recovers there. True while the
-    /// bot is on its way or recovering.
+    /// Gives up a losing fight for the nearest cover, turning to run there, and recovers with the weapon on the way the
+    /// enemy would come. True while the bot is on its way or recovering.
     pub(super) fn fall_back(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor: [f32; 3]) -> bool {
         let now = me.now;
         let visible = self.target.is_some_and(|target| target.seen_at == now && !target.device);
@@ -479,6 +479,32 @@ mod tests {
             true
         };
         assert!(waits(Difficulty::Medium) && waits(Difficulty::Strong) && waits(Difficulty::Weak));
+    }
+
+    #[test]
+    fn a_retreating_bot_turns_before_it_runs_at_full_speed() {
+        let (navigation, collision) = (floor(), wall());
+        let enemies = [enemy([3., 0., 20.])];
+        let world = world(&enemies, &[], Some(&collision), &navigation);
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let mut brain = Brain::new(Difficulty::Strong, 3);
+        let player = |now| Me { team: Some(Team::Alpha), spawn: super::super::Spawn { position: [3., 0., 0.], angle: 0. }, ..me(now) };
+        brain.think(&player(20_000), &world, &mut roam);
+        aimed_at(&mut brain, enemies[0].position, 20_000);
+        let away = [3., 0., -9.];
+        brain.retreat = Some(Retreat { spot: away, until: 40_000 });
+        let mut turned = false;
+        for tick in 1..60u64 {
+            let before = brain.position;
+            let hurt = Me { health_ratio: 0.2, ..player(20_000 + tick * 32) };
+            let records = brain.think(&hurt, &world, &mut roam).len();
+            let speed = flat_length(sub(brain.position, before)) / (records as f32 * 0.016);
+            let aside = angle_between(brain.heading, PI).abs();
+            assert!(aside < 1. || speed <= STRAFE_SPEED + 0.6, "runs {speed} m/s looking {aside} rad away");
+            turned |= aside < 0.3;
+            if distance(brain.position, away) < 2. { break; }
+        }
+        assert!(turned, "it looks where it runs");
     }
 
     #[test]

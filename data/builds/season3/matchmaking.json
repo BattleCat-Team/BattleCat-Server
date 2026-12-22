@@ -703,7 +703,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "84DEBF14631979020004FBE077072D60",
-        "timeOfDay": 43200,
+        "timeOfDay": 61200,
         "navmeshStates": [
           {
             "id": 1,
@@ -1247,7 +1247,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "5EEB49F166FAE29000034503E5F0A3E1",
-        "timeOfDay": 43200,
+        "timeOfDay": 86399,
         "navmeshStates": [
           {
             "id": 1,
@@ -5017,7 +5017,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "5EEB49F1663911E20009B68FF93DC058",
-        "timeOfDay": 43200,
+        "timeOfDay": 86399,
         "navmeshStates": [
           {
             "id": 1,
@@ -6688,7 +6688,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "C57CF40466A7D9F0001E5847510D4363",
-        "timeOfDay": 43200,
+        "timeOfDay": 61200,
         "navmeshStates": [
           {
             "id": 1,
@@ -7735,7 +7735,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "C940E01964C182820006ADEF87308CD2",
-        "timeOfDay": 43200,
+        "timeOfDay": 61200,
         "navmeshStates": [
           {
             "id": 2,
@@ -11314,7 +11314,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "5EEB49F1654AD74C000873B9B51DC87B",
-        "timeOfDay": 43200,
+        "timeOfDay": 86399,
         "navmeshStates": [
           {
             "id": 1,
@@ -16344,7 +16344,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "5EEB49F162FE87680006F5DE099ACB95",
-        "timeOfDay": 43200,
+        "timeOfDay": 0,
         "navmeshStates": [
           {
             "id": 1,
@@ -16870,7 +16870,7 @@
       "descriptionVersion": 0,
       "loading": {
         "environment": "1E8657565F6E5BBF000512B7813DF0F1",
-        "timeOfDay": 43200,
+        "timeOfDay": 61200,
         "navmeshStates": [
           {
             "id": 1,

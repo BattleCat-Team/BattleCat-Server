@@ -5,6 +5,7 @@ pub struct Tracking {
     target: Option<usize>,
     acquired_at: u64,
     stepped: Option<u64>,
+    seen_at: Option<u64>,
     yaw: f32,
     speed: f32,
     /// xorshift state for the spread; the native generator is not reconstructed.
@@ -13,7 +14,12 @@ pub struct Tracking {
 
 impl Tracking {
     pub fn new(yaw: f32) -> Self {
-        Self { target: None, acquired_at: 0, stepped: None, yaw, speed: 0., rng: 0x9E37_79B9_7F4A_7C15 ^ u64::from(yaw.to_bits()) }
+        Self { target: None, acquired_at: 0, stepped: None, seen_at: None, yaw, speed: 0., rng: 0x9E37_79B9_7F4A_7C15 ^ u64::from(yaw.to_bits()) }
+    }
+
+    /// Where it aims while it has a target, and for `grace_ms` after losing it.
+    pub fn engaged(&self, now: u64, grace_ms: u64) -> Option<f32> {
+        self.seen_at.filter(|&seen| now <= seen + grace_ms).map(|_| self.yaw)
     }
 
     /// The same aim drives the client's gun and the damage ray. A changed target must be acquired
@@ -23,6 +29,7 @@ impl Tracking {
         let dt = self.stepped.map_or(0., |previous| now.saturating_sub(previous) as f32 / 1000.).min(0.1);
         self.stepped = Some(now);
         let Some((conn, point)) = target else { self.target = None; self.speed = 0.; return (None, None); };
+        self.seen_at = Some(now);
         if self.target != Some(conn) {
             self.target = Some(conn);
             self.acquired_at = now + config.acquire_ms;
