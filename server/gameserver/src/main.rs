@@ -111,6 +111,9 @@ async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("simulate") {
         return game::instance::sim::run_cli(std::env::args().skip(2));
     }
+    if std::env::args().nth(1).as_deref() == Some("audit-navigation") {
+        return game::instance::sim::audit_navigation(std::env::args().skip(2));
+    }
     let (config, local) = (Config::read(&config::environment)?, Local::from_env()?);
     let mut args = std::env::args().skip(1);
     let log_dir = PathBuf::from(args.next().context(USAGE)?);

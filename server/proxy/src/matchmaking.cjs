@@ -12,7 +12,7 @@ const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
   constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt,
-    readParty, playerParty, canQueue = () => true, findFollower }) {
+    readParty, playerParty, rating, canQueue = () => true, findFollower }) {
     this.limit = limit;
     this.bots = bots;
     this.lobbyMs = lobbyMs;
@@ -25,6 +25,7 @@ class Matchmaking {
     this.members = new Map();
     this.readParty = readParty;
     this.playerParty = playerParty;
+    this.rating = rating;
     this.canQueue = canQueue;
     this.findFollower = findFollower;
     this.onLateJoin = null;
@@ -132,7 +133,7 @@ class Matchmaking {
           this.members.has(claims.gameSessionId) || (party && !this.canQueue(authenticationToken, claims.gameSessionId)))
         throw Error("A party member is unavailable");
       return { channel, follower, search, build, gameSession: claims.gameSessionId, profile: claims.profileId,
-        name: claims.nameOnPlatform, expires, authentication: authenticationToken,
+        name: claims.nameOnPlatform, rating: this.rating?.(claims.profileId), expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
     const lateJoined = this.onLateJoin?.(members, selected, party);

@@ -155,6 +155,8 @@ impl PartialEq for TransientClock {
 pub struct Abilities {
     refill: Option<Refill>,
     ultimate_charge: i32,
+    /// The mode's charge rules, where they replace the build's.
+    pub(super) charge_rules: Option<crate::build::UltimateCharge>,
     pulses: i32,
     /// Sequence of the newest processed owned throw, including attempts during cooldown.
     pub(super) thrown: Option<u32>,
@@ -229,7 +231,7 @@ impl Abilities {
     }
 
     pub fn new(refill: Option<Refill>) -> Self {
-        Self { refill, ultimate_charge: 0, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
+        Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
             ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0,
@@ -240,7 +242,7 @@ impl Abilities {
     /// Publishes charge for newly granted skills; only a faction change resets native match charge.
     pub fn select_ultimate(&mut self, build: &Build, ultimate: Id, faction_changed: bool, ids: &IdTable) -> Vec<u8> {
         let Some(maximum) = maximum_charge(ultimate) else { self.ultimate_charge = 0; return Vec::new(); };
-        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none()) else {
+        let Some(rules) = self.charge_rules.or(build.ultimate_charge).filter(|_| self.refill.is_none()) else {
             self.ultimate_charge = maximum;
             return Vec::new();
         };
@@ -249,7 +251,7 @@ impl Abilities {
     }
 
     pub fn add_charge(&mut self, build: &Build, inventory: &Inventory, event: ChargeEvent, ids: &IdTable) -> Vec<u8> {
-        let Some(rules) = build.ultimate_charge.filter(|_| self.refill.is_none() && self.equipped.is_none_or(|skill| skill.ability_cooldown().is_some())
+        let Some(rules) = self.charge_rules.or(build.ultimate_charge).filter(|_| self.refill.is_none() && self.equipped.is_none_or(|skill| skill.ability_cooldown().is_some())
             && self.field.is_none_or(Field::deployed)) else { return Vec::new(); };
         let Some(maximum) = inventory.skill_items().and_then(|skills| maximum_charge(skills[0].1)) else { return Vec::new(); };
         let amount = match event {

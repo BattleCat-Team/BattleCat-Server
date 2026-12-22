@@ -434,8 +434,8 @@ pub struct World<'a> {
     pub forbidden_zones: &'a [crate::build::SpawnZone],
     /// Active spawn areas of both teams, whose barriers stop rounds into and out of them.
     pub spawn_barriers: &'a [crate::build::SpawnZone],
-    /// Escort's payload: bots walk around it and neither see nor shoot through it.
-    pub cover: Option<&'a crate::build::SpawnZone>,
+        /// Solid bodies the map's collision lacks: Escort's payload, Bomb!'s terminals. Bots walk around them.
+    pub cover: &'a [crate::build::SpawnZone],
     pub collision: Option<&'a Collision>,
     pub navigation: Option<&'a Navigation>,
 }
@@ -459,6 +459,8 @@ pub struct Roam {
     /// The first objective is a point soldiers must stand at (Occupy's hill, Escort's payload); who holds it, by connection.
     post: Option<Post>,
     posted: std::collections::HashMap<usize, Team>,
+    /// Bots with a job of their own (Bomb!: fetch the detonator, plant, defuse), by connection.
+    tasks: std::collections::HashMap<usize, Task>,
     /// Per team, the zones no route of its bots enters: enemy spawn rooms and Escort's closed checkpoint doors.
     avoided: [Vec<crate::build::SpawnZone>; 2],
     /// The team of the bot that plans now.
@@ -472,6 +474,14 @@ pub struct Roam {
     roles: std::collections::HashMap<usize, (Team, Role)>,
     /// What the teams learned of the fight.
     known: tactics::Knowledge,
+}
+
+/// A place one bot must get to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Task {
+    pub spot: [f32; 3],
+    /// The bot is at work there and stays.
+    pub busy: bool,
 }
 
 /// A point soldiers must stand at. Its bots spread over it instead of meeting in its middle.
@@ -504,7 +514,7 @@ impl Roam {
         let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
         let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
         Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
-            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), post: None, posted: Default::default(), avoided: Default::default(), side: None,
+            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), post: None, posted: Default::default(), tasks: Default::default(), avoided: Default::default(), side: None,
             reachable: Default::default(), leash: None,
             roles: Default::default(), known: Default::default() }
     }
@@ -597,6 +607,11 @@ impl Roam {
     /// Sets the areas that bots contest or defend; none sends them roaming.
     pub fn set_objectives(&mut self, objectives: Vec<Objective>) {
         self.objectives = objectives;
+    }
+
+    /// Gives each named bot its job; the others have none.
+    pub fn set_tasks(&mut self, tasks: Vec<(usize, Task)>) {
+        self.tasks = tasks.into_iter().collect();
     }
 
     /// The objectives `conn` plays: a post is left to the bots that hold it.
@@ -734,6 +749,8 @@ pub struct Brain {
     pellet_counter: u8,
     contact_tail: i32,
     incarnation: Option<u64>,
+    /// The placement the bot last stood at: the origin its records count from.
+    origin: Option<[f32; 3]>,
     dying_sent: bool,
     position: [f32; 3],
     /// Facing (`atan2(dx, dz)`) and vertical look, radians, and their angular velocities.
@@ -880,7 +897,7 @@ impl Brain {
             objective_drive: random.unit(),
         };
         Self { place: None, last_record: None, tier, difficulty: tier.values(), control_mode: ControlMode::Auto, move_goal: None, force_use: None, random, sequence: 1, clock: None, locomotion: 0, weapon_sequence: 0, ammo_counter: 0,
-            pellet_counter: 0, contact_tail: 0, incarnation: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
+            pellet_counter: 0, contact_tail: 0, incarnation: None, origin: None, dying_sent: false, position: [0.; 3], heading: 0., pitch: 0.,
             turn: [0.; 2], speed: 0., move_dir: [0.; 2], slide_left: 0, slide_distance: 0., slide_limit: 0., slide_cancel: false, slide_exit_pending: false, jump_step: 0, jump_offset: 0., land_pending: false,
             blitz_shield: false, weapon_ready_at: 0, next_slide_at: 0, next_jump_at: 0, path: Vec::new(), traverse: Default::default(), navigation_sequence: 0, facing: None, routed_at: 0, decided_at: 0,
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
@@ -899,6 +916,16 @@ impl Brain {
     }
 
     pub fn tier(&self) -> super::Difficulty { self.tier }
+
+    /// The bot has an enemy in view.
+    pub fn threatened(&self) -> bool {
+        self.target.is_some_and(|target| !target.device && target.seen_at == self.decided_at)
+    }
+
+    pub fn set_tier(&mut self, tier: super::Difficulty) {
+        self.tier = tier;
+        self.difficulty = tier.values();
+    }
 
     /// A hit shakes the view as a player's camera: `shake` at `amplitude` from `now`, restarting any shake playing.
     /// The shake rides on top of the aim, so it moves what the bot shows and where its rounds go but its aim
@@ -1027,6 +1054,9 @@ impl Brain {
             "waiting": self.regroup.is_some(),
             "retreating": self.retreat.is_some(),
             "wary": self.wary,
+            "holding": self.hold.is_some(),
+            "way": self.path.last().map(Leg::end),
+            "hindrance": self.hindrance.as_ref().map(|hindrance| hindrance.kind),
         })
     }
 
@@ -1037,10 +1067,17 @@ impl Brain {
         Id { low, high: 0xB070_0000_0000_0000 | (conn as u64 & 0xFFFF_FFFF) }
     }
 
+    /// Whether the server placed the soldier at `origin` without the bot seeing it: the match's first placement is
+    /// asked for and acknowledged within one input. Reports from anywhere else would be stale to the server for ever.
+    pub fn missed_placement(&self, origin: [f32; 3]) -> bool {
+        self.origin.is_some_and(|known| known != origin)
+    }
+
     /// The records since the previous call. A dead bot sends its dying action once and then nothing.
     pub fn think(&mut self, me: &Me, world: &World, roam: &mut Roam) -> Vec<Record> {
         roam.side = me.team;
         roam.known.caution = self.habits().caution;
+        self.origin = Some(me.origin);
         if self.incarnation != Some(me.incarnation) {
             (self.moved_at, self.hindrance, self.stuck_reported) = (me.now, None, false);
             roam.claims.remove(&me.conn);
@@ -1905,7 +1942,7 @@ impl Brain {
 
         // The payload rolls over nobody: whoever stands where it comes steps aside.
         if self.path.is_empty() && in_cover(world.cover, self.position, COVER_MARGIN - 0.05)
-            && let Some(aside) = world.cover.and_then(|cover| around_cover(cover, self.position, self.position, world.navigation)) {
+            && let Some(aside) = around_covers(world.cover, self.position, self.position, world.navigation) {
             self.path.push(Leg::Walk(aside));
         }
         if self.path.is_empty() {
@@ -1942,7 +1979,7 @@ impl Brain {
             while budget > 0. && let Some(&leg) = self.path.first() {
                 let mut detour = false;
                 let next = match leg {
-                    Leg::Walk(next) => match world.cover.filter(|_| detours < 4).map(|cover| around_cover(cover, self.position, next, world.navigation)) {
+                    Leg::Walk(next) => match (detours < 4).then(|| around_covers(world.cover, self.position, next, world.navigation)) {
                         Some(Some(way)) => {
                             detour = way != next && !in_cover(world.cover, next, COVER_MARGIN);
                             way
@@ -2146,6 +2183,11 @@ impl Brain {
             self.path = roam.route(!self.blitz_shield, navigation, floor_pos, goal);
             self.sprinting = true;
             self.routed_at = now;
+            return;
+        }
+        if self.control_mode == ControlMode::Auto && let Some(task) = roam.tasks.get(&me.conn).copied()
+            && (task.busy || !self.threatened()) {
+            self.do_task(me, roam, navigation, floor_pos, task);
             return;
         }
         if self.control_mode == ControlMode::Auto
@@ -2441,6 +2483,26 @@ impl Brain {
         }
     }
 
+    /// Takes the bot to its job's place by a way of its own and keeps it there.
+    fn do_task(&mut self, me: &Me, roam: &mut Roam, navigation: &Navigation, floor_pos: [f32; 3], task: Task) {
+        (self.hold, self.stand) = (None, None);
+        roam.approaches.remove(&me.conn);
+        let goal = navigation.snap(task.spot).unwrap_or(task.spot);
+        if task.busy || distance(floor_pos, goal) < 0.5 {
+            self.path.clear();
+            self.sprinting = false;
+            return;
+        }
+        roam.claims.insert(me.conn, goal);
+        let strayed = self.path.last().is_none_or(|leg| distance(leg.end(), goal) > 0.5);
+        if strayed && (self.path.is_empty() || me.now >= self.routed_at + 500) {
+            self.path = roam.spread_route(!self.blitz_shield, navigation, me.conn, floor_pos, goal);
+            self.routed_at = me.now;
+            if self.path.is_empty() { self.hinder("no-route", goal); }
+        }
+        self.sprinting = true;
+    }
+
     /// Brings the bot to a place of its own at the post and keeps it there, changing places now and then and more often
     /// while it fights. It shoots at what it sees all the while.
     fn hold_post(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor_pos: [f32; 3], spot: [f32; 3]) {
@@ -2448,7 +2510,7 @@ impl Brain {
         let fighting = self.target.is_some_and(|target| target.seen_at == now);
         // When an enemy contests the payload from its far side, payload cover blocks sight so `self.target` is None;
         // actively reposition around the payload to get a sightline instead of idling at a blocked stand.
-        let hidden_contester = (!fighting && world.cover.is_some()).then(|| {
+        let hidden_contester = (!fighting && !world.cover.is_empty()).then(|| {
             world.enemies.iter()
                 .filter(|e| e.alive && !e.cloaked && flat_length(sub(e.position, spot)) <= 10.
                     && cover_crossing(world.cover, above(floor_pos, EYE_HEIGHT), above(e.position, CHEST_HEIGHT)).is_some())
@@ -2519,7 +2581,7 @@ impl Brain {
             .chain(world.allies.iter().copied()).chain(world.enemies.iter().filter(|enemy| enemy.alive).map(|enemy| enemy.position))
             .filter(|&at| flat_length(sub(at, spot)) < 12.).collect();
         let target = self.target.map(|target| target.position).or_else(|| {
-            world.cover?;
+            if world.cover.is_empty() { return None; }
             world.enemies.iter()
                 .filter(|e| e.alive && !e.cloaked && flat_length(sub(e.position, spot)) <= 12.)
                 .min_by(|a, b| distance(from, a.position).total_cmp(&distance(from, b.position)))
@@ -4107,8 +4169,9 @@ fn shoot_capped(eye: [f32; 3], heading: f32, pitch: f32, max_range: f32, target:
         stop_distance = fraction * max_range;
         stop_point = std::array::from_fn(|axis| eye[axis] + direction[axis] * stop_distance);
     }
-    let cover = world.cover.filter(|&cover| !in_cover(Some(cover), target.position, 0.));
-    if let Some(fraction) = cover_crossing(cover, eye, far) && fraction * max_range < stop_distance {
+    let covered = world.cover.iter().map(std::slice::from_ref).filter(|&cover| !in_cover(cover, target.position, 0.))
+        .filter_map(|cover| cover_crossing(cover, eye, far)).min_by(f32::total_cmp);
+    if let Some(fraction) = covered && fraction * max_range < stop_distance {
         stop_distance = fraction * max_range;
         stop_point = std::array::from_fn(|axis| eye[axis] + direction[axis] * stop_distance);
     }
@@ -4355,25 +4418,37 @@ pub(in crate::game) fn zone_crossing(zones: &[crate::build::SpawnZone], a: [f32;
     }).min_by(f32::total_cmp)
 }
 
-/// Whether feet at `point` stand within `margin` of the payload's body. Its path runs up to 1.6 m above the floor.
-fn in_cover(cover: Option<&crate::build::SpawnZone>, point: [f32; 3], margin: f32) -> bool {
-    cover.is_some_and(|cover| {
+/// Whether feet at height `y` are level with the body. The payload's path runs up to 1.6 m above the floor.
+fn beside_cover(cover: &crate::build::SpawnZone, y: f32) -> bool {
+    (cover.floor - 2.5..cover.floor + cover.height).contains(&y)
+}
+
+/// Whether feet at `point` stand within `margin` of one of the bodies.
+fn in_cover(covers: &[crate::build::SpawnZone], point: [f32; 3], margin: f32) -> bool {
+    covers.iter().any(|cover| {
         let p = [point[0], point[2]];
-        (cover.floor - 2.5..cover.floor + cover.height).contains(&point[1]) && (point_in_polygon_2d(p, &cover.polygon) || margin > 0.
+        beside_cover(cover, point[1]) && (point_in_polygon_2d(p, &cover.polygon) || margin > 0.
             && (0..cover.polygon.len()).any(|i| dist_sq_point_segment_2d(p, cover.polygon[i], cover.polygon[(i + 1) % cover.polygon.len()]) <= margin * margin))
     })
 }
 
-/// Where along `a` -> `b` (0 to 1) the payload's body stands in between. It hides nobody who is inside it: whoever
+/// Where along `a` -> `b` (0 to 1) the first body stands in between. A body hides nobody who is inside it: whoever
 /// gets in there must stay able to see, shoot and be shot.
-pub(in crate::game) fn cover_crossing(cover: Option<&crate::build::SpawnZone>, a: [f32; 3], b: [f32; 3]) -> Option<f32> {
-    let cover = cover?;
-    let inside = |p: [f32; 3]| point_in_polygon_2d([p[0], p[2]], &cover.polygon);
-    if inside(a) || inside(b) { return None; }
-    zone_crossing(std::slice::from_ref(cover), a, b)
+pub(in crate::game) fn cover_crossing(covers: &[crate::build::SpawnZone], a: [f32; 3], b: [f32; 3]) -> Option<f32> {
+    covers.iter().filter(|cover| [a, b].iter().all(|p| !point_in_polygon_2d([p[0], p[2]], &cover.polygon)))
+        .filter_map(|cover| zone_crossing(std::slice::from_ref(cover), a, b)).min_by(f32::total_cmp)
 }
 
-/// Where a soldier at `from` walks next to get to `to` around the payload: `to` itself while the way is clear, a corner
+/// [`around_cover`] for every body the soldier is level with: the first one in the way decides.
+fn around_covers(covers: &[crate::build::SpawnZone], from: [f32; 3], to: [f32; 3], navigation: Option<&Navigation>) -> Option<[f32; 3]> {
+    for cover in covers.iter().filter(|cover| beside_cover(cover, from[1])) {
+        let way = around_cover(cover, from, to, navigation);
+        if way != Some(to) { return way; }
+    }
+    Some(to)
+}
+
+/// Where a soldier at `from` walks next to get to `to` around a body (the payload, a terminal): `to` itself while the way is clear, a corner
 /// of the body otherwise, or the way out of it. None means `to` lies in the body and the soldier is as near as it gets.
 fn around_cover(cover: &crate::build::SpawnZone, from: [f32; 3], to: [f32; 3], navigation: Option<&Navigation>) -> Option<[f32; 3]> {
     let [a, b, c, _] = cover.polygon[..] else { return Some(to) };
@@ -4507,11 +4582,11 @@ mod tests {
             roam.set_post(Some(Post { bots: [4, 0], area: None }), &bots);
             for (index, brain) in brains.iter_mut().enumerate() {
                 let allies: Vec<_> = places.iter().enumerate().filter(|&(other, _)| other != index).map(|(_, &at)| at).collect();
-                let world = World { enemies: &[], allies: &allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: Some(&payload),
+                let world = World { enemies: &[], allies: &allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: std::slice::from_ref(&payload),
                     collision: None, navigation: Some(&navigation) };
                 let at = Spawn { position: spawn(index + 1), angle: 0. };
                 brain.think(&Me { conn: index + 1, team: Some(Team::Alpha), spawn: at, origin: at.position, ..me(now) }, &world, &mut roam);
-                assert!(!in_cover(Some(&payload), brain.position, 0.2), "bot {} walks through the payload at {:?}", index + 1, brain.position);
+                assert!(!in_cover(std::slice::from_ref(&payload), brain.position, 0.2), "bot {} walks through the payload at {:?}", index + 1, brain.position);
             }
             if tick < 400 || tick % 30 != 0 { continue; }
             for (index, brain) in brains.iter().enumerate() {
@@ -4530,12 +4605,12 @@ mod tests {
         let cover = payload();
         let navigation = floor();
         for (from, to) in [([0.1, 0., -6.], [0., 0., 6.]), ([-5., 0., 0.2], [5., 0., 0.]), ([0.3, 0., 0.4], [0., 0., -8.]), ([2., 0., -3.], [-2., 0., 3.])] {
-            let (mut at, mut steps, mut left) = (from, 0, !in_cover(Some(&cover), from, 0.));
+            let (mut at, mut steps, mut left) = (from, 0, !in_cover(std::slice::from_ref(&cover), from, 0.));
             while distance(at, to) > 0.1 {
                 let way = around_cover(&cover, at, to, Some(&navigation)).expect("the goal lies outside");
                 let step = sub(way, at);
                 at = lerp(at, way, (0.1 / flat_length(step).max(1e-4)).min(1.));
-                let inside = in_cover(Some(&cover), at, COVER_MARGIN - 0.05);
+                let inside = in_cover(std::slice::from_ref(&cover), at, COVER_MARGIN - 0.05);
                 assert!(!(left && inside), "{from:?} to {to:?} leads through the payload at {at:?}");
                 left |= !inside;
                 steps += 1;
@@ -4550,10 +4625,29 @@ mod tests {
         brain.set_control_mode(ControlMode::Hold);
         for tick in 0..60u64 {
             let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[],
-                cover: (tick > 10).then_some(&cover), collision: None, navigation: Some(&navigation) };
+                cover: if tick > 10 { std::slice::from_ref(&cover) } else { &[] }, collision: None, navigation: Some(&navigation) };
             brain.think(&me(1000 + tick * 33), &world, &mut roam);
         }
-        assert!(!in_cover(Some(&cover), brain.position, 0.2), "still under the payload at {:?}", brain.position);
+        assert!(!in_cover(std::slice::from_ref(&cover), brain.position, 0.2), "still under the payload at {:?}", brain.position);
+    }
+
+    #[test]
+    fn a_bot_walks_around_each_of_several_bodies_on_its_own_floor() {
+        let navigation = floor();
+        let body = |z: f32, floor: f32| crate::build::SpawnZone { floor, height: 2.34,
+            polygon: vec![[-0.48, z - 0.48], [0.48, z - 0.48], [0.48, z + 0.48], [-0.48, z + 0.48]] };
+        let bodies = [body(-4., 0.), body(4., 0.)];
+        let (mut at, to, mut steps) = ([0.1, 0., -9.], [0., 0., 9.], 0);
+        while distance(at, to) > 0.1 {
+            let way = around_covers(&bodies, at, to, Some(&navigation)).expect("the goal lies outside");
+            at = lerp(at, way, (0.1 / flat_length(sub(way, at)).max(1e-4)).min(1.));
+            assert!(!in_cover(&bodies, at, COVER_MARGIN - 0.05), "walks through a terminal at {at:?}");
+            steps += 1;
+            assert!(steps < 250, "never arrives, stopped at {at:?}");
+        }
+        assert_eq!(around_covers(&[body(0., 6.)], [0., 0., -3.], [0., 0., 3.], Some(&navigation)), Some([0., 0., 3.]), "one storey up is not in the way");
+        let sight = |z: f32| cover_crossing(&bodies, [0., 1.6, -9.], [0., 1.2, z]);
+        assert!(sight(-6.).is_none() && sight(0.).unwrap() < sight(-3.).unwrap() + 1. && sight(9.).is_some(), "both hide what stands behind them");
     }
 
     #[test]
@@ -4622,7 +4716,7 @@ mod tests {
         let points: Vec<[f32; 3]> = (-12..=12).flat_map(|z| (-12..=12).map(move |x| [x as f32 * 4., 0., z as f32 * 4.])).collect();
         let enemy = [Soldier { conn: 9, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 30.], heading: 0., alive: true,
             crouched: false, shield_part: None, aegis: false, in_sight: false , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let from = [0., 0., -30.];
         let player = Me { team: Some(Team::Alpha), ..me(1000) };
 
@@ -4678,7 +4772,7 @@ mod tests {
         for position in [[0., 0., 1.5], [0., 0., -1.5]] {
             let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position, heading: 0., alive: true,
                 crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
             let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
             // A Blitz Shield bot: it melees and closes to melee range.
@@ -4723,7 +4817,7 @@ mod tests {
         let mut player = me(1000);
         player.kit.ability = Some((item, el_remedio));
         player.health_ratio = 0.5;
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 3);
         let roam = Roam::new(Vec::new(), Ledges::default());
         assert!(brain.try_ability(&player, &world, &roam, [0.; 3], false, 1., false));
@@ -4735,7 +4829,7 @@ mod tests {
     fn every_bot_factions_ability_has_a_build_and_brain_path() {
         let content = content::get();
         let build = crate::build::season3();
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let roam = Roam::new(Vec::new(), Ledges::default());
         let devices = [HostileDevice { entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 5.], aim: None, threatening: false }];
         for look in content.bots.allies.profiles.iter().chain(content.bots.heroes.iter().map(|hero| &hero.look)) {
@@ -4758,7 +4852,7 @@ mod tests {
         let Some(Mechanic::ThrownScript(script)) = content::get().ability(shuriken).unwrap().mechanic else { panic!("Shuriken"); };
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 15.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None,
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[],
             collision: None, navigation: None };
         let roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
@@ -4784,7 +4878,7 @@ mod tests {
         let item = Id { low: 1, high: 2 };
         let mut player = me(1000);
         player.kit.gadget = Some((item, flashbang));
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
         assert!(brain.throw_projectile_gadget(&player, item, grenade, [0., 1.5, 0.], [0., 0., 12.], 0., &world));
         assert!(matches!(brain.actions.as_slice(), [Action::Equip { item: drawn, .. }] if *drawn == item));
@@ -4805,7 +4899,7 @@ mod tests {
         let Some(Mechanic::ThrownImpact(smoke_cfg)) = content::get().ability(smoke).unwrap().mechanic else { panic!("smoke"); };
         let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
         let Some(Mechanic::ThrownImpact(frag_cfg)) = content::get().ability(frag).unwrap().mechanic else { panic!("frag"); };
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
 
         // Smoke grenade: 100 ms holster + 600 ms draw = 700 ms windup, 500 ms deploy recovery.
         let item = Id { low: 1, high: 2 };
@@ -4843,7 +4937,7 @@ mod tests {
     fn a_roaming_bot_runs_to_a_waypoint_at_a_players_speed_and_faces_its_way() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[30., 0., 0.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 7);
         let mut previous: Option<Record> = None;
         for tick in 0..200u64 {
@@ -4872,7 +4966,7 @@ mod tests {
         let ledges = navigation.ledges(|_, _| true);
         assert!(!ledges.list.is_empty() && ledges.list.iter().all(|ledge| ledge.link.is_none()), "it can still drop down");
         let mut roam = Roam::new(vec![[3., 1.8, 0.]], ledges);
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 5);
         let at = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.], ..me(now) };
         for tick in 0..120u64 {
@@ -4893,7 +4987,7 @@ mod tests {
         let ledges = navigation.ledges(|_, _| true);
         assert!(!ledges.list.is_empty());
         let mut roam = Roam::new(vec![[3., 1.8, 0.]], ledges);
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 5);
         let at = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.], ..me(now) };
         let mut records = Vec::new();
@@ -4917,7 +5011,7 @@ mod tests {
         // Windows timers fire a 33 ms tick after 31 or 47 ms.
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
         let mut now = 1000;
         let mut records = Vec::new();
@@ -4940,7 +5034,7 @@ mod tests {
         let item_type = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let combat = &crate::build::season3().combat.weapons[&item_type];
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [5., 1.8, 0.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 5);
         let armed = |now| Me { spawn: Spawn { position: [-3., 0., 0.], angle: PI / 2. }, origin: [-3., 0., 0.],
             weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 300, reserve: 900, capacity: 300, combat, bonus: CombatBonus::default() }), ..me(now) };
@@ -4973,7 +5067,7 @@ mod tests {
         let solid = crate::game::collision::Blocks { sight: true, shots: true };
         let collision = Collision::new([([[-50., 0., 5.], [50., 0., 5.], [0., 9., 5.]], solid)]);
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: Some(&collision), navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: Some(&collision), navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
         for tick in 0..240u64 { brain.think(&me(1000 + tick * 33), &world, &mut roam); }
         assert!(brain.position[2] > 15., "the bot stands at {:?}", brain.position);
@@ -4988,7 +5082,7 @@ mod tests {
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 40.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
         let barrier = [crate::build::SpawnZone { floor: 0., height: 4., polygon: vec![[-45., -45.], [45., -45.], [45., 30.], [-45., 30.]] }];
         let fires = |spawn_barriers: &[crate::build::SpawnZone]| {
-            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers, cover: None, collision: None, navigation: Some(&navigation) };
+            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers, cover: &[], collision: None, navigation: Some(&navigation) };
             let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
             (0..60u64).any(|tick| {
@@ -5019,7 +5113,7 @@ mod tests {
         let item_type = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let combat = &crate::build::season3().combat.weapons[&item_type];
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }), ..me(now) };
         let first = (0..60u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
@@ -5036,7 +5130,7 @@ mod tests {
         let combat = &crate::build::season3().combat.weapons[&item_type];
         let aim = [0., 0.6, 15.];
         let turret = vec![HostileDevice { entity: None, position: [0., 0., 15.], aim: Some(aim), threatening: true }];
-        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }),
             hostile_devices: turret.clone(), ..me(now) };
@@ -5076,7 +5170,7 @@ mod tests {
         let combat = &crate::build::season3().combat.weapons[&item_type];
         let turret = vec![HostileDevice { entity: None, position: [0., 0., 8.], aim: Some([0., 0.4, 8.]), threatening: true }];
         let owner = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [1., 0., 30.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &owner, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &owner, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let target_after = |tier| {
             let mut roam = Roam::new(vec![[0., 0., 40.]], Ledges::default());
             let mut brain = Brain::new(tier, 4);
@@ -5095,7 +5189,7 @@ mod tests {
         let item_type = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let combat = &crate::build::season3().combat.weapons[&item_type];
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let first_shot_ms = |tier| {
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
             let mut brain = Brain::new(tier, 42);
@@ -5127,7 +5221,7 @@ mod tests {
     fn a_settled_bot_at_twenty_metres_misses_some_rounds() {
         let (item_type, combat) = (M4A1, &crate::build::season3().combat.weapons[&M4A1]);
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 9);
         let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 1000, reserve: 0, capacity: 1000, combat, bonus: CombatBonus::default() }), ..me(now) };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
@@ -5147,7 +5241,7 @@ mod tests {
 
     #[test]
     fn a_dead_bot_sends_its_dying_action_once() {
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Weak, 3);
         assert_eq!(brain.think(&me(1000), &world, &mut roam).len(), 1);
@@ -5177,7 +5271,7 @@ mod tests {
         let roof = [([[5., 0., -3.], [5., 1.4, -3.], [5., 0., 3.]], SOLID), ([[5., 1.4, -3.], [5., 1.4, 3.], [5., 0., 3.]], SOLID)];
         let collision = Collision::new(roof);
         let crouched = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [6., 0., 0.], heading: 0., alive: true, crouched: true, shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let world = World { enemies: &[crouched], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: Some(&collision), navigation: None };
+        let world = World { enemies: &[crouched], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: Some(&collision), navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
         let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: crouched.position, crouched: true, velocity: [0.; 3], error: [0.; 2],
             error_until: 0, aim_height: HEAD_HEIGHT, shooting: true, ready_at: 0, device: false };
@@ -5203,7 +5297,7 @@ mod tests {
         let target = Target { conn: 2, since: 0, seen_at: 0, in_view_since: 0, position: outside.position, crouched: false, velocity: [0.; 3], error: [0.; 2],
             error_until: 0, aim_height: CHEST_HEIGHT, shooting: true, ready_at: 0, device: false };
         let barriers = [spawn];
-        let world = World { enemies: &[outside], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &barriers, cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[outside], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &barriers, cover: &[], collision: None, navigation: None };
         let eye = [0., EYE_HEIGHT, 0.];
         let [heading, pitch] = angles(eye, [0., 1.2, 10.]);
         let (stop, hit) = shoot(eye, heading, pitch, &target, &world);
@@ -5216,7 +5310,7 @@ mod tests {
     fn a_sprinting_bot_decelerates_smoothly_when_stopping() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 40.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Weak, 7);
         // Sprint up to full speed.
         for tick in 0..40u64 {
@@ -5242,7 +5336,7 @@ mod tests {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 35.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Medium, 13);
         let initial_dist = distance([0., 0., 0.], enemy[0].position);
         for tick in 0..150u64 {
@@ -5256,7 +5350,7 @@ mod tests {
     fn a_strong_bot_slide_cancels_while_sprinting() {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 45.], [0., 0., -45.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
         let (mut slides, mut jumps, mut max_y, mut slide_start, mut max_slide_dist) = (0, 0, 0f32, None::<[f32; 3]>, 0f32);
         for tick in 0..400u64 {
@@ -5296,7 +5390,7 @@ mod tests {
     fn a_bot_that_aims_strafes_no_faster_than_a_client_that_aims() {
         let navigation = floor();
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 9.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
         let mut roam = Roam::new(vec![[0., 0., 25.], [0., 0., -25.]], Ledges::default());
         let (mut fastest, mut aimed_for) = (0f32, 0);
@@ -5327,9 +5421,24 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_the_bot_did_not_see_is_noticed_by_its_origin() {
+        let mut roam = Roam::new(Vec::new(), Ledges::default());
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
+        let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
+        assert!(!brain.missed_placement([5., 0., 0.]), "a bot that never stood anywhere missed nothing");
+        brain.think(&me(100), &world, &mut roam);
+        assert!(!brain.missed_placement([0.; 3]));
+        assert!(brain.missed_placement([30., 0., 0.]));
+        let placed = Me { teleported: true, spawn: Spawn { position: [30., 0., 0.], angle: 0. }, origin: [30., 0., 0.], ..me(200) };
+        brain.think(&placed, &world, &mut roam);
+        assert_eq!(brain.position, [30., 0., 0.]);
+        assert!(!brain.missed_placement([30., 0., 0.]));
+    }
+
+    #[test]
     fn a_jumping_or_sliding_bot_fires_with_its_weapons_hip_spread() {
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 14.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let hits = |jump_step, slide_left| (1..=2000u64).filter(|&seed| {
             let mut weapon = rifle(30);
             let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
@@ -5354,7 +5463,7 @@ mod tests {
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 25.], [0., 0., -25.]], Ledges::default());
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 11.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 77);
         let (mut slides, mut jumps, mut shots) = (0, 0, 0);
         for tick in 0..900u64 {
@@ -5380,7 +5489,7 @@ mod tests {
         let obj_spot = [10., 0., 0.];
         let mut roam = Roam::new(vec![[-30., 0., 0.], [30., 0., 0.], [0., 0., 30.]], Ledges::default());
         roam.set_objectives(vec![Objective { spot: obj_spot, held_by: None, captor: None, contested: false }]);
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
         let alpha = |now| Me { team: Some(Team::Alpha), spawn: Spawn { position: [9.5, 0., 0.], angle: 0. }, origin: [0.; 3], ..me(now) };
         // Standing on the unheld objective for 10 seconds: must stay inside the capture zone.
@@ -5401,7 +5510,7 @@ mod tests {
     fn harder_bots_prioritize_objectives_more_often_than_weak_bots() {
         let navigation = floor();
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [-40., 0., -40.], heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: false , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let obj_spot = [40., 0., 40.];
         let count_obj = |tier| {
             let mut hits = 0usize;
@@ -5431,14 +5540,14 @@ mod tests {
         // Aegis dome blocks shots fired from outside the 3 m radius.
         let aegis_enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: true, in_sight: true , cloaked: false}];
-        let world = World { enemies: &aegis_enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &aegis_enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let (end, hit) = shoot(eye, heading, pitch, &target, &world);
         assert!(hit.is_none(), "Aegis dome should block shots from outside");
         assert!(end[2] < 8.0, "shot should stop on dome surface, got {end:?}");
         // Held shield facing the shooter (heading = PI faces -Z toward [0,0,0]) absorbs frontal hits.
         let shielded = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
             alive: true, crouched: false, shield_part: Some(shield_id), aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &shielded, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &shielded, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let (_, hit) = shoot(eye, heading, pitch, &target, &world);
         assert_eq!(hit.unwrap().part, shield_id, "frontal hit should strike the held shield");
     }
@@ -5466,7 +5575,7 @@ mod tests {
         let mut brain = Brain::new(super::super::Difficulty::Medium, 11);
         brain.position = [5., 0., 0.];
         brain.path = vec![Leg::Walk([15., 0., 0.])];
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: std::slice::from_ref(&zone), spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: std::slice::from_ref(&zone), spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         for tick in 0..40u64 {
             brain.walk(0.05, tick * 50, 400, &world, 1.0, true, false, false);
         }
@@ -5480,7 +5589,7 @@ mod tests {
         let biovida = Id::from_guid("271647AA623A91630002DF77126361F6").unwrap();
         let frag = Id::from_guid("5C421F5C5FCDF4600002D876115C6466").unwrap();
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
 
         // Count how often Strong vs Weak bots deploy a ready ability over 30 seconds of combat.
@@ -5551,7 +5660,7 @@ mod tests {
     fn a_flash_shield_bot_flashes_enemies_in_its_cone_and_aims_its_sidearm_otherwise() {
         use super::super::super::skills::flash_shield::{FLASH_SHOOT_LISTENER_NODE, FlashPulse};
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 10.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let instance = Id { low: 40, high: 1 };
         let run = |can_flash: bool| {
             let mut brain = Brain::new(super::super::Difficulty::Medium, 3);
@@ -5577,7 +5686,7 @@ mod tests {
         let Some(Mechanic::EquippedTimed(timed)) = content::get().ability(ultra008).unwrap().mechanic else { panic!("an equipped ultimate") };
         let teleport = timed.teleport.expect("Ultra008 teleports");
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 30.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 5);
         let commands: Vec<_> = (0..60u64).flat_map(|tick| {
@@ -5597,7 +5706,7 @@ mod tests {
         let close_enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 2.5],
             heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
         let world = World { enemies: &close_enemy, allies: &[], barriers: &[], forbidden_zones: &[],
-            spawn_barriers: &[], cover: None, collision: None, navigation: None };
+            spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Medium, 11);
         let m = Me { team: Some(Team::Alpha), kit: BotKit { area_weapon: Some((aegis, area)), ..BotKit::default() }, ..me(1000) };
@@ -5614,7 +5723,7 @@ mod tests {
         let behind = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., -2.5],
             heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
         let world = World { enemies: &behind, allies: &[], barriers: &[], forbidden_zones: &[],
-            spawn_barriers: &[], cover: None, collision: None, navigation: None };
+            spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 11);
         let m = Me { team: Some(Team::Alpha), kit: BotKit { area_weapon: Some((aegis, area)), ..BotKit::default() }, ..me(1000) };
@@ -5628,7 +5737,7 @@ mod tests {
         let navigation = floor();
         let item_type = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let combat = &crate::build::season3().combat.weapons[&item_type];
-        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let empty = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
 
         let targets_device = |tier, device: HostileDevice| {
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
@@ -5658,7 +5767,7 @@ mod tests {
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 2, high: 1 }), position: [0., 0., 12.],
             heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
         let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[],
-            spawn_barriers: &[], cover: None, collision: None, navigation: None };
+            spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         // Activating Killstar equips the skill item alongside SkillStart.
         let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
@@ -5717,7 +5826,7 @@ mod tests {
         let far_enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 30.],
             heading: 0., alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
         let world = World { enemies: &far_enemy, allies: &[], barriers: &[], forbidden_zones: &[],
-            spawn_barriers: &[], cover: None, collision: None, navigation: None };
+            spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
         let mut shots = 0;
@@ -5739,7 +5848,7 @@ mod tests {
         let interval_ms = (60_000. / combat.rpm).ceil() as u64;
         let sw = SkillWeapon { item: skill_item, item_type: sonar, clip: 10, reserve: 40, capacity: 10, reload_ms: 1630, projectile: None, flame: None, health_ammo: false, hitscan: true, interval_ms };
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 42);
         let (mut shots, mut aimed) = (0, false);
@@ -5787,7 +5896,7 @@ mod tests {
         let projectile = build.projectile_weapons[&m79];
         let sw = SkillWeapon { item: skill_item, item_type: m79, clip: 2, reserve: 0, capacity: 2, reload_ms: 1500, projectile: Some(projectile), flame: None, health_ammo: false, hitscan: false, interval_ms: projectile.interval_ms };
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
         let (mut skill_rounds, mut weapon_actions) = (0, 0);
@@ -5816,7 +5925,7 @@ mod tests {
         ]);
         let navigation = floor();
         let mut roam = Roam::new(vec![[0., 0., 12.]], Ledges::default());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: Some(&ceiling), navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: Some(&ceiling), navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Weak, 5);
         brain.set_move_goal([0., 0., 12.]);
         let (mut saw_slide, mut saw_crouch, mut jumped_under) = (false, false, false);
@@ -5858,7 +5967,7 @@ mod tests {
         let combat = &build.combat.weapons[&m4a1];
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.],
             heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut roam = Roam::new(vec![[0., 0., 0.]], Default::default());
         let mut brain = Brain::new(super::super::Difficulty::Strong, 13);
         let mut now = 1_000;
@@ -5891,7 +6000,7 @@ mod tests {
     #[test]
     fn bot_exits_slide_via_jump_cancel_even_when_sprint_disabled() {
         let navigation = floor();
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 13);
         brain.path = vec![Leg::Walk([0., 0., 20.])];
         brain.speed = SPRINT_SPEED;
@@ -5913,7 +6022,7 @@ mod tests {
         let first_round = |range: f32| {
             let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., range], heading: PI,
                 alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false }];
-            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+            let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
             let mut roam = Roam::new(Vec::new(), Ledges::default());
             let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
             brain.control_mode = ControlMode::Hold;
@@ -5940,7 +6049,7 @@ mod tests {
         let combat = &crate::build::season3().combat.weapons[&m870];
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 9.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false };
-        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let (mut kills, mut hits, mut rounds) = (0, 0, 0);
         for seed in 1..=256 {
             let mut weapon = Held { item: Id { low: 3, high: 1 }, item_type: m870, clip: 8, reserve: 32, capacity: 8, combat, bonus: CombatBonus::default() };
@@ -5969,7 +6078,7 @@ mod tests {
         let navigation = floor();
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let enemy = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false}];
-        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &enemy, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
         let (mut aimed, mut shots) = (false, 0);
         for tick in 0..80u64 {
@@ -5992,7 +6101,7 @@ mod tests {
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let cloaked = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 10.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: true }];
-        let world = World { enemies: &cloaked, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &cloaked, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
 
         let mut weak = Brain::new(super::super::Difficulty::Weak, 1);
         for tick in 0..90u64 {
@@ -6028,7 +6137,7 @@ mod tests {
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let far = [Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 14.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false }];
-        let world = World { enemies: &far, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(&navigation) };
+        let world = World { enemies: &far, allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(&navigation) };
         let mut brain = Brain::new(super::super::Difficulty::Strong, 3);
         brain.control_mode = ControlMode::Hold;
         let mut shots = 0;
@@ -6098,7 +6207,7 @@ mod arena_tests {
         let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
         let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
         println!("{} roam goals", roam.points.len());
-        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(navigation) };
+        let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(navigation) };
         let (mut mantles, mut highest) = (0, 0f32);
         for (team, spawns) in loading.spawns["tdm"].iter().enumerate() {
             for (slot, &spawn) in spawns.iter().enumerate() {
@@ -6148,7 +6257,7 @@ mod arena_tests {
                     .collect();
                 let allies: Vec<[f32; 3]> = soldiers.iter().filter(|(other, soldier)| other == team && soldier.conn != *conn)
                     .map(|(_, soldier)| soldier.position).collect();
-                let world = World { enemies: &enemies, allies: &allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(navigation) };
+                let world = World { enemies: &enemies, allies: &allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(navigation) };
                 let me = Me { conn: *conn, team: None, now: tick * 33, alive: true, active: true, incarnation: 1, teleported: false, spawn: *spawn, origin: spawn.position,
                     weapon: None, attackers: Vec::new(), health_ratio: 1., kit: BotKit::default(), hurt_allies: Vec::new(), hostile_devices: Vec::new() };
                 for record in brain.think(&me, &world, &mut roam) {
@@ -6196,7 +6305,7 @@ mod arena_tests {
             let seeds: Vec<[f32; 3]> = spawns.iter().flatten().map(|spawn| spawn.position).collect();
             let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
             let mut roam = Roam::new(navigation.spread(&seeds, ROAM_SPACING, &ledges), ledges);
-            let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: Some(navigation) };
+            let world = World { enemies: &[], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: Some(navigation) };
             let mut mantles = 0;
             for (team, spawns) in spawns.iter().enumerate() {
                 for (slot, &spawn) in spawns.iter().enumerate() {
@@ -6269,7 +6378,7 @@ mod arena_tests {
         let mut brain = Brain::new(super::super::Difficulty::Strong, 7);
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 12.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         let mut shot_times = Vec::new();
         let mut clip = 30;
         for tick in 0..80u64 {
@@ -6305,7 +6414,7 @@ mod arena_tests {
         assert!(is_marksman(mk20) && !is_marksman(m16));
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 20.], heading: PI,
             alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None,
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[],
             collision: None, navigation: None };
         let sample = |item_type, cadence: f32| {
             let interval = (60_000. / (combat.rpm * cadence)).ceil() as u64;
@@ -6349,7 +6458,7 @@ mod arena_tests {
         let mut brain = Brain::new(super::super::Difficulty::Strong, 19);
         let mut roam = Roam::new(Vec::new(), Ledges::default());
         let enemy = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0., 0., 22.], heading: PI, alive: true, crouched: false, shield_part: None, aegis: false, in_sight: true , cloaked: false};
-        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision: None, navigation: None };
+        let world = World { enemies: &[enemy], allies: &[], barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision: None, navigation: None };
         // Start running at full speed before seeing the enemy.
         brain.speed = RUN_SPEED;
         let mut saw_aim = false;

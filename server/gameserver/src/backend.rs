@@ -266,6 +266,19 @@ pub struct MatchCompleteRequest {
     pub last_match_result: SavedMatchResult,
 }
 
+/// The career totals of a match the player left before its end.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchLeftRequest {
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub score: i32,
+    pub damage: i32,
+    pub playtime_seconds: u32,
+    pub faction_playtime: HashMap<String, u32>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchCompleteAnswer {
@@ -414,6 +427,11 @@ impl Backend {
         let json = serde_json::to_string(request).expect("match complete JSON");
         serde_json::from_str(&self.ask(&format!("match-complete {profile} {json}")).await?)
             .context("invalid match-complete answer from the backend")
+    }
+
+    pub async fn record_leave(&self, profile: &str, request: &MatchLeftRequest) -> anyhow::Result<()> {
+        let json = serde_json::to_string(request).expect("match left JSON");
+        self.ask(&format!("match-left {profile} {json}")).await.map(drop)
     }
 
     pub async fn grant_xp(&self, profile: &str, amount: i32) -> anyhow::Result<()> {

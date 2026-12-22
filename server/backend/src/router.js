@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { redactHeaders } from "./logger.js";
+import { createAvatars } from "./avatars.js";
 import { createPartyService } from "./parties.js";
 import { AuthError } from "./auth/service.js";
 import { handleAuthRequest, isAuthPath } from "./auth/routes.js";
@@ -50,12 +51,6 @@ const BASE_HEADERS = Object.freeze({
   "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
 });
-
-// Avatar requests need valid image bytes; a JSON reply fails the client task.
-const PLACEHOLDER_AVATAR_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL7WQAAAABJRU5ErkJggg==",
-  "base64",
-);
 
 const SESSION_PATH = /^\/v[23]\/profiles\/sessions$/u;
 const PRIVATE_GAME_PATH = /\/(?:friends|accessTokens|parties\/invitations|parties\/[^/]+\/members(?:\/[^/]+)?)$/u;
@@ -121,6 +116,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
   const startedAt = Date.now();
   const peerKey = config.p2p?.enabled && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
+  const avatar = createAvatars({ avatarUrl: profile => auth?.avatarUrl(profile), logger });
   const entityService = createEntityService(auth);
   const storeService = createStoreService(config, auth && createInventory(auth, config));
   const handleFederation = federationStore && antiExploit
@@ -190,9 +186,10 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
         redisConnected: Boolean(federationStore?.redisEnabled),
         uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) } };
     if (method === "GET" && url.pathname === "/readyz") return { status: 200, body: { status: "ready" } };
-    if (method === "GET" && String(headers.host ?? "").startsWith("avatars.ubisoft.com") && url.pathname.endsWith(".png"))
-      return { status: 200, body: PLACEHOLDER_AVATAR_PNG,
-        headers: { "content-type": "image/png", "cache-control": "public, max-age=300" } };
+    if (method === "GET" && String(headers.host ?? headers[":authority"] ?? "").startsWith("avatars.ubisoft.com") && url.pathname.endsWith(".png")) {
+      const { type, body: picture } = await avatar(url.pathname);
+      return { status: 200, body: picture, headers: { "content-type": type, "cache-control": "public, max-age=300" } };
+    }
     const identity = auth && gamePath && headers.authorization ? auth.gameIdentity(gameToken(headers)) : undefined;
     return ubiservices({ method, url, headers, body, identity });
   }

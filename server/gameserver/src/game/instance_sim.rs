@@ -183,6 +183,29 @@ pub fn run_cli(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `audit-navigation <build> [map ...]`: the ground bots roam that players cannot walk to.
+pub fn audit_navigation(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
+    let build = build::find(&args.next().context("usage: battlecat-gameserver audit-navigation <build> [map ...]")?).context("unknown client build")?;
+    let wanted: Vec<String> = args.collect();
+    for map in build.matchmaking.maps.iter().filter(|map| wanted.is_empty() || wanted.contains(&map.key)) {
+        let Some(navigation) = crate::game::navigation::for_map(build, map) else { continue };
+        let Some(loading) = map.loading.as_ref() else { continue };
+        let open = crate::game::collision::Openings { checkpoints: usize::MAX, spawns: usize::MAX };
+        let Some(collision) = crate::game::collision::for_map(build, map, open) else { continue };
+        let ledges = navigation.ledges(|from, to| collision.obstacle(from, to).is_none());
+        let seeds: Vec<[f32; 3]> = loading.spawns.values().flatten().flatten()
+            .chain(loading.respawns.values().flatten().flatten()).map(|spawn| spawn.position).collect();
+        let patches = navigation.cut_off(&seeds, &ledges, &|from, to| collision.obstacle(from, to).is_some());
+        println!("{}: {:.0} m2 in {} patches", map.key, patches.iter().map(|p| p.0).sum::<f32>(), patches.len());
+        for (area, at, [low, high], gates) in patches.iter().filter(|p| p.0 >= 6.) {
+            println!("  {area:7.1} m2 at ({:.1}, {:.1}, {:.1}), x {:.0}..{:.0} y {:.1}..{:.1} z {:.0}..{:.0}",
+                at[0], at[1], at[2], low[0], high[0], low[1], high[1], low[2], high[2]);
+            for gate in gates.iter().take(12) { println!("            closed at ({:.1}, {:.1}, {:.1})", gate[0], gate[1], gate[2]); }
+        }
+    }
+    Ok(())
+}
+
 pub fn simulate(config: &SimConfig) -> anyhow::Result<Vec<MatchReport>> {
     let build = build::find(&config.build).with_context(|| format!("unknown client build {}", config.build))?;
     let mut reports = Vec::with_capacity(config.matches);
@@ -201,7 +224,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
 
     let id_text = format!("00000000-0000-0000-0000-{run_index:012x}");
     let signed_id = Id::from_guid(&id_text.replace('-', ""))?;
-    let mut plan = Plan::admit(build, signed_id, Placement {
+    let mut plan = Plan::admit(build, signed_id, Placement { party: false, rating: None,
         id: id_text,
         map: config.map.clone(),
         mode: config.mode.clone(),
@@ -220,6 +243,9 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         None => std::env::temp_dir().join(format!("battlecat-sim-{}-{}-{stamp}-{run_index}", config.map, config.mode)),
     };
     let log = EventLog::open(&log_dir)?;
+    // `XD_SIM_TRACE=1` also writes where every living bot stands, twice a second, and what it is up to, every five.
+    let mut trace = std::env::var_os("XD_SIM_TRACE").and_then(|_| std::fs::File::create(log_dir.join("positions.csv")).ok()).map(std::io::BufWriter::new);
+    let mut brains = trace.is_some().then(|| std::fs::File::create(log_dir.join("brains.ndjson")).ok()).flatten().map(std::io::BufWriter::new);
     let mut events_rx = log.watch();
 
     let instances = Arc::new(Instances::new(1, 30, HitChecks::Block).with_bots(Some(config.difficulty)).headless());
@@ -247,9 +273,11 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     let occupy = plan.loading.occupy.as_ref().zip(plan.rules.occupy)
         .map(|(data, rules)| crate::game::occupy::Occupy::new(data, rules));
     let hot_shot = plan.rules.hot_shot.as_ref().map(crate::game::hot_shot::HotShot::new);
+    let bomb = super::bomb::Play::new(&plan);
 
     let mut instance = Instance {
         id: run_index as u64,
+        first_blood: false,
         match_flow,
         members: Vec::new(),
         next_slot: 0,
@@ -259,6 +287,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         domination,
         occupy,
         hot_shot,
+        bomb,
         escort,
         tick: TICK_STEP,
         status,
@@ -418,6 +447,17 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
                     let player = &seat.member.gameplay.as_ref()?.player;
                     player.alive().then_some((seat.member.team, player.position.position))
                 }).collect();
+                if let Some(trace) = &mut trace {
+                    use std::io::Write;
+                    for seat in &instance.members {
+                        let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
+                        let [x, y, z] = player.position.position;
+                        let _ = writeln!(trace, "{sim_elapsed:.1},{},{x:.2},{y:.2},{z:.2}", seat.member.conn());
+                        if (sim_elapsed * 2.).round() as u64 % 10 == 0 && let Some(brains) = &mut brains && let Some(brain) = &seat.member.brain {
+                            let _ = writeln!(brains, "{}", serde_json::json!({"at": sim_elapsed, "conn": seat.member.conn(), "brain": brain.debug_state()}));
+                        }
+                    }
+                }
                 for (index, &(team, at)) in living.iter().enumerate() {
                     group_samples += 1;
                     let near = living.iter().enumerate()

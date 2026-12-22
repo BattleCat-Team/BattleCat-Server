@@ -89,6 +89,7 @@
     "npcSplineProgress": 400,
     "objectRemoval": 401,
     "weaponPickup": 238,
+    "interaction": 257,
     "throwConfirmation": 547,
     "skillStart": 40,
     "skillStop": 37,

@@ -19,6 +19,12 @@ pub struct Placement {
     pub roster_team_sizes: Option<[usize; 2]>,
     pub team: usize,
     pub slot: usize,
+    /// The player queued in a party of two or more.
+    #[serde(default)]
+    pub party: bool,
+    /// The skill rating the matchmaker balanced the teams by.
+    #[serde(default)]
+    pub rating: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +39,8 @@ pub struct Plan {
     pub roster_team_sizes: Option<[usize; 2]>,
     pub rules: &'static crate::build::MatchRules,
     pub team: Team,
+    pub party: bool,
+    pub rating: Option<u32>,
     /// The player's place within its team's initial spawns.
     pub slot: usize,
     pub spawn: Spawn,
@@ -66,11 +74,12 @@ impl Plan {
         let attack_objective = if rules.escort.is_some() { loading.escort.is_some() } else { loading.zone_control.is_some() };
         ensure!((!rules.attack_defend || attack_objective) && (!rules.capture_points || loading.domination.is_some())
             && (rules.occupy.is_none() || loading.occupy.is_some())
-            && (rules.trophy.is_none() || loading.team_elimination.is_some()), "the map's objectives are not reconstructed");
+            && (rules.trophy.is_none() || loading.team_elimination.is_some())
+            && (rules.bomb.is_none() || loading.bomb.is_some()), "the map's objectives are not reconstructed");
         let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
             [placement.team][placement.slot];
-        // Team Elimination players have one life per round and respawn only at their initial spawns.
-        let respawns = if rules.elimination_draws.is_some() { &[][..] } else {
+        // With one life per round players respawn only at their initial spawns.
+        let respawns = if rules.one_life() { &[][..] } else {
             loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
                 .context("the mode's respawn sectors are not reconstructed")?
         };
@@ -79,7 +88,7 @@ impl Plan {
             _ => mode.playlist,
         };
         Ok(Self { id, map, mode, playlist, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
-            roster_team_sizes: placement.roster_team_sizes,
+            roster_team_sizes: placement.roster_team_sizes, party: placement.party, rating: placement.rating,
             team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
     }
 
@@ -118,7 +127,7 @@ impl Plan {
 pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot: usize, capacity: usize) -> Plan {
     let id = Id { low: 0, high: instance };
     let text = format!("00000000-0000-0000-0000-{instance:012x}");
-    Plan::admit(build, id, Placement { id: text, map: "arena".into(), mode: "tdm".into(), playlist: None, capacity,
+    Plan::admit(build, id, Placement { party: false, rating: None, id: text, map: "arena".into(), mode: "tdm".into(), playlist: None, capacity,
         roster_size: capacity, roster_team_sizes: None, team, slot }).unwrap()
 }
 
@@ -148,6 +157,8 @@ pub(super) struct Flow {
     /// teams fell together).
     draws: i32,
     knockout: Option<Option<Team>>,
+    /// Bomb!: the team that wins a one-life round when its time runs out; without one it is a draw.
+    expiry_winner: Option<Team>,
     trophy: Option<Trophy>,
     last_capture_activity: Option<Instant>,
     overtime: Option<Overtime>,
@@ -218,7 +229,7 @@ impl Flow {
     pub fn new(plan: Plan, now: Instant) -> Self {
         Self { rules: plan.rules, expected: plan.roster_size, state: GameModeState::WaitingForPlayers, since: now, resend: true,
             scores: [0; 2], fast: false, round: 0, first_clear_time: None, second_clear_time: None,
-            completed_rounds: Vec::new(), draws: 0, knockout: None,
+            completed_rounds: Vec::new(), draws: 0, knockout: None, expiry_winner: None,
             trophy: plan.rules.trophy.as_ref().map(|rules| Trophy { rules, stage: TrophyStage::Hidden, won: false,
                 position: plan.loading.team_elimination.as_ref().expect("admitted with a trophy position").trophy }),
             last_capture_activity: None, overtime: None, paused_at: None, hold_expiry: false, streak_overtime: false,
@@ -337,9 +348,20 @@ impl Flow {
         self.round
     }
 
-    /// One life per round: a knockout wins the round and expiry draws it.
+    /// One life per round: a knockout wins the round and expiry draws it, unless the mode names its winner.
     pub fn elimination(&self) -> bool {
-        self.rules.elimination_draws.is_some()
+        self.rules.one_life()
+    }
+
+    /// Who wins the running round if its time runs out.
+    pub fn set_expiry_winner(&mut self, team: Team) {
+        self.expiry_winner = Some(team);
+    }
+
+    /// The detonator is planted: the round's time left becomes the fuse.
+    pub fn start_fuse(&mut self, now: Instant, fuse: Duration) -> Snapshot {
+        self.game_duration = self.in_game_elapsed(now) + fuse;
+        self.current(now)
     }
 
     /// Ends the running round by knockout: `winner` is the team left standing, none when both fell together.
@@ -577,8 +599,8 @@ impl Flow {
                 }
                 let took = if score_reached || self.overtime.is_some() || self.streak_overtime { elapsed } else { elapsed.min(self.game_duration) };
                 if self.elimination() {
-                    // Expiry with both teams standing is a draw; team scores count round wins.
-                    let winner = self.knockout.flatten();
+                    // Expiry with both teams standing is a draw where the mode names no winner; team scores count round wins.
+                    let winner = self.knockout.unwrap_or(self.expiry_winner);
                     match winner {
                         Some(team) => self.scores[team as usize] += 1,
                         None => self.draws += 1,
@@ -704,7 +726,7 @@ mod tests {
     }
 
     fn zone_plan() -> Plan {
-        let placement = Placement { id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
+        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
     }
@@ -757,7 +779,7 @@ mod tests {
     }
 
     fn elimination_flow() -> (Flow, Instant) {
-        let placement = Placement { id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
+        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
             mode: "team-elimination".into(), playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let now = crate::game::time::now();
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
@@ -882,7 +904,7 @@ mod tests {
 
     #[test]
     fn hot_shot_streak_overtime_keeps_an_expired_match_open_only_while_it_holds() {
-        let placement = Placement { id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
+        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let plan = Plan::admit(season3(), Id { low: 0, high: 8 }, placement).unwrap();
         let now = crate::game::time::now();

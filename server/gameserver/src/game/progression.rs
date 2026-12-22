@@ -71,7 +71,9 @@ pub struct CareerStatsConfig {
     pub damage_per_minute: Id,
     pub mmr_skill_rating: Id,
     pub damage_dealt: Id,
+    pub time_played_alive_unranked: Id,
     pub faction_time_played: HashMap<String, Id>,
+    pub faction_time_played_unranked: HashMap<String, Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,7 +83,9 @@ pub struct ProgressionConfig {
     pub weapon_xp: WeaponXpConfig,
     pub character_xp: CharacterXpConfig,
     pub career_stats: CareerStatsConfig,
-    pub weapon_medals: HashMap<Id, HashMap<MedalCondition, WeaponMedal>>,
+    pub weapon_medals: HashMap<Id, HashMap<MedalCondition, Medal>>,
+    /// The match medals of `medals_pool.juice` that are earned during play, each repeatedly.
+    pub medals: HashMap<ActionMedal, Medal>,
     weapon_mastery: WeaponMastery,
     pub character_mastery: HashMap<Id, CharacterMastery>,
     pub prestige: PrestigeConfig,
@@ -141,11 +145,31 @@ pub enum MedalCondition {
     Pointblank,
     Longshot,
     Headshot,
+    /// Through penetrable cover ("Cover Penetrator").
+    Cover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionMedal {
+    Assist,
+    /// Each kill within `MULTIKILL_MS` of the one before it.
+    Multikill,
+    Killstreak,
+    Block,
+    Demolish,
+    Objective,
+    /// Healing of allies, not of oneself.
+    Healing,
+    /// The first kill of a round.
+    FirstBlood,
+    /// A kill as the last player alive in a mode with one life per round.
+    LastOneStanding,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponMedal {
+pub struct Medal {
     challenge_uid: Id,
     pub stat_uid: Id,
     pub threshold: u32,
@@ -665,6 +689,7 @@ pub fn gameplay_statistics_initial(build: &Build, ids: &mut IdTable, progression
     entries.push(StatEntry { stat: cs.xp_gained, value: progression.xp.max(0) as u32, history: Vec::new() });
     entries.push(StatEntry { stat: cs.time_played, value: progression.playtime_seconds, history: Vec::new() });
     entries.push(StatEntry { stat: cs.time_played_alive, value: progression.playtime_seconds, history: Vec::new() });
+    entries.push(StatEntry { stat: cs.time_played_alive_unranked, value: progression.playtime_seconds, history: Vec::new() });
     entries.push(StatEntry { stat: cs.wins, value: progression.wins, history: Vec::new() });
     entries.push(StatEntry { stat: cs.damage_dealt, value: progression.damage, history: Vec::new() });
 
@@ -700,10 +725,12 @@ pub fn gameplay_statistics_initial(build: &Build, ids: &mut IdTable, progression
         history: mmr_hist,
     });
 
-    // Per-faction playtime
+    // Per-faction playtime. The career page shows the ranked plus the unranked time, and every match here is unranked.
     for (faction, &seconds) in &progression.faction_playtime {
-        if let Some(&stat) = cs.faction_time_played.get(faction) {
-            entries.push(StatEntry { stat, value: seconds, history: Vec::new() });
+        for stats in [&cs.faction_time_played, &cs.faction_time_played_unranked] {
+            if let Some(&stat) = stats.get(faction) {
+                entries.push(StatEntry { stat, value: seconds, history: Vec::new() });
+            }
         }
     }
 
@@ -1131,8 +1158,16 @@ pub fn live_legacy_update(build: &Build, ids: &mut IdTable, progression: &Progre
     challenge_status(build, ids, &updates, true)
 }
 
-pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&WeaponMedal]) -> Vec<u8> {
-    let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus::new(medal.challenge_uid, Id::NULL, ChallengeCategory::WeaponMedal, medal.threshold, medal.threshold, true)).collect();
+pub fn weapon_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&Medal]) -> Vec<u8> {
+    medal_completions(build, ids, medals, ChallengeCategory::WeaponMedal)
+}
+
+pub fn action_medal_completions(build: &Build, ids: &mut IdTable, medals: &[&Medal]) -> Vec<u8> {
+    medal_completions(build, ids, medals, ChallengeCategory::Medal)
+}
+
+fn medal_completions(build: &Build, ids: &mut IdTable, medals: &[&Medal], category: ChallengeCategory) -> Vec<u8> {
+    let statuses: Vec<_> = medals.iter().map(|medal| ChallengeStatus::new(medal.challenge_uid, Id::NULL, category, medal.threshold, medal.threshold, true)).collect();
     challenge_status(build, ids, &statuses, false)
 }
 
@@ -1145,16 +1180,19 @@ pub mod match_medal {
     pub const COMPLETE_ARENA: &str = "61060A6966C524B40002C4BA3DB7093F";
     pub const COMPLETE_LINEAR: &str = "61060A6966C517E50002C497AA55DBB3";
     pub const HIGHEST_SCORE: &str = "1920B4A0602C170D0002E25D7B5DD8F9";
+    /// Party Match Complete: a match finished in a party.
+    pub const COMPLETE_PARTY: &str = "7720D95861EF047C0002BA9221D1CF4A";
 }
 
 /// The end-of-match medals a player earned: completed `Medal` challenges (category Medal), which the banner shows.
-pub fn match_medals(mode: &str, won: bool, draw: bool, best_on_team: bool) -> Vec<&'static str> {
+pub fn match_medals(mode: &str, won: bool, draw: bool, best_on_team: bool, party: bool) -> Vec<&'static str> {
     let mut medals = Vec::new();
     if won { medals.push(match_medal::WIN); }
     if draw { medals.push(match_medal::DRAW); }
     if best_on_team { medals.push(match_medal::HIGHEST_SCORE); }
     // Escort is the only linear (attack/defend track) mode; every other mode is an arena mode.
     medals.push(if mode == "escort" { match_medal::COMPLETE_LINEAR } else { match_medal::COMPLETE_ARENA });
+    if party { medals.push(match_medal::COMPLETE_PARTY); }
     medals
 }
 

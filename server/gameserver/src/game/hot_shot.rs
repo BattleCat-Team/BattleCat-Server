@@ -265,24 +265,29 @@ impl HotShot {
     /// The Hot Shot as the mode's tracked entity (S3 489), which the minimap marks; none clears it. `agent` names the
     /// Hot Shot in the recipient's world.
     pub fn tracked(&self, build: &Build, ids: &IdTable, agent: impl Fn(usize) -> Option<Id>) -> Vec<u8> {
-        let Some(opcode) = build.events.tracked_entities else { return Vec::new() };
-        let mut w = Writer::with_ids(ids);
-        match self.hot_shot.and_then(|(conn, team)| Some((agent(conn)?, team))) {
-            Some((entity, team)) => {
-                w.uint(1);
-                w.id(entity);
-                w.int(team as i32);
-                // `AddPvPTrackedEntityNode` with no radius or height, and no agents at it.
-                w.float(0.);
-                w.float(0.);
-                w.uint(0);
-                w.uint(0);
-                w.uint(0);
-            }
-            None => w.uint(0),
-        }
-        w.into_message(opcode)
+        tracked_soldier(build, ids, self.hot_shot.and_then(|(conn, team)| Some((agent(conn)?, team))))
     }
+}
+
+/// The mode's tracked entities (S3 489) with one soldier, or none.
+pub(super) fn tracked_soldier(build: &Build, ids: &IdTable, soldier: Option<(Id, Team)>) -> Vec<u8> {
+    let Some(opcode) = build.events.tracked_entities else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    match soldier {
+        Some((entity, team)) => {
+            w.uint(1);
+            w.id(entity);
+            w.int(team as i32);
+            // `AddPvPTrackedEntityNode` with no radius or height, and no agents at it.
+            w.float(0.);
+            w.float(0.);
+            w.uint(0);
+            w.uint(0);
+            w.uint(0);
+        }
+        None => w.uint(0),
+    }
+    w.into_message(opcode)
 }
 
 fn reaches(feet: [f32; 3], bounty: [f32; 3]) -> bool {

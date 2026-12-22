@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import buildPolicy from "./build-policy.cjs";
 import storeItems from "./store-items.cjs";
+import { computeSkillRating } from "./skill-rating.cjs";
 
 const DATA = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/progression.json"), "utf8"));
 const AMMO = JSON.parse(fs.readFileSync(path.join(buildPolicy.DATA_DIRECTORY, "content/weapons/ammo.json"), "utf8"));
@@ -133,15 +134,7 @@ export function weaponLevelFromXp(totalXp) {
   return level;
 }
 
-/// Exact XDSkillRating formula from skill_rating_dictionary.mdict.
-export function computeSkillRating({ spm, kdr, mmr, dpm }) {
-  const s = DATA.skillRating;
-  const spmScore = (clamp(spm, 0, s.spmCap) / s.spmAvg) * s.spmWeight;
-  const kdrScore = (clamp(kdr, 0, s.kdrCap) / s.kdrAvg) * s.kdrWeight;
-  const mmrScore = (clamp(mmr, 0, s.mmrCap) / s.mmrAvg) * s.mmrWeight;
-  const dpmScore = (clamp(dpm, 0, s.dpmCap) / s.dpmAvg) * s.dpmWeight;
-  return Math.round((spmScore + kdrScore + mmrScore + dpmScore) * s.matchmakerValue);
-}
+export { computeSkillRating };
 
 function defaultRow() {
   return {
@@ -343,10 +336,47 @@ export function createProgression(auth, inventory = null) {
     return auth.progression(profileId) ?? defaultRow();
   }
 
+  /// Adds a match's combat totals and playtime to the career row and returns the validated values.
+  function addCareerTotals(row, input) {
+    const totals = {
+      kills: safeInt(input.kills, 0, 10_000), deaths: safeInt(input.deaths, 0, 10_000), assists: safeInt(input.assists, 0, 10_000),
+      score: safeInt(input.score, 0, 10_000_000), damage: safeInt(input.damage, 0, 100_000_000),
+      playtime_seconds: safeInt(input.playtimeSeconds, 0, 86_400),
+    };
+    for (const [key, value] of Object.entries(totals)) row[key] += value;
+    const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
+    for (const [faction, seconds] of Object.entries(input.factionPlaytime ?? {}))
+      if (/^\d+$/u.test(faction)) factionPlaytime[faction] = (factionPlaytime[faction] ?? 0) + safeInt(seconds, 0, 86_400);
+    row.faction_playtime = JSON.stringify(factionPlaytime);
+    return totals;
+  }
+
+  /// The career page's averages over every recorded match.
+  function careerAverages(row) {
+    if (row.playtime_seconds === 0) return { spm: 0, dpm: 0, kdr: 0, wlr: 0, skillRating: 0 };
+    const minutes = Math.max(row.playtime_seconds / 60, 1 / 60);
+    const spm = row.score / minutes;
+    const dpm = row.damage / minutes;
+    const kdr = row.kills / Math.max(row.deaths, 1);
+    const wlr = row.wins / Math.max(row.losses, 1);
+    return { spm, dpm, kdr, wlr, skillRating: computeSkillRating({ spm, kdr, mmr: row.mmr, dpm }) };
+  }
+
+  /// One history entry. The client shows the newest entry as the current value and compares it with the ones before.
+  function historyEntry({ spm, dpm, kdr, wlr, skillRating }) {
+    return {
+      wlr: Math.round(wlr * 100), kdr: Math.round(kdr * 100), spm: Math.round(spm * 100), dpm: Math.round(dpm * 100),
+      mmr: skillRating,
+    };
+  }
+
   function snapshot(profileId, appBuildId) {
     const row = loadRow(profileId);
     const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
+    const { spm, dpm, kdr, wlr, skillRating } = careerAverages(row);
     const statHistory = JSON.parse(row.stat_history || "[]");
+    // Entries from before 2026-12-22 hold single matches; the newest one is what the page shows.
+    if (statHistory.length) statHistory[statHistory.length - 1] = historyEntry({ spm, dpm, kdr, wlr, skillRating });
     const weaponProgressions = auth.weaponProgressions(profileId);
     unlockChallengeSkins(profileId, weaponProgressions);
     const weapons = Object.fromEntries(
@@ -369,14 +399,6 @@ export function createProgression(auth, inventory = null) {
     const pState = prestigeState(profileId);
     const prestigeLevel = Math.max(1, row.prestige_level);
     const canPrestige = canStartPrestige(profileId, { ...row, prestige_level: prestigeLevel }, pState, appBuildId);
-    const minutes = Math.max(row.playtime_seconds / 60, 1 / 60);
-    const spm = row.matches_played > 0 ? row.score / minutes : 0;
-    const dpm = row.matches_played > 0 ? row.damage / minutes : 0;
-    const kdr = row.matches_played > 0 ? row.kills / Math.max(row.deaths, 1) : 0;
-    const wlr = row.matches_played > 0 ? row.wins / Math.max(row.losses, 1) : 0;
-    const skillRating = row.matches_played > 0
-      ? computeSkillRating({ spm, kdr, mmr: row.mmr, dpm })
-      : 0;
     return {
       xp: row.xp,
       level: row.level,
@@ -613,6 +635,15 @@ export function createProgression(auth, inventory = null) {
       return { character, xpBefore: before, xpAfter: after, unlocked };
     },
 
+    /// A match the player left before its end: its totals count, the match itself does not.
+    recordLeave(profileId, json) {
+      const id = account(profileId).id;
+      const input = JSON.parse(json);
+      const row = loadRow(id);
+      addCareerTotals(row, input);
+      auth.saveProgression(id, row);
+    },
+
     recordMatch(profileId, json) {
       const id = account(profileId).id;
       let input;
@@ -622,12 +653,6 @@ export function createProgression(auth, inventory = null) {
         throw new Error("invalid match payload");
 
       const xpGained = safeInt(input.xpGained, 0, 1_000_000);
-      const kills = safeInt(input.kills, 0, 10_000);
-      const deaths = safeInt(input.deaths, 0, 10_000);
-      const assists = safeInt(input.assists, 0, 10_000);
-      const score = safeInt(input.score, 0, 10_000_000);
-      const damage = safeInt(input.damage, 0, 100_000_000);
-      const playtimeSeconds = safeInt(input.playtimeSeconds, 0, 86_400);
       const won = Boolean(input.won);
       const lost = Boolean(input.lost);
       const mvp = Boolean(input.mvp);
@@ -651,47 +676,22 @@ export function createProgression(auth, inventory = null) {
       row.matches_played += 1;
       if (won) row.wins += 1;
       else if (lost) row.losses += 1;
-      row.kills += kills;
-      row.deaths += deaths;
-      row.assists += assists;
-      row.score += score;
-      row.damage += damage;
-      row.playtime_seconds += playtimeSeconds;
-
-      // Update per-faction playtime
-      const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
-      for (const [faction, seconds] of Object.entries(input.factionPlaytime)) {
-        if (!/^\d+$/u.test(faction)) continue;
-        const sec = safeInt(seconds, 0, 86_400);
-        factionPlaytime[faction] = (factionPlaytime[faction] ?? 0) + sec;
-      }
-      row.faction_playtime = JSON.stringify(factionPlaytime);
+      const { kills, deaths, score, damage, playtime_seconds: playtimeSeconds } = addCareerTotals(row, input);
 
       // Per-match metrics & MMR adjustment (clamped [0, mmrCap])
       const matchMinutes = Math.max(playtimeSeconds / 60, 1 / 60);
       const matchSpm = score / matchMinutes;
-      const matchDpm = damage / matchMinutes;
       const matchKdr = kills / Math.max(deaths, 1);
-      const matchWlr = won ? 1 : 0;
       const performanceDelta = (won ? 1.5 : lost ? -1.0 : 0.25)
         + clamp((matchKdr - 1.0) * 0.75, -1.5, 2.0)
         + clamp((matchSpm - DATA.skillRating.spmAvg) / 350, -1.0, 1.5);
       row.mmr = clamp(row.mmr + performanceDelta, 0, DATA.skillRating.mmrCap);
       const matchSkillRating = computeSkillRating({
-        spm: matchSpm,
-        kdr: matchKdr,
-        mmr: row.mmr,
-        dpm: matchDpm,
+        spm: matchSpm, kdr: matchKdr, mmr: row.mmr, dpm: damage / matchMinutes,
       });
 
       const history = JSON.parse(row.stat_history || "[]");
-      history.push({
-        wlr: Math.round(matchWlr * 100),
-        kdr: Math.round(matchKdr * 100),
-        spm: Math.round(matchSpm * 100),
-        dpm: Math.round(matchDpm * 100),
-        mmr: matchSkillRating,
-      });
+      history.push(historyEntry(careerAverages(row)));
       const limit = DATA.skillRating.historyLimit ?? 50;
       if (history.length > limit) history.splice(0, history.length - limit);
       row.stat_history = JSON.stringify(history);

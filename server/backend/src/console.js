@@ -21,6 +21,7 @@ const HELP = [
   "select-loadout <profile> <appBuildId> <custom|preset> <index|UID>: remembers the last selected loadout",
   "progression <profile> <build>: player level/XP, weapon levels/XP, career stats, skill rating, badges and last match result",
   "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
+  "match-left <profile> <JSON>: adds the playtime and combat totals of a match the player left early to the career",
   "grant-xp <profile> <amount>: grants BattleCatXP to a player",
   "legacy-opt-in <profile> <group UID|none>: makes an opt-in legacy challenge group the active one",
   "relock-challenges <profile>: revokes the legacy challenge rewards the player has not earned",
@@ -138,6 +139,7 @@ export function createConsole({ address, auth, config, logger, partyService, fed
       syncMongo(profile);
       return delta;
     },
+    "match-left": (profile, json) => { progression.recordLeave(profile, json); syncMongo(profile); return {}; },
     "grant-xp": (profile, amount) => { const r = progression.grantXp(profile, amount); syncMongo(profile); return r; },
     "legacy-opt-in": (profile, group) => { const r = progression.legacyOptIn(profile, group); syncMongo(profile); return r; },
     "relock-challenges": (profile) => { const r = progression.relockChallenges(profile); syncMongo(profile); return r; },

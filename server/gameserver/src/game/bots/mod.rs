@@ -6,7 +6,7 @@ mod brain;
 pub(super) use brain::cover_crossing;
 pub(super) mod record;
 
-pub use brain::{Objective, Post};
+pub use brain::{Objective, Post, Task};
 pub use brain::{OBJECTIVE_LEASH, zone_holds};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,7 +46,7 @@ pub enum Difficulty {
 }
 
 /// The host's bot setting (`server.ini [Matches] Bots`): either one fixed difficulty for every bot
-/// or `Random`, which mixes difficulties while capping each team at one `Strong` bot.
+/// or `Random`, which mixes difficulties and balances the teams with them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     Fixed(Difficulty),
@@ -68,6 +68,70 @@ impl Difficulty {
             Self::Strong => difficulties.strong,
         }
     }
+}
+
+const TIERS: [Difficulty; 3] = [Difficulty::Weak, Difficulty::Medium, Difficulty::Strong];
+/// The bots' skill ratings by tier, on the players' scale: 100 for each kill per death in simulated matches between bots,
+/// which is also about what a player has who kills bots at that rate.
+const TIER_RATINGS: [f32; 3] = [85., 100., 110.];
+/// What a player without a known rating counts for: the matchmaker's rating of a newcomer.
+const NEWCOMER_RATING: u32 = 150;
+
+/// The strengths that `bots` bots of each team need so that both teams are as strong as each other, given the total
+/// rating of each team's players. Among equally good answers, the one nearest to the usual mix.
+fn balanced(players: [f32; 2], bots: [usize; 2]) -> [[usize; 3]; 2] {
+    let mixes = |count: usize| {
+        (0..=count).flat_map(move |weak| (0..=count - weak).map(move |strong| [weak, count - weak - strong, strong])).map(move |mix| {
+            let rating: f32 = mix.iter().zip(TIER_RATINGS).map(|(&bots, rating)| bots as f32 * rating).sum();
+            let usual = [1., 3., 2.].map(|share: f32| share * count as f32 / 6.);
+            (mix, rating, mix.iter().zip(usual).map(|(&bots, usual)| (bots as f32 - usual).abs()).sum::<f32>())
+        })
+    };
+    let cost = |alpha: f32, bravo: f32, unusual: f32| (players[0] + alpha - players[1] - bravo).abs() + unusual;
+    mixes(bots[0]).flat_map(|(alpha, first, odd)| mixes(bots[1]).map(move |(bravo, second, other)| ([alpha, bravo], cost(first, second, odd + other))))
+        .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(mixes, _)| mixes).unwrap_or_default()
+}
+
+/// Each team's total rating, players and bots.
+#[cfg(test)]
+pub fn strengths<'a>(members: impl Iterator<Item = &'a Member>) -> [f32; 2] {
+    let mut strengths = [0.; 2];
+    for member in members {
+        let rating = member.match_plan().and_then(|plan| plan.rating).unwrap_or(NEWCOMER_RATING) as f32;
+        strengths[member.team.expect("a team") as usize] += member.brain.as_ref().map_or(rating, |brain| TIER_RATINGS[brain.tier() as usize]);
+    }
+    strengths
+}
+
+/// Makes a random mix of bots offset the teams' difference in players and skill. Returns whether a bot changed.
+pub fn balance<'a>(members: impl Iterator<Item = &'a mut Member>) -> bool {
+    let mut players = [0.; 2];
+    let mut brains: [Vec<&mut Brain>; 2] = Default::default();
+    for member in members {
+        let Some(team) = member.team.map(|team| team as usize) else { continue };
+        let rating = member.match_plan().and_then(|plan| plan.rating).unwrap_or(NEWCOMER_RATING);
+        match &mut member.brain {
+            Some(brain) => brains[team].push(brain),
+            None => players[team] += rating as f32,
+        }
+    }
+    let wanted = balanced(players, [brains[0].len(), brains[1].len()]);
+    let mut changed = false;
+    for (brains, mut open) in brains.into_iter().zip(wanted) {
+        // Bots whose tier is still wanted keep it.
+        let moved: Vec<_> = brains.into_iter().filter(|brain| {
+            let place = &mut open[brain.tier() as usize];
+            let keeps = *place > 0;
+            *place -= keeps as usize;
+            !keeps
+        }).collect();
+        let free = open.into_iter().zip(TIERS).flat_map(|(count, tier)| std::iter::repeat_n(tier, count));
+        for (brain, tier) in moved.into_iter().zip(free) {
+            brain.set_tier(tier);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Whether bots can play this build. Their input is written in the S3 client format.
@@ -308,9 +372,11 @@ pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
     let collision = super::collision::for_map(build, plan.map, 0);
     let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
-    let sectors = if plan.rules.elimination_draws.is_some() { &plan.loading.spawns[&plan.mode.key][..] } else { plan.respawns };
+    let sectors = if plan.rules.one_life() { &plan.loading.spawns[&plan.mode.key][..] } else { plan.respawns };
     let seeds: Vec<[f32; 3]> = sectors.iter().flatten().map(|spawn| spawn.position).collect();
-    Roam::new(navigation.spread(&seeds, brain::ROAM_SPACING, &ledges), ledges)
+    let open = super::collision::for_map(build, plan.map, super::collision::Openings { checkpoints: usize::MAX, spawns: usize::MAX });
+    let solid = |from, to| open.is_some_and(|open| open.obstacle(from, to).is_some());
+    Roam::new(navigation.ground_spread(&seeds, brain::ROAM_SPACING, &ledges, &solid), ledges)
 }
 
 /// The roam goals of a match, built on a thread while bots finish their spawn and lineup.
@@ -385,7 +451,7 @@ impl Member {
     /// `in_sight` tells whether map collision and smoke leave a line of sight from a standing soldier's feet position to
     /// another's, whose body has the given share of a standing one's height.
     pub(super) fn bot_input(&mut self, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: Option<&crate::build::SpawnZone>,
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: &[crate::build::SpawnZone],
         collision: Option<&Collision>, prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let Some(mut brain) = self.brain.take() else { return Vec::new() };
         let events = self.think(&mut brain, others, barriers, devices, forbidden_zones, spawn_barriers, cover, collision, prep_move, in_sight, roam);
@@ -394,7 +460,7 @@ impl Member {
     }
 
     fn think(&mut self, brain: &mut Brain, others: &[Snapshot], barriers: &[super::skills::Deployment], devices: &[DeviceSnapshot],
-        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: Option<&crate::build::SpawnZone>,
+        forbidden_zones: &[crate::build::SpawnZone], spawn_barriers: &[crate::build::SpawnZone], cover: &[crate::build::SpawnZone],
         collision: Option<&Collision>, prep_move: bool, in_sight: impl Fn([f32; 3], [f32; 3], f32) -> bool, roam: &mut Roam) -> Vec<ClientEvent> {
         let (build, now, team, stagger_ms) = (self.build, self.server_clock(), self.team, (self.conn() as u64 % 3) * 33);
         let (Some(plan), Some(gameplay)) = (self.match_plan(), self.gameplay.as_mut()) else { return Vec::new() };
@@ -404,7 +470,7 @@ impl Member {
         if gameplay.dead() { gameplay.respawn_requested = true; }
         let blinded = gameplay.is_blinded(now);
         let player = &gameplay.player;
-        let correction = player.position_correction;
+        let correction = player.position_correction.or_else(|| brain.missed_placement(player.origin).then_some(player.position));
         let position = correction.map_or(player.position.position, |spawn| spawn.position);
         let mut attackers: Vec<_> = player.attackers.iter().filter(|attacker| now <= attacker.at + ATTACKED_MS).collect();
         attackers.sort_by_key(|attacker| std::cmp::Reverse(attacker.at));
@@ -677,6 +743,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bots_make_up_for_the_players_of_the_other_team() {
+        assert_eq!(balanced([0., 0.], [6, 6]), [[1, 3, 2]; 2], "teams of bots keep the usual mix");
+        assert_eq!(balanced([350., 350.], [5, 5])[0], balanced([350., 350.], [5, 5])[1]);
+        assert_eq!(balanced([350., 0.], [5, 6]), [[5, 0, 0], [0, 0, 6]], "a strong player's team gets the weak bots");
+        let strength = |players: f32, mix: [usize; 3]| players + mix.iter().zip(TIER_RATINGS).map(|(&bots, rating)| bots as f32 * rating).sum::<f32>();
+        for (players, bots) in [([300., 250.], [5, 5]), ([150., 0.], [5, 6]), ([400., 330.], [4, 4])] {
+            let mixes = balanced(players, bots);
+            assert!((strength(players[0], mixes[0]) - strength(players[1], mixes[1])).abs() <= 5., "{players:?}: {mixes:?}");
+            assert_eq!(mixes.map(|mix| mix.iter().sum::<usize>()), bots);
+        }
+        assert_eq!(balanced([900., 100.], [0, 0]), [[0; 3]; 2], "full teams have no bots to change");
+    }
+
+    #[test]
     fn random_preset_mixes_difficulties_with_two_strong_three_medium_one_weak() {
         for match_seed in 0..50u64 {
             let mut roster = Roster::default();
@@ -755,7 +835,7 @@ mod tests {
         let bots = &content::get().bots;
         let match_id = "11111111-1111-4111-8111-111111111111";
         let signed = Id::from_guid(&match_id.replace('-', "")).unwrap();
-        let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement {
+        let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement { party: false, rating: None,
             id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(), playlist: None,
             capacity: 12, roster_size: 12, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();

@@ -46,6 +46,7 @@ mod world_layers;
 mod zone_control;
 mod domination;
 mod occupy;
+mod bomb;
 mod hot_shot;
 mod escort;
 mod trophy;
@@ -209,6 +210,10 @@ pub struct Member {
     last_booster_tick: Option<Instant>,
     match_character_xp: HashMap<Id, u32>,
     match_medal_kills: HashMap<Id, u32>,
+    /// Match medals: the statistic's total this match and how much of it the client was sent.
+    action_medals: HashMap<progression::ActionMedal, (u32, u32)>,
+    /// When this player last killed someone, for the Multi-Kill medal.
+    last_kill_at: Option<u64>,
     match_badge_stats: HashMap<&'static str, u32>,
     legacy_progress_dirty: bool,
     sent_legacy_progress: HashMap<Id, u32>,
@@ -300,7 +305,7 @@ impl Member {
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
-            match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), match_badge_stats: HashMap::new(),
+            match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), action_medals: HashMap::new(), last_kill_at: None, match_badge_stats: HashMap::new(),
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
             shown: Vec::new(), player, brain: None, log, conn }
@@ -429,7 +434,7 @@ impl Member {
         frames
     }
 
-    fn award_weapon_medals(&mut self, weapon: Id, conditions: [(progression::MedalCondition, bool); 4]) -> (u32, Vec<u8>) {
+    fn award_weapon_medals(&mut self, weapon: Id, conditions: [(progression::MedalCondition, bool); 5]) -> (u32, Vec<u8>) {
         if self.brain.is_some() || self.world.kind != WorldKind::Match { return (0, Vec::new()); }
         let Some(medals) = progression::config().weapon_medals.get(&weapon) else { return (0, Vec::new()); };
         let mut frames = Vec::new();
@@ -448,6 +453,47 @@ impl Member {
         }
         frames.extend(progression::weapon_medal_completions(self.build, &mut self.ids, &completions));
         (xp, frames)
+    }
+
+    /// Adds to a match medal's statistic; the next tick shows and rewards what it completes. Bots earn none.
+    fn count_medal(&mut self, medal: progression::ActionMedal, amount: u32) {
+        if amount == 0 || self.brain.is_some() || self.world.kind != WorldKind::Match { return; }
+        let (total, _) = self.action_medals.entry(medal).or_default();
+        *total = total.saturating_add(amount);
+    }
+
+    /// The updates of the match medals' statistics since the last call, with a medal and its XP for every
+    /// completed threshold.
+    fn award_action_medals(&mut self, xp_factor: f32) -> Vec<u8> {
+        if self.brain.is_some() || self.world.kind != WorldKind::Match { return Vec::new(); }
+        // The scoreboard already keeps these totals.
+        for (medal, total) in [(progression::ActionMedal::Assist, self.stats.assists),
+            (progression::ActionMedal::Objective, self.stats.objective_score),
+            (progression::ActionMedal::Healing, self.stats.healing_done)] {
+            if total > 0 { self.action_medals.entry(medal).or_default().0 = total as u32; }
+        }
+        let mut frames = Vec::new();
+        let mut completions = Vec::new();
+        let mut xp = 0;
+        for (kind, (total, sent)) in &mut self.action_medals {
+            if total == sent { continue; }
+            let Some(medal) = progression::config().medals.get(kind) else { continue; };
+            let earned = (*total / medal.threshold).saturating_sub(*sent / medal.threshold);
+            *sent = *total;
+            frames.extend(score_feedback::pvp_stat_update(self.build, &mut self.ids, medal.stat_uid, *total));
+            for _ in 0..earned { completions.push(medal); }
+            xp += earned * medal.xp_reward;
+        }
+        frames.extend(progression::action_medal_completions(self.build, &mut self.ids, &completions));
+        frames.extend(self.award_player_xp((xp as f32 * xp_factor).round() as i32));
+        frames
+    }
+
+    /// Whole seconds played in this match, in total and per faction.
+    fn playtime(&self) -> (u32, HashMap<String, u32>) {
+        let factions = self.faction_playtime_ms.iter().map(|(faction, ms)| (faction.to_string(), (ms / 1000) as u32))
+            .filter(|(_, seconds)| *seconds > 0).collect();
+        ((self.faction_playtime_ms.values().sum::<u64>() / 1000) as u32, factions)
     }
 
     /// The experience earned in this match, as the server keeps it for a match that is never recorded.
@@ -1164,7 +1210,7 @@ impl Member {
             Ok(request) if self.ids.index(request.other).is_some() => {
                 // A loadout changed during play is granted before the spawn, like the first one.
                 let reply = match &mut self.gameplay {
-                    Some(gameplay) if gameplay.plan.is_some_and(|plan| plan.rules.elimination_draws.is_some()) => {
+                    Some(gameplay) if gameplay.plan.is_some_and(|plan| plan.rules.one_life()) => {
                         return self.rejected(event, anyhow::anyhow!("the player respawns at the next round"));
                     }
                     // Practice offers a respawn at any time; a match only after the mode's respawn delay.

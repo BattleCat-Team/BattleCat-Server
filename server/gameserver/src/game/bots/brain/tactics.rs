@@ -435,7 +435,7 @@ mod tests {
     }
 
     fn world<'a>(enemies: &'a [Soldier], allies: &'a [[f32; 3]], collision: Option<&'a Collision>, navigation: &'a Navigation) -> World<'a> {
-        World { enemies, allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: None, collision, navigation: Some(navigation) }
+        World { enemies, allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision, navigation: Some(navigation) }
     }
 
     fn aimed_at(brain: &mut Brain, position: [f32; 3], now: u64) {

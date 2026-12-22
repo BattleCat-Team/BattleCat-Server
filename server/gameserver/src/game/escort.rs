@@ -723,7 +723,7 @@ mod tests {
         let cover = escort.payload_cover().unwrap();
         let [x, y, z] = escort.position();
         let (sin, cos) = escort.heading().sin_cos();
-        let crossing = |height| super::super::bots::cover_crossing(Some(&cover),
+        let crossing = |height| super::super::bots::cover_crossing(std::slice::from_ref(&cover),
             [x - 3. * cos, y + height, z + 3. * sin], [x + 3. * cos, y + height, z - 3. * sin]);
         assert!(crossing(1.3).is_some());
         assert!(crossing(2.2).is_none());
@@ -737,8 +737,8 @@ mod tests {
         let inside = escort.position();
         let outside = [inside[0] + 8., inside[1] + 1.6, inside[2]];
         let inside = [inside[0], inside[1] + 1.1, inside[2]];
-        assert_eq!(super::super::bots::cover_crossing(Some(&cover), outside, inside), None);
-        assert_eq!(super::super::bots::cover_crossing(Some(&cover), inside, outside), None);
+        assert_eq!(super::super::bots::cover_crossing(std::slice::from_ref(&cover), outside, inside), None);
+        assert_eq!(super::super::bots::cover_crossing(std::slice::from_ref(&cover), inside, outside), None);
     }
 
     #[test]

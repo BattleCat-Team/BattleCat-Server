@@ -279,6 +279,36 @@ pub(super) fn hot_shot_notification(build: &Build, ids: &IdTable, notice: HotSho
     notification(opcode, ids, kind, agent, Id::NULL, value)
 }
 
+/// Bomb!'s notifications, which its HUD lists and voices; the script names the soldier and the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BombNotice {
+    Collected(Id),
+    Dropped(Id),
+    /// A soldier starts or stops working on a terminal; `attack` for a plant, otherwise a defusal.
+    HoldStarted { agent: Id, terminal: Id, attack: bool },
+    HoldAbandoned { agent: Id, terminal: Id, attack: bool },
+    Planted { agent: Id, terminal: Id },
+    Defused { agent: Id, terminal: Id },
+    /// The last soldier standing of a team.
+    LastAlive(Id),
+    RoundEnd(super::bomb::RoundEnd),
+}
+
+pub(super) fn bomb_notification(build: &Build, ids: &IdTable, notice: BombNotice) -> Vec<u8> {
+    let Some(opcode) = build.events.game_mode_notification else { return Vec::new() };
+    let (kind, agent, entity, value) = match notice {
+        BombNotice::Collected(agent) => (96, agent, Id::NULL, 0),
+        BombNotice::Dropped(agent) => (97, agent, Id::NULL, 0),
+        BombNotice::HoldStarted { agent, terminal, attack } => (if attack { 100 } else { 87 }, agent, terminal, 0),
+        BombNotice::HoldAbandoned { agent, terminal, attack } => (if attack { 99 } else { 89 }, agent, terminal, 0),
+        BombNotice::Planted { agent, terminal } => (93, agent, terminal, 0),
+        BombNotice::Defused { agent, terminal } => (92, agent, terminal, 0),
+        BombNotice::LastAlive(agent) => (98, agent, Id::NULL, 0),
+        BombNotice::RoundEnd(end) => (101, Id::NULL, Id::NULL, end as i32),
+    };
+    notification(opcode, ids, kind, agent, entity, value)
+}
+
 pub(super) fn durations(build: &Build, rules: &crate::build::MatchRules) -> Vec<u8> {
     let mut w = Writer::default();
     for value in rules.state_durations_ms { w.i64(value as i64); }

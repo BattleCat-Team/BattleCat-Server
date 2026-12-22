@@ -504,3 +504,38 @@ test("return with party prepares only the current party's handoffs atomically", 
     assert.deepEqual(freshMenu.bytes(16), Buffer.alloc(16));
   }
 });
+
+test("equal teams get the closest skill rating, with parties together", () => {
+  const strength = (members, placements) => placements.reduce((sums, { team }, index) => (sums[team] += members[index].rating, sums), [0, 0]);
+  const solos = [350, 340, 150, 120, 210, 230].map(rating => ({ rating }));
+  const placed = placeTeams(solos, 12);
+  assert.deepEqual(strength(solos, placed), [700, 700]);
+  assert.equal(placed.filter(p => p.team === 0).length, 3);
+  assert.deepEqual(placed.filter(p => p.team === 1).map(p => p.slot), [0, 1, 2]);
+  const party = [{ rating: 300, partyId: "a" }, { rating: 300, partyId: "a" }, { rating: 100 }, { rating: 350 }, { rating: 120 }, { rating: 110 }];
+  const teams = placeTeams(party, 12).map(p => p.team);
+  assert.equal(teams[0], teams[1]);
+  assert.deepEqual(teams, [0, 0, 0, 1, 1, 1], "a lead is worth less than equal teams");
+  assert.deepEqual(placeTeams(Array.from({ length: 5 }, () => ({ rating: 150 })), 12).map(p => p.team), [0, 1, 0, 1, 0]);
+});
+
+test("a late joiner goes to the weaker of two equal teams", () => {
+  const f = setup();
+  const ratings = new Map();
+  f.maker.rating = profile => ratings.get(profile) ?? 150;
+  const players = [350, 150].map(rating => {
+    const p = f.player();
+    ratings.set(p.claims.profileId, rating);
+    f.queue(p);
+    return p;
+  });
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id, true);
+  const assigned = p => f.matches.get(p.claims.gameSessionId).match;
+  assert.deepEqual(players.map(p => assigned(p).rating), [350, 150]);
+  for (const p of players) for (const phase of ["ready", "playing"]) f.allocator.report(p.claims.gameSessionId, match.id, phase);
+  const late = f.player();
+  f.queue(late);
+  assert.equal(assigned(late).id, match.id);
+  assert.equal(assigned(late).team, assigned(players[1]).team);
+});

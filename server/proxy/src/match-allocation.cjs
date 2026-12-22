@@ -12,6 +12,8 @@ const LEASE_TIMEOUT = 60000;
 const FULL_LOBBY_WAIT_MS = 2000;
 const DEFAULT_POST_VOTE_WAIT_MS = 30000;
 const playerCount = count => packet(2, varint(count));
+/// Whether a player queued with someone else of `members`, for the Party Match Complete medal.
+const inParty = (member, members) => Boolean(member.partyId) && members.some(other => other !== member && other.partyId === member.partyId);
 
 class MatchAllocations {
   /// `hosts` chooses the player whose PC runs each match (p2p/hosts.cjs); without it every match runs on `gameServer`.
@@ -79,7 +81,8 @@ class MatchAllocations {
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
         ...(lobby.playlist?.id ? { playlist: lobby.playlist.id } : {}),
-        rosterSize: members.length, rosterTeamSizes, ...placements[index] };
+        rosterSize: members.length, rosterTeamSizes, ...placements[index], rating: member.rating,
+        ...(inParty(member, members) ? { party: true } : {}) };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
         partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
@@ -113,7 +116,7 @@ class MatchAllocations {
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
       capacity: lobby.capacity, playlist: lobby.playlist.name, playlistId: lobby.playlist?.id || null, startedAt: now, inGameAt: null, joinable: true,
       players: pending.map(({ member, value }) => ({
-        gameSession: member.gameSession, profile: member.profile, name: member.name,
+        gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId,
         partyGroup: member.partyGroup,
         team: value.match.team, slot: value.match.slot, state: "loading", expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,
@@ -223,11 +226,15 @@ class MatchAllocations {
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
       if (active.some(p => profiles.has(p.profile))) continue;
       const half = record.capacity / 2;
-      const teamCounts = [0, 0];
-      for (const p of active) teamCounts[p.team]++;
+      const teamCounts = [0, 0], teamRatings = [0, 0];
+      for (const p of active) {
+        teamCounts[p.team]++;
+        teamRatings[p.team] += p.rating ?? 0;
+      }
       const candidates = [0, 1].filter(t => teamCounts[t] + members.length <= half);
       if (!candidates.length) continue;
-      const team = candidates.length === 2 && teamCounts[1] < teamCounts[0] ? 1 : candidates[0];
+      // The smaller team, or the weaker of two equal ones.
+      const team = candidates.sort((a, b) => teamCounts[a] - teamCounts[b] || teamRatings[a] - teamRatings[b])[0];
       if (!chosen || active.length > chosen.active.length) {
         chosen = { record, active, team, half };
       }
@@ -253,7 +260,7 @@ class MatchAllocations {
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
         ...(record.playlistId ? { playlist: record.playlistId } : {}),
-        rosterSize, team, slot: freeSlots[index] };
+        rosterSize, team, slot: freeSlots[index], rating: member.rating, ...(inParty(member, members) ? { party: true } : {}) };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
         partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
@@ -284,7 +291,7 @@ class MatchAllocations {
       return null;
     for (const { member, value } of pending) {
       record.players.push({
-        gameSession: member.gameSession, profile: member.profile, name: member.name,
+        gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId, partyGroup: member.partyGroup,
         team: value.match.team, slot: value.match.slot, state: "loading",
         expires: now + LOAD_TIMEOUT, deadline: now + LOAD_TIMEOUT,

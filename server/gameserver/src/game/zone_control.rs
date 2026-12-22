@@ -259,6 +259,12 @@ impl ZoneControl {
         zones
     }
 
+    /// The spawn rooms of the phases to come: their doors stay shut to both teams.
+    pub fn future_spawn_zones(&self) -> Vec<crate::build::SpawnZone> {
+        self.data.phases.iter().skip(self.phase + 1)
+            .flat_map(|phase| phase.attacker_spawn_zones.iter().chain(&phase.defender_spawn_zones)).cloned().collect()
+    }
+
     /// Alpha attacks and Bravo defends; other native teams have no role.
     pub fn roles(&self, build: &Build) -> Vec<u8> {
         roles(build, self.attacker)
@@ -373,17 +379,29 @@ pub(super) fn write_interactions(w: &mut Writer<'_>, records: &[(Id, i32)]) {
 /// The client's interaction component sets `InteractionOnCooldown` while the deadline is later than its clock
 /// (PC `7FF72CD33840` → `7FF72D84E4E0`).
 pub(super) fn write_timed_interactions(w: &mut Writer<'_>, records: &[(Id, i32, u32)]) {
+    let records: Vec<_> = records.iter().map(|&(prop, state, deadline)| (prop, 0, state, false, deadline)).collect();
+    write_interaction_records(w, &records);
+}
+
+/// The interaction components of props as (prop, component index, enabled): one that is not enabled is blocked
+/// for reason 2 and gets no prompt (PC `7FF72C90E3B0`, `7FF72D4BB870`; read in a live client).
+pub(super) fn write_components(w: &mut Writer<'_>, components: &[(Id, u8, bool)]) {
+    let records: Vec<_> = components.iter().map(|&(prop, component, enabled)| (prop, component, 0, enabled, 0)).collect();
+    write_interaction_records(w, &records);
+}
+
+fn write_interaction_records(w: &mut Writer<'_>, records: &[(Id, u8, i32, bool, u32)]) {
     w.int(0); // Persistent state group.
     w.uint(INTERACTIONS);
     w.uint(u32::try_from(records.len()).expect("door count"));
-    for &(prop, state, deadline) in records {
+    for &(prop, component, state, enabled, deadline) in records {
         // Interaction (`2176940`): prop, player owner, component byte; then state, three flags, deadline, participants.
         w.id(prop);
         w.id(Id::NULL);
-        w.byte(0);
+        w.byte(component);
         w.int(state);
         w.boolean(false);
-        w.boolean(false);
+        w.boolean(enabled); // The second on the wire (`D86FFF0`: +154, +152, +153); the client reads it at +152.
         w.boolean(false);
         w.uint(deadline);
         w.empty();

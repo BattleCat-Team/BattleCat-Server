@@ -100,6 +100,15 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.equal(loaded.level, 2);
     assert.equal(loaded.weapons[acr].level, 101);
     assert.equal(loaded.statHistory.length, 1);
+    assert.equal(loaded.statHistory[0].kdr, 300);
+
+    // A match left early adds its totals, and the career page's newest entry follows the career averages.
+    prog.recordLeave(user.id, JSON.stringify({ kills: 1, deaths: 3, assists: 0, score: 100, damage: 90, playtimeSeconds: 60,
+      factionPlaytime: { "0": 20, "15": 40 } }));
+    const left = prog.get(user.id);
+    assert.deepEqual([left.matchesPlayed, left.playtimeSeconds, left.kills, left.deaths], [1, 360, 16, 8]);
+    assert.deepEqual(left.factionPlaytime, { "0": 320, "15": 40 });
+    assert.deepEqual([left.statHistory.length, left.statHistory[0].kdr], [1, 200]);
     assert.equal(loaded.lastMatchResult.mapKey, "arena");
     assert.ok(store.inventory(user.id).length >= 1);
 
@@ -408,4 +417,13 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("teams are balanced by a rating that a few minutes of play barely move", async () => {
+  const { balanceRating, NEWCOMER } = (await import("../src/skill-rating.cjs")).default;
+  const row = minutes => ({ playtime_seconds: minutes * 60, score: minutes * 1800, damage: minutes * 550, kills: 320, deaths: 100, mmr: 50 });
+  assert.equal(balanceRating(undefined), NEWCOMER);
+  assert.equal(balanceRating({ ...row(0), kills: 0 }), NEWCOMER);
+  const [first, some, long] = [3, 60, 600].map(minutes => balanceRating(row(minutes)));
+  assert.ok(NEWCOMER < first && first < 175 && first < some && some < long && long > 330, `${first} ${some} ${long}`);
 });

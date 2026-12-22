@@ -3,6 +3,7 @@ const { DatabaseSync } = require("node:sqlite");
 const { createPublicKey } = require("node:crypto");
 const { verifyTicket } = require("./tickets.cjs");
 const { parseAllowedBuilds } = require("../build-policy.cjs");
+const { balanceRating } = require("../skill-rating.cjs");
 const { APP_ID } = require("../ubi.cjs");
 
 function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000)) {
@@ -60,8 +61,18 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
       return row ? JSON.parse(row.roster) : null;
     } catch { return null; }
   }
+  /// The skill rating to balance teams by.
+  function rating(profile) {
+    let row;
+    try {
+      db ??= new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
+      row = db.prepare("SELECT kills, deaths, score, damage, playtime_seconds, mmr FROM player_progression WHERE profile_id = ?").get(profile);
+    } catch { /* A newcomer's, as for a player without matches. */ }
+    return balanceRating(row);
+  }
   return {
     verify,
+    rating,
     verifyAccess,
     allowsBuild,
     party: (id, build) => readParty(build, "(id = ? OR group_id = ?)", id, id),

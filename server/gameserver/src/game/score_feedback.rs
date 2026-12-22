@@ -25,6 +25,9 @@ const OBJECTIVE_BONUS_SCORE: i32 = 50;
 /// Hot Shot's kill bonus (`score_bonus.juice` "High Value Target", bonus 8, 100).
 const HIGH_VALUE_TARGET: i32 = 8;
 const HIGH_VALUE_TARGET_SCORE: i32 = 100;
+/// Bomb!'s bonus for killing the detonator's carrier (`score_bonus.juice` "ObjectiveCarrier_GM017", bonus 14, 400).
+const BOMB_CARRIER: i32 = 14;
+const BOMB_CARRIER_SCORE: i32 = 400;
 
 /// A kill's objective bonus. The game data names the bonuses but not their rules (server policy): a kill in a point
 /// the killer's team owns defends it, a kill in any other point attacks it. Killing the Hot Shot has its own.
@@ -33,6 +36,7 @@ pub enum ObjectiveBonus {
     Offensive,
     Defensive,
     HotShot,
+    BombCarrier,
 }
 
 /// The score event type a popup lists.
@@ -68,6 +72,9 @@ pub enum Kind {
     PickUpAssist,
     BountyDenied,
     HotShot,
+    /// Bomb!'s events: a terminal defused, and one planted.
+    BombDefused,
+    BombPlanted,
 }
 
 impl Kind {
@@ -102,6 +109,8 @@ impl Kind {
             Kind::PickUpAssist => 45,
             Kind::BountyDenied => 46,
             Kind::HotShot => 47,
+            Kind::BombDefused => 69,
+            Kind::BombPlanted => 70,
         }
     }
 
@@ -125,6 +134,7 @@ impl Kind {
             Kind::BountyPickUp | Kind::BountyDenied => 50,
             Kind::PickUpAssist => 25,
             Kind::HotShot => 10,
+            Kind::BombDefused | Kind::BombPlanted => 2000,
         }
     }
 
@@ -135,7 +145,7 @@ impl Kind {
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
                 | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
-                | Kind::BountyDenied | Kind::HotShot => 1.,
+                | Kind::BountyDenied | Kind::HotShot | Kind::BombDefused | Kind::BombPlanted => 1.,
             Kind::Heal => 50.,
             Kind::Blocking => 50.,
         }
@@ -148,7 +158,7 @@ impl Kind {
                 | Kind::CaptureAssist | Kind::Clearing | Kind::Cleared | Kind::ClearAssist | Kind::ReCapturing | Kind::Contesting
                 | Kind::EscortingPayload | Kind::DefendingPayload | Kind::PayloadReachedCheckpoint | Kind::PayloadCheckpointAssist
                 | Kind::PayloadRetreatInitiated | Kind::PayloadRetreatStopped | Kind::BountyPickUp | Kind::PickUpAssist
-                | Kind::BountyDenied | Kind::HotShot => (SAVIOR, 50),
+                | Kind::BountyDenied | Kind::HotShot | Kind::BombDefused | Kind::BombPlanted => (SAVIOR, 50),
             Kind::Heal => (SAVIOR_HEALING, 15),
             Kind::Blocking => (SAVIOR_BLOCKING, 15),
         }
@@ -161,6 +171,7 @@ fn objective_bonus(bonus: ObjectiveBonus) -> (i32, i32) {
         ObjectiveBonus::Offensive => (OFFENSIVE, OBJECTIVE_BONUS_SCORE),
         ObjectiveBonus::Defensive => (DEFENSIVE, OBJECTIVE_BONUS_SCORE),
         ObjectiveBonus::HotShot => (HIGH_VALUE_TARGET, HIGH_VALUE_TARGET_SCORE),
+        ObjectiveBonus::BombCarrier => (BOMB_CARRIER, BOMB_CARRIER_SCORE),
     }
 }
 

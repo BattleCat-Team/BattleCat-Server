@@ -55,6 +55,8 @@ const PRACTICE: &str = "practice";
 const FLOOR_HEIGHT: f32 = 2.5;
 /// A roam cell needs this much floor; slivers along walls make poor goals.
 const MIN_CELL_AREA: f32 = 6.;
+/// The largest spawn room is 564 m2 (Jorvik); the smallest piece of playable ground is far larger.
+const MIN_GROUND_AREA: f32 = 1000.;
 /// The navigation keeps its agent radius from walls, so a wall's foot and top edges lie 0.3 to 0.45 m apart
 /// across; players mantle 1.26 to 2.12 m and drop from higher.
 const LEDGE_GAP: std::ops::RangeInclusive<f32> = 0.25..=0.55;
@@ -406,13 +408,61 @@ impl Navigation {
 
     /// Roam goals over the walkable area reachable from `seeds`, also over `ledges`: per `spacing` grid cell and
     /// floor with at least `MIN_CELL_AREA` of floor, the centre of the cell's largest triangle.
+    #[cfg(test)]
     pub fn spread(&self, seeds: &[Point], spacing: f32, ledges: &Ledges) -> Vec<Point> {
-        let reached = self.flood(seeds, ledges, &|_, _| false);
+        self.goals(&self.flood(seeds, ledges, &|_, _| false), spacing)
+    }
+
+    /// `spread` without spawn rooms: pieces of ground under `MIN_GROUND_AREA` that `solid` doors cut off. The mesh runs
+    /// through those doors, but they open only to the team, and in the stage, that spawns behind them.
+    pub fn ground_spread(&self, seeds: &[Point], spacing: f32, ledges: &Ledges, solid: &dyn Fn(Point, Point) -> bool) -> Vec<Point> {
+        let mut reached = self.flood(seeds, ledges, &|_, _| false);
+        let mut seen = vec![false; self.triangles.len()];
+        for start in 0..self.triangles.len() {
+            if seen[start] || !reached[start] { continue; }
+            seen[start] = true;
+            let (mut piece, mut next, mut area) = (vec![start], 0, 0.);
+            while let Some(&index) = piece.get(next) {
+                next += 1;
+                area += self.area(index);
+                let ledges = ledges.exits.get(&index).into_iter().flatten().map(|&exit| ledges.list[exit])
+                    .map(|ledge| if ledge.lower == index { ledge.upper } else { ledge.lower });
+                let open = (0..3).filter_map(|corner| self.passage(index, corner, solid)).chain(ledges);
+                for other in open {
+                    if reached[other] && !std::mem::replace(&mut seen[other], true) { piece.push(other); }
+                }
+            }
+            if area < MIN_GROUND_AREA { for index in piece { reached[index] = false; } }
+        }
+        self.goals(&reached, spacing)
+    }
+
+    fn area(&self, triangle: usize) -> f32 {
+        let [a, b, c] = self.triangles[triangle].points;
+        let (u, v) = (sub(b, a), sub(c, a));
+        0.5 * (u[0] * v[2] - u[2] * v[0]).abs()
+    }
+
+    /// The neighbour across an edge a body fits through: some point of it is free of `solid` from both centres, at
+    /// waist or chest height.
+    fn passage(&self, index: usize, corner: usize, solid: &dyn Fn(Point, Point) -> bool) -> Option<usize> {
+        let triangle = &self.triangles[index];
+        let next = triangle.neighbors[corner]?;
+        let free = |a: Point, b: Point| [0.7, 1.3].iter().any(|&height| {
+            let raise = |p: Point| [p[0], p[1] + height, p[2]];
+            !solid(raise(a), raise(b))
+        });
+        let (a, b) = (triangle.points[(corner + 1) % 3], triangle.points[(corner + 2) % 3]);
+        [0.5, 0.2, 0.8].iter().any(|&t| {
+            let gate = lerp(a, b, t);
+            free(triangle.centre, gate) && free(gate, self.triangles[next].centre)
+        }).then_some(next)
+    }
+
+    fn goals(&self, reached: &[bool], spacing: f32) -> Vec<Point> {
         let mut cells: HashMap<(i32, i32, i32), (f32, f32, Point)> = HashMap::new();
         for (triangle, _) in reached.iter().enumerate().filter(|(_, reached)| **reached) {
-            let Triangle { points: [a, b, c], centre, .. } = self.triangles[triangle];
-            let (u, v) = (sub(b, a), sub(c, a));
-            let area = 0.5 * (u[0] * v[2] - u[2] * v[0]).abs();
+            let (centre, area) = (self.triangles[triangle].centre, self.area(triangle));
             let key = ((centre[0] / spacing).floor() as i32, (centre[1] / FLOOR_HEIGHT).floor() as i32, (centre[2] / spacing).floor() as i32);
             let cell = cells.entry(key).or_insert((0., 0., centre));
             cell.0 += area;
@@ -427,6 +477,59 @@ impl Navigation {
     pub fn reachable(&self, seed: Point, points: &[Point], ledges: &Ledges, blocked: &dyn Fn(Point, Point) -> bool) -> Vec<bool> {
         let reached = self.flood(&[seed], ledges, blocked);
         points.iter().map(|&point| self.locate(point).is_some_and(|(triangle, _)| reached[triangle])).collect()
+    }
+
+    /// The walkable patches that `seeds` reach only through something `solid` stops at waist and chest height: per
+    /// patch its area, its largest triangle's centre and its bounds. Developer tool (`audit-navigation`).
+    pub fn cut_off(&self, seeds: &[Point], ledges: &Ledges, solid: &dyn Fn(Point, Point) -> bool) -> Vec<(f32, Point, [Point; 2], Vec<Point>)> {
+        let every = self.flood(seeds, ledges, &|_, _| false);
+        let open = self.open_flood(seeds, ledges, solid);
+        let mut seen = vec![false; self.triangles.len()];
+        let mut patches = Vec::new();
+        for start in 0..self.triangles.len() {
+            if seen[start] || !every[start] || open[start] { continue; }
+            let mut gates = Vec::new();
+            let (mut queue, mut area, mut largest, mut bounds) = (vec![start], 0., (0., self.triangles[start].centre), [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]]);
+            seen[start] = true;
+            while let Some(index) = queue.pop() {
+                let (centre, size) = (self.triangles[index].centre, self.area(index));
+                area += size;
+                if size > largest.0 { largest = (size, centre); }
+                for axis in 0..3 {
+                    bounds[0][axis] = bounds[0][axis].min(centre[axis]);
+                    bounds[1][axis] = bounds[1][axis].max(centre[axis]);
+                }
+                for corner in 0..3 {
+                    let Some(next) = self.triangles[index].neighbors[corner] else { continue };
+                    if open[next] {
+                        let points = self.triangles[index].points;
+                        gates.push(lerp(points[(corner + 1) % 3], points[(corner + 2) % 3], 0.5));
+                    }
+                    if !seen[next] && every[next] && !open[next] { seen[next] = true; queue.push(next); }
+                }
+            }
+            patches.push((area, largest.1, bounds, gates));
+        }
+        patches.sort_by(|a, b| b.0.total_cmp(&a.0));
+        patches
+    }
+
+    /// `flood` that crosses an edge only where a body fits: some point of it is free of `solid` from both centres.
+    fn open_flood(&self, seeds: &[Point], ledges: &Ledges, solid: &dyn Fn(Point, Point) -> bool) -> Vec<bool> {
+        let mut reached = vec![false; self.triangles.len()];
+        let mut open: Vec<usize> = seeds.iter().filter_map(|&seed| self.locate(seed).filter(|&(_, at)| distance(at, seed) <= 2.))
+            .map(|(triangle, _)| triangle).collect();
+        while let Some(index) = open.pop() {
+            if reached[index] { continue; }
+            reached[index] = true;
+            open.extend((0..3).filter_map(|corner| self.passage(index, corner, solid)).filter(|&next| !reached[next]));
+            for &exit in ledges.exits.get(&index).into_iter().flatten() {
+                let ledge = ledges.list[exit];
+                if ledge.lower == index && ledge.climbable() { open.push(ledge.upper); }
+                if ledge.upper == index { open.push(ledge.lower); }
+            }
+        }
+        reached
     }
 
     /// The triangles walked, mantled or dropped to from `seeds`, each step between centres unless `blocked`.

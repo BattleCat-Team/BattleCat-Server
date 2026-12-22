@@ -97,11 +97,11 @@ test("mixed pools sample compatible pairs and keep build-specific native map ide
 test("playlists offer only playable pairs and presets without any start disabled", t => {
   const { store } = setup(t);
   const s3 = store.forBuild("main_1963");
-  for (const key of ["tdm", "domination", "occupy", "escort", "zone-control", "hot-shot"]) {
+  for (const key of ["tdm", "domination", "occupy", "escort", "zone-control", "hot-shot", "bomb"]) {
     const playlist = s3.find(p => p.key === key);
     assert(playlist.enabled && playlist.playable && playlist.maximumPlayers === 12, key);
   }
-  for (const key of ["capture-the-flag", "bomb", "tilt", "defuse", "team-elimination"]) assert(!s3.find(p => p.key === key).enabled, key);
+  for (const key of ["capture-the-flag", "tilt", "defuse", "team-elimination"]) assert(!s3.find(p => p.key === key).enabled, key);
   const moshpit = store.menu("main_1963").find(p => p.key === "arena-moshpit");
   const catalog = CATALOGS.find(c => c.build === "main_1963");
   assert(moshpit.items.every(item => !["capture-the-flag"].includes(catalog.modes.find(m => m.id === item.mode).key)));

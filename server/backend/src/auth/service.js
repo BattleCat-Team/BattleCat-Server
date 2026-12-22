@@ -225,6 +225,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (!account) throw new AuthError(404, "user_not_found", "This player does not exist.");
       return { userId: account.id, name: account.username, ...(account.avatar_url ? { avatarUrl: account.avatar_url } : {}) };
     },
+    /// The profile picture of the account's sign-in provider, if it has one.
+    avatarUrl(userId) { return store.findById(userId)?.avatar_url ?? null; },
     session(token) {
       const { account, claims } = authenticated(token);
       return { user: userInfo(account), sessionId: claims.sid,

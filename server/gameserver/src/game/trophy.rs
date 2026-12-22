@@ -4,6 +4,7 @@
 use crate::build::Build;
 use crate::wire::{Id, IdTable, Writer};
 use super::skills::{Argument, StartRequest};
+use super::team::Team;
 use super::world::LOCAL_PLAYER;
 
 /// The trophy prop, session-scoped.
@@ -34,20 +35,26 @@ pub fn spawn(build: &Build, position: [f32; 3], ids: &IdTable) -> Vec<u8> {
 
 /// Creates script props of the `DynamicPropSpawnInfo` named `name`.
 pub fn spawn_props(build: &Build, name: &str, props: &[(Id, [f32; 3])], ids: &IdTable) -> Vec<u8> {
+    let props: Vec<_> = props.iter().map(|&(prop, position)| (prop, position, 0.)).collect();
+    spawn_turned_props(build, name, &props, ids)
+}
+
+/// `spawn_props` for props that each face a yaw.
+pub fn spawn_turned_props(build: &Build, name: &str, props: &[(Id, [f32; 3], f32)], ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
     write_spawn(&mut w, name, props);
     w.into_message(build.events.object_state)
 }
 
-/// Prop spawn records (96 bytes, `D8703E0`): UID, position, Euler rotation in radians, scale, spawn type, a flag the
+/// Prop spawn records (96 bytes, `D8703E0`): UID, position, rotation in radians (yaw, pitch, roll), scale, spawn type, a flag the
 /// loader passes on and an optional name.
-fn write_spawn(w: &mut Writer<'_>, name: &str, props: &[(Id, [f32; 3])]) {
+fn write_spawn(w: &mut Writer<'_>, name: &str, props: &[(Id, [f32; 3], f32)]) {
     w.uint(0); // Persistent state group.
     w.uint(PROP_SPAWNS);
     w.uint(u32::try_from(props.len()).expect("prop count"));
-    for &(prop, position) in props {
+    for &(prop, position, yaw) in props {
         w.id(prop);
-        for value in position.into_iter().chain([0.; 3]).chain([1.; 3]) { w.float(value); }
+        for value in position.into_iter().chain([yaw, 0., 0.]).chain([1.; 3]) { w.float(value); }
         w.uint(prop_spawn_type(name));
         w.boolean(false);
         w.string("");
@@ -80,15 +87,21 @@ pub fn dynamic_prop(build: &Build, active: bool, seconds_left: u32, ids: &IdTabl
 
 /// Collectable game-mode props that both teams may collect; inactive removes them.
 pub fn dynamic_props(build: &Build, props: &[Id], active: bool, seconds_left: u32, ids: &IdTable) -> Vec<u8> {
+    team_props(build, props, active, seconds_left, &[Team::Alpha, Team::Bravo], ids)
+}
+
+/// `dynamic_props` that only `teams` may collect.
+pub fn team_props(build: &Build, props: &[Id], active: bool, seconds_left: u32, teams: &[Team], ids: &IdTable) -> Vec<u8> {
     let Some(event) = build.events.game_mode_dynamic_props else { return Vec::new() };
     let mut w = Writer::with_ids(ids);
-    write_dynamic_props(&mut w, props, active, seconds_left);
+    write_dynamic_props(&mut w, props, active, seconds_left, teams);
     w.into_message(event)
 }
 
 /// 56-byte records (`D1C7780`): the prop, the manager's index (graph pin 10), its lifetime in seconds (0 for none),
 /// active, and the teams that may collect it as a 12-bit set; then no per-prop agent lists.
-fn write_dynamic_props(w: &mut Writer<'_>, props: &[Id], active: bool, seconds_left: u32) {
+fn write_dynamic_props(w: &mut Writer<'_>, props: &[Id], active: bool, seconds_left: u32, teams: &[Team]) {
+    let teams = teams.iter().fold(0u8, |set, &team| set | 1 << team as u8);
     w.uint(u32::try_from(props.len()).expect("prop count"));
     for &prop in props {
         w.id(prop);
@@ -96,7 +109,7 @@ fn write_dynamic_props(w: &mut Writer<'_>, props: &[Id], active: bool, seconds_l
         w.uint(seconds_left);
         w.boolean(active);
         w.uint(12);
-        w.raw(&[0b11, 0]);
+        w.raw(&[teams, 0]);
     }
     w.uint(0);
 }
@@ -139,13 +152,13 @@ mod tests {
     fn trophy_records_match_the_native_codecs() {
         let position = [-371.3674, 7.435, 221.5154];
         let mut w = Writer::default();
-        write_spawn(&mut w, "SkirmishFlag", &[(PROP, position)]);
+        write_spawn(&mut w, "SkirmishFlag", &[(PROP, position, 0.)]);
         assert_eq!(w.into_bytes(), fixture!("season3-trophy-prop-spawn-raw"));
         let mut w = Writer::default();
         write_removal(&mut w, &[PROP]);
         assert_eq!(w.into_bytes(), fixture!("season3-trophy-prop-remove-raw"));
         let mut w = Writer::default();
-        write_dynamic_props(&mut w, &[PROP], true, 25);
+        write_dynamic_props(&mut w, &[PROP], true, 25, &[Team::Alpha, Team::Bravo]);
         assert_eq!(w.into_bytes(), fixture!("season3-trophy-dynamic-prop-raw"));
     }
 }

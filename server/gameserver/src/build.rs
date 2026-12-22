@@ -209,6 +209,8 @@ pub struct Events {
     /// Removes persistent objects by UID, with the same masks and state group.
     pub object_removal: u16,
     pub weapon_pickup: Option<u16>,
+    /// A player starts or stops an interaction with a prop (S3 257), sent by the client.
+    pub interaction: Option<u16>,
     pub throw_confirmation: u16,
     /// Native skill-graph start, sent by the client for its predictions and by the server.
     pub skill_start: u16,
@@ -651,6 +653,36 @@ pub struct MatchRules {
     /// Hot Shot (`scr_pvp_gm_012`): killed soldiers drop bounties that score for the team that collects them.
     #[serde(default)]
     pub hot_shot: Option<HotShotRules>,
+    /// Bomb! (`scr_pvp_gm_017`): the attackers plant a detonator that the defenders defuse, with one life per round.
+    #[serde(default)]
+    pub bomb: Option<BombRules>,
+    /// The mode's entries of `ultimate_settings.juice`, where they replace the build's.
+    #[serde(default)]
+    pub ultimate_charge: Option<UltimateCharge>,
+}
+
+impl MatchRules {
+    /// Soldiers have one life per round and return at the next one's initial spawns.
+    pub fn one_life(&self) -> bool {
+        self.elimination_draws.is_some() || self.bomb.is_some()
+    }
+}
+
+/// `scr_pvp_gm_017`, its phase attributes and `gm017_hold_interaction_setting`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BombRules {
+    /// The time from the plant to the explosion.
+    pub fuse_ms: u64,
+    pub plant_ms: u64,
+    pub defuse_ms: u64,
+    /// The detonator's collection radius.
+    pub pickup_radius: f32,
+    /// Ultra charge for a plant and a defuse.
+    pub objective_charge: i32,
+    /// Ultra charge for a kill near a terminal, and how near that is (`NearGM017ObjectiveDistance`).
+    pub near_kill_charge: i32,
+    pub near_kill_radius: f32,
 }
 
 /// `scr_pvp_gm_012` and its `pvp_gamemodes_dictionnary` HotShot attributes.
@@ -765,6 +797,8 @@ pub struct MapLoading {
     pub zone_control: Option<ZoneControl>,
     /// The `scr_pvp_SKM` root's objective.
     pub team_elimination: Option<TeamElimination>,
+    /// The `scr_pvp_gm_017` root's terminals and detonator.
+    pub bomb: Option<BombSites>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
     /// The rotating hills of the map's `scr_pvp_HDP` root.
@@ -938,6 +972,22 @@ pub struct CaptureZone {
 #[serde(rename_all = "camelCase")]
 pub struct TeamElimination {
     pub trophy: [f32; 3],
+}
+
+/// Bomb!: the terminals A and B (pins 101 and 102 of the `scr_pvp_gm_017` root) and the detonator's place (106).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BombSites {
+    pub terminals: [Terminal; 2],
+    pub detonator: [f32; 3],
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct Terminal {
+    /// The map entity that marks the place.
+    pub id: Id,
+    pub position: [f32; 3],
+    pub angle: f32,
 }
 
 /// Domination: points A, B and C, each a capture volume with a `Domination` record of `pvpcapturepoints.juice`.
@@ -1260,7 +1310,10 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                         && rules.occupy.is_none() && rules.kill_score == 0 && hot_shot.bounty_value > 0
                         && hot_shot.hot_shot_multiplier > 0 && (1..=5).contains(&hot_shot.player_bounties)
                         && (1..=5).contains(&hot_shot.hot_shot_bounties) && hot_shot.hot_shot_streak > 0
-                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty()),
+                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty())
+                    && rules.bomb.as_ref().is_none_or(|bomb| !rules.attack_defend && rules.elimination_draws.is_none()
+                        && rules.kill_score == 0 && bomb.fuse_ms > bomb.defuse_ms && bomb.plant_ms > 0 && bomb.defuse_ms > 0
+                        && bomb.pickup_radius > 0. && bomb.near_kill_radius >= 0.),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
