@@ -121,6 +121,8 @@ impl Downlink {
                 Note::Acknowledges => {
                     control.push(0);
                     (self.ack_epoch, self.ack_epoch_known, self.ack_due) = (self.position, false, false);
+                    // A report of an acknowledgement from before says nothing about this one.
+                    self.ack_packet = 0;
                 }
             }
         }

@@ -459,6 +459,54 @@ fn play_goes_on_after_seconds_without_any_packet() {
     });
 }
 
+/// The game takes no more input after 300 without an acknowledgement. Events with one of their own start the count over,
+/// at any moment between a packet and the client's report of it.
+#[test]
+fn acknowledgements_go_on_after_events_with_their_own() {
+    for features in all_features() {
+        for (delay, loss) in [(0, 0.), (3, 0.), (8, 0.), (15, 0.), (80, 0.), (8, 0.03), (80, 0.03)] {
+            let table = any_table();
+            let (mut server, mut client, mut uplink) = (Downlink::new(features, table), Viewer::new(features, table), Uplink::new(features, table, 2));
+            let (mut down, mut stream) = (Wire::new(delay, loss, 0., &(0..0), 1), Wire::new(delay, loss, 0., &(0..0), 2));
+            let (mut up, mut up_stream) = (Wire::new(delay, loss, 0., &(0..0), 3), Wire::new(delay, loss, 0., &(0..0), 4));
+            let (mut own, mut random) = (Source::new(31 + delay), Random(delay + 5));
+            let mut acknowledged = own.state.sequence;
+            for now in 0..20_000 {
+                if now % 16 == 0 {
+                    let base = own.state.clock;
+                    let mut record = own.record();
+                    blank(&mut record.state);
+                    // Without actions everything goes in datagrams.
+                    record.actions = if record.state.flags & ACTIONS != 0 { vec![Action { index: WHOLE_LIST, bytes: vec![0], bits: vec![] }] } else { vec![] };
+                    let sequence = record.state.sequence;
+                    match client.input(Message { base, origin: [0; 3], records: vec![record] }, now) {
+                        Some((packet, _)) => up.send(now, (Some(packet), sequence)),
+                        None => up_stream.send_ordered(now, (None, sequence)),
+                    }
+                }
+                while let Some((packet, sequence)) = up_stream.take(now).or_else(|| up.take(now)) {
+                    if let Some(packet) = packet {
+                        let Some(read) = uplink.datagram(&packet).unwrap() else { continue };
+                        if let Some(report) = read.report { server.received(&report); }
+                        if read.batch.is_none() { continue; }
+                    }
+                    if random.chance(0.05) { stream.send_ordered(now, (server.stream(&[Note::Acknowledges]).unwrap(), sequence)); } else { server.acknowledge(1, sequence); }
+                }
+                server.report(uplink.window());
+                if !server.is_empty() { for packet in server.packets(1155).0 { down.send(now, packet); } }
+                let mut out = Vec::new();
+                while let Some(packet) = down.take(now) { client.datagram(&packet, now, &mut out); }
+                while let Some((control, sequence)) = stream.take(now) { acknowledged = acknowledged.max(sequence); client.control(&control, now, &mut out); }
+                if let Some(packet) = client.answer(now) { up.send(now, (Some(packet), 0)); }
+                let mut game = Game::default();
+                game.take(&out);
+                if let Some((sequence, _)) = game.acks.last() { acknowledged = acknowledged.max(*sequence); }
+                assert!(own.state.sequence - acknowledged < 60, "{features:?} {delay} ms {loss}: {} inputs without an acknowledgement", own.state.sequence - acknowledged);
+            }
+        }
+    }
+}
+
 #[test]
 fn windows_report_what_arrived() {
     let mut random = Random(4);
