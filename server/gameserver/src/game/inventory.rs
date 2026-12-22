@@ -474,7 +474,7 @@ impl Inventory {
         ammo_snapshot(build, agent, &[(item.instance, ammo)], ids)
     }
 
-    /// The caller deduplicates actions. None rejects ownership/ammo violations; Some(true) requests
+    /// The caller deduplicates actions, and counts a fired action's rounds with `Ammo::spent`. None rejects ownership/ammo violations; Some(true) requests
     /// an ammo snapshot. Every reload end needs that snapshot to release the client's firing gate.
     pub fn on_weapon(&mut self, action: &WeaponAction) -> Option<bool> {
         let is_sidearm = self.is_sidearm(action.item);
@@ -491,6 +491,25 @@ impl Inventory {
             for operation in operations {
                 if let Some(clip) = operation.clip { next.ammo.clip = clip; }
                 if let Some(reserve) = operation.reserve { next.ammo.reserve = reserve; }
+            }
+            if !operations.is_empty() && operations.iter().all(|operation| operation.kind == AMMO_FIRE) {
+                // Every fired action spends a round here, whatever clip it reports: a snapshot that was
+                // in flight while the client fired puts older rounds back into the client's clip.
+                if !(0..=weapon.capacity).contains(&next.ammo.clip) { return None; }
+                next.ammo = weapon.ammo.fired(next.ammo.clip)?;
+                *weapon = next;
+                // The client predicted this round. A snapshot would arrive a round trip late and undo
+                // the rounds fired since; the next reload confirms the count.
+                return Some(false);
+            }
+            // A client that counts more rounds than the server still finishes its reload, with the
+            // server's rounds. Refusing it would leave the client's firing gate closed.
+            let total = weapon.ammo.clip + weapon.ammo.reserve;
+            if !is_sidearm && (0..=weapon.capacity).contains(&next.ammo.clip) && next.ammo.reserve >= 0
+                && i64::from(next.ammo.clip) + i64::from(next.ammo.reserve) > i64::from(total)
+            {
+                next.ammo.clip = next.ammo.clip.min(total);
+                next.ammo.reserve = total - next.ammo.clip;
             }
             if !(0..=weapon.capacity).contains(&next.ammo.clip) || next.ammo.reserve < 0
                 || (is_sidearm && next.ammo.reserve != 0)
@@ -746,6 +765,24 @@ pub(super) fn grant_npc_weapon(build: &Build, agent: Id, instance: Id, item_type
     let mut frames = add_item(add, 1, &item, &[], 0, ids);
     frames.extend(equip_item(equip, 2, &item, &[], EQUIP_WEAPON, ids));
     frames
+}
+
+/// The S3 ammo operation of a fired round (`AmmoOperation::kind`).
+const AMMO_FIRE: i32 = 5;
+
+impl Ammo {
+    /// The ammunition after a fired action that reports `clip` rounds left: at least one round less.
+    /// None without a round to fire.
+    fn fired(self, clip: i32) -> Option<Self> {
+        if self.clip > 0 { return Some(Self { clip: clip.min(self.clip - 1), ..self }); }
+        // The client still had a round in its clip; it comes out of the reserve.
+        (self.reserve > 0).then(|| Self { reserve: self.reserve - 1, ..self })
+    }
+
+    /// Rounds a fired action took, from this ammunition to `after`.
+    pub fn spent(self, after: Self) -> i32 {
+        if self.clip == 0 && after.clip == 0 { self.reserve - after.reserve } else { self.clip - after.clip }
+    }
 }
 
 /// Agent snapshot (flag 2) with mask 0x400000: maps of clip and reserve rounds per
@@ -1595,7 +1632,7 @@ mod tests {
                 action.ammo_operations = (build.codec == Codec::Season3).then(|| vec![
                     super::super::actions::AmmoOperation { kind: 5, counter, clip: Some(7), reserve: None },
                 ]);
-                assert_eq!(inventory.on_weapon(&action), Some(true));
+                assert_eq!(inventory.on_weapon(&action), Some(build.codec == Codec::Season2));
                 action.reload_state = 1;
                 action.ammo_operations = (build.codec == Codec::Season3).then(Vec::new);
                 assert_eq!(inventory.on_weapon(&action), Some(false));
@@ -1747,7 +1784,6 @@ mod tests {
             (action.item, action.item_type, -1, 140),
             (action.item, action.item_type, 36, 139),
             (action.item, action.item_type, 34, -1),
-            (action.item, action.item_type, 35, 141),
         ] {
             let invalid = WeaponAction { item, item_type,
                 ammo_operations: Some(vec![AmmoOperation { kind: 7, counter: 255, clip: Some(clip), reserve: Some(reserve) }]),
@@ -1756,10 +1792,42 @@ mod tests {
             assert_eq!(inventory.on_weapon(&invalid), None);
             assert_eq!(inventory, before);
         }
+        // A reload that claims more rounds than exist ends with the server's.
+        let before = inventory.clone();
+        action.ammo_operations = Some(vec![AmmoOperation { kind: 7, counter: 254, clip: Some(35), reserve: Some(141) }]);
+        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory, before);
         action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 255, clip: Some(34), reserve: None }]);
-        assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.on_weapon(&action), Some(false));
         action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 0, clip: Some(33), reserve: None }]);
+        assert_eq!(inventory.on_weapon(&action), Some(false));
+    }
+
+    #[test]
+    fn a_fired_round_counts_when_a_late_snapshot_refilled_the_clients_clip() {
+        use super::super::actions::AmmoOperation;
+        let mut inventory = armed();
+        let mut action = shot();
+        let start = inventory.weapon(action.item).unwrap().0;
+        // The clips an M4A1 reported at 160 ms (2026-12-22): seven of these twelve hits were dropped.
+        let reported = [33, 32, 33, 32, 31, 31, 30, 30, 30, 29, 28, 29];
+        for (counter, clip) in reported.into_iter().enumerate() {
+            let before = inventory.weapon(action.item).unwrap().0;
+            action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: counter as u8, clip: Some(clip), reserve: None }]);
+            assert_eq!(inventory.on_weapon(&action), Some(false), "no snapshot while firing");
+            let after = inventory.weapon(action.item).unwrap().0;
+            assert_eq!(before.spent(after), if counter == 0 { start.clip - 33 } else { 1 }, "round {counter}");
+        }
+        assert_eq!(inventory.weapon(action.item).unwrap().0, Ammo { clip: 22, ..start });
+        // The client counts 29 + 140; its reload still ends, with the rounds that are really left.
+        action.ammo_operations = Some(vec![AmmoOperation { kind: 4, counter: 12, clip: Some(35), reserve: Some(134) }]);
         assert_eq!(inventory.on_weapon(&action), Some(true));
+        assert_eq!(inventory.weapon(action.item).unwrap().0, Ammo { clip: 35, reserve: 22 + 140 - 35 });
+        // Rounds never outlast the ammunition.
+        action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 13, clip: Some(34), reserve: None }]);
+        let fired = std::iter::from_fn(|| inventory.on_weapon(&action)).take(1000).count();
+        assert_eq!(fired, 22 + 140);
+        assert_eq!(inventory.weapon(action.item).unwrap().0, Ammo { clip: 0, reserve: 0 });
     }
 
     #[test]

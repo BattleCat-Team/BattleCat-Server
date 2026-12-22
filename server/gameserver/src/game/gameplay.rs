@@ -113,6 +113,9 @@ pub(super) struct AcceptedShot {
     pub action: super::actions::WeaponAction,
     pub rounds: i32,
     pub bonus: crate::build::CombatBonus,
+    /// For a round that arrived after its shooter's death: when it would have arrived without a delay
+    /// spike, in milliseconds after the death. `plausibility::late_round_hits` decides whom it still hits.
+    pub late: Option<i64>,
 }
 
 impl Default for Gameplay {
@@ -543,8 +546,18 @@ impl Gameplay {
                     let after = player.inventory.weapon(action.item).unwrap().0;
                     let health_ammo = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.health_ammo());
                     // Health-fed weapons report hit rays without consuming clip ammunition.
-                    let rounds = if health_ammo.is_some() { i32::from(!action.rays.is_empty()) } else { before.clip - after.clip };
-                    // Rounds a dying client still fired before it learned of its death hit nothing.
+                    let rounds = if health_ammo.is_some() { i32::from(!action.rays.is_empty()) } else { before.spent(after) };
+                    // Rounds a dying client still fired before it learned of its death only hit soldiers.
+                    if rounds > 0 && action.reload_state == 0 && health_ammo.is_none() && !player.alive() {
+                        if let Some(late) = player.late_round(action, server_clock)
+                            && !player.inventory.is_skill_weapon(action.item)
+                            && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until)
+                            && server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
+                                .is_some_and(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock)) {
+                            shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late) });
+                        }
+                        continue;
+                    }
                     if rounds > 0 && action.reload_state == 0 && player.alive()
                         && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until) {
                         let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
@@ -586,7 +599,7 @@ impl Gameplay {
                         if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin {
                             player.abilities.aim_flame(origin, ray.end);
                         }
-                        shots.push(AcceptedShot { action: action.clone(), rounds, bonus });
+                        shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: None });
                         echoes.extend(player.abilities.end_status(build, ids, server_clock));
                         if let Some(stations) = stations.as_mut() {
                             let record_stats = stations.inside_classic();
@@ -1229,6 +1242,36 @@ mod tests {
             assert_eq!(game.take_shots().len(), usize::from(now == 4500));
             game.on_input(build, &body, &mut table, 4501).unwrap();
             assert!(game.take_shots().is_empty(), "a shot discarded during the stun cannot be replayed after it");
+        }
+    }
+
+    #[test]
+    fn rounds_that_arrive_after_the_death_are_marked_late_until_the_limit() {
+        let build = season3();
+        let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let batch = input::decode(build, &body, LOCAL_PLAYER, None).unwrap();
+        let shot = &batch.weapon_actions[0];
+        let fired = (shot.rays[0].shot.unwrap().0 / 2) as i64;
+        let newest = batch.newest(None).unwrap().clock;
+        let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
+        let preset = content::get().loadout(assault).unwrap();
+        let bare = content::Loadout { primary: content::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() }, ..preset.clone() };
+        for (died, late) in [(None, None), (Some(900), Some(100 + fired - newest)), (Some(499), None)] {
+            let mut table = ids();
+            let mut game = Gameplay::default();
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, assault.into(), &mut table).unwrap().unwrap();
+            game.player.inventory = Inventory::starting_at(shot.item.low);
+            game.player.inventory.grant(build, LOCAL_PLAYER, &bare, &mut table).unwrap();
+            if let Some(died) = died {
+                let health = game.player.health;
+                game.player.take_damage(build, health, died);
+                assert!(!game.player.alive());
+            }
+            game.on_input(build, &body, &mut table, 1000).unwrap();
+            let shots = game.take_shots();
+            assert_eq!(shots.len(), usize::from(died != Some(499)), "died at {died:?}");
+            assert_eq!(shots.first().and_then(|shot| shot.late), late);
         }
     }
 

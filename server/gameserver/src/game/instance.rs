@@ -876,6 +876,8 @@ impl Instance {
             self.weapon_drops.add(thrown, crate::game::time::now(), swappable);
         }
         let shots = self.members[index].member.gameplay.as_mut().map(|practice| practice.take_shots()).unwrap_or_default();
+        let (late, shots): (Vec<_>, Vec<_>) = shots.into_iter().partition(|shot| shot.late.is_some());
+        for shot in late { self.damage_players(index, &shot); }
         if !shots.is_empty() { self.hear_shots(index, &shots); }
         for shot in shots {
             self.damage_deployments(index, &shot);
@@ -1717,10 +1719,21 @@ impl Instance {
         };
         let rewind = max_rewind;
         let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map, opened));
+        // A dead shooter's round: how long after the death it was fired, half a round trip before it arrived.
+        let late = shot.late.map(|arrived| arrived - (shooter_rtt / 2) as i64);
+        let reached = |victim: &Member| late.is_none_or(|fired| plausibility::late_round_hits(fired, victim.brain.is_some()));
+        if let Some(fired) = late {
+            for hit in shot.action.rays.iter().flat_map(|ray| &ray.hits) {
+                let Some(victim) = self.members.iter().map(|seat| &seat.member).find(|member| sender.remotes.get(&member.conn())
+                    .is_some_and(|remote| remote.as_ref().is_some_and(|remote| remote.entity == hit.entity))) else { continue; };
+                self.log.event("late-round", json!({"instance": self.id, "shooter": sender.conn(), "victim": victim.conn(),
+                    "bot": victim.brain.is_some(), "firedAfterDeathMs": fired, "counts": reached(victim)}));
+            }
+        }
         let victims: Vec<(Id, usize, bool)> = self.members.iter().enumerate().filter_map(|(index, seat)| {
             let remote = sender.remotes.get(&seat.member.conn())?.as_ref()?;
             let player = &seat.member.gameplay.as_ref()?.player;
-            (seat.member.team.is_some_and(|other| other != team) && player.alive())
+            (seat.member.team.is_some_and(|other| other != team) && player.alive() && reached(&seat.member))
                 .then_some((remote.entity, index, player.ignores_headshot_multiplier()))
         }).collect();
         let teammates: Vec<Id> = self.members.iter().filter_map(|seat| {
@@ -7644,7 +7657,7 @@ mod tests {
         for queue in &mut queues { messages(queue); }
         let action = input::decode(build, &Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body,
             LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
-        let shots = [super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() }];
+        let shots = [super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None }];
         let refresh = |instance: &mut Instance, queues: &mut Vec<Receiver<Outgoing>>| -> Vec<Vec<Message>> {
             for seat in &mut instance.members { seat.member.sensor.refreshed = None; }
             instance.sense();
@@ -8335,7 +8348,7 @@ mod tests {
             }
             assert!(deployment.hit(&ray, 10.).is_some());
             action.rays = vec![ray];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
             for index in [0, 2] { instance.members[index].member.team = Some(super::super::team::Team::Alpha); }
             instance.damage_deployments(2, &shot);
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(deployment));
@@ -8398,6 +8411,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dead_players_late_rounds_hit_bots_and_only_earlier_rounds_hit_players() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let build = crate::build::season3();
+        // (fired after the death, against a bot, hits)
+        for (fired, bot, hits) in [(-60, false, true), (60, false, false), (60, true, true), (250, true, false)] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 8.)], 0);
+            instance.share();
+            if bot {
+                instance.members[1].member.brain = Some(Box::new(super::super::bots::Brain::new(super::super::bots::Difficulty::Medium, 4)));
+            }
+            let entity = instance.members[0].member.remotes[&2].as_ref().unwrap().entity;
+            let at = |index: usize| instance.members[index].member.gameplay.as_ref().unwrap().player.position.position;
+            let (feet, target) = (at(0), at(1));
+            let chest = |feet: [f32; 3]| [feet[0], feet[1] + 1.2, feet[2]];
+            let mut action = input::decode(build, &crate::wire::Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body, LOCAL_PLAYER, None)
+                .unwrap().weapon_actions.remove(0);
+            let part = Some(Id::from_guid("4F12F96F5E5D4C6E000309340E9B0F55").unwrap());
+            action.rays = vec![super::super::actions::ProjectileRay { origin: Some(chest(feet)), end: chest(target), agents: vec![entity],
+                shot: Some((2, 0)), hits: vec![super::super::actions::ProjectileHit { entity, position: chest(target), part, impact: chest(target) }] }];
+            instance.members[0].member.latency.sample(Duration::from_millis(160));
+            instance.members[0].member.gameplay.as_mut().unwrap().player.health = 0.;
+            instance.members[1].member.gameplay.as_mut().unwrap().player.health = 1.;
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: Some(fired + 80) };
+            instance.damage_players(0, &shot);
+            let alive = instance.members[1].member.gameplay.as_ref().unwrap().player.alive();
+            assert_eq!(alive, !hits, "fired {fired} ms after the death, bot {bot}");
+            assert_eq!(instance.members[0].member.stats.kills, i32::from(hits), "the dead shooter gets the kill");
+        }
+    }
+
+    #[tokio::test]
     async fn a_players_hit_on_a_soldier_in_or_behind_the_payload_counts() {
         use super::super::team::Team::{Alpha, Bravo};
         let build = crate::build::season3();
@@ -8423,7 +8467,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay { origin: Some(origin), end: impact, agents: vec![entity], shot: Some((1, 0)),
                 hits: vec![crate::game::actions::ProjectileHit { entity, impact, position: impact,
                     part: Some(super::super::damage_feedback::body_part(crate::content::TargetPart::UpperBody)) }] }];
-            let shot = super::super::gameplay::AcceptedShot { action: action.clone(), rounds: 1, bonus: crate::build::CombatBonus::default() };
+            let shot = super::super::gameplay::AcceptedShot { action: action.clone(), rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
             instance.damage_players(0, &shot);
             assert!(instance.members[1].member.health() < 100, "the client's payload stops no rounds: a soldier {place} is hit");
         }
@@ -8612,7 +8656,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay {
                 origin: Some([0.5, 1., -4.]), end: [0.5, 1., 4.], agents: vec![viewed_wire], shot: Some((1, 0)), hits: Vec::new(),
             }];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
             instance.damage_deployments(1, &shot);
             assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.active_shock_wires().len(), 1);
 
@@ -8959,7 +9003,7 @@ mod tests {
             action.rays = vec![crate::game::actions::ProjectileRay {
                 origin: Some([0., 0.2, -3.]), end: [0., 0.2, 3.], agents: vec![ads2_remote], shot: Some((1, 0)), hits: Vec::new(),
             }];
-            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default() };
+            let shot = super::super::gameplay::AcceptedShot { action, rounds: 1, bonus: crate::build::CombatBonus::default(), late: None };
             instance.damage_deployments(1, &shot);
             assert_ne!(instance.members[0].member.gameplay.as_ref().unwrap().player.abilities.deployment, Some(ads2),
                 "ADS 0.5x0.5x0.5 hitbox is shootable by bullets");

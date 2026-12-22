@@ -40,6 +40,18 @@ pub const LAG_COMP_VIEW_DELAY_MS: u64 = 100;
 /// A shot arrives together with the shooter's newest positions; this covers batching and reordering.
 pub const SHOOTER_WINDOW_MS: u64 = 150;
 
+/// How long after its shooter's death a round may still have been fired to hit a bot. The shooter sees the
+/// death only after the way to its client, and rounds it fires until then look like hits. Real players are
+/// hit only by rounds fired before the death, so nobody who won a fight dies to a slow connection.
+const LATE_ROUND_BOT_MS: i64 = 200;
+/// Rounds that arrive later than this after their shooter's death hit nothing.
+pub const LATE_ROUND_LIMIT_MS: u64 = 500;
+
+/// Whether a round fired `fired_ms` after its shooter's death (negative: before it) still hits.
+pub fn late_round_hits(fired_ms: i64, victim_is_bot: bool) -> bool {
+    fired_ms <= if victim_is_bot { LATE_ROUND_BOT_MS } else { 0 }
+}
+
 /// What the server does with a player hit its checks refuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitChecks {
@@ -98,6 +110,12 @@ impl Arrivals {
         while self.samples.front().is_some_and(|&(time, _)| at.saturating_sub(time) > ARRIVAL_WINDOW_MS) {
             self.samples.pop_front();
         }
+    }
+
+    /// When an input of the client's clock `input` would have arrived without a delay spike: the session
+    /// time of the fastest arrival in the last second, moved to that input.
+    pub fn undelayed(&self, input: i64) -> Option<i64> {
+        self.samples.iter().map(|&(_, late)| late).min().map(|late| input + late)
     }
 
     /// The spread of the arrivals in the last second.
@@ -378,6 +396,19 @@ impl MovementBudget {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn late_rounds_hit_bots_generously_and_players_only_when_fired_before_the_death() {
+        use super::late_round_hits;
+        for (fired, bot, player) in [(-50, true, true), (0, true, true), (1, true, false), (117, true, false), (200, true, false), (201, false, false)] {
+            assert_eq!((late_round_hits(fired, true), late_round_hits(fired, false)), (bot, player), "{fired} ms");
+        }
+        // Inputs arrive 80 ms late, then a lost packet holds two of them back.
+        let mut arrivals = super::Arrivals::default();
+        assert_eq!(arrivals.undelayed(0), None);
+        for (at, input) in [(1080, 0), (1113, 33), (1300, 66), (1300, 99)] { arrivals.record(at, input); }
+        assert_eq!(arrivals.undelayed(66), Some(1146));
+    }
+
     use super::*;
 
     fn weapon(rpm: f32, burst_rpm: f32) -> WeaponCombat {

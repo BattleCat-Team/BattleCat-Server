@@ -251,6 +251,16 @@ impl Player {
         self.phase == Phase::Playing && self.health > 0.
     }
 
+    /// When a round of this dead player would have arrived without a delay spike, in milliseconds after
+    /// the death; None when it came too late to count, or carries no clock.
+    pub(super) fn late_round(&self, action: &super::actions::WeaponAction, server_clock: u64) -> Option<i64> {
+        if self.phase != Phase::Playing || server_clock.saturating_sub(self.damaged_at) > super::plausibility::LATE_ROUND_LIMIT_MS { return None; }
+        // The round's clock is the client's input clock, still zigzag-encoded.
+        let clock = action.rays.first()?.shot?.0;
+        let input = (clock >> 1) as i64 ^ -((clock & 1) as i64);
+        Some(self.arrivals.undelayed(input)? - self.damaged_at as i64)
+    }
+
     pub(super) fn damaged_at(&self) -> u64 {
         self.damaged_at
     }
