@@ -470,7 +470,6 @@ impl Gameplay {
             }
         }
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
-        frames.extend(player.sync_revved(build, ids));
         let regenerates = !horde_running && self.combat_statuses.is_empty() && !self.burning.is_some_and(|burn| burn.incendiary);
         let health_ammo = player.abilities.equipped.is_some_and(|skill| skill.health_ammo().is_some());
         if health_ammo && player.alive() {
@@ -691,7 +690,6 @@ impl Gameplay {
             }
             player.abilities.on_impacts(&batch.impacts);
             echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
-            echoes.extend(player.sync_revved(build, ids));
         }
         confirmed.sort_by_key(|(_, echo)| echo.sequence);
         echoes.extend(confirm(build, ids, confirmed));

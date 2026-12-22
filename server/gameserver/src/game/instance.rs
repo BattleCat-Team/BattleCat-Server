@@ -2271,7 +2271,6 @@ impl Instance {
             .flatten();
         if killed {
             player.revved_kills = 0;
-            frames.extend(player.sync_revved(member.build, &mut member.ids));
             frames.extend(player.abilities.stop_flash_shield(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.end_ability_field(member.build, &mut player.inventory, &member.ids, now));
             frames.extend(player.abilities.clear_mines(member.build, &member.ids));
@@ -2404,7 +2403,6 @@ impl Instance {
             } else { (0, Vec::new()) };
             frames.extend(medals);
             frames.extend(member.award_weapon_xp(weapon, scale_xp_u32(wxp_gained + medal_xp, kill_xp_factor)));
-            frames.extend(member.gameplay.as_mut().expect("a shooter plays").player.sync_revved(member.build, &mut member.ids));
         }
         self.members[shooter].send(("player-hit", frames), &self.log);
         self.log.event("player-damaged", json!({"instance": self.id, "shooter": shooter_conn, "victim": victim_conn,
@@ -6947,6 +6945,46 @@ mod tests {
         instance.credit_support(1, score_feedback::Kind::Blocking, 3, 100., instance.saved_teammate(0, 3));
         assert_eq!(score(&instance, 0), events * 65 + 2 * (10 + 15), "two Blocking events with Savior Blocking");
         assert!(!instance.saved_teammate(1, 3), "player 2 blocking the enemy who hit them saves no teammate");
+    }
+
+    #[tokio::test]
+    async fn a_highwaymen_kill_raises_the_rev_meter_without_replicating_its_bonuses() {
+        use crate::{build::season3, content::items, game::player::Applied, wire::{Message, Reader}};
+        let build = season3();
+        let log = log("revved-kill");
+        let mut members = Vec::new();
+        let mut queues = Vec::new();
+        for conn in 1..=2 {
+            let mut member = playing(conn, &log);
+            member.team = Some(if conn == 2 { team::Team::Bravo } else { team::Team::Alpha });
+            member.gameplay.as_mut().unwrap().player.applied = Some(Applied { faction: 5, ability: items::BIOVIDA_BOOST, character: None });
+            let (outgoing, queue) = channel(64);
+            queues.push(queue);
+            members.push(Seat { member, outgoing, slot: conn as u64 - 1 });
+        }
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "season3", members: vec![1, 2], joining: Vec::new(),
+            match_id: None, profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, match_flow: None, members, next_slot: 2, roam: None, zone_control: None, weapon_drops: Default::default(), domination: None, occupy: None, hot_shot: None, escort: None, tick: Duration::from_millis(33),
+            status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        instance.share();
+        for queue in &mut queues { while queue.try_recv().is_ok() {} }
+        instance.members[1].member.gameplay.as_mut().unwrap().player.health = 10.;
+        let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let action = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        instance.damage_player(0, 1, action.item_type, PlayerHit { origin: [0.; 3], impact: [0.; 3], part: TargetPart::Body, amount: 10., rewind: 0, melee: false, hard_headed: false });
+        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.revved_kills, 1);
+        let mut frames = crate::wire::FrameReader::default();
+        while let Ok((_, bytes)) = queues[0].try_recv() { frames.push(&bytes); }
+        let snapshots: Vec<_> = std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+            .filter(|message| message.opcode == build.events.health_snapshot).map(|message| {
+                let mut r = Reader::new(&message.body);
+                (r.uint().unwrap(), r.byte().unwrap(), r.uint().unwrap())
+            }).collect();
+        // The kill itself (mask 0x14) lets the client's talent script raise the meter and its bonuses. Attribute
+        // bonuses (part 1) for the shooter would add to those.
+        assert_eq!(snapshots.iter().filter(|(_, part, mask)| (*part, *mask) == (2, 0x14)).count(), 1);
+        let shooter = instance.members[0].member.ids.index(LOCAL_PLAYER).unwrap();
+        assert!(!snapshots.iter().any(|&(entity, part, _)| entity == shooter && part & 1 != 0), "{snapshots:?}");
     }
 
     #[tokio::test]
