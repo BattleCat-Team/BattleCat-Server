@@ -16,7 +16,7 @@ Supported versions:
 ## Disclaimer & Notice to Ubisoft
 
 Nobody makes money with BattleCat, in any part of the project. No donations,
-no paid servers, no premium features, no ads, no paid access to tests. It is a
+no pay-to-play servers, no premium features, no ads, no paid access. It is a
 free, non-commercial preservation project done in our free time.
 
 BattleCat is not affiliated with or endorsed by Ubisoft. XDefiant and its
