@@ -10,8 +10,24 @@ Supported versions:
 - **Season 3** (`main_1963`, the final release)
 
 > [!NOTE]
-> No game files are included. Players need their own patched copy of XDefiant
-> and the BattleCat client.
+> No game files are included. Players need their own copy of XDefiant and the
+> BattleCat client.
+
+## Disclaimer & Notice to Ubisoft
+
+Nobody makes money with BattleCat, in any part of the project. No donations,
+no paid servers, no premium features, no ads, no paid access to tests. It is a
+free, non-commercial preservation project done in our free time.
+
+BattleCat is not affiliated with or endorsed by Ubisoft. XDefiant and its
+assets belong to Ubisoft. This repository contains no game files and never
+will: you need your own copy of the game.
+
+We have full respect for Ubisoft's intellectual property. If Ubisoft ever
+requests that this project be taken down, simply reach out to us directly on
+Discord (https://discord.gg/Q6hSpxJw79) or via GitHub — we will comply
+immediately, remove the project, and under no circumstances re-upload or
+redistribute it.
 
 ## What is in here
 
