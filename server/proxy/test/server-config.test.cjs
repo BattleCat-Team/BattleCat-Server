@@ -3,7 +3,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { loadServerConfig } = require("../../config.cjs");
+const { loadServerConfig, sessionEnvironment } = require("../../config.cjs");
+const { loadSettings } = require("../src/settings.cjs");
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 
@@ -204,4 +205,14 @@ test("bots default to random unless the host picks another preset or turns them 
   assert.equal(loadServerConfig(directory(t, "[Matches]\nBots=Random\n"), {}).bots, "random");
   assert.equal(loadServerConfig(directory(t, ""), { XD_MATCH_BOTS: "Weak" }).bots, "weak");
   assert.throws(() => loadServerConfig(directory(t, "[Matches]\nBots=Fill\n"), {}));
+});
+
+test("group play-token delay holds BC_WaitForModeStage for frontend streaming instead of delaying post-join runtime streams", () => {
+  const env = sessionEnvironment(os.tmpdir(), {});
+  const key = { XD_MATCHMAKING_KEY: "00".repeat(32) };
+  assert.equal(env.XD_GROUP_TOKEN_RESPONSE_DELAY_MS, "3500");
+  assert.equal(env.XD_GAMESERVER_RUNTIME_DELAY_MS, "250");
+  assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "3500" }).groupTokenDelayMs, 3500);
+  assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "15000" }).groupTokenDelayMs, 15000);
+  assert.throws(() => loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "15001" }));
 });

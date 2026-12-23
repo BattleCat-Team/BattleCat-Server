@@ -352,15 +352,18 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PEER_BIND_LOGINS: String(settings.p2p.bindLogins),
     // Byte-symmetric UUID avoids REST/native UUID byte-order differences.
     XD_LOCAL_PARTY_ID: "11111111-1111-1111-1111-111111111111",
-    // Wait for the initial group channels before assigning; later channels must not replay it.
+    // Hold the group play token in BC_WaitForModeStage long enough for the client to unload the
+    // previous world and finish level_frontend streaming (manager.flags bit 0x10) before
+    // BC_SwitchGameServerStage sets loadRequested; later channels must not replay it.
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS:
-      environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "250",
+      environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "3500",
     // A map name from data/content/maps.json; bc_frontend is the menu map.
     XD_GAMESERVER_MAP: environment.XD_GAMESERVER_MAP ?? "bc_frontend",
     XD_GAMESERVER_WORLD: environment.XD_GAMESERVER_WORLD ?? "menu",
-    // The frontend must stay loaded briefly after join before world info arrives.
+    // Brief grace period after Keel join before opening runtime streams; frontend streaming is
+    // already finished during XD_GROUP_TOKEN_RESPONSE_DELAY_MS before BC_SwitchGameServerStage.
     XD_GAMESERVER_RUNTIME_DELAY_MS:
-      environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "2000",
+      environment.XD_GAMESERVER_RUNTIME_DELAY_MS ?? "250",
     XD_GAMESERVER_ADMIN: environment.XD_GAMESERVER_ADMIN ?? "127.0.0.1:20099",
     // Player inventories and equipped cosmetics, for the game server and the panel.
     XD_BACKEND_CONSOLE: backend.consoleAddress,
