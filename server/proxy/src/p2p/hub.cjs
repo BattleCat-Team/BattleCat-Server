@@ -85,8 +85,6 @@ class Hub {
 
   get port() { return this.server.address().port; }
 
-  // ---- links ------------------------------------------------------------------------------------------------
-
   accept(socket) {
     if (this.links.size >= this.settings.maxConnections) { socket.destroy(); return; }
     this.links.add(socket);
@@ -219,8 +217,6 @@ class Hub {
       else if (!peer.link && peer.lostAt !== null && now - peer.lostAt > RESUME_MS) this.remove(peer, "the link did not come back");
     }
   }
-
-  // ---- what the other services ask ----------------------------------------------------------------------------
 
   /// The player's own game server, which runs their menu and Practice.
   menuServer(session) {

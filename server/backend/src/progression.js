@@ -375,7 +375,7 @@ export function createProgression(auth, inventory = null) {
     const factionPlaytime = JSON.parse(row.faction_playtime || "{}");
     const { spm, dpm, kdr, wlr, skillRating } = careerAverages(row);
     const statHistory = JSON.parse(row.stat_history || "[]");
-    // Entries from before 2026-12-22 hold single matches; the newest one is what the page shows.
+    // Older entries hold single matches; the newest one is what the page shows.
     if (statHistory.length) statHistory[statHistory.length - 1] = historyEntry({ spm, dpm, kdr, wlr, skillRating });
     const weaponProgressions = auth.weaponProgressions(profileId);
     unlockChallengeSkins(profileId, weaponProgressions);
@@ -721,14 +721,12 @@ export function createProgression(auth, inventory = null) {
         newlyUnlocked.push(...unlockChallengeSkins(id, auth.weaponProgressions(id)));
       }
 
-      // Evaluate badges & custom stat deltas
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
       const unlockedBadges = evaluateBadges(id, statsMap, {
         won, mvp, statDeltas, characterXp,
       });
       newlyUnlocked.push(...unlockedBadges);
 
-      // Save last match result for Profile -> Last Match Results
       auth.saveLastMatchResult(id, JSON.stringify(input.lastMatchResult));
 
       return {

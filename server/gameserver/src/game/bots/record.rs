@@ -173,6 +173,7 @@ fn yaw_u16(heading: f32) -> u16 {
 }
 
 /// The batch body for `build.events.input_batch` (complete records, used by unit tests).
+#[cfg(test)]
 pub fn batch(build: &Build, records: &[Record], inventory: &Inventory) -> Vec<u8> {
     let mut none = None;
     batch_inner(build, records, inventory, &mut none, false)

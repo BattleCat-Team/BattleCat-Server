@@ -224,7 +224,7 @@ impl<T> Wire<T> {
 
 /// Both sides in a match, over a connection with these properties, on which nothing arrives during `outage`. Returns the client's game, and what
 /// each soldier did and the client's own batches as sent and received.
-struct Outcome { game: Game, expected: HashMap<u32, (Vec<Action>, Vec<i32>, Vec<u8>)>, output: Vec<u8>, own: (Vec<Vec<u8>>, Vec<Vec<u8>>), counts: super::downlink::Counts, trace: Vec<u8> }
+struct Outcome { game: Game, expected: HashMap<u32, (Vec<Action>, Vec<i32>, Vec<u8>)>, own: (Vec<Vec<u8>>, Vec<Vec<u8>>), counts: super::downlink::Counts, trace: Vec<u8> }
 
 fn play(features: Features, delay: u64, loss: f64, late: f64, seed: u64, ticks: u64, respawns: bool, outage: Range<u64>) -> Outcome {
     let table = any_table();
@@ -240,7 +240,7 @@ fn play(features: Features, delay: u64, loss: f64, late: f64, seed: u64, ticks: 
     let mut random = Random(seed + 9);
     let mut game = Game { rounded: features.rounded, ..Game::default() };
     let mut expected: HashMap<u32, (Vec<Action>, Vec<i32>, Vec<u8>)> = HashMap::new();
-    let (mut output, mut sent_own, mut got_own) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut sent_own, mut got_own) = (Vec::new(), Vec::new());
     let mut untouched = Vec::new();
     // Creation goes on the stream, and names every soldier.
     let created: Vec<Note> = soldiers.iter().map(|soldier| Note::Creates(soldier.0, soldier.1)).collect();
@@ -279,7 +279,6 @@ fn play(features: Features, delay: u64, loss: f64, late: f64, seed: u64, ticks: 
                         }
                         let message = plain(&movement, &mut soldier.3);
                         bytes.extend(&message);
-                        output.extend(&message);
                         server.movement(&movement);
                     }
                 }
@@ -347,7 +346,7 @@ fn play(features: Features, delay: u64, loss: f64, late: f64, seed: u64, ticks: 
         while let Some(packet) = up.take(now) { if let Some(packet) = uplink.datagram(&packet).unwrap() { read(packet, &mut server); } }
         for (batch, sequence) in untouched.drain(..) { got_own.push(batch); server.acknowledge(1, sequence); }
     }
-    Outcome { game, expected, output, own: (sent_own, got_own), counts: server.counts, trace: client.trace }
+    Outcome { game, expected, own: (sent_own, got_own), counts: server.counts, trace: client.trace }
 }
 
 /// Compares messages one by one, for a readable failure.

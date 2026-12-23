@@ -67,8 +67,6 @@ class Gateway {
     throw Error("Unknown service");
   }
 
-  // ---- admissions -------------------------------------------------------------------------------------------
-
   /// A player joining a world on this peer: both leases of the join, verified here.
   admit(peer, authentication, ticket, build) {
     const session = this.state.issuedTokens.get(authentication);
@@ -114,8 +112,6 @@ class Gateway {
     if (rules.own && profile === peer.profile) return null;
     throw Error("This player is not in a world on this PC");
   }
-
-  // ---- commands ---------------------------------------------------------------------------------------------
 
   async askBackend(peer, verb, args) {
     if (verb === "session" && args.length === 3) {

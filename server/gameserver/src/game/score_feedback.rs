@@ -175,7 +175,6 @@ fn objective_bonus(bonus: ObjectiveBonus) -> (i32, i32) {
     }
 }
 
-/// A kill's objective bonus score.
 pub fn objective_score(bonus: Option<ObjectiveBonus>) -> i32 {
     bonus.map_or(0, |bonus| objective_bonus(bonus).1)
 }

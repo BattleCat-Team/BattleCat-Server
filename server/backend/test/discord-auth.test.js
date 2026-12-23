@@ -129,7 +129,6 @@ test("discord OAuth flow verifies guild role, issues sessions and game tickets, 
     return { status: res.status, body: text ? JSON.parse(text) : null };
   };
 
-  // Discovery advertises discord mode
   const info = await request("/revival/v1/server");
   assert.equal(info.status, 200);
   assert.deepEqual(info.body.authentication, { mode: "discord", methods: ["session", "discord"], registrationEnabled: false });
@@ -138,7 +137,6 @@ test("discord OAuth flow verifies guild role, issues sessions and game tickets, 
   assert.equal((await request("/revival/v1/auth/connect", { method: "POST", body: { username: "Guest" } })).status, 403);
   assert.equal((await request("/revival/v1/auth/login", { method: "POST", body: { username: "Alpha", password: "password123" } })).status, 409);
 
-  // Start flow
   const started = await request("/revival/v1/auth/discord/start", { method: "POST", body: {} });
   assert.equal(started.status, 200);
   const authUrl = new URL(started.body.authorizeUrl);
@@ -148,7 +146,6 @@ test("discord OAuth flow verifies guild role, issues sessions and game tickets, 
   assert.equal(authUrl.searchParams.get("state"), started.body.state);
   assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
 
-  // Exchange code with valid role
   const signedIn = await request("/revival/v1/auth/discord/exchange", {
     method: "POST",
     body: { code: "oauth-code-1", state: started.body.state },
@@ -284,7 +281,6 @@ test("discord accounts keep avatar URLs, enforce max username changes, and block
   // Unauthenticated rename is rejected
   assert.equal((await request("/revival/v1/auth/username", { method: "PUT", body: { username: "NewName" } })).status, 401);
 
-  // Sign in user 1 with user avatar
   currentFetch = mockDiscordFetch({
     userBody: { id: "555666777888999001", username: "alpha_disc", global_name: "AlphaDiscord", avatar: "hash_global_123" },
     memberBody: { roles: ["111222333444555666"], nick: null, avatar: null },

@@ -22,7 +22,6 @@ fn hash4(buf: &[u8], pos: usize) -> usize {
     ((v.wrapping_mul(2654435761)) >> (32 - HASH_BITS)) as usize
 }
 
-/// Sliding-dictionary LZ4 stream encoder.
 pub struct StreamEncoder {
     /// Contiguous history + current input buffer; trimmed back to at most `DICT_SIZE` bytes after each chunk.
     window: Vec<u8>,
@@ -149,7 +148,6 @@ impl StreamEncoder {
     }
 }
 
-/// Sliding-dictionary LZ4 stream decoder.
 #[derive(Default)]
 pub struct StreamDecoder {
     in_buf: Vec<u8>,
@@ -317,7 +315,6 @@ mod tests {
             enc.encode(&msg, &mut wire);
             expected.extend_from_slice(&msg);
         }
-        // Tiny chunk
         enc.encode(b"hi", &mut wire);
         expected.extend_from_slice(b"hi");
         // Large >32KB chunk

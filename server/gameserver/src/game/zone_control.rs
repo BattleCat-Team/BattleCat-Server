@@ -35,7 +35,6 @@ struct ZoneState {
 pub struct Update {
     /// Attackers are on an uncaptured zone, including a contested one.
     pub objective_active: bool,
-    /// Zones captured in this update.
     pub captured: u32,
     /// Attackers standing on a zone that completed capture this tick.
     pub captors: Vec<usize>,
@@ -47,7 +46,6 @@ pub struct Update {
     pub score: Option<i32>,
     /// The phase whose doors just opened.
     pub opened_phase: Option<usize>,
-    /// Point states changed and should be sent.
     pub points_changed: bool,
 }
 
@@ -596,15 +594,6 @@ mod tests {
         assert_eq!(roles, fixture!("season3-team-roles-raw"));
         assert_eq!(doors, fixture!("season3-zone-control-doors-raw"));
         assert_eq!(points, fixture!("season3-zone-control-points-raw"));
-    }
-
-    #[test]
-    #[ignore = "writes the raw fixtures"]
-    fn write_raw_fixtures() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/fixtures");
-        for (name, bytes) in ["season3-team-roles-raw", "season3-zone-control-doors-raw", "season3-zone-control-points-raw"].iter().zip(raw_bodies()) {
-            std::fs::write(dir.join(format!("{name}.hex")), crate::wire::hex::encode(&bytes)).unwrap();
-        }
     }
 
     #[test]

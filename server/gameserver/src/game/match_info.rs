@@ -374,7 +374,6 @@ pub(super) fn match_winners(build: &Build, winners: &[super::team::Team]) -> Vec
     w.into_message(delimiter)
 }
 
-/// A player's line in the match result.
 pub(super) struct ResultRow<'a> {
     /// The player's match-roster entity in the recipient's ID table.
     pub entity: Id,

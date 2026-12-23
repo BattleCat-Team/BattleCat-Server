@@ -993,7 +993,7 @@ mod tests {
     fn dumbo_b_point_container_and_side_route_cars_block_sight_and_shots() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/collision/season3/brooklyn.bccol");
         let world = Collision::new(read_triangles(&std::fs::read(&path).unwrap()).unwrap());
-        // Domination B-point shipping container walls (previously rotated flat onto the floor).
+        // Domination B-point shipping container walls.
         for z in [1690.0f32, 1691.5, 1693.0] {
             for y in [1.0f32, 1.5, 2.0] {
                 assert!(world.blocked([1546.0, y, z], [1558.0, y, z], Query::Sight),
@@ -1002,7 +1002,7 @@ mod tests {
                     "B-point shipping container must block shots at y={y}, z={z}");
             }
         }
-        // Side-route vehicles (previously omitted because their collision lives in .mcompoundnode).
+        // Side-route vehicles, whose collision lives in .mcompoundnode.
         for (name, x, y, z) in [
             ("taxi_west", 1509.5f32, 1.0f32, 1658.5f32),
             ("fireengine", 1530.0, 1.0, 1656.4),

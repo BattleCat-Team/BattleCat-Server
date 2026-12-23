@@ -414,7 +414,7 @@ fn last_in_view(collision: &Collision, eye: [f32; 3], mut at: [f32; 3], way: imp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::tests::me;
+    use super::super::tests::{SOLDIER, me};
     use crate::game::bots::Difficulty;
     use crate::game::collision::Blocks;
 
@@ -430,12 +430,11 @@ mod tests {
     }
 
     fn enemy(position: [f32; 3]) -> Soldier {
-        Soldier { conn: 9, entity: Some(Id { low: 9, high: 1 }), position, heading: PI, alive: true, crouched: false,
-            shield_part: None, aegis: false, in_sight: true, cloaked: false }
+        Soldier { conn: 9, position, heading: PI, ..SOLDIER }
     }
 
     fn world<'a>(enemies: &'a [Soldier], allies: &'a [[f32; 3]], collision: Option<&'a Collision>, navigation: &'a Navigation) -> World<'a> {
-        World { enemies, allies, barriers: &[], forbidden_zones: &[], spawn_barriers: &[], cover: &[], collision, navigation: Some(navigation) }
+        World { enemies, allies, collision, navigation: Some(navigation), ..World::default() }
     }
 
     fn aimed_at(brain: &mut Brain, position: [f32; 3], now: u64) {

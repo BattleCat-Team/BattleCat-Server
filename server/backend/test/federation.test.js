@@ -85,7 +85,6 @@ test("federation store creates, authenticates, revokes, restores, and auto-quara
   assert.equal(revoked.authorized, false);
   assert.equal(revoked.status, "revoked");
 
-  // Restore re-enables the node.
   store.restoreNode(created.id);
   assert.equal((await store.authenticateNode(created.key)).authorized, true);
 

@@ -725,7 +725,6 @@ impl Instance {
     }
 }
 
-/// The distance from `point` to the segment `from`..`to`.
 fn segment_distance(point: [f32; 3], from: [f32; 3], to: [f32; 3]) -> f32 {
     let along = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let length = along.iter().map(|v| v * v).sum::<f32>();
@@ -787,9 +786,7 @@ mod tests {
         let mut player = super::super::super::player::Player::new(None, std::collections::HashMap::new());
         player.position.position = [10., 0., 0.];
         player.position.angle = -std::f32::consts::FRAC_PI_2; // facing -X toward [0, 0, 0]
-        // No shield raised -> not blocked.
         assert!(!Instance::shield_blocks_origin(&player, [0., 1., 0.]));
-        // Raise Blitz Shield.
         let (blitz, field) = crate::content::get().factions.values().flat_map(|f| f.abilities.iter().copied()).find_map(|id| match crate::content::get().ability(id)?.mechanic {
             Some(crate::content::Mechanic::DeployedField(field))
                 if matches!(field.effect, crate::content::FieldEffect::Shield { .. }) => Some((id, field)),

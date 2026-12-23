@@ -305,161 +305,45 @@ impl Remote {
                 .map_or_else(Vec::new, |(view, _)| events::wait_for_source(build, self.entity, view.instance, *node, ids)),
             Shown::Detected { group, pulse, .. } => self.skills.get(group)
                 .map_or_else(Vec::new, |(view, _)| view.pulse_created(self.entity, *pulse, ids, build)),
-            Shown::GrenadeRemoved { instance } | Shown::GrenadeCancelled { instance } => {
-                if matches!(shown, Shown::GrenadeCancelled { .. }) { self.flashes.remove(instance); }
-                let pulse = self.pulses.remove(instance);
-                let mut frames = pulse.map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids));
-                if let Some(grenade) = self.grenades.remove(instance) {
-                    if let Some(object) = grenade.object {
-                        frames.extend(object_state::remove_skill_object(build, object.object, ids));
-                    }
-                    if pulse.is_none() && (grenade.stop_on_removal || matches!(shown, Shown::GrenadeCancelled { .. })) {
-                        frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids));
-                    }
-                }
-                frames
+            Shown::GrenadeRemoved { instance } => self.remove_grenade(build, *instance, false, ids),
+            Shown::GrenadeCancelled { instance } => self.remove_grenade(build, *instance, true, ids),
+            Shown::Deployment(deployment) => self.show_deployment(build, deployment, ids, handles, clock)?,
+            Shown::DeploymentRemoved(deployment) => self.remove_deployment(build, deployment, ids),
+            Shown::DeploymentHealth(deployment) => {
+                self.update_pending(deployment);
+                self.updated(deployment).map_or_else(Vec::new, |view| view.health(build, clock, ids))
             }
-            Shown::Deployment(deployment) => {
-                let mut frames = Vec::new();
-                let was_linked = self.deployments.get(&deployment.instance).is_some_and(Deployment::linked);
-                let view = match self.deployments.get(&deployment.instance) {
-                    Some(view) => deployment.with_ids(view.instance, view.entity),
-                    None => {
-                        let entity = handles.allocate()?;
-                        if deployment.incinerator().is_some() { handles.allocate()?; }
-                        let view = deployment.with_ids(self.inventory.instance(), entity);
-                        let mut wanted = deployment.npc_resources().to_vec();
-                        wanted.extend(view.graph_ids());
-                        frames.extend(events::announce(build, ids, &wanted));
-                        // A client that missed the creation gets it first; the later phase follows next tick.
-                        if let Some(created) = view.created().filter(|created| created != &view) {
-                            frames.extend(created.entered(self.entity, clock, build, ids));
-                            self.deployments.insert(deployment.instance, created);
-                            self.pending.push(shown.clone());
-                            return Ok(frames);
-                        }
-                        view
-                    }
-                };
-                frames.extend(view.entered(self.entity, clock, build, ids));
-                if view.linked() && !was_linked { frames.extend(view.replicated(build, ids)); }
-                if let Some(script) = view.remote_script().filter(|_| view.linked() && !was_linked) {
-                    let instance = self.inventory.instance();
-                    frames.extend(events::announce(build, ids, &[script, instance]));
-                    frames.extend(super::skills::start(build, view.entity, script, instance, ids));
-                    self.device_scripts.insert(deployment.instance, instance);
-                }
-                // A device that already ran its animation start gets the commands again in a new client, a tick later.
-                if view.linked() && !was_linked && deployment.animated() { self.pending.push(Shown::DeploymentAnimated(*deployment)); }
-                self.deployments.insert(deployment.instance, view);
-                frames
+            Shown::DeploymentTeam(deployment) => {
+                self.update_pending(deployment);
+                self.updated(deployment).map_or_else(Vec::new, |view|
+                    super::team::message(build, view.entity, deployment.taken_by().and_then(|(_, team)| team), ids))
             }
-            Shown::DeploymentRemoved(deployment) => {
-                self.pending.retain(|shown| !matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance));
-                // Only the owner's client ends its device graphs by itself; this client's copies run on the server's word.
-                let mut frames = self.device_scripts.remove(&deployment.instance)
-                    .map_or_else(Vec::new, |script| super::skills::stop(build, self.entity, script, ids));
-                frames.extend(self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove_remote(build, self.entity, ids)));
-                frames
-            }
-            Shown::DeploymentHealth(deployment) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    for shown in &mut self.pending {
-                        if matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance) {
-                            *shown = Shown::Deployment(*deployment);
-                        }
-                    }
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    view.health(build, clock, ids)
-                }
-                None => Vec::new(),
-            },
-            Shown::DeploymentTeam(deployment) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    for shown in &mut self.pending {
-                        if matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance) {
-                            *shown = Shown::Deployment(*deployment);
-                        }
-                    }
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    super::team::message(build, view.entity, deployment.taken_by().and_then(|(_, team)| team), ids)
-                }
-                None => Vec::new(),
-            },
             Shown::DeploymentAnimated(deployment) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| view.animations(build, ids)),
             Shown::DeploymentAim(deployment, point) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| super::npc::turret_aim(build, ids, view.entity, self.entity, *point)),
             Shown::DeploymentFiring(deployment, firing) => self.deployments.get(&deployment.instance)
                 .map_or_else(Vec::new, |view| super::npc::turret_firing(build, ids, view.entity, *firing)),
-            Shown::DeploymentJump(deployment, target) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    view.face_jump(build, *target, ids)
-                }
-                None => Vec::new(),
-            },
-            Shown::DeploymentJumpObject(deployment) => match self.deployments.get(&deployment.instance).copied() {
-                Some(view) => {
-                    let object = self.inventory.instance();
-                    deployment.with_ids(view.instance, view.entity).remote_jump_object(build, object, self.entity, ids)
-                }
-                None => Vec::new(),
-            },
-            Shown::DeploymentFire(deployment, at) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    let patch_script = view.incinerator().expect("a drone").patch_script;
-                    let mut frames = events::announce(build, ids, &[&[patch_script][..], &view.patch_instances()].concat());
-                    frames.extend(view.fire_patch(build, *at, ids));
-                    frames
-                }
-                None => Vec::new(),
-            },
-            Shown::DeploymentMoved(deployment, plan) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    super::npc::MotionPlan { entity: view.entity, ..plan.clone() }.encode(build, ids, super::npc::MotionPlan::MIN_ELAPSED_MS)
-                }
-                None => Vec::new(),
-            },
-            Shown::DeploymentHovers(deployment) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    view.turret_metadata(build, ids)
-                }
-                None => Vec::new(),
-            },
-            Shown::LegionDetected(deployment) => match self.deployments.get_mut(&deployment.instance) {
-                Some(view) => {
-                    *view = deployment.with_ids(view.instance, view.entity);
-                    view.legion_detected(build, ids)
-                }
-                None => Vec::new(),
-            },
-            Shown::LegionDetonated(deployment, script) => match self.deployments.get(&deployment.instance) {
-                Some(view) => {
-                    let instance = self.inventory.instance();
-                    let mut frames = events::announce(build, ids, &[*script, instance]);
-                    frames.extend(super::skills::start_at(build, view.entity, *script, instance, deployment.position(), ids));
-                    frames
-                }
-                None => Vec::new(),
-            },
-            Shown::Field(field) => {
-                if self.fields.contains_key(&field.instance) { return Ok(Vec::new()); }
-                let instance = self.inventory.instance();
-                let mut frames = events::announce(build, ids, &field.resources());
-                frames.extend(events::announce(build, ids, &[instance]));
-                frames.extend(field.start(self.entity, instance, ids, build));
-                frames.extend(field.shield_raised(self.entity, instance, ids, build));
-                if field.charge().is_some() { frames.extend(self.ultimate_cue(build, field.equip_script(), ids)); }
-                self.fields.insert(field.instance, (instance, field.holds_shield(), None));
-                if field.deployed() && let Some(node) = field.activation_wait_node() {
-                    self.pending.push(Shown::FieldReady { instance: field.instance, node });
-                }
+            Shown::DeploymentJump(deployment, target) => self.updated(deployment).map_or_else(Vec::new, |view| view.face_jump(build, *target, ids)),
+            Shown::DeploymentJumpObject(deployment) => self.deployments.get(&deployment.instance).map_or_else(Vec::new, |view|
+                deployment.with_ids(view.instance, view.entity).remote_jump_object(build, self.inventory.instance(), self.entity, ids)),
+            Shown::DeploymentFire(deployment, at) => self.updated(deployment).map_or_else(Vec::new, |view| {
+                let patch_script = view.incinerator().expect("a drone").patch_script;
+                let mut frames = events::announce(build, ids, &[&[patch_script][..], &view.patch_instances()].concat());
+                frames.extend(view.fire_patch(build, *at, ids));
                 frames
-            }
+            }),
+            Shown::DeploymentMoved(deployment, plan) => self.updated(deployment).map_or_else(Vec::new, |view|
+                super::npc::MotionPlan { entity: view.entity, ..plan.clone() }.encode(build, ids, super::npc::MotionPlan::MIN_ELAPSED_MS)),
+            Shown::DeploymentHovers(deployment) => self.updated(deployment).map_or_else(Vec::new, |view| view.turret_metadata(build, ids)),
+            Shown::LegionDetected(deployment) => self.updated(deployment).map_or_else(Vec::new, |view| view.legion_detected(build, ids)),
+            Shown::LegionDetonated(deployment, script) => self.deployments.get(&deployment.instance).map_or_else(Vec::new, |view| {
+                let instance = self.inventory.instance();
+                let mut frames = events::announce(build, ids, &[*script, instance]);
+                frames.extend(super::skills::start_at(build, view.entity, *script, instance, deployment.position(), ids));
+                frames
+            }),
+            Shown::Field(field) => self.show_field(build, field, ids),
             Shown::FieldAnswer { instance, node, value } => self.fields.get(instance).map_or_else(Vec::new,
                 |&(local, _, _)| events::wait_for_source_int(build, self.entity, local, *node, *value, ids)),
             Shown::FieldReady { instance, node } => self.fields.get(instance).map_or_else(Vec::new,
@@ -473,21 +357,7 @@ impl Remote {
                 *current = Some(object);
                 frames
             }
-            Shown::FlashShield(shield, position) => {
-                if self.fields.contains_key(&shield.instance) { return Ok(Vec::new()); }
-                let instance = self.inventory.instance();
-                let mut frames = events::announce(build, ids, &shield.resources());
-                frames.extend(events::announce(build, ids, &[instance]));
-                frames.extend(shield.start_remote(self.entity, instance, *position, ids, build));
-                frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
-                frames.extend(self.ultimate_cue(build, shield.config.equip_script, ids));
-                // The owner's sidearm draw comes from the server, so no relayed equip shows it. A selection
-                // alone leaves the drawn soldier holding its old weapon; the appearance rebuild draws it.
-                frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), ids));
-                frames.extend(events::appearance_snapshot(build, self.entity, ids));
-                self.fields.insert(shield.instance, (instance, true, None));
-                frames
-            }
+            Shown::FlashShield(shield, position) => self.show_flash_shield(build, shield, *position, ids),
             Shown::FieldObjectHealth { instance, health } => self.fields.get(instance).and_then(|(_, _, object)| *object)
                 .map_or_else(Vec::new, |object| object_state::skill_object_health(build, object.object, *health, ids)),
             Shown::FieldStopped { instance } => self.fields.remove(instance).map_or_else(Vec::new, |(local, shield, object)| {
@@ -556,39 +426,150 @@ impl Remote {
                 }
                 frames
             }
-            Shown::ShockWire { wire, .. } => {
-                if let Some(entry) = self.shock_wires.get_mut(&wire.object) {
-                    if entry.ready { return Ok(Vec::new()); }
-                    entry.ready = true;
-                    let mut frames = events::wait_for_source_vec3(
-                        build, self.entity, entry.object.source, wire.config.wait_node, wire.position, ids,
-                    );
-                    frames.extend(entry.object.message(build, ids));
-                    return Ok(frames);
-                }
-                let deploy = self.inventory.instance();
-                let child = super::skills::first_child(deploy);
-                let obj_id = self.inventory.instance();
-                let remote_object = WorldSkillObject {
-                    object: obj_id,
-                    owner: self.entity,
-                    source: child,
-                    ..wire.world(self.entity)
-                };
-                let mut frames = events::announce(build, ids, &[wire.config.deploy_script, wire.config.equip_script, deploy, child, obj_id]);
-                frames.extend(super::skills::shock_wire::ShockWireState::deploy_start_message(
-                    build, self.entity, wire.config.deploy_script, wire.config.equip_script,
-                    deploy, wire.weapon, 0, wire.position, [0., 0., 1.], [0., 1., 0.], ids,
-                ));
-                self.shock_wires.insert(wire.object, RemoteShockWire { deploy, object: remote_object, ready: false });
-                self.pending.push(shown.clone());
-                frames
-            }
+            Shown::ShockWire { wire, .. } => self.show_shock_wire(build, shown, wire, ids),
             Shown::ShockWireRemoved { object } => {
                 self.pending.retain(|item| !matches!(item, Shown::ShockWire { wire, .. } if wire.object == *object));
                 self.shock_wires.remove(object).map_or_else(Vec::new, |view| view.removal(build, self.entity, ids))
             }
         })
+    }
+
+    /// This client's copy of the owner's device, brought up to its state.
+    fn updated(&mut self, deployment: &Deployment) -> Option<Deployment> {
+        let view = self.deployments.get_mut(&deployment.instance)?;
+        *view = deployment.with_ids(view.instance, view.entity);
+        Some(*view)
+    }
+
+    /// Brings a creation this client still waits for up to the device's state.
+    fn update_pending(&mut self, deployment: &Deployment) {
+        if !self.deployments.contains_key(&deployment.instance) { return; }
+        for shown in &mut self.pending {
+            if matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance) {
+                *shown = Shown::Deployment(*deployment);
+            }
+        }
+    }
+
+    fn show_deployment(&mut self, build: &Build, deployment: &Deployment, ids: &mut IdTable, handles: &mut npc::Handles, clock: i64)
+        -> anyhow::Result<Vec<u8>> {
+        let mut frames = Vec::new();
+        let was_linked = self.deployments.get(&deployment.instance).is_some_and(Deployment::linked);
+        let view = match self.deployments.get(&deployment.instance) {
+            Some(view) => deployment.with_ids(view.instance, view.entity),
+            None => {
+                let entity = handles.allocate()?;
+                if deployment.incinerator().is_some() { handles.allocate()?; }
+                let view = deployment.with_ids(self.inventory.instance(), entity);
+                let mut wanted = deployment.npc_resources().to_vec();
+                wanted.extend(view.graph_ids());
+                frames.extend(events::announce(build, ids, &wanted));
+                // A client that missed the creation gets it first; the later phase follows next tick.
+                if let Some(created) = view.created().filter(|created| created != &view) {
+                    frames.extend(created.entered(self.entity, clock, build, ids));
+                    self.deployments.insert(deployment.instance, created);
+                    self.pending.push(Shown::Deployment(*deployment));
+                    return Ok(frames);
+                }
+                view
+            }
+        };
+        frames.extend(view.entered(self.entity, clock, build, ids));
+        if view.linked() && !was_linked { frames.extend(view.replicated(build, ids)); }
+        if let Some(script) = view.remote_script().filter(|_| view.linked() && !was_linked) {
+            let instance = self.inventory.instance();
+            frames.extend(events::announce(build, ids, &[script, instance]));
+            frames.extend(super::skills::start(build, view.entity, script, instance, ids));
+            self.device_scripts.insert(deployment.instance, instance);
+        }
+        // A device that already ran its animation start gets the commands again in a new client, a tick later.
+        if view.linked() && !was_linked && deployment.animated() { self.pending.push(Shown::DeploymentAnimated(*deployment)); }
+        self.deployments.insert(deployment.instance, view);
+        Ok(frames)
+    }
+
+    fn remove_deployment(&mut self, build: &Build, deployment: &Deployment, ids: &mut IdTable) -> Vec<u8> {
+        self.pending.retain(|shown| !matches!(shown, Shown::Deployment(pending) if pending.instance == deployment.instance));
+        // Only the owner's client ends its device graphs by itself; this client's copies run on the server's word.
+        let mut frames = self.device_scripts.remove(&deployment.instance)
+            .map_or_else(Vec::new, |script| super::skills::stop(build, self.entity, script, ids));
+        frames.extend(self.deployments.remove(&deployment.instance).map_or_else(Vec::new, |view| view.remove_remote(build, self.entity, ids)));
+        frames
+    }
+
+    fn remove_grenade(&mut self, build: &Build, instance: Id, cancelled: bool, ids: &mut IdTable) -> Vec<u8> {
+        if cancelled { self.flashes.remove(&instance); }
+        let pulse = self.pulses.remove(&instance);
+        let mut frames = pulse.map_or_else(Vec::new, |local| super::skills::stop(build, self.entity, local, ids));
+        if let Some(grenade) = self.grenades.remove(&instance) {
+            if let Some(object) = grenade.object {
+                frames.extend(object_state::remove_skill_object(build, object.object, ids));
+            }
+            if pulse.is_none() && (grenade.stop_on_removal || cancelled) {
+                frames.extend(super::skills::stop(build, self.entity, grenade.instance, ids));
+            }
+        }
+        frames
+    }
+
+    fn show_field(&mut self, build: &Build, field: &Field, ids: &mut IdTable) -> Vec<u8> {
+        if self.fields.contains_key(&field.instance) { return Vec::new(); }
+        let instance = self.inventory.instance();
+        let mut frames = events::announce(build, ids, &field.resources());
+        frames.extend(events::announce(build, ids, &[instance]));
+        frames.extend(field.start(self.entity, instance, ids, build));
+        frames.extend(field.shield_raised(self.entity, instance, ids, build));
+        if field.charge().is_some() { frames.extend(self.ultimate_cue(build, field.equip_script(), ids)); }
+        self.fields.insert(field.instance, (instance, field.holds_shield(), None));
+        if field.deployed() && let Some(node) = field.activation_wait_node() {
+            self.pending.push(Shown::FieldReady { instance: field.instance, node });
+        }
+        frames
+    }
+
+    fn show_flash_shield(&mut self, build: &Build, shield: &super::skills::FlashShield, position: [f32; 3], ids: &mut IdTable) -> Vec<u8> {
+        if self.fields.contains_key(&shield.instance) { return Vec::new(); }
+        let instance = self.inventory.instance();
+        let mut frames = events::announce(build, ids, &shield.resources());
+        frames.extend(events::announce(build, ids, &[instance]));
+        frames.extend(shield.start_remote(self.entity, instance, position, ids, build));
+        frames.extend(shield.shield_raised_for(self.entity, instance, ids, build));
+        frames.extend(self.ultimate_cue(build, shield.config.equip_script, ids));
+        // The owner's sidearm draw comes from the server, so no relayed equip shows it. A selection
+        // alone leaves the drawn soldier holding its old weapon; the appearance rebuild draws it.
+        frames.extend(self.inventory.activate_sidearm(build, self.entity, shield.config.sidearm.item, shield.config.sidearm.ammo(), ids));
+        frames.extend(events::appearance_snapshot(build, self.entity, ids));
+        self.fields.insert(shield.instance, (instance, true, None));
+        frames
+    }
+
+    fn show_shock_wire(&mut self, build: &Build, shown: &Shown, wire: &super::skills::shock_wire::WireObject, ids: &mut IdTable) -> Vec<u8> {
+        if let Some(entry) = self.shock_wires.get_mut(&wire.object) {
+            if entry.ready { return Vec::new(); }
+            entry.ready = true;
+            let mut frames = events::wait_for_source_vec3(
+                build, self.entity, entry.object.source, wire.config.wait_node, wire.position, ids,
+            );
+            frames.extend(entry.object.message(build, ids));
+            return frames;
+        }
+        let deploy = self.inventory.instance();
+        let child = super::skills::first_child(deploy);
+        let obj_id = self.inventory.instance();
+        let remote_object = WorldSkillObject {
+            object: obj_id,
+            owner: self.entity,
+            source: child,
+            ..wire.world(self.entity)
+        };
+        let mut frames = events::announce(build, ids, &[wire.config.deploy_script, wire.config.equip_script, deploy, child, obj_id]);
+        frames.extend(super::skills::shock_wire::ShockWireState::deploy_start_message(
+            build, self.entity, wire.config.deploy_script, wire.config.equip_script,
+            deploy, wire.weapon, 0, wire.position, [0., 0., 1.], [0., 1., 0.], ids,
+        ));
+        self.shock_wires.insert(wire.object, RemoteShockWire { deploy, object: remote_object, ready: false });
+        self.pending.push(shown.clone());
+        frames
     }
 
     /// Renders the uses held back for this tick.

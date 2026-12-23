@@ -475,11 +475,4 @@ mod tests {
     fn raw_points_match_the_natively_decoded_fixture() {
         assert_eq!(raw_points(), fixture!("season3-domination-points-raw"));
     }
-
-    #[test]
-    #[ignore = "writes the raw fixture"]
-    fn write_raw_fixture() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/fixtures");
-        std::fs::write(dir.join("season3-domination-points-raw.hex"), crate::wire::hex::encode(&raw_points())).unwrap();
-    }
 }

@@ -2,6 +2,8 @@
 //! tick cost, mantle frequency, kill-volume deaths, implausible moves, and objective pacing.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,12 +48,13 @@ impl BotTiming {
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
 
-use super::{Instance, Instances, Status, distance};
+use super::{Instance, Instances, Member, Seat, Status, distance};
 use crate::build;
 use crate::eventlog::EventLog;
 use crate::game::bots::{Difficulty, Preset};
+use crate::game::escort::Escort;
 use crate::game::match_info::GameModeState;
-use crate::game::match_world::{Flow, Placement, Plan};
+use crate::game::match_world::{Placement, Plan};
 use crate::game::plausibility::HitChecks;
 use crate::game::team::Team;
 use crate::game::time;
@@ -94,7 +97,7 @@ pub struct EscortRoundReport {
     pub defender_dists_at_open: Vec<f32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MatchReport {
     pub scores: [i32; 2],
     pub winners: Vec<Team>,
@@ -219,81 +222,246 @@ pub fn simulate(config: &SimConfig) -> anyhow::Result<Vec<MatchReport>> {
     Ok(reports)
 }
 
+type Trace = std::io::BufWriter<std::fs::File>;
+
+fn trace_file(dir: &std::path::Path, name: &str) -> Option<Trace> {
+    std::fs::File::create(dir.join(name)).ok().map(std::io::BufWriter::new)
+}
+
+fn living(instance: &Instance) -> impl Iterator<Item = (&Member, [f32; 3])> {
+    instance.members.iter().filter_map(|seat| {
+        let player = &seat.member.gameplay.as_ref()?.player;
+        player.alive().then_some((&seat.member, player.position.position))
+    })
+}
+
+/// Whether two points lie within `radius` on the ground plane, on the same floor.
+fn overlaps(a: [f32; 3], b: [f32; 3], radius: f32) -> bool {
+    (a[0] - b[0]).hypot(a[2] - b[2]) < radius && (a[1] - b[1]).abs() < 1.5
+}
+
+/// Measures a running match for its report.
+struct Recorder {
+    report: MatchReport,
+    /// With `XD_SIM_TRACE=1`: where every living bot stands, twice a second, and what it is up to, every five.
+    positions: Option<Trace>,
+    brains: Option<Trace>,
+    start: Instant,
+    round_start: Instant,
+    in_game_ticks: usize,
+    last_state: Option<GameModeState>,
+    last_round: i32,
+    escort_phase: usize,
+    zone_phase: usize,
+    point_owners: Vec<Option<Team>>,
+    /// Where each soldier last stood still, and since when.
+    stood: HashMap<usize, ([f32; 3], Instant)>,
+    inside_door: HashSet<usize>,
+}
+
+impl Recorder {
+    fn new(instance: &Instance, log_dir: PathBuf) -> Self {
+        let traced = std::env::var_os("XD_SIM_TRACE").is_some();
+        let now = time::now();
+        Self {
+            positions: traced.then(|| trace_file(&log_dir, "positions.csv")).flatten(),
+            brains: traced.then(|| trace_file(&log_dir, "brains.ndjson")).flatten(),
+            report: MatchReport { log_dir, ..Default::default() }, start: now, round_start: now, in_game_ticks: 0, last_state: None, last_round: -1,
+            escort_phase: 0, zone_phase: 0, stood: HashMap::new(), inside_door: HashSet::new(),
+            point_owners: instance.domination.as_ref().map_or_else(Vec::new, |points| points.objectives().into_iter().map(|point| point.held_by).collect()),
+        }
+    }
+
+    fn event(&mut self, line: &str, now: Instant) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+        if event["event"] == "bot-stuck" {
+            *self.report.stuck.entry(event["reason"].as_str().unwrap_or("?").to_owned()).or_default() += 1;
+        } else if event["event"] == "kill-volume" && let Some([x, y, z]) = event["position"].as_array().map(Vec::as_slice) {
+            let at = [x, y, z].map(|axis| axis.as_f64().unwrap_or(0.) as f32);
+            self.report.kill_volumes.push((at, now.saturating_duration_since(self.start).as_secs_f64()));
+        }
+    }
+
+    /// Records the tick that just ran; false once the match is over.
+    fn tick(&mut self, instance: &Instance, now: Instant) -> bool {
+        let Some(flow) = &instance.match_flow else { return false };
+        let (state, round) = (flow.current(now).state, flow.round());
+        if state == GameModeState::InGame {
+            self.in_game_ticks += 1;
+            if self.last_state != Some(state) { self.open_round(instance, round, now); }
+            let elapsed = now.saturating_duration_since(self.round_start).as_secs_f64();
+            let sampled = self.in_game_ticks.is_multiple_of(15);
+            if let Some(escort) = &instance.escort {
+                self.closed_doors(instance, escort, now);
+                if sampled { self.sample_payload(instance, escort, elapsed); }
+            }
+            if sampled {
+                self.sample_still(instance, now);
+                self.trace(instance, now);
+                self.sample_groups(instance);
+            }
+            self.objectives(instance, round, elapsed);
+        }
+        self.last_state = Some(state);
+        self.last_round = round;
+        !matches!(state, GameModeState::PostGameVictory | GameModeState::PostGamePlayerPresentation
+            | GameModeState::PostGameResults | GameModeState::PostGameCleanUp)
+    }
+
+    fn open_round(&mut self, instance: &Instance, round: i32, now: Instant) {
+        self.round_start = now;
+        (self.escort_phase, self.zone_phase) = (0, 0);
+        let Some(escort) = &instance.escort else { return };
+        let (attacker, payload) = (escort.attacker(), escort.position());
+        let defender_dists_at_open = instance.members.iter().filter(|seat| seat.member.team.is_some_and(|team| team != attacker))
+            .filter_map(|seat| Some(distance(seat.member.gameplay.as_ref()?.player.position.position, payload))).collect();
+        self.report.escort_rounds.push(EscortRoundReport { round, attacker, distance: escort.distance(), checkpoints: Vec::new(), defender_dists_at_open });
+    }
+
+    fn closed_doors(&mut self, instance: &Instance, escort: &Escort, now: Instant) {
+        let doors = escort.closed_door_zones(now);
+        for (member, at) in living(instance) {
+            if !doors.iter().any(|zone| crate::game::bots::zone_holds(zone, at)) {
+                self.inside_door.remove(&member.conn());
+            } else if self.inside_door.insert(member.conn()) {
+                self.report.closed_door_entries += 1;
+            }
+        }
+    }
+
+    fn sample_payload(&mut self, instance: &Instance, escort: &Escort, elapsed: f64) {
+        let (report, payload) = (&mut self.report, escort.position());
+        if elapsed > 20. {
+            report.payload_samples += 1;
+            let mut near = [0u64; 2];
+            for (member, at) in living(instance) {
+                if distance(at, payload) <= NEAR_PAYLOAD { near[usize::from(member.team != Some(escort.attacker()))] += 1; }
+                if overlaps(at, payload, INSIDE_PAYLOAD) { report.inside_payload += 1; }
+            }
+            let playing = escort.occupancy();
+            for side in 0..2 {
+                report.at_payload[side] += playing[side] as u64;
+                report.near_payload[side] += near[side];
+            }
+            report.payload_states[match playing { [0, _] => 2, [_, 0] => 0, _ => 1 }] += 1;
+            if near[0] > 0 && near[1] == 0 { report.uncontested_samples += 1; }
+        }
+        report.alive_samples += living(instance).count() as u64;
+        let away: Vec<_> = living(instance).filter(|&(_, at)| distance(at, payload) > CLUMP_AWAY).map(|(member, at)| (member.team, at)).collect();
+        report.travel_samples += away.len() as u64;
+        report.clumped_samples += away.iter().enumerate().filter(|&(index, &(team, at))| away.iter().enumerate()
+            .any(|(other, &(side, position))| other != index && side == team && distance(position, at) < CLUMP_RADIUS)).count() as u64;
+    }
+
+    fn sample_still(&mut self, instance: &Instance, now: Instant) {
+        let living: HashMap<usize, [f32; 3]> = living(instance).map(|(member, at)| (member.conn(), at)).collect();
+        self.stood.retain(|conn, _| living.contains_key(conn));
+        for (conn, at) in living {
+            let since = self.stood.entry(conn).or_insert((at, now));
+            if distance(since.0, at) > 1. { *since = (at, now); }
+            if now.saturating_duration_since(since.1) > Duration::from_secs(8) { self.report.still_samples += 1; }
+        }
+    }
+
+    fn trace(&mut self, instance: &Instance, now: Instant) {
+        let Some(positions) = &mut self.positions else { return };
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f64();
+        for (member, [x, y, z]) in living(instance) {
+            let _ = writeln!(positions, "{elapsed:.1},{},{x:.2},{y:.2},{z:.2}", member.conn());
+            if (elapsed * 2.).round() as u64 % 10 == 0 && let (Some(brains), Some(brain)) = (&mut self.brains, &member.brain) {
+                let _ = writeln!(brains, "{}", serde_json::json!({"at": elapsed, "conn": member.conn(), "brain": brain.debug_state()}));
+            }
+        }
+    }
+
+    fn sample_groups(&mut self, instance: &Instance) {
+        let living: Vec<_> = living(instance).map(|(member, at)| (member.team, at)).collect();
+        for (index, &(team, at)) in living.iter().enumerate() {
+            let teammates = || living.iter().enumerate().filter(|&(other, &(side, _))| other != index && side == team).map(|(_, &(_, position))| position);
+            self.report.group_samples += 1;
+            if teammates().filter(|&position| distance(position, at) < GROUP_RADIUS).count() >= 2 { self.report.grouped_samples += 1; }
+            if teammates().any(|position| overlaps(position, at, OVERLAP_RADIUS)) { self.report.overlap_samples += 1; }
+        }
+    }
+
+    fn objectives(&mut self, instance: &Instance, round: i32, elapsed: f64) {
+        if let Some(escort) = &instance.escort && let Some(current) = self.report.escort_rounds.last_mut() {
+            current.distance = escort.distance();
+            current.checkpoints.extend((self.escort_phase + 1..=escort.phase()).map(|phase| (phase, elapsed)));
+            self.escort_phase = self.escort_phase.max(escort.phase());
+        }
+        if let Some(zones) = &instance.zone_control {
+            let phase = zones.phase();
+            if phase > self.zone_phase || (round != self.last_round && phase > 0) {
+                self.report.zone_control_captures.extend((self.zone_phase + 1..=phase).map(|phase| (round, phase, elapsed)));
+                self.zone_phase = phase;
+            }
+        }
+        if let Some(points) = &instance.domination {
+            for (index, (known, point)) in self.point_owners.iter_mut().zip(points.objectives()).enumerate() {
+                if *known == point.held_by { continue; }
+                *known = point.held_by;
+                self.report.domination_captures.extend(point.held_by.map(|owner| (index, owner, elapsed)));
+            }
+        }
+    }
+
+    fn finish(self, instance: &Instance, mut tick_micros: Vec<u64>) -> MatchReport {
+        let mut report = self.report;
+        let flow = instance.match_flow.as_ref().expect("match flow");
+        (report.scores, report.winners) = (flow.scores(), flow.winners());
+        for Seat { member, .. } in &instance.members {
+            if let Some(team) = member.team {
+                report.team_kills[team as usize] += member.stats.kills;
+                report.team_deaths[team as usize] += member.stats.deaths;
+            }
+            if let Some(brain) = &member.brain {
+                report.total_mantles += u64::from(brain.mantles());
+                if let Some(team) = member.team {
+                    let used = brain.tactics();
+                    for (total, count) in report.tactics[team as usize].iter_mut().zip([used.regroups, used.retreats, used.pushes]) { *total += count; }
+                }
+            }
+            report.implausible_moves += member.gameplay.as_ref().map_or(0, |gameplay| gameplay.implausible_moves);
+        }
+        report.in_game_secs = self.in_game_ticks as f64 * TICK_STEP.as_secs_f64();
+        let bot_minutes = instance.members.len() as f64 * (report.in_game_secs / 60.0);
+        report.mantles_per_bot_min = if bot_minutes > 0.0 { report.total_mantles as f64 / bot_minutes } else { 0.0 };
+        report.total_ticks = tick_micros.len();
+        if !tick_micros.is_empty() {
+            let ticks = tick_micros.len() as f64;
+            report.tick_mean_us = tick_micros.iter().sum::<u64>() as f64 / ticks;
+            let [sight, think, handle] = [&PROF_SIGHT_NS, &PROF_THINK_NS, &PROF_HANDLE_NS].map(|total| total.load(Ordering::Relaxed) as f64 / (ticks * 1000.0));
+            eprintln!("  [profile us/tick] sight: {sight:.0}, think: {think:.0}, handle: {handle:.0}, other: {:.0}",
+                (report.tick_mean_us - sight - think - handle).max(0.0));
+        }
+        tick_micros.sort_unstable();
+        report.tick_p95_us = tick_micros.get((tick_micros.len() * 95) / 100).copied().unwrap_or(0) as f64;
+        report.tick_max_us = tick_micros.last().copied().unwrap_or(0) as f64;
+        report
+    }
+}
+
 fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -> anyhow::Result<MatchReport> {
     time::start_virtual();
-
     let id_text = format!("00000000-0000-0000-0000-{run_index:012x}");
     let signed_id = Id::from_guid(&id_text.replace('-', ""))?;
-    let mut plan = Plan::admit(build, signed_id, Placement { party: false, rating: None,
-        id: id_text,
-        map: config.map.clone(),
-        mode: config.mode.clone(),
-        playlist: None,
-        capacity: config.capacity,
-        roster_size: 1,
-        roster_team_sizes: None,
-        team: 0,
-        slot: 0,
-    })?;
-    plan.roster_size = 0;
-
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let plan = Plan::admit(build, signed_id, Placement { party: false, rating: None, id: id_text, map: config.map.clone(), mode: config.mode.clone(),
+        playlist: None, capacity: config.capacity, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0 })?;
+    let plan = Plan { roster_size: 0, ..plan };
     let log_dir = match &config.log_dir {
         Some(dir) => dir.join(format!("sim-{}-{}-{run_index}", config.map, config.mode)),
-        None => std::env::temp_dir().join(format!("battlecat-sim-{}-{}-{stamp}-{run_index}", config.map, config.mode)),
+        None => {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            std::env::temp_dir().join(format!("battlecat-sim-{}-{}-{stamp}-{run_index}", config.map, config.mode))
+        }
     };
     let log = EventLog::open(&log_dir)?;
-    // `XD_SIM_TRACE=1` also writes where every living bot stands, twice a second, and what it is up to, every five.
-    let mut trace = std::env::var_os("XD_SIM_TRACE").and_then(|_| std::fs::File::create(log_dir.join("positions.csv")).ok()).map(std::io::BufWriter::new);
-    let mut brains = trace.is_some().then(|| std::fs::File::create(log_dir.join("brains.ndjson")).ok()).flatten().map(std::io::BufWriter::new);
-    let mut events_rx = log.watch();
-
+    let mut events = log.watch();
     let instances = Arc::new(Instances::new(1, 30, HitChecks::Block).with_bots(Some(config.difficulty)).headless());
-    let status = Arc::new(Mutex::new(Status {
-        world: WorldKind::Match,
-        build: &build.name,
-        members: Vec::new(),
-        joining: Vec::new(),
-        match_id: Some(plan.id),
-        profiles: Default::default(),
-        load: 0.0,
-        slowest_tick: Duration::ZERO,
-    }));
-    let now = time::now();
-    let match_flow = Some(Flow::new(plan, now));
-    let zone_control = plan.rules.attack_defend.then_some(plan)
-        .filter(|p| p.rules.escort.is_none())
-        .and_then(|p| p.loading.zone_control.as_ref())
-        .map(crate::game::zone_control::ZoneControl::new);
-    let escort = plan.loading.escort.as_ref().zip(plan.rules.escort.as_ref())
-        .map(|(data, rules)| crate::game::escort::Escort::new(data, rules));
-    let domination = plan.rules.capture_points.then_some(plan)
-        .and_then(|p| p.loading.domination.as_ref())
-        .map(crate::game::domination::Domination::new);
-    let occupy = plan.loading.occupy.as_ref().zip(plan.rules.occupy)
-        .map(|(data, rules)| crate::game::occupy::Occupy::new(data, rules));
-    let hot_shot = plan.rules.hot_shot.as_ref().map(|rules| crate::game::hot_shot::HotShot::new(rules, &plan.loading.lums, &plan.loading.power_ups));
-    let bomb = super::bomb::Play::new(&plan);
-
-    let mut instance = Instance {
-        id: run_index as u64,
-        first_blood: false,
-        match_flow,
-        members: Vec::new(),
-        next_slot: 0,
-        roam: None,
-        zone_control,
-        weapon_drops: Default::default(),
-        domination,
-        occupy,
-        hot_shot,
-        bomb,
-        escort,
-        tick: TICK_STEP,
-        status,
-        log,
-        instances,
-    };
+    let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: &build.name, members: Vec::new(), joining: Vec::new(),
+        match_id: Some(plan.id), profiles: Default::default(), load: 0.0, slowest_tick: Duration::ZERO }));
+    let mut instance = Instance::new(run_index as u64, Some(plan), Vec::new(), TICK_STEP, status, log, instances);
     instance.fill_bots(build, plan);
     ensure!(!instance.members.is_empty(), "no bots were spawned for {}/{}", config.map, config.mode);
     // Pre-warm collision BVH and wait for roam/ledge setup before timing ticks.
@@ -304,301 +472,18 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
 
     let max_ticks = (config.max_minutes * 60 * 1000 / TICK_STEP.as_millis() as u64) as usize;
     let mut tick_micros = Vec::with_capacity(max_ticks.min(60_000));
-    let mut in_game_ticks = 0usize;
-    let mut kill_volumes = Vec::new();
-    let mut escort_rounds: Vec<EscortRoundReport> = Vec::new();
-    let mut zone_control_captures = Vec::new();
-    let mut domination_captures = Vec::new();
-
-    let (mut travel_samples, mut clumped_samples, mut alive_samples) = (0u64, 0u64, 0u64);
-    let (mut group_samples, mut grouped_samples) = (0u64, 0u64);
-    let mut closed_door_entries = 0u64;
-    let mut stuck: std::collections::BTreeMap<String, u32> = Default::default();
-    let mut still_samples = 0u64;
-    let (mut payload_samples, mut near_payload, mut uncontested_samples) = (0u64, [0u64; 2], 0u64);
-    let (mut overlap_samples, mut inside_payload, mut at_payload, mut payload_states) = (0u64, 0u64, [0u64; 2], [0u64; 3]);
-    let mut stood: std::collections::HashMap<usize, ([f32; 3], Instant)> = Default::default();
-    let mut inside_door: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut last_state = None;
-    let mut last_round = -1i32;
-    let mut last_escort_phase = 0usize;
-    let mut last_zc_phase = 0usize;
-    let mut last_dom_owners: Vec<Option<Team>> = instance.domination.as_ref()
-        .map(|d| d.objectives().into_iter().map(|o| o.held_by).collect())
-        .unwrap_or_default();
-
-    let sim_start = time::now();
-    let mut round_start = sim_start;
-    PROF_SIGHT_NS.store(0, Ordering::Relaxed);
-    PROF_THINK_NS.store(0, Ordering::Relaxed);
-    PROF_HANDLE_NS.store(0, Ordering::Relaxed);
-
+    let mut recorder = Recorder::new(&instance, log_dir);
+    for total in [&PROF_SIGHT_NS, &PROF_THINK_NS, &PROF_HANDLE_NS] { total.store(0, Ordering::Relaxed); }
     for _ in 0..max_ticks {
         time::advance(TICK_STEP);
         let started = Instant::now();
         instance.on_tick();
         tick_micros.push(started.elapsed().as_micros() as u64);
-
-        let vnow = time::now();
-        let sim_elapsed = vnow.saturating_duration_since(sim_start).as_secs_f64();
-
-        while let Ok(line) = events_rx.try_recv() {
-            let parsed = serde_json::from_str::<Value>(&line);
-            if let Ok(val) = &parsed && val["event"] == "bot-stuck" {
-                *stuck.entry(val["reason"].as_str().unwrap_or("?").to_owned()).or_default() += 1;
-            }
-            if let Ok(val) = parsed
-                && val.get("event").and_then(Value::as_str) == Some("kill-volume")
-                && let Some(pos) = val.get("position").and_then(Value::as_array)
-                && pos.len() == 3
-            {
-                let p = [
-                    pos[0].as_f64().unwrap_or(0.) as f32,
-                    pos[1].as_f64().unwrap_or(0.) as f32,
-                    pos[2].as_f64().unwrap_or(0.) as f32,
-                ];
-                kill_volumes.push((p, sim_elapsed));
-            }
-        }
-
-        let Some(flow) = &instance.match_flow else { break };
-        let snap = flow.current(vnow);
-        let state = snap.state;
-        let round = flow.round();
-
-        if state == GameModeState::InGame {
-            in_game_ticks += 1;
-            if last_state != Some(GameModeState::InGame) {
-                round_start = vnow;
-                last_escort_phase = 0;
-                last_zc_phase = 0;
-                if let Some(escort) = &instance.escort {
-                    let attacker = escort.attacker();
-                    let payload = escort.position();
-                    let defender_dists_at_open: Vec<f32> = instance.members.iter()
-                        .filter(|s| s.member.team.is_some_and(|t| t != attacker))
-                        .filter_map(|s| s.member.gameplay.as_ref().map(|g| distance(g.player.position.position, payload)))
-                        .collect();
-                    escort_rounds.push(EscortRoundReport {
-                        round,
-                        attacker,
-                        distance: escort.distance(),
-                        checkpoints: Vec::new(),
-                        defender_dists_at_open,
-                    });
-                }
-            }
-            let round_elapsed = vnow.saturating_duration_since(round_start).as_secs_f64();
-
-            if let Some(escort) = &instance.escort {
-                let doors = escort.closed_door_zones(vnow);
-                for seat in &instance.members {
-                    let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
-                    let inside = doors.iter().any(|zone| crate::game::bots::zone_holds(zone, player.position.position));
-                    if inside && inside_door.insert(seat.member.conn()) { closed_door_entries += 1; }
-                    if !inside { inside_door.remove(&seat.member.conn()); }
-                }
-            }
-            if let Some(escort) = &instance.escort && in_game_ticks.is_multiple_of(15) {
-                let payload = escort.position();
-                if round_elapsed > 20. {
-                    payload_samples += 1;
-                    let mut near = [0u64; 2];
-                    for seat in &instance.members {
-                        let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
-                        if distance(player.position.position, payload) <= NEAR_PAYLOAD {
-                            near[usize::from(seat.member.team != Some(escort.attacker()))] += 1;
-                        }
-                        let at = player.position.position;
-                        if (at[0] - payload[0]).hypot(at[2] - payload[2]) < INSIDE_PAYLOAD && (at[1] - payload[1]).abs() < 1.5 { inside_payload += 1; }
-                    }
-                    let at = escort.occupancy();
-                    for side in 0..2 { at_payload[side] += at[side] as u64; }
-                    payload_states[match at { [0, _] => 2, [_, 0] => 0, _ => 1 }] += 1;
-                    for side in 0..2 { near_payload[side] += near[side]; }
-                    if near[0] > 0 && near[1] == 0 { uncontested_samples += 1; }
-                }
-                alive_samples += instance.members.iter()
-                    .filter(|seat| seat.member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.alive())).count() as u64;
-                let away: Vec<_> = instance.members.iter().filter_map(|seat| {
-                    let player = &seat.member.gameplay.as_ref()?.player;
-                    (player.alive() && distance(player.position.position, payload) > CLUMP_AWAY)
-                        .then_some((seat.member.team, player.position.position))
-                }).collect();
-                for (index, &(team, at)) in away.iter().enumerate() {
-                    travel_samples += 1;
-                    if away.iter().enumerate().any(|(other, &(t, p))| other != index && t == team && distance(p, at) < CLUMP_RADIUS) {
-                        clumped_samples += 1;
-                    }
-                }
-            }
-            if in_game_ticks.is_multiple_of(15) {
-                for seat in &instance.members {
-                    let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else {
-                        stood.remove(&seat.member.conn());
-                        continue;
-                    };
-                    let at = player.position.position;
-                    let since = stood.entry(seat.member.conn()).or_insert((at, vnow));
-                    if distance(since.0, at) > 1. { *since = (at, vnow); }
-                    if vnow.saturating_duration_since(since.1) > Duration::from_secs(8) { still_samples += 1; }
-                }
-                let living: Vec<_> = instance.members.iter().filter_map(|seat| {
-                    let player = &seat.member.gameplay.as_ref()?.player;
-                    player.alive().then_some((seat.member.team, player.position.position))
-                }).collect();
-                if let Some(trace) = &mut trace {
-                    use std::io::Write;
-                    for seat in &instance.members {
-                        let Some(player) = seat.member.gameplay.as_ref().map(|g| &g.player).filter(|p| p.alive()) else { continue };
-                        let [x, y, z] = player.position.position;
-                        let _ = writeln!(trace, "{sim_elapsed:.1},{},{x:.2},{y:.2},{z:.2}", seat.member.conn());
-                        if (sim_elapsed * 2.).round() as u64 % 10 == 0 && let Some(brains) = &mut brains && let Some(brain) = &seat.member.brain {
-                            let _ = writeln!(brains, "{}", serde_json::json!({"at": sim_elapsed, "conn": seat.member.conn(), "brain": brain.debug_state()}));
-                        }
-                    }
-                }
-                for (index, &(team, at)) in living.iter().enumerate() {
-                    group_samples += 1;
-                    let near = living.iter().enumerate()
-                        .filter(|&(other, &(t, p))| other != index && t == team && distance(p, at) < GROUP_RADIUS).count();
-                    if near >= 2 { grouped_samples += 1; }
-                    if living.iter().enumerate().any(|(other, &(t, p))| other != index && t == team
-                        && (p[0] - at[0]).hypot(p[2] - at[2]) < OVERLAP_RADIUS && (p[1] - at[1]).abs() < 1.5) { overlap_samples += 1; }
-                }
-            }
-            if let Some(escort) = &instance.escort && let Some(current_round) = escort_rounds.last_mut() {
-                current_round.distance = escort.distance();
-                let phase = escort.phase();
-                if phase > last_escort_phase {
-                    for p in (last_escort_phase + 1)..=phase {
-                        current_round.checkpoints.push((p, round_elapsed));
-                    }
-                    last_escort_phase = phase;
-                }
-            }
-            if let Some(zc) = &instance.zone_control {
-                let phase = zc.phase();
-                if phase > last_zc_phase || (round != last_round && phase > 0) {
-                    for p in (last_zc_phase + 1)..=phase {
-                        zone_control_captures.push((round, p, round_elapsed));
-                    }
-                    last_zc_phase = phase;
-                }
-            }
-            if let Some(dom) = &instance.domination {
-                let objs = dom.objectives();
-                for (i, obj) in objs.iter().enumerate() {
-                    if let Some(slot) = last_dom_owners.get_mut(i) && *slot != obj.held_by {
-                        if let Some(owner) = obj.held_by {
-                            domination_captures.push((i, owner, round_elapsed));
-                        }
-                        *slot = obj.held_by;
-                    }
-                }
-            }
-        }
-
-        last_state = Some(state);
-        last_round = round;
-
-        if matches!(
-            state,
-            GameModeState::PostGameVictory
-                | GameModeState::PostGamePlayerPresentation
-                | GameModeState::PostGameResults
-                | GameModeState::PostGameCleanUp
-        ) {
-            break;
-        }
+        let now = time::now();
+        while let Ok(line) = events.try_recv() { recorder.event(&line, now); }
+        if !recorder.tick(&instance, now) { break; }
     }
-
-    let flow = instance.match_flow.as_ref().expect("match flow");
-    let scores = flow.scores();
-    let winners = flow.winners();
-    let mut team_kills = [0i32; 2];
-    let mut team_deaths = [0i32; 2];
-    let mut total_mantles = 0u64;
-    let mut implausible_moves = 0u64;
-    let mut tactics = [[0u32; 3]; 2];
-
-    for seat in &instance.members {
-        if let Some(team) = seat.member.team {
-            team_kills[team as usize] += seat.member.stats.kills;
-            team_deaths[team as usize] += seat.member.stats.deaths;
-        }
-        if let Some(brain) = &seat.member.brain {
-            total_mantles += u64::from(brain.mantles());
-            if let Some(team) = seat.member.team {
-                let used = brain.tactics();
-                for (total, count) in tactics[team as usize].iter_mut().zip([used.regroups, used.retreats, used.pushes]) { *total += count; }
-            }
-        }
-        if let Some(gameplay) = &seat.member.gameplay {
-            implausible_moves += gameplay.implausible_moves;
-        }
-    }
-
-    let in_game_secs = in_game_ticks as f64 * TICK_STEP.as_secs_f64();
-    let bot_minutes = (instance.members.len() as f64) * (in_game_secs / 60.0);
-    let mantles_per_bot_min = if bot_minutes > 0.0 { total_mantles as f64 / bot_minutes } else { 0.0 };
-
-    let total_ticks = tick_micros.len();
-    let tick_mean_us = if total_ticks > 0 {
-        tick_micros.iter().sum::<u64>() as f64 / total_ticks as f64
-    } else {
-        0.0
-    };
-    if total_ticks > 0 {
-        let denom = (total_ticks as f64) * 1000.0;
-        eprintln!("  [profile us/tick] sight: {:.0}, think: {:.0}, handle: {:.0}, other: {:.0}",
-            PROF_SIGHT_NS.load(Ordering::Relaxed) as f64 / denom,
-            PROF_THINK_NS.load(Ordering::Relaxed) as f64 / denom,
-            PROF_HANDLE_NS.load(Ordering::Relaxed) as f64 / denom,
-            (tick_mean_us
-                - PROF_SIGHT_NS.load(Ordering::Relaxed) as f64 / denom
-                - PROF_THINK_NS.load(Ordering::Relaxed) as f64 / denom
-                - PROF_HANDLE_NS.load(Ordering::Relaxed) as f64 / denom).max(0.0));
-    }
-    tick_micros.sort_unstable();
-    let tick_p95_us = tick_micros.get((total_ticks * 95) / 100).copied().unwrap_or(0) as f64;
-    let tick_max_us = tick_micros.last().copied().unwrap_or(0) as f64;
-
-    Ok(MatchReport {
-        scores,
-        winners,
-        team_kills,
-        team_deaths,
-        in_game_secs,
-        total_mantles,
-        mantles_per_bot_min,
-        tactics,
-        kill_volumes,
-        implausible_moves,
-        escort_rounds,
-        zone_control_captures,
-        domination_captures,
-        travel_samples,
-        alive_samples,
-        clumped_samples,
-        group_samples,
-        grouped_samples,
-        closed_door_entries,
-        stuck,
-        still_samples,
-        payload_samples,
-        near_payload,
-        uncontested_samples,
-        overlap_samples,
-        inside_payload,
-        at_payload,
-        payload_states,
-        tick_mean_us,
-        tick_p95_us,
-        tick_max_us,
-        total_ticks,
-        log_dir,
-    })
+    Ok(recorder.finish(&instance, tick_micros))
 }
 
 fn print_summary(config: &SimConfig, reports: &[MatchReport]) {

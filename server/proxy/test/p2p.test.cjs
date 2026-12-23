@@ -153,8 +153,6 @@ test("hosts cannot report more experience than play can earn", () => {
   assert.ok(guard.hour("a").used <= 60_000);
 });
 
-// ---- host election and loss ----------------------------------------------------------------------------------
-
 function fixture({ relay = true } = {}) {
   const game = { now: 0, timers: [], logs: [], grants: [], menus: [] };
   const schedule = (action, ms) => game.timers.push({ action, at: game.now + ms });

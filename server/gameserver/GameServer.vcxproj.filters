@@ -236,6 +236,9 @@
     <None Include="src\game\bots\brain.rs">
       <Filter>src\game\bots</Filter>
     </None>
+    <None Include="src\game\bots\member.rs">
+      <Filter>src\game\bots</Filter>
+    </None>
     <None Include="src\game\bots\mod.rs">
       <Filter>src\game\bots</Filter>
     </None>
@@ -284,10 +287,25 @@
     <None Include="src\game\instance_combat_fields.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_damage.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_highwaymen.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_input.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance_lockout.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance_shots.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_sim.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance_tick.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\instance_wolves.rs">
@@ -1128,15 +1146,6 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mine-pickup-interaction-raw.hex">
-      <Filter>test\fixtures</Filter>
-    </None>
-    <None Include="test\fixtures\season3-mode-dynamic-props-empty-raw.hex">
-      <Filter>test\fixtures</Filter>
-    </None>
-    <None Include="test\fixtures\season3-mode-notification-raw.hex">
-      <Filter>test\fixtures</Filter>
-    </None>
-    <None Include="test\fixtures\season3-mode-ui-notification-raw.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-mutex-layer-format.hex">

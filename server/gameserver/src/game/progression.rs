@@ -161,7 +161,6 @@ pub enum ActionMedal {
     Objective,
     /// Healing of allies, not of oneself.
     Healing,
-    /// The first kill of a round.
     FirstBlood,
     /// A kill as the last player alive in a mode with one life per round.
     LastOneStanding,

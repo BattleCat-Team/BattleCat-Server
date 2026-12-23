@@ -231,7 +231,6 @@ impl Bomb {
         match self.stage { Stage::Live(Detonator::Lying(at)) => Some(at), _ => None }
     }
 
-    /// The armed terminal.
     pub fn armed(&self) -> Option<usize> {
         match self.stage { Stage::Planted { site, .. } => Some(site), _ => None }
     }
@@ -260,6 +259,7 @@ impl Bomb {
     pub fn detonator_home(&self) -> [f32; 3] { self.data.detonator }
     pub fn terminal(&self, site: usize) -> [f32; 3] { self.data.terminals[site].position }
 
+    #[cfg(test)]
     pub fn planter(&self) -> Option<usize> {
         match self.stage { Stage::Planted { planter, .. } => Some(planter), _ => None }
     }
@@ -325,7 +325,6 @@ impl Bomb {
         Some(Change::HoldStarted { conn: soldier.0, site })
     }
 
-    /// `conn` lets go.
     pub fn abandon(&mut self, conn: usize) -> Option<Change> {
         let hold = self.hold.filter(|hold| hold.conn == conn)?;
         self.hold = None;

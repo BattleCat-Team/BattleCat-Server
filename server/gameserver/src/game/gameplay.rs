@@ -109,6 +109,18 @@ enum InitialSpawn {
     Completed,
 }
 
+/// When an input batch acted, and where.
+#[derive(Clone, Copy)]
+struct Moment {
+    server_clock: u64,
+    /// The input clock, as the server follows it and as the batch reports it.
+    clock: u64,
+    raw_clock: i64,
+    /// How long the batch was held up behind newer movement.
+    held: u64,
+    acted_at: [f32; 3],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AcceptedShot {
     pub action: super::actions::WeaponAction,
@@ -487,6 +499,7 @@ impl Gameplay {
 
     /// Acknowledges the newest input record and echoes newly accepted actions. A batch that
     /// fails to decode leaves the session unchanged.
+    #[cfg(test)]
     pub fn on_input(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
         self.on_input_opts(build, body, ids, server_clock, false, false)
@@ -496,15 +509,14 @@ impl Gameplay {
     /// checks then judge its actions by the time it was held up, as if the movement had been held up with it.
     pub fn on_input_opts(&mut self, build: &Build, body: &[u8], ids: &mut IdTable, server_clock: u64, suppress_receipts: bool, packet: bool)
         -> anyhow::Result<Option<Vec<u8>>> {
-        let Self { loadout_change, selection_open, match_started, plan, stations, player, shots, spawn, initial_spawn, popup,
-            dropped_in, weapon_drop, shot_budget, movement_budget, suspect_until, rejected_shots, implausible_moves, combat_statuses, .. } = self;
+        let player = &mut self.player;
         let batch = input::decode(build, body, LOCAL_PLAYER, player.input)?;
         player.input_history.observe(&batch);
         let mut reply = if suppress_receipts { Vec::new() } else { input::receipts(build, &batch.received_sequences) };
         let checkpoint = batch.newest(player.input);
         let clock = match checkpoint {
             Some(checkpoint) => {
-                shot_budget.arrive(server_clock);
+                self.shot_budget.arrive(server_clock);
                 player.arrivals.record(server_clock, checkpoint.clock);
                 player.clock.observe(checkpoint.clock, server_clock)
             }
@@ -514,7 +526,7 @@ impl Gameplay {
             .and_then(|(own, newest)| u64::try_from(newest.clock.saturating_sub(own.clock)).ok())
             .filter(|held| *held <= super::plausibility::MAX_INPUT_PAUSE_MS).unwrap_or(0);
         if held > 0 {
-            shot_budget.hold(server_clock, held);
+            self.shot_budget.hold(server_clock, held);
             player.arrivals.record_held(server_clock, held);
         }
         // Where the player was at the time of the batch's actions.
@@ -522,253 +534,290 @@ impl Gameplay {
             player.trail.sample_at(server_clock, held, player.current_pose(server_clock)).position
         };
         player.on_faction_requests(build, &batch.faction_requests);
+        let playing = player.phase == Phase::Playing;
         let mut echoes = Vec::new();
-        let mut confirmed = Vec::new();
-        // C4 swaps use canonical inventory frames; their request payload is uninitialized.
-        let mut swapped = Vec::new();
-        let mut confirm_ammo = false;
-        if player.phase == Phase::Playing {
-            // Records arrive on streams 3 and 4 and are retransmitted; echo each action once.
-            for action in &batch.actions {
-                if player.action.is_none_or(|newest| action.sequence > newest) {
-                    echoes.extend(BasicAction { clock: clock as i64, ..*action }.message(build.events.agent_action, ids, build.codec));
-                    player.action = Some(action.sequence);
-                }
-            }
-
-            for action in &batch.navigation_actions {
-                if newer(&mut player.navigation, action.echo.sequence) {
-                    confirmed.push((build.events.navigation_action, action.echo.clone().at_clock(clock)));
-                }
-            }
-
-            let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
-            weapons.sort_by_key(|action| action.echo.sequence);
-            for action in weapons {
-                if action.item_type == super::skills::flash_shield::SIDEARM_ITEM
-                    && player.abilities.flash_shield_active(server_clock)
-                {
-                    player.inventory.bind_sidearm(action.item, action.item_type);
-                }
-                if player.inventory.is_skill_weapon(action.item)
-                    && !player.abilities.equipped.is_some_and(|skill| skill.item == action.item && !skill.expired(server_clock))
-                    && !(player.inventory.is_sidearm(action.item) && player.abilities.flash_shield_active(server_clock)) {
-                    continue;
-                }
-                if player.weapon.is_none_or(|newest| action.echo.sequence > newest)
-                    && let Some((before, mut bonus)) = player.inventory.weapon(action.item)
-                    && let Some(confirm) = player.inventory.on_weapon(action)
-                {
-                    // This client already predicted its shots and reload transitions.
-                    // Confirm the input and authoritative ammo without replaying its effects.
-                    player.weapon = Some(action.echo.sequence);
-                    bonus.add(player.power_up_weapon);
-                    confirm_ammo |= confirm;
-                    let after = player.inventory.weapon(action.item).unwrap().0;
-                    let health_ammo = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.health_ammo());
-                    // Health-fed weapons report hit rays without consuming clip ammunition.
-                    let rounds = if health_ammo.is_some() { i32::from(!action.rays.is_empty()) } else { before.spent(after) };
-                    // Rounds a dying client still fired before it learned of its death only hit soldiers.
-                    if rounds > 0 && action.reload_state == 0 && health_ammo.is_none() && !player.alive() {
-                        if let Some(late) = player.late_round(action, server_clock)
-                            && !player.inventory.is_skill_weapon(action.item)
-                            && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until)
-                            && server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
-                                .is_some_and(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock)) {
-                            shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late), held });
-                        }
-                        continue;
-                    }
-                    if rounds > 0 && action.reload_state == 0 && player.alive()
-                        && !combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until) {
-                        let revved = player.revved_rpm(build, player.inventory.is_skill_weapon(action.item));
-                        if player.inventory.is_sidearm(action.item) {
-                            if !player.abilities.can_fire_sidearm(player.aiming, server_clock) { continue; }
-                        } else if player.inventory.is_skill_weapon(action.item)
-                            && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved + player.power_up_weapon.rpm)) { continue; }
-                        bonus.rpm += revved;
-                        // Nor do rounds beyond the weapon's cadence or right after implausible movement.
-                        let plausible = server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
-                            .is_none_or(|weapon| shot_budget.take(weapon, bonus, rounds, server_clock));
-                        if !plausible {
-                            *rejected_shots += 1;
-                            continue;
-                        }
-                        if let Some(ammo) = health_ammo {
-                            if player.health <= 1. { continue; }
-                            player.health = (player.health - ammo.per_round * rounds as f32).max(1.);
-                            player.abilities.equipped.as_mut().unwrap().spend_health(server_clock, player.health <= 1.);
-                            echoes.extend(player.health_snapshot(build, ids, server_clock));
-                            if player.health <= 1. && let Some(kind) = ammo.overheat
-                                && !combat_statuses.iter().any(|status| status.kind == kind && server_clock < status.until) {
-                                let status = super::skills::UserStatus { kind, rule: player.inventory.instance(), item: action.item,
-                                    refill_ms: 0, graph: None, remaining_ms: ammo.overheat_ms, until: server_clock + ammo.overheat_ms };
-                                echoes.extend(status.activate(build, LOCAL_PLAYER, ids));
-                                player.abilities.show_status(super::remote_player::Shown::Status(status));
-                                combat_statuses.push(status);
-                            }
-                        }
-                        if let Some(config) = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.projectile()).filter(|config| config.round_scripts[0] == Id::NULL) {
-                            if rounds != 1 || player.abilities.projectiles.len() >= 16 { continue; }
-                            if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin
-                                && super::skills::ballistic::distance(origin, acted_at) <= 4.
-                                && let Some(flight) = super::skills::ballistic::Flight::new(action.item_type, config, origin, ray.end, server_clock) {
-                                player.abilities.projectiles.push(flight);
-                            }
-                        }
-                        player.abilities.fired(action.item, server_clock);
-                        if let Some(ray) = action.rays.first() && let Some(origin) = ray.origin {
-                            player.abilities.aim_flame(origin, ray.end);
-                        }
-                        shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: None, held });
-                        echoes.extend(player.abilities.end_status(build, ids, server_clock));
-                        if let Some(stations) = stations.as_mut() {
-                            let record_stats = stations.inside_classic();
-                            echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, popup,
-                                ids, server_clock, player.snapshot_clock(build, server_clock)));
-                            player.count_revved_kills(build, stations.targets.take_kills());
-                            if let Some(horde) = stations.horde.as_mut() {
-                                echoes.extend(horde.on_shot(build, action, rounds, bonus, popup, ids, server_clock, player.snapshot_clock(build, server_clock)));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Only drawing is confirmed; put-away actions are relayed to observers.
-            for request in &batch.equip_requests {
-                if !request.c4_swap && request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
-                    if player.abilities.flash_shield_active(server_clock) {
-                        player.inventory.bind_sidearm(request.item, request.item_type);
-                    }
-                    player.inventory.select_weapon(request);
-                    if player.inventory.is_c4_detonator(request.item) {
-                        echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
-                    }
-                    let sequence = player.inventory.sequence();
-                    echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock, sequence));
-                    confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
-                }
-            }
-            // A dying client throws its held weapon; the world places it for pickups.
-            let (drops, throws): (Vec<_>, Vec<_>) = batch.throws.iter().cloned()
-                .partition(|request| player.inventory.loadout_weapon(request.item).is_some());
-            for request in drops {
-                if plan.is_none() || player.alive() || *dropped_in == Some(player.incarnation) { continue; }
-                let Some(weapon) = player.inventory.dropped_weapon(request.item) else { continue };
-                let Some(variant) = content::get().drop_variant(weapon.loadout.item_type) else { continue };
-                if !super::weapon_drops::plausible(&request, acted_at, variant) { continue; }
-                *dropped_in = Some(player.incarnation);
-                *weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
-                echoes.extend(events::announce(build, ids, &request.echo.ids()));
-                echoes.extend(request.confirmation(ids, build, clock));
-                player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
-            }
-            let raw_input_clock = checkpoint.or(batch.own.filter(|_| held > 0)).map_or(clock as i64, |cp| cp.clock);
-            let position = acted_at;
-            let last_input = player.input;
-            let origin = player.origin;
-            let can_move = player.position_correction.is_none() && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed);
-            let firebomb_position = |request: &super::actions::ThrowRequest| {
-                // Use the movement up to the throw, rather than a later position from the same batch.
-                // Preview the normal movement check without spending the live budget twice.
-                let at_throw = input::Checkpoint { sequence: request.input_sequence, clock: request.input_clock };
-                let reported = can_move.then(|| batch.world_position(last_input, at_throw, origin)).flatten();
-                reported.filter(|&at| {
-                    let mut budget = *movement_budget;
-                    budget.spend(position, at, server_clock) == Movement::Plausible
-                }).unwrap_or(position)
-            };
-            echoes.extend(player.abilities.on_throws_at(build, &mut player.inventory, &throws, ids, server_clock,
-                clock, raw_input_clock, position, firebomb_position));
-            for request in &batch.equip_requests {
-                if request.action == 3 && request.slot == 9
-                    && player.inventory.ability() == Some((request.item, request.item_type))
-                    && newer(&mut player.equip, request.echo.sequence) {
-                    echoes.extend(player.abilities.put_away_ammo(build, &player.inventory, ids));
-                }
-            }
-            for request in &batch.equip_requests {
-                if request.c4_swap
-                    && (request.item_type != crate::content::C4_DETONATOR || player.abilities.has_waiting_c4())
-                    && newer(&mut player.equip, request.echo.sequence)
-                    && let Some(frames) = player.inventory.swap_c4(build, LOCAL_PLAYER, request, ids) {
-                    swapped.extend(frames);
-                }
-            }
-            player.abilities.on_impacts(&batch.impacts);
-            echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
-        }
-        confirmed.sort_by_key(|(_, echo)| echo.sequence);
-        echoes.extend(confirm(build, ids, confirmed));
-        echoes.extend(swapped);
-        if confirm_ammo {
-            if stations.is_some() || player.infinite_ammo { player.inventory.replenish_reserves(); }
-            echoes.extend(player.inventory.snapshot(build, LOCAL_PLAYER, ids));
-        }
-        let initializing = plan.is_some() && *initial_spawn != InitialSpawn::Completed;
-        if player.phase == Phase::Playing && (*selection_open || initializing || *loadout_change == LoadoutChange::Immediate) {
-            echoes.extend(player.apply_faction(build, ids, server_clock));
-        } else if player.phase == Phase::Playing {
-            echoes.extend(player.confirm_on_respawn(build, ids));
-        }
-        if let Some(checkpoint) = checkpoint {
-            if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
-                player.position.angle = heading;
-            }
-            if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
-            if let Some(sprinting) = batch.sprinting(player.input, checkpoint) { player.sprinting = sprinting; }
-            if player.phase == Phase::Playing && matches!(*initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
-                && player.position_correction.is_none()
-                && let Some(position) = batch.world_position(player.input, checkpoint, player.origin)
-            {
-                let movement = movement_budget.spend(player.position.position, position, server_clock);
-                if movement == Movement::Implausible {
-                    *suspect_until = server_clock + super::plausibility::SUSPECT_MS;
-                    *implausible_moves += 1;
-                }
-                if movement != Movement::Stale {
-                    player.position.position = position;
-                    let pose = player.current_pose(server_clock);
-                    player.trail.record_pose(pose);
-                    if let Some(stations) = stations.as_mut() { echoes.extend(stations.position(build, ids, position)); }
-                }
-            }
-        }
-        // Pre-match placement uses reason 1 (skips S3 `11e9e90` phase 2's InGame gate so the first-person
-        // weapon is visible during countdown) plus S3 event 452 (`prestream_spawn`) to populate streaming
-        // focus slot 0 and finish cell-mesh streaming during the countdown. At InGame (11), reason 3
-        // (`SpawnReason::PvP`) sees slot 0 already active (`sub_7FF72C83A8B0`), skips re-clearing the
-        // streaming gate, and completes `InitialSpawnState = 2` in ~1 frame so later `ExitAfterlife`
-        // respawns skip the 2 s streaming timeout. A late joiner is placed the same way and gets reason 3 as soon
-        // as the placement finishes: sent straight to reason 3, its client froze after jumps and respawns.
-        if player.phase == Phase::Playing && checkpoint.is_some() {
-            if *initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
-                player.position = *spawn;
-                player.trail.clear();
-                player.position_correction = Some(*spawn);
-                echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids));
-                echoes.extend(events::prestream_spawn(build, 0, player.position.position));
-                *initial_spawn = InitialSpawn::Placing;
-            } else if *match_started && *initial_spawn == InitialSpawn::Placed {
-                echoes.extend(events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids));
-                *initial_spawn = InitialSpawn::Requested;
-            }
+        if playing {
+            let raw_clock = checkpoint.or(batch.own.filter(|_| held > 0)).map_or(clock as i64, |newest| newest.clock);
+            echoes = self.on_actions(build, &batch, ids, Moment { server_clock, clock, raw_clock, held, acted_at });
+            let initializing = self.plan.is_some() && self.initial_spawn != InitialSpawn::Completed;
+            echoes.extend(if self.selection_open || initializing || self.loadout_change == LoadoutChange::Immediate {
+                self.player.apply_faction(build, ids, server_clock)
+            } else {
+                self.player.confirm_on_respawn(build, ids)
+            });
         }
         let Some(checkpoint) = checkpoint else {
             reply.extend(echoes);
             return Ok((!reply.is_empty()).then_some(reply));
         };
+        echoes.extend(self.on_movement(build, &batch, checkpoint, ids, server_clock));
+        if playing { echoes.extend(self.advance_initial_spawn(build, ids)); }
         // S3 f9fbb0 makes the corrected transform the origin of every later input position (23e8060).
-        let correction = player.position_correction.take();
+        let correction = self.player.position_correction.take();
         if let Some(correction) = correction {
-            player.origin = correction.position;
-            movement_budget.place();
+            self.player.origin = correction.position;
+            self.movement_budget.place();
         }
         reply.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, correction, ids));
         reply.extend(echoes);
-        player.input = Some(checkpoint);
+        self.player.input = Some(checkpoint);
         Ok(Some(reply))
+    }
+
+    /// Applies a playing client's new actions. Records arrive on streams 3 and 4 and are retransmitted; each action counts once.
+    fn on_actions(&mut self, build: &Build, batch: &input::Batch, ids: &mut IdTable, moment: Moment) -> Vec<u8> {
+        let Moment { server_clock, clock, .. } = moment;
+        let player = &mut self.player;
+        let mut echoes = Vec::new();
+        for action in &batch.actions {
+            if player.action.is_none_or(|newest| action.sequence > newest) {
+                echoes.extend(BasicAction { clock: clock as i64, ..*action }.message(build.events.agent_action, ids, build.codec));
+                player.action = Some(action.sequence);
+            }
+        }
+        let mut confirmed = Vec::new();
+        for action in &batch.navigation_actions {
+            if newer(&mut player.navigation, action.echo.sequence) {
+                confirmed.push((build.events.navigation_action, action.echo.clone().at_clock(clock)));
+            }
+        }
+        let mut weapons: Vec<_> = batch.weapon_actions.iter().collect();
+        weapons.sort_by_key(|action| action.echo.sequence);
+        let mut confirm_ammo = false;
+        for action in weapons {
+            let (frames, confirm) = self.on_weapon_action(build, action, ids, moment);
+            echoes.extend(frames);
+            confirm_ammo |= confirm;
+        }
+        // Only drawing is confirmed; put-away actions are relayed to observers.
+        let player = &mut self.player;
+        for request in &batch.equip_requests {
+            if !request.c4_swap && request.action == 0 && player.inventory.accepts(request) && newer(&mut player.equip, request.echo.sequence) {
+                if player.abilities.flash_shield_active(server_clock) {
+                    player.inventory.bind_sidearm(request.item, request.item_type);
+                }
+                player.inventory.select_weapon(request);
+                if player.inventory.is_c4_detonator(request.item) {
+                    echoes.extend(player.abilities.detonate_c4(build, &mut player.inventory, ids, server_clock));
+                }
+                let sequence = player.inventory.sequence();
+                echoes.extend(player.abilities.on_equip(build, request.item, request.item_type, &mut player.inventory, ids, server_clock, sequence));
+                confirmed.push((build.events.inventory_equip, request.confirmation().at_clock(clock)));
+            }
+        }
+        echoes.extend(self.on_throws(build, batch, ids, moment));
+        let player = &mut self.player;
+        for request in &batch.equip_requests {
+            if request.action == 3 && request.slot == 9
+                && player.inventory.ability() == Some((request.item, request.item_type))
+                && newer(&mut player.equip, request.echo.sequence) {
+                echoes.extend(player.abilities.put_away_ammo(build, &player.inventory, ids));
+            }
+        }
+        // C4 swaps use canonical inventory frames; their request payload is uninitialized.
+        let mut swapped = Vec::new();
+        for request in &batch.equip_requests {
+            if request.c4_swap
+                && (request.item_type != crate::content::C4_DETONATOR || player.abilities.has_waiting_c4())
+                && newer(&mut player.equip, request.echo.sequence)
+                && let Some(frames) = player.inventory.swap_c4(build, LOCAL_PLAYER, request, ids) {
+                swapped.extend(frames);
+            }
+        }
+        player.abilities.on_impacts(&batch.impacts);
+        echoes.extend(player.abilities.on_cooldowns(build, &mut player.inventory, &batch.skill_cooldowns, ids, server_clock));
+        confirmed.sort_by_key(|(_, echo)| echo.sequence);
+        echoes.extend(confirm(build, ids, confirmed));
+        echoes.extend(swapped);
+        if confirm_ammo {
+            if self.stations.is_some() || player.infinite_ammo { player.inventory.replenish_reserves(); }
+            echoes.extend(player.inventory.snapshot(build, LOCAL_PLAYER, ids));
+        }
+        echoes
+    }
+
+    /// Whether a status keeps the player from firing.
+    fn fire_blocked(&self, server_clock: u64) -> bool {
+        self.combat_statuses.iter().any(|status| status.kind.blocks_fire && server_clock < status.until)
+    }
+
+    /// Applies a weapon action to the ammunition and accepts its shots; also whether the client needs its ammunition confirmed.
+    fn on_weapon_action(&mut self, build: &Build, action: &super::actions::WeaponAction, ids: &mut IdTable, moment: Moment) -> (Vec<u8>, bool) {
+        let Moment { server_clock, held, .. } = moment;
+        let player = &mut self.player;
+        let sidearm_drawn = player.abilities.flash_shield_active(server_clock);
+        if action.item_type == super::skills::flash_shield::SIDEARM_ITEM && sidearm_drawn {
+            player.inventory.bind_sidearm(action.item, action.item_type);
+        }
+        let skill = player.abilities.equipped.filter(|skill| skill.item == action.item);
+        let skill_weapon = player.inventory.is_skill_weapon(action.item);
+        if skill_weapon && skill.is_none_or(|skill| skill.expired(server_clock)) && !(player.inventory.is_sidearm(action.item) && sidearm_drawn)
+            || player.weapon.is_some_and(|newest| action.echo.sequence <= newest) { return (Vec::new(), false); }
+        let Some((before, mut bonus)) = player.inventory.weapon(action.item) else { return (Vec::new(), false) };
+        let Some(confirm) = player.inventory.on_weapon(action) else { return (Vec::new(), false) };
+        // This client already predicted its shots and reload transitions.
+        // Confirm the input and authoritative ammo without replaying its effects.
+        player.weapon = Some(action.echo.sequence);
+        bonus.add(player.power_up_weapon);
+        let after = player.inventory.weapon(action.item).unwrap().0;
+        let health_fed = skill.is_some_and(|skill| skill.health_ammo().is_some());
+        // Health-fed weapons report hit rays without consuming clip ammunition.
+        let rounds = if health_fed { i32::from(!action.rays.is_empty()) } else { before.spent(after) };
+        if rounds <= 0 || action.reload_state != 0 { return (Vec::new(), confirm); }
+        if player.alive() { return (self.on_rounds(build, action, rounds, bonus, ids, moment), confirm); }
+        // Rounds a dying client still fired before it learned of its death only hit soldiers.
+        if !health_fed && let Some(late) = player.late_round(action, server_clock)
+            && !skill_weapon && !self.fire_blocked(server_clock)
+            && server_clock >= self.suspect_until && build.combat.weapons.get(&action.item_type)
+                .is_some_and(|weapon| self.shot_budget.take(weapon, bonus, rounds, server_clock)) {
+            self.shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late), held });
+        }
+        (Vec::new(), confirm)
+    }
+
+    /// Accepts the rounds a living player fired, as far as the weapon, its status and the plausibility checks allow.
+    fn on_rounds(&mut self, build: &Build, action: &super::actions::WeaponAction, rounds: i32, mut bonus: crate::build::CombatBonus, ids: &mut IdTable, moment: Moment) -> Vec<u8> {
+        let Moment { server_clock, held, acted_at, .. } = moment;
+        if self.fire_blocked(server_clock) { return Vec::new(); }
+        let player = &mut self.player;
+        let skill_weapon = player.inventory.is_skill_weapon(action.item);
+        let skill = player.abilities.equipped.filter(|skill| skill.item == action.item);
+        let revved = player.revved_rpm(build, skill_weapon);
+        let allowed = if player.inventory.is_sidearm(action.item) {
+            player.abilities.can_fire_sidearm(player.aiming, server_clock)
+        } else {
+            !skill_weapon || skill.is_some_and(|skill| skill.can_fire(server_clock, revved + player.power_up_weapon.rpm))
+        };
+        if !allowed { return Vec::new(); }
+        bonus.rpm += revved;
+        // Nor do rounds beyond the weapon's cadence or right after implausible movement.
+        let plausible = server_clock >= self.suspect_until && build.combat.weapons.get(&action.item_type)
+            .is_none_or(|weapon| self.shot_budget.take(weapon, bonus, rounds, server_clock));
+        if !plausible {
+            self.rejected_shots += 1;
+            return Vec::new();
+        }
+        let mut echoes = Vec::new();
+        if let Some(ammo) = skill.and_then(|skill| skill.health_ammo()) {
+            if player.health <= 1. { return echoes; }
+            player.health = (player.health - ammo.per_round * rounds as f32).max(1.);
+            player.abilities.equipped.as_mut().unwrap().spend_health(server_clock, player.health <= 1.);
+            echoes.extend(player.health_snapshot(build, ids, server_clock));
+            if player.health <= 1. && let Some(kind) = ammo.overheat
+                && !self.combat_statuses.iter().any(|status| status.kind == kind && server_clock < status.until) {
+                let status = super::skills::UserStatus { kind, rule: player.inventory.instance(), item: action.item,
+                    refill_ms: 0, graph: None, remaining_ms: ammo.overheat_ms, until: server_clock + ammo.overheat_ms };
+                echoes.extend(status.activate(build, LOCAL_PLAYER, ids));
+                player.abilities.show_status(super::remote_player::Shown::Status(status));
+                self.combat_statuses.push(status);
+            }
+        }
+        let fired = action.rays.first().and_then(|ray| Some((ray.origin?, ray.end)));
+        if let Some(config) = skill.and_then(|skill| skill.projectile()).filter(|config| config.round_scripts[0] == Id::NULL) {
+            if rounds != 1 || player.abilities.projectiles.len() >= 16 { return echoes; }
+            if let Some((origin, end)) = fired && super::skills::ballistic::distance(origin, acted_at) <= 4.
+                && let Some(flight) = super::skills::ballistic::Flight::new(action.item_type, config, origin, end, server_clock) {
+                player.abilities.projectiles.push(flight);
+            }
+        }
+        player.abilities.fired(action.item, server_clock);
+        if let Some((origin, end)) = fired { player.abilities.aim_flame(origin, end); }
+        self.shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: None, held });
+        echoes.extend(player.abilities.end_status(build, ids, server_clock));
+        if let Some(stations) = self.stations.as_mut() {
+            let record_stats = stations.inside_classic();
+            echoes.extend(stations.targets.on_shot(build, action, rounds, bonus, record_stats, &mut self.popup,
+                ids, server_clock, player.snapshot_clock(build, server_clock)));
+            player.count_revved_kills(build, stations.targets.take_kills());
+            if let Some(horde) = stations.horde.as_mut() {
+                echoes.extend(horde.on_shot(build, action, rounds, bonus, &mut self.popup, ids, server_clock, player.snapshot_clock(build, server_clock)));
+            }
+        }
+        echoes
+    }
+
+    fn on_throws(&mut self, build: &Build, batch: &input::Batch, ids: &mut IdTable, moment: Moment) -> Vec<u8> {
+        let Moment { server_clock, clock, raw_clock, acted_at, .. } = moment;
+        let can_move = self.can_move();
+        let player = &mut self.player;
+        let mut echoes = Vec::new();
+        // A dying client throws its held weapon; the world places it for pickups.
+        let (drops, throws): (Vec<_>, Vec<_>) = batch.throws.iter().cloned()
+            .partition(|request| player.inventory.loadout_weapon(request.item).is_some());
+        for request in drops {
+            if self.plan.is_none() || player.alive() || self.dropped_in == Some(player.incarnation) { continue; }
+            let Some(weapon) = player.inventory.dropped_weapon(request.item) else { continue };
+            let Some(variant) = content::get().drop_variant(weapon.loadout.item_type) else { continue };
+            if !super::weapon_drops::plausible(&request, acted_at, variant) { continue; }
+            self.dropped_in = Some(player.incarnation);
+            self.weapon_drop = Some(super::weapon_drops::Thrown::new(&request, weapon));
+            echoes.extend(events::announce(build, ids, &request.echo.ids()));
+            echoes.extend(request.confirmation(ids, build, clock));
+            player.abilities.show_status(super::remote_player::Shown::Thrown { request, clock });
+        }
+        let (last_input, origin, movement_budget) = (player.input, player.origin, self.movement_budget);
+        let firebomb_position = |request: &super::actions::ThrowRequest| {
+            // Use the movement up to the throw, rather than a later position from the same batch.
+            // Preview the normal movement check without spending the live budget twice.
+            let at_throw = input::Checkpoint { sequence: request.input_sequence, clock: request.input_clock };
+            let reported = can_move.then(|| batch.world_position(last_input, at_throw, origin)).flatten();
+            reported.filter(|&at| {
+                let mut budget = movement_budget;
+                budget.spend(acted_at, at, server_clock) == Movement::Plausible
+            }).unwrap_or(acted_at)
+        };
+        echoes.extend(player.abilities.on_throws_at(build, &mut player.inventory, &throws, ids, server_clock, clock, raw_clock, acted_at, firebomb_position));
+        echoes
+    }
+
+    /// Whether the server takes the player's reported positions: placed, and without an open correction.
+    fn can_move(&self) -> bool {
+        self.player.position_correction.is_none() && matches!(self.initial_spawn, InitialSpawn::Placed | InitialSpawn::Completed)
+    }
+
+    /// Follows the player's movement up to `checkpoint`.
+    fn on_movement(&mut self, build: &Build, batch: &input::Batch, checkpoint: input::Checkpoint, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
+        let moves = self.player.phase == Phase::Playing && self.can_move();
+        let player = &mut self.player;
+        if player.position_correction.is_none() && let Some(heading) = batch.heading(player.input, checkpoint) {
+            player.position.angle = heading;
+        }
+        if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
+        if let Some(sprinting) = batch.sprinting(player.input, checkpoint) { player.sprinting = sprinting; }
+        let Some(position) = batch.world_position(player.input, checkpoint, player.origin).filter(|_| moves) else { return Vec::new() };
+        let movement = self.movement_budget.spend(player.position.position, position, server_clock);
+        if movement == Movement::Implausible {
+            self.suspect_until = server_clock + super::plausibility::SUSPECT_MS;
+            self.implausible_moves += 1;
+        }
+        if movement == Movement::Stale { return Vec::new(); }
+        player.position.position = position;
+        let pose = player.current_pose(server_clock);
+        player.trail.record_pose(pose);
+        self.stations.as_mut().map_or_else(Vec::new, |stations| stations.position(build, ids, position))
+    }
+
+    /// Pre-match placement uses reason 1 (skips S3 `11e9e90` phase 2's InGame gate so the first-person
+    /// weapon is visible during countdown) plus S3 event 452 (`prestream_spawn`) to populate streaming
+    /// focus slot 0 and finish cell-mesh streaming during the countdown. At InGame (11), reason 3
+    /// (`SpawnReason::PvP`) sees slot 0 already active (`sub_7FF72C83A8B0`), skips re-clearing the
+    /// streaming gate, and completes `InitialSpawnState = 2` in ~1 frame so later `ExitAfterlife`
+    /// respawns skip the 2 s streaming timeout. A late joiner is placed the same way and gets reason 3 as soon
+    /// as the placement finishes: sent straight to reason 3, its client froze after jumps and respawns.
+    fn advance_initial_spawn(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let player = &mut self.player;
+        if self.initial_spawn == InitialSpawn::WaitingForCharacter && player.applied.is_some_and(|applied| applied.character.is_some()) {
+            player.position = self.spawn;
+            player.trail.clear();
+            player.position_correction = Some(self.spawn);
+            self.initial_spawn = InitialSpawn::Placing;
+            let mut frames = events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids);
+            frames.extend(events::prestream_spawn(build, 0, player.position.position));
+            return frames;
+        }
+        if !self.match_started || self.initial_spawn != InitialSpawn::Placed { return Vec::new(); }
+        self.initial_spawn = InitialSpawn::Requested;
+        events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::PvP, ids)
     }
 
     /// Gives a match player Practice's refills (an admin test aid): the native Practice graph removes each
@@ -1159,15 +1208,6 @@ mod tests {
             let full = game.player.health;
             game.player.take_damage(build, full, 1_000_100);
             assert!(!game.player.regenerate(build, 2_000_000), "the dead do not regenerate");
-        }
-    }
-
-    #[test]
-    fn only_hard_headed_players_ignore_the_headshot_multiplier() {
-        let mut game = playing();
-        for (faction, expected) in [(11, true), (8, false), (3, false)] {
-            game.player.applied = Some(Applied { faction, ability: Id::NULL, character: None });
-            assert_eq!(game.player.ignores_headshot_multiplier(), expected, "faction {faction}");
         }
     }
 

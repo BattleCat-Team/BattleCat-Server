@@ -56,7 +56,6 @@ pub struct Stats {
     pub time_as_hvt: i32,
     /// Total objective score earned (`GameModeObjectives`).
     pub objective_score: i32,
-    /// Kills earned while attacking an objective.
     pub offensive_kills: i32,
     /// Kills earned while defending an objective.
     pub defensive_kills: i32,

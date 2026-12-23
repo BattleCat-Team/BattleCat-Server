@@ -95,7 +95,6 @@ pub struct Player {
     /// The factions the player's side may play, and their own one while it is not among them.
     round_factions: &'static [i32],
     own_faction: Option<(i32, Id)>,
-    /// The loadout the `kit` admin command chose.
     admin_loadout: Option<content::Loadout>,
     /// A bot's own loadout while rounds replace it.
     bot_loadout: Option<content::Loadout>,
@@ -193,7 +192,6 @@ impl Player {
             loadout: self.loadout_contents.clone()?, health: max_health(build, Some(applied.faction)) })
     }
 
-    /// Whether the applied faction has this passive talent.
     pub fn has_talent(&self, talent: Id) -> bool {
         self.applied.and_then(|applied| content::get().faction(applied.faction))
             .is_some_and(|faction| faction.talents.iter().any(|known| known.id == talent))
@@ -204,7 +202,6 @@ impl Player {
         self.applied.and_then(|applied| content::get().faction(applied.faction)?.melee_special_damage).map(f32::from)
     }
 
-    /// Headshots on a Hard Headed player deal no head multiplier.
     pub fn ignores_headshot_multiplier(&self) -> bool {
         self.has_talent(super::talents::HARD_HEADED)
     }

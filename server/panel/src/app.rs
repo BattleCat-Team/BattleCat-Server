@@ -1445,236 +1445,193 @@ impl eframe::App for App {
 /// What most servers change: access, reachability, Practice and unlocks.
 fn general_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String, Build>, store: &BTreeMap<String, usize>,
                     confirm: &mut Vec<String>, show_discord_secret: &mut bool) {
+    card(ui, |ui| server_settings(ui, form, builds));
+    if form.p2p_enabled { card(ui, |ui| peer_settings(ui, form)); }
+    if form.mode == AuthMode::Discord { card(ui, |ui| discord_settings(ui, form, show_discord_secret)); }
+    card(ui, |ui| network_settings(ui, form));
     card(ui, |ui| {
-        ui.label(RichText::new("Server").strong());
-        egui::Grid::new("server").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-            ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
-            ui.end_row();
-            ui.label("Access");
-            ui.vertical(|ui| {
-                ui.radio_value(&mut form.mode, AuthMode::Open, "Free profiles")
-                    .on_hover_text("Players choose a name in the launcher. No password.");
-                ui.radio_value(&mut form.mode, AuthMode::Accounts, "Accounts")
-                    .on_hover_text("Players sign in with a username and password.");
-                if form.mode == AuthMode::Accounts {
-                    ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
-                }
-                ui.radio_value(&mut form.mode, AuthMode::Discord, "Discord")
-                    .on_hover_text("Players sign in with Discord OAuth2 and must belong to your Discord server (and optional role).");
-            });
-            ui.end_row();
-            ui.label("Seasons");
-            ui.horizontal(|ui| {
-                for (folder, allowed) in form.seasons.iter_mut() {
-                    ui.checkbox(allowed, builds[folder].season.as_str());
-                }
-            });
-            ui.end_row();
-            ui.label("Hosting mode");
-            ui.vertical(|ui| {
-                ui.radio_value(&mut form.p2p_enabled, false, "Dedicated server")
-                    .on_hover_text("This server runs all menus, Practice worlds and matches locally.");
-                ui.radio_value(&mut form.p2p_enabled, true, "Peer-to-peer (player-hosted)")
-                    .on_hover_text("Players' PCs host menus, Practice and matches; this server handles sign-in, matchmaking, relay and progression.");
-            });
-            ui.end_row();
-        });
-    });
-    if form.p2p_enabled {
-        card(ui, |ui| {
-            ui.label(RichText::new("Peer-to-peer").strong());
-            ui.label(RichText::new("TCP + UDP on Peer port and UDP on Peer port + 1 must be reachable from players.").weak());
-            egui::Grid::new("p2p-settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                ui.label("Peer port");
-                ui.add(egui::DragValue::new(&mut form.peer_port).range(1..=65534));
-                ui.end_row();
-                ui.label("Relay");
-                ui.checkbox(&mut form.peer_relay, "Relay players who cannot connect directly");
-                ui.end_row();
-                if form.peer_relay {
-                    ui.label("Max relayed players");
-                    ui.add(egui::DragValue::new(&mut form.peer_max_relayed).range(0..=10000));
-                    ui.end_row();
-                    ui.label("Relay limit per player");
-                    ui.add(egui::DragValue::new(&mut form.peer_relay_kbit).range(64..=100000).suffix(" kbit/s"));
-                    ui.end_row();
-                }
-                ui.label("STUN servers (optional)");
-                ui.add(egui::TextEdit::singleline(&mut form.peer_stun_servers).desired_width(280.0)
-                    .hint_text("host:port, host:port"))
-                    .on_hover_text("Comma-separated STUN servers when this server is behind NAT or a tunnel.");
-                ui.end_row();
-                ui.label("Login binding");
-                ui.checkbox(&mut form.peer_bind_logins, "Bind logins to client IP address")
-                    .on_hover_text("Recommended unless players' IP addresses change mid-session.");
-                ui.end_row();
-            });
-        });
-    }
-    if form.mode == AuthMode::Discord {
-        card(ui, |ui| {
-            ui.label(RichText::new("Discord OAuth2").strong());
-            ui.label(RichText::new("No bot token is needed; OAuth2 uses the 'identify' and 'guilds.members.read' scopes.").weak());
-            egui::Grid::new("discord-auth").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                ui.label("Client ID");
-                ui.add(egui::TextEdit::singleline(&mut form.discord_client_id).desired_width(280.0)
-                    .hint_text("Discord application client ID"));
-                ui.end_row();
-                ui.label("Client secret");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut form.discord_client_secret).desired_width(240.0)
-                        .password(!*show_discord_secret).hint_text("Discord OAuth2 client secret"));
-                    if ui.button(if *show_discord_secret { "Hide" } else { "Show" }).clicked() {
-                        *show_discord_secret = !*show_discord_secret;
-                    }
-                });
-                ui.end_row();
-                ui.label("Server (Guild) ID");
-                ui.add(egui::TextEdit::singleline(&mut form.discord_guild_id).desired_width(280.0)
-                    .hint_text("17-22 digit Discord server ID"));
-                ui.end_row();
-                ui.label("Role IDs (optional)");
-                ui.add(egui::TextEdit::singleline(&mut form.discord_role_ids).desired_width(280.0)
-                    .hint_text("Comma-separated; empty = any member"))
-                    .on_hover_text("Players must hold at least one of these Discord roles. Leave empty to allow any member of the Discord server.");
-                ui.end_row();
-                ui.label("Redirect URI");
-                ui.add(egui::TextEdit::singleline(&mut form.discord_redirect_uri).desired_width(280.0)
-                    .hint_text("http://127.0.0.1:48291/callback"))
-                    .on_hover_text("Exact OAuth2 Redirect URI registered in your Discord application.");
-                ui.end_row();
-                ui.label("Max username changes");
-                ui.add(egui::DragValue::new(&mut form.discord_max_username_changes).range(0..=100))
-                    .on_hover_text("How many times a player may change their BattleCat username (0 disables changes).");
-                ui.end_row();
-            });
-        });
-    }
-    card(ui, |ui| {
-        ui.label(RichText::new("Network").strong());
-        egui::Grid::new("network").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-            ui.label("Players from other computers");
-            let mut open = form.listen_address != "127.0.0.1";
-            if ui.checkbox(&mut open, "Allow").changed() {
-                form.listen_address = if open { "0.0.0.0" } else { "127.0.0.1" }.into();
-            }
-            ui.end_row();
-            ui.label("Public address");
-            ui.add(egui::TextEdit::singleline(&mut form.public_address).desired_width(280.0)
-                .hint_text("IP address or host name players reach"));
-            ui.end_row();
-            ui.label("HTTPS address (optional)");
-            ui.add(egui::TextEdit::singleline(&mut form.public_url).desired_width(280.0).hint_text("https://example.org"));
-            ui.end_row();
-            ui.label("Discord link (optional)");
-            ui.add(egui::TextEdit::singleline(&mut form.discord_url).desired_width(280.0).hint_text("https://discord.gg/..."));
-            ui.end_row();
-            ui.label("GitHub link (optional)");
-            ui.add(egui::TextEdit::singleline(&mut form.github_url).desired_width(280.0).hint_text("https://github.com/..."));
-            ui.end_row();
-        });
-    });
-    card(ui, |ui| {
-        ui.label(RichText::new("Matches").strong());
-        egui::Grid::new("match-host-settings").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-            ui.label("Waiting lobby lifetime");
-            ui.add(egui::DragValue::new(&mut form.lobby_minutes).range(1..=1440).suffix(" min"));
-            ui.end_row();
-            ui.label("Map voting");
-            ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s"));
-            ui.end_row();
-            ui.label("Post-vote player wait");
-            ui.add(egui::DragValue::new(&mut form.post_vote_wait_seconds).range(2..=120).suffix(" s"))
-                .on_hover_text("Seconds to wait after map voting finishes so more real players can join before starting.");
-            ui.end_row();
-            ui.label("Bots");
-            let bots = [("Off", "Off"), ("Random", "Random"), ("Weak", "Weak"), ("Medium", "Medium"), ("Strong", "Strong")];
-            egui::ComboBox::from_id_salt("bots").width(200.0)
-                .selected_text(bots.iter().find(|(key, _)| *key == form.bots).map_or("", |(_, label)| label))
-                .show_ui(ui, |ui| {
-                    for (key, label) in bots { ui.selectable_value(&mut form.bots, key.to_owned(), label); }
-                }).response.on_hover_text("Bots fill the open slots of Season 3 matches (Random mixes difficulties with at most one Strong bot per team). A match then starts with a single player.");
-            ui.end_row();
-            ui.label("Lag compensation");
-            ui.checkbox(&mut form.lag_compensation, "Rewind player poses by latency")
-                .on_hover_text("Rewinds victim positions and stances using measured latency for hit, teammate passthrough and melee checks.");
-            ui.end_row();
-            ui.label("Impossible player hits");
-            egui::ComboBox::from_id_salt("hit checks").width(200.0)
-                .selected_text(if form.log_hit_checks { "Count, only log them" } else { "Refuse their damage" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut form.log_hit_checks, false, "Refuse their damage");
-                    ui.selectable_value(&mut form.log_hit_checks, true, "Count, only log them");
-                }).response.on_hover_text("Hits off their shot, through walls, from behind cover or rewound past 300 ms of lag, \
-                    in matches and Practice.");
-        });
+        match_settings(ui, form);
         ui.add_space(8.0);
-        ui.label(RichText::new("Practice").strong());
-        egui::Grid::new("practice").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-            ui.label("Session length");
-            ui.add(egui::DragValue::new(&mut form.session_minutes).range(1..=1440).suffix(" min"));
-            ui.end_row();
-            ui.label("Loadout changes apply");
-            egui::ComboBox::from_id_salt("loadout change").width(200.0)
-                .selected_text(if form.change_on_respawn { "At the next respawn" } else { "Immediately" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut form.change_on_respawn, false, "Immediately");
-                    ui.selectable_value(&mut form.change_on_respawn, true, "At the next respawn");
-                });
-            ui.end_row();
-            ui.label("Players per world");
-            ui.add(egui::DragValue::new(&mut form.practice_players).range(1..=64))
-                .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
-                    which serves as a multiplayer test world.");
-            ui.end_row();
-            ui.label("Zombie horde");
-            let horde = [("Off", "Off"), ("RabbidHunt", "After the Rabbid hunt"), ("Ready", "Ready at once")];
-            egui::ComboBox::from_id_salt("zombie horde").width(200.0)
-                .selected_text(horde.iter().find(|(key, _)| *key == form.zombie_horde).map_or("", |(_, label)| label))
-                .show_ui(ui, |ui| {
-                    for (key, label) in horde { ui.selectable_value(&mut form.zombie_horde, key.to_owned(), label); }
-                }).response.on_hover_text("The unreleased Season 3 easter egg in the Practice Zone. Its buttons start the zombie \
-                    waves; with the Rabbid hunt they work only after a player shot the nine Rabbids.");
-            ui.end_row();
-        });
+        practice_settings(ui, form);
     });
-    card(ui, |ui| {
-        ui.label(RichText::new("Unlocked for every player").strong());
-        ui.colored_label(YELLOW, "Every player on this server owns all items of a checked category. To give items to single players, use the Players page.");
-        ui.horizontal(|ui| {
-            if ui.button("Unlock all for everyone").clicked() {
-                *confirm = form.unlocks.iter().filter(|(_, unlocked)| !**unlocked).map(|(category, _)| category.clone()).collect();
+    card(ui, |ui| unlock_settings(ui, form, store, confirm));
+}
+
+/// A titled two-column table of settings.
+fn settings(ui: &mut egui::Ui, title: &str, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    ui.label(RichText::new(title).strong());
+    settings_grid(ui, id, rows);
+}
+
+fn settings_grid(ui: &mut egui::Ui, id: &str, rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new(id).num_columns(2).spacing([24.0, 8.0]).show(ui, rows);
+}
+
+fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.label(label);
+    let added = add(ui);
+    ui.end_row();
+    added
+}
+
+fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
+    row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value).desired_width(280.0).hint_text(hint)))
+}
+
+/// A choice between values and the names shown for them.
+fn choice_row<T: PartialEq + Clone>(ui: &mut egui::Ui, label: &str, id: &str, value: &mut T, choices: &[(T, &str)]) -> egui::Response {
+    row(ui, label, |ui| egui::ComboBox::from_id_salt(id).width(200.0)
+        .selected_text(choices.iter().find(|(choice, _)| choice == value).map_or("", |(_, name)| name))
+        .show_ui(ui, |ui| {
+            for (choice, name) in choices { ui.selectable_value(value, choice.clone(), *name); }
+        }).response)
+}
+
+fn server_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String, Build>) {
+    settings(ui, "Server", "server", |ui| {
+        row(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0)));
+        row(ui, "Access", |ui| ui.vertical(|ui| {
+            ui.radio_value(&mut form.mode, AuthMode::Open, "Free profiles")
+                .on_hover_text("Players choose a name in the launcher. No password.");
+            ui.radio_value(&mut form.mode, AuthMode::Accounts, "Accounts")
+                .on_hover_text("Players sign in with a username and password.");
+            if form.mode == AuthMode::Accounts {
+                ui.checkbox(&mut form.registration, "Players can create accounts in the launcher");
             }
-            if ui.button("Lock all").clicked() {
-                form.unlocks.values_mut().for_each(|value| *value = false);
+            ui.radio_value(&mut form.mode, AuthMode::Discord, "Discord")
+                .on_hover_text("Players sign in with Discord OAuth2 and must belong to your Discord server (and optional role).");
+        }));
+        row(ui, "Seasons", |ui| ui.horizontal(|ui| {
+            for (folder, allowed) in form.seasons.iter_mut() {
+                ui.checkbox(allowed, builds[folder].season.as_str());
+            }
+        }));
+        row(ui, "Hosting mode", |ui| ui.vertical(|ui| {
+            ui.radio_value(&mut form.p2p_enabled, false, "Dedicated server")
+                .on_hover_text("This server runs all menus, Practice worlds and matches locally.");
+            ui.radio_value(&mut form.p2p_enabled, true, "Peer-to-peer (player-hosted)")
+                .on_hover_text("Players' PCs host menus, Practice and matches; this server handles sign-in, matchmaking, relay and progression.");
+        }));
+    });
+}
+
+fn peer_settings(ui: &mut egui::Ui, form: &mut Form) {
+    ui.label(RichText::new("Peer-to-peer").strong());
+    ui.label(RichText::new("TCP + UDP on Peer port and UDP on Peer port + 1 must be reachable from players.").weak());
+    settings_grid(ui, "p2p-settings", |ui| {
+        row(ui, "Peer port", |ui| ui.add(egui::DragValue::new(&mut form.peer_port).range(1..=65534)));
+        row(ui, "Relay", |ui| ui.checkbox(&mut form.peer_relay, "Relay players who cannot connect directly"));
+        if form.peer_relay {
+            row(ui, "Max relayed players", |ui| ui.add(egui::DragValue::new(&mut form.peer_max_relayed).range(0..=10000)));
+            row(ui, "Relay limit per player", |ui| ui.add(egui::DragValue::new(&mut form.peer_relay_kbit).range(64..=100000).suffix(" kbit/s")));
+        }
+        text_row(ui, "STUN servers (optional)", &mut form.peer_stun_servers, "host:port, host:port")
+            .on_hover_text("Comma-separated STUN servers when this server is behind NAT or a tunnel.");
+        row(ui, "Login binding", |ui| ui.checkbox(&mut form.peer_bind_logins, "Bind logins to client IP address"))
+            .on_hover_text("Recommended unless players' IP addresses change mid-session.");
+    });
+}
+
+fn discord_settings(ui: &mut egui::Ui, form: &mut Form, show_secret: &mut bool) {
+    ui.label(RichText::new("Discord OAuth2").strong());
+    ui.label(RichText::new("No bot token is needed; OAuth2 uses the 'identify' and 'guilds.members.read' scopes.").weak());
+    settings_grid(ui, "discord-auth", |ui| {
+        text_row(ui, "Client ID", &mut form.discord_client_id, "Discord application client ID");
+        row(ui, "Client secret", |ui| ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut form.discord_client_secret).desired_width(240.0)
+                .password(!*show_secret).hint_text("Discord OAuth2 client secret"));
+            if ui.button(if *show_secret { "Hide" } else { "Show" }).clicked() { *show_secret = !*show_secret; }
+        }));
+        text_row(ui, "Server (Guild) ID", &mut form.discord_guild_id, "17-22 digit Discord server ID");
+        text_row(ui, "Role IDs (optional)", &mut form.discord_role_ids, "Comma-separated; empty = any member")
+            .on_hover_text("Players must hold at least one of these Discord roles. Leave empty to allow any member of the Discord server.");
+        text_row(ui, "Redirect URI", &mut form.discord_redirect_uri, "http://127.0.0.1:48291/callback")
+            .on_hover_text("Exact OAuth2 Redirect URI registered in your Discord application.");
+        row(ui, "Max username changes", |ui| ui.add(egui::DragValue::new(&mut form.discord_max_username_changes).range(0..=100)))
+            .on_hover_text("How many times a player may change their BattleCat username (0 disables changes).");
+    });
+}
+
+fn network_settings(ui: &mut egui::Ui, form: &mut Form) {
+    settings(ui, "Network", "network", |ui| {
+        let mut open = form.listen_address != "127.0.0.1";
+        if row(ui, "Players from other computers", |ui| ui.checkbox(&mut open, "Allow")).changed() {
+            form.listen_address = if open { "0.0.0.0" } else { "127.0.0.1" }.into();
+        }
+        text_row(ui, "Public address", &mut form.public_address, "IP address or host name players reach");
+        text_row(ui, "HTTPS address (optional)", &mut form.public_url, "https://example.org");
+        text_row(ui, "Discord link (optional)", &mut form.discord_url, "https://discord.gg/...");
+        text_row(ui, "GitHub link (optional)", &mut form.github_url, "https://github.com/...");
+    });
+}
+
+fn match_settings(ui: &mut egui::Ui, form: &mut Form) {
+    settings(ui, "Matches", "match-host-settings", |ui| {
+        row(ui, "Waiting lobby lifetime", |ui| ui.add(egui::DragValue::new(&mut form.lobby_minutes).range(1..=1440).suffix(" min")));
+        row(ui, "Map voting", |ui| ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s")));
+        row(ui, "Post-vote player wait", |ui| ui.add(egui::DragValue::new(&mut form.post_vote_wait_seconds).range(2..=120).suffix(" s")))
+            .on_hover_text("Seconds to wait after map voting finishes so more real players can join before starting.");
+        choice_row(ui, "Bots", "bots", &mut form.bots, &["Off", "Random", "Weak", "Medium", "Strong"].map(|name| (name.to_owned(), name)))
+            .on_hover_text("Bots fill the open slots of Season 3 matches (Random mixes difficulties with at most one Strong bot per team). A match then starts with a single player.");
+        row(ui, "Lag compensation", |ui| ui.checkbox(&mut form.lag_compensation, "Rewind player poses by latency"))
+            .on_hover_text("Rewinds victim positions and stances using measured latency for hit, teammate passthrough and melee checks.");
+        choice_row(ui, "Impossible player hits", "hit checks", &mut form.log_hit_checks,
+            &[(false, "Refuse their damage"), (true, "Count, only log them")])
+            .on_hover_text("Hits off their shot, through walls, from behind cover or rewound past 300 ms of lag, \
+                in matches and Practice.");
+    });
+}
+
+fn practice_settings(ui: &mut egui::Ui, form: &mut Form) {
+    settings(ui, "Practice", "practice", |ui| {
+        row(ui, "Session length", |ui| ui.add(egui::DragValue::new(&mut form.session_minutes).range(1..=1440).suffix(" min")));
+        choice_row(ui, "Loadout changes apply", "loadout change", &mut form.change_on_respawn,
+            &[(false, "Immediately"), (true, "At the next respawn")]);
+        row(ui, "Players per world", |ui| ui.add(egui::DragValue::new(&mut form.practice_players).range(1..=64)))
+            .on_hover_text("1 keeps every player alone in Practice. More lets that many players into the same world, \
+                which serves as a multiplayer test world.");
+        choice_row(ui, "Zombie horde", "zombie horde", &mut form.zombie_horde,
+            &[("Off", "Off"), ("RabbidHunt", "After the Rabbid hunt"), ("Ready", "Ready at once")].map(|(key, name)| (key.to_owned(), name)))
+            .on_hover_text("The unreleased Season 3 easter egg in the Practice Zone. Its buttons start the zombie \
+                waves; with the Rabbid hunt they work only after a player shot the nine Rabbids.");
+    });
+}
+
+fn unlock_settings(ui: &mut egui::Ui, form: &mut Form, store: &BTreeMap<String, usize>, confirm: &mut Vec<String>) {
+    ui.label(RichText::new("Unlocked for every player").strong());
+    ui.colored_label(YELLOW, "Every player on this server owns all items of a checked category. To give items to single players, use the Players page.");
+    ui.horizontal(|ui| {
+        if ui.button("Unlock all for everyone").clicked() {
+            *confirm = form.unlocks.iter().filter(|(_, unlocked)| !**unlocked).map(|(category, _)| category.clone()).collect();
+        }
+        if ui.button("Lock all").clicked() {
+            form.unlocks.values_mut().for_each(|value| *value = false);
+            confirm.clear();
+        }
+    });
+    egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+        for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
+            if ui.checkbox(unlocked, format!("{} ({})", words(category), store[category])).changed() {
+                confirm.retain(|pending| pending != category);
+            }
+            if index % 3 == 2 {
+                ui.end_row();
+            }
+        }
+    });
+    if !confirm.is_empty() {
+        let names: Vec<String> = confirm.iter().map(|category| words(category)).collect();
+        ui.label(format!("Every player will own all items of: {}. Unlock for everyone?", names.join(", ")));
+        ui.horizontal(|ui| {
+            if ui.button(RichText::new("Unlock for everyone").color(YELLOW)).clicked() {
+                for category in confirm.drain(..) {
+                    form.unlocks.insert(category, true);
+                }
+            } else if ui.button("Cancel").clicked() {
                 confirm.clear();
             }
         });
-        egui::Grid::new("unlocks").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
-            for (index, (category, unlocked)) in form.unlocks.iter_mut().enumerate() {
-                if ui.checkbox(unlocked, format!("{} ({})", words(category), store[category])).changed() {
-                    confirm.retain(|pending| pending != category);
-                }
-                if index % 3 == 2 {
-                    ui.end_row();
-                }
-            }
-        });
-        if !confirm.is_empty() {
-            let names: Vec<String> = confirm.iter().map(|category| words(category)).collect();
-            ui.label(format!("Every player will own all items of: {}. Unlock for everyone?", names.join(", ")));
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Unlock for everyone").color(YELLOW)).clicked() {
-                    for category in confirm.drain(..) {
-                        form.unlocks.insert(category, true);
-                    }
-                } else if ui.button("Cancel").clicked() {
-                    confirm.clear();
-                }
-            });
-        }
-    });
+    }
 }
 
 /// Limits, ports, files and diagnostics; the defaults suit most servers.

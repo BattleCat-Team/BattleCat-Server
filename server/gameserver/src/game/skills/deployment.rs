@@ -23,7 +23,6 @@ fn above([x, y, z]: [f32; 3], height: f32) -> [f32; 3] { [x, y + height, z] }
 /// How close Legion's pop-up must get before it chases (the behavior's move tolerance).
 const POP_UP_TOLERANCE: f32 = 0.25;
 
-/// The distance from `point` to the segment `a`-`b`.
 fn segment_distance(point: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
     let ab: [f32; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
     let length = ab.iter().map(|v| v * v).sum::<f32>();

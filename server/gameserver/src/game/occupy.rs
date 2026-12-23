@@ -39,7 +39,6 @@ enum Stage {
 pub struct Update {
     /// Current hill changed owner: `(hill_index, new_owner)`.
     pub captured: Option<(usize, Team)>,
-    /// Active hill rotated to a new index.
     pub rotated: Option<usize>,
     /// Score events for players (connections), with the hill element they concern.
     pub events: Vec<(usize, Kind, Id)>,

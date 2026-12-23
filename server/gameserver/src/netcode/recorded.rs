@@ -11,7 +11,7 @@ use crate::build::season3;
 use crate::game::input::{self, RelayOrigin};
 use crate::game::world::LOCAL_PLAYER;
 use crate::wire::compact::coder::counted;
-use crate::wire::compact::movement::{Action, TABLE};
+use crate::wire::compact::movement::TABLE;
 use crate::wire::{FrameReader, IdTable, Message as Frame, Reader, hex, lz4};
 
 /// What each UDP packet costs besides its content: IP, UDP and QUIC headers, and its share of acknowledgements.
@@ -381,76 +381,4 @@ fn records(bytes: &[u8]) -> Vec<(i64, crate::wire::compact::movement::Record, u8
         let (_, message, tails) = input::recorded(&Frame::parse(frame).unwrap().body).unwrap();
         message.records.into_iter().zip(tails).map(move |(record, tail)| (message.base, record, tail))
     }).collect()
-}
-
-/// Compares what a real client's game got and sent, as a test build of the client patch wrote down, with the server's
-/// log of the same match: `XD_LIVE` is the path of both files without `.trace` and `.ndjson`.
-#[test]
-#[ignore]
-fn live() {
-    let Some(path) = std::env::var_os("XD_LIVE").map(std::path::PathBuf::from) else { return };
-    let recording = read(&path.with_extension("ndjson"));
-    let trace = std::fs::read_to_string(path.with_extension("trace")).unwrap();
-    let (mut got, mut own) = (HashMap::<u32, Vec<Action>>::new(), Vec::new());
-    let mut records = HashMap::<u32, usize>::new();
-    let mut played = HashMap::<u32, i32>::new();
-    for line in trace.lines() {
-        let parts: Vec<&str> = line.split(' ').collect();
-        let [kind, _, content] = parts[..] else { continue };
-        let Ok(message) = hex::decode(content) else { continue };
-        match (kind, message[0]) {
-            ("r", 3) => {
-                let (entity, message, tails) = input::recorded(&message[1..]).unwrap();
-                // The game plays a record once it played the one its last byte points at; others pile up.
-                for (record, tail) in message.records.iter().zip(&tails) {
-                    let (sequence, back) = (record.state.sequence, i32::from(tail & 0x7f));
-                    let last = played.entry(entity).or_insert(sequence - back);
-                    // The next match creates its soldiers anew.
-                    if record.state.delta == 0 && sequence < *last - 256 { *last = sequence - back; }
-                    if sequence - back > *last || sequence <= *last || (record.state.delta != 0 && record.state.delta as i32 > back) {
-                        println!("stuck {entity} at {}: sequence {sequence}, {back} back, delta {}, played up to {last}", parts[1], record.state.delta);
-                    }
-                    *last = sequence.max(*last);
-                }
-                *records.entry(entity).or_default() += message.records.len();
-                got.entry(entity).or_default().extend(message.records.into_iter().flat_map(|record| record.actions));
-            }
-            ("s", 2) => own.push(message[1..].to_vec()),
-            _ => {}
-        }
-    }
-    let (mut sent, mut times, mut resets) = (HashMap::<u32, Vec<Action>>::new(), HashMap::<u32, Vec<f64>>::new(), HashMap::<u32, Vec<f64>>::new());
-    for event in &recording.sent {
-        match &event.item {
-            Item::Movement(movement) => for action in movement.message.records.iter().flat_map(|record| &record.actions) {
-                sent.entry(movement.entity).or_default().push(action.clone());
-                times.entry(movement.entity).or_default().push(event.at);
-            },
-            Item::Other(notes) => for note in notes { if let Note::Resets(soldier) | Note::Creates(soldier, _) = note { resets.entry(*soldier).or_default().push(event.at); } },
-            Item::Ack(..) => {}
-        }
-    }
-    let (mut all, mut missing, mut extra) = (0, 0, 0);
-    for (entity, sent) in &sent {
-        let got = got.remove(entity).unwrap_or_default();
-        all += sent.len();
-        // Both in order: walk through them, and look a little ahead after a difference.
-        let (mut a, mut b) = (0, 0);
-        while a < sent.len() && b < got.len() {
-            if sent[a] == got[b] { a += 1; b += 1; continue; }
-            let skip = (1..200).find_map(|skip| (0..=skip).find(|x| sent.get(a + x).is_some_and(|one| got.get(b + skip - x) == Some(one))).map(|x| (x, skip - x)));
-            let (x, y) = skip.unwrap_or((1, 1));
-            let before = |at: usize| resets.get(entity).and_then(|resets| resets.iter().find(|reset| **reset >= times[entity][at])).map_or(-1., |reset| reset - times[entity][at]);
-            println!("soldier {entity}: {x} missing at {a} of {}, {y} not sent, sent at {:.0?}, this many ms before a respawn: {:.0?}", sent.len(), (a..a + x).map(|at| times[entity][at]).collect::<Vec<_>>(), (a..a + x).map(before).collect::<Vec<_>>());
-            (a, b, missing, extra) = (a + x, b + y, missing + x, extra + y);
-        }
-        if a < sent.len() { println!("soldier {entity}: the last {} of {} missing", sent.len() - a, sent.len()); }
-        (missing, extra) = (missing + sent.len() - a, extra + got.len() - b);
-    }
-    let server: std::collections::HashSet<Vec<u8>> = recording.input.iter().filter_map(|(_, bytes)| batch(&Frame::parse(bytes).unwrap().body))
-        .map(|message| [&message.records[0].state.sequence.to_le_bytes()[..], message.records[0].actions.first().map_or(&[][..], |action| &action.bytes)].concat()).collect();
-    let mine: Vec<Vec<u8>> = own.iter().filter_map(|body| batch(body)).filter(|message| message.records[0].actions.first().is_some_and(|list| list.bytes != [0]))
-        .map(|message| [&message.records[0].state.sequence.to_le_bytes()[..], &message.records[0].actions[0].bytes].concat()).collect();
-    println!("{}: {} records, {all} actions sent, {missing} never arrived, {extra} not sent; own batches with actions {}, {} not at the server",
-        path.display(), records.values().sum::<usize>(), mine.len(), mine.iter().filter(|one| !server.contains(*one)).count());
 }

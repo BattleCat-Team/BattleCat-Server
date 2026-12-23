@@ -22,7 +22,6 @@ test("player and weapon XP curves match game assets", () => {
   assert.equal(playerLevelFromXp(5000), 2);
   assert.equal(playerLevelFromXp(11000), 3);
 
-  // WeaponXP: flat 1500 per level
   assert.equal(weaponLevelFromXp(0), 1);
   assert.equal(weaponLevelFromXp(1499), 1);
   assert.equal(weaponLevelFromXp(1500), 2);
@@ -138,25 +137,21 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     prog.grantWeaponXp(user.id, m4a1, 3000);
     assert.equal(prog.get(user.id).weapons[m4a1].level, 3);
 
-    // Reset single weapon
     let after = prog.reset(user.id, `weapons:${acr}`);
     assert.equal(after.weapons[acr], undefined);
     assert.equal(after.weapons[m4a1].level, 3);
     assert.equal(after.level, 2);
 
-    // Reset player level only
     after = prog.reset(user.id, "player");
     assert.equal(after.level, 1);
     assert.equal(after.xp, 0);
     assert.equal(after.weapons[m4a1].level, 3);
     assert.equal(after.statHistory.length, 2);
 
-    // Reset badges only
     after = prog.reset(user.id, "badges");
     assert.deepEqual(after.stats, {});
     assert.equal(after.weapons[m4a1].level, 3);
 
-    // Reset all
     after = prog.reset(user.id, "all");
     assert.equal(after.level, 1);
     assert.deepEqual(after.weapons, {});

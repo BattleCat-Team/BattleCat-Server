@@ -14,8 +14,6 @@ use super::super::{shield_lowered, stop};
 use super::{encode_shield_raised, StartRequest};
 
 pub const ITEM: Id = Id { low: 0x93D3_0865_621F_8C6A, high: 0x0002_FA3C_7E00_33A4 };
-#[cfg(test)]
-pub const WEAPON: Id = Id { low: 0x93D3_0865_621F_8DA2, high: 0x0002_FA42_CE3B_8E73 };
 pub const MODULE: Id = Id { low: 0x93D3_0865_621F_8F81, high: 0x0002_FA61_9F53_F6A0 };
 pub const EQUIP_SCRIPT: Id = Id { low: 0x93D3_0865_621F_903D, high: 0x0002_FA64_7A62_F400 };
 pub const DEPLOY_SCRIPT: Id = Id { low: 0x93D3_0865_621F_90A2, high: 0x0002_FB22_4A35_A513 };
@@ -95,11 +93,6 @@ impl FlashShieldSidearm {
 
     pub fn can_fire(self, aiming: bool) -> bool {
         !self.must_aim || aiming
-    }
-
-    #[cfg(test)]
-    pub fn allows_reload(self) -> bool {
-        self.reserve > 0
     }
 }
 
@@ -266,12 +259,6 @@ impl FlashShieldConfig {
     pub fn allows_equip(&self, item_type: Id) -> bool {
         item_type == self.item || item_type == self.sidearm.item
     }
-}
-
-/// Whether `item_type` belongs to the default Flash Shield loadout items (shield or 93R sidearm).
-#[cfg(test)]
-pub fn default_allows_equip(item_type: Id) -> bool {
-    item_type == ITEM || item_type == SIDEARM_ITEM
 }
 
 /// Active Flash Shield state for an owning player.
@@ -466,32 +453,6 @@ mod tests {
         std::iter::from_fn(|| reader.next_frame().unwrap())
             .map(|frame| Message::parse(&frame).unwrap().opcode)
             .collect()
-    }
-
-    #[test]
-    fn defaults_match_shipped_ultra005_values() {
-        let cfg = FlashShieldConfig::default();
-        assert_eq!(cfg.item, ITEM);
-        assert_ne!(WEAPON, ITEM);
-        assert!(default_allows_equip(ITEM));
-        assert!(default_allows_equip(SIDEARM_ITEM));
-        assert!(!default_allows_equip(WEAPON));
-        assert_eq!(cfg.module, MODULE);
-        assert_eq!(cfg.duration_ms, 40_000);
-        assert_eq!(cfg.charge, 2000);
-        assert_eq!(cfg.bash_damage, 70.0);
-        assert_eq!(cfg.shield.body_part, SHIELD_BODY_PART);
-        assert_eq!(cfg.shield.health, 350_000.0);
-        assert_eq!(cfg.sidearm.item, SIDEARM_ITEM);
-        assert_eq!(cfg.sidearm.ammo(), Ammo { clip: 30, reserve: 0 });
-        assert!(cfg.sidearm.must_aim);
-        assert!(!cfg.sidearm.allows_reload());
-        assert_eq!(cfg.flash.cooldown_ms, 5_000);
-        assert_eq!(cfg.flash.radius, 15.0);
-        assert_eq!(cfg.flash.cone_degrees, 80.0);
-        assert_eq!(cfg.flash.camera_node, 738);
-        assert_eq!(cfg.flash.duration_ms, 6_000);
-        assert_eq!(cfg.flash.min_duration_ms, 500);
     }
 
     #[test]

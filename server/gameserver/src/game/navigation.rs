@@ -202,7 +202,6 @@ pub enum Leg {
 }
 
 impl Leg {
-    /// Where the leg ends.
     pub fn end(&self) -> Point {
         match self {
             Leg::Walk(point) => *point,

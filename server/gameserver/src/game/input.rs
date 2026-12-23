@@ -1479,86 +1479,75 @@ mod tests {
 
 }
 
+/// Debug aids that decode what clients sent, from a session's log: `BATTLECAT_SCAN_LOG=<gameserver.ndjson>`, and
+/// `BATTLECAT_SCAN_CONN=<conn>` for those that follow one client. Run with `--ignored --nocapture`.
 #[cfg(test)]
 mod log_scan {
     use super::*;
-    use crate::game::world::LOCAL_PLAYER;
-    use crate::wire::Message;
-
-    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints the throws a client sent.
-    #[test]
-    #[ignore]
-    fn print_logged_throws() {
-        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
-        let conn: u64 = conn.parse().unwrap();
-        let mut latest = None;
-        for line in std::fs::read_to_string(path).unwrap().lines() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
-            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
-            let Ok(message) = Message::parse(&frame) else { continue };
-            match decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
-                Ok(batch) => {
-                    for throw in &batch.throws { eprintln!("{} {:?} objects {:?} item {:?} counter {} started {} input {} fuse {}", value["utc"], throw.end, throw.object_ids, throw.item, throw.counter, throw.started_at, throw.input_clock, throw.fuse_ms); eprintln!("FIELDS {:?}", throw.echo); }
-                    for dash in &batch.dashes { eprintln!("{} DASH {dash:?}", value["utc"]); }
-                    if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
-                }
-                Err(error) => eprintln!("{} undecoded: {error:#}", value["utc"]),
-            }
-        }
-    }
-
-    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> prints player navigation actions (mantles).
-    #[test]
-    #[ignore]
-    fn print_logged_mantles() {
-        let (Ok(path), Ok(conn)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN")) else { return };
-        let conn: u64 = conn.parse().unwrap();
-        let mut latest = None;
-        for line in std::fs::read_to_string(path).unwrap().lines() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
-            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
-            let Ok(message) = Message::parse(&frame) else { continue };
-            if let Ok(batch) = decode(crate::build::season3(), &message.body, LOCAL_PLAYER, latest) {
-                for nav in &batch.navigation_actions {
-                    if nav.kind == 14 {
-                        eprintln!("{} NAV kind={} echo={:?}", value["utc"], nav.kind, nav.echo);
-                    }
-                }
-                if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod shot_scan {
-    use super::*;
+    use crate::build::season3;
     use crate::game::collision::{self, Query};
+    use crate::game::skills::{ObjectRequest, StartRequest};
     use crate::game::world::LOCAL_PLAYER;
     use crate::wire::Message;
+    use serde_json::Value;
 
-    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> BATTLECAT_SCAN_CONN=<conn> BATTLECAT_SCAN_MAP=<map key>
-    /// prints each hit a client reported whose segment the map's collision blocks for shots or sight, and where.
-    #[test]
-    #[ignore]
-    fn print_logged_shot_blocks() {
-        let (Ok(path), Ok(conn), Ok(key)) = (std::env::var("BATTLECAT_SCAN_LOG"), std::env::var("BATTLECAT_SCAN_CONN"),
-            std::env::var("BATTLECAT_SCAN_MAP")) else { return };
-        let _ = collision::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let build = crate::build::season3();
-        let map = build.matchmaking.maps.iter().find(|map| map.key == key).unwrap();
-        let collision = collision::for_map(build, map, 0).unwrap();
-        let conn: u64 = conn.parse().unwrap();
-        let (mut latest, mut hits, mut blocked) = (None, 0, 0);
-        for line in std::fs::read_to_string(path).unwrap().lines() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            if value["event"] != "client-event" || value["conn"].as_u64() != Some(conn) || value["delimiter"] != 2 { continue; }
+    fn events(delimiter: u16) -> impl Iterator<Item = (Value, Message)> {
+        let log = std::env::var("BATTLECAT_SCAN_LOG").expect("BATTLECAT_SCAN_LOG");
+        let events: Vec<_> = std::fs::read_to_string(log).unwrap().lines().filter_map(|line| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            if value["event"] != "client-event" || value["delimiter"] != delimiter { return None; }
             let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
-            let Ok(message) = Message::parse(&frame) else { continue };
-            let Ok(batch) = decode(build, &message.body, LOCAL_PLAYER, latest) else { continue };
-            if let Some(newest) = batch.newest(latest) { latest = Some(newest); }
+            Some((value, Message::parse(&frame).ok()?))
+        }).collect();
+        events.into_iter()
+    }
+
+    /// The input batches of the followed client, with the time each arrived.
+    fn batches() -> impl Iterator<Item = (Value, Batch)> {
+        let conn: u64 = std::env::var("BATTLECAT_SCAN_CONN").expect("BATTLECAT_SCAN_CONN").parse().unwrap();
+        let mut latest = None;
+        events(2).filter(move |(value, _)| value["conn"] == conn).filter_map(move |(value, message)| {
+            let utc = value["utc"].clone();
+            match decode(season3(), &message.body, LOCAL_PLAYER, latest) {
+                Ok(batch) => {
+                    latest = batch.newest(latest).or(latest);
+                    Some((utc, batch))
+                }
+                Err(error) => { eprintln!("{utc} undecoded: {error:#}"); None }
+            }
+        })
+    }
+
+    #[test]
+    #[ignore = "reads a session log"]
+    fn print_logged_throws() {
+        for (utc, batch) in batches() {
+            for throw in &batch.throws {
+                eprintln!("{utc} {:?} objects {:?} item {:?} counter {} started {} input {} fuse {}", throw.end, throw.object_ids, throw.item, throw.counter, throw.started_at, throw.input_clock, throw.fuse_ms);
+                eprintln!("FIELDS {:?}", throw.echo);
+            }
+            for dash in &batch.dashes { eprintln!("{utc} DASH {dash:?}"); }
+        }
+    }
+
+    #[test]
+    #[ignore = "reads a session log"]
+    fn print_logged_mantles() {
+        for (utc, batch) in batches() {
+            for action in batch.navigation_actions.iter().filter(|action| action.kind == 14) { eprintln!("{utc} NAV echo={:?}", action.echo); }
+        }
+    }
+
+    /// Each hit whose segment the collision of `BATTLECAT_SCAN_MAP=<map key>` blocks for shots or sight, and where.
+    #[test]
+    #[ignore = "reads a session log"]
+    fn print_logged_shot_blocks() {
+        let key = std::env::var("BATTLECAT_SCAN_MAP").expect("BATTLECAT_SCAN_MAP");
+        let _ = collision::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
+        let map = season3().matchmaking.maps.iter().find(|map| map.key == key).unwrap();
+        let collision = collision::for_map(season3(), map, 0).unwrap();
+        let (mut hits, mut blocked) = (0, 0);
+        for (utc, batch) in batches() {
             for (origin, impact) in batch.weapon_actions.iter().flat_map(|action| &action.rays)
                 .filter_map(|ray| Some((ray.origin?, &ray.hits))).flat_map(|(origin, hits)| hits.iter().map(move |hit| (origin, hit.impact))) {
                 hits += 1;
@@ -1566,55 +1555,31 @@ mod shot_scan {
                 let along = |t: f32| -> [f32; 3] { std::array::from_fn(|axis| origin[axis] + (impact[axis] - origin[axis]) * t) };
                 // The server's own clearances at both ends (`instance::shot_violation`).
                 let (from, to) = (along(0.1 / range), along((range - 0.3) / range));
-                let [shot, sight] = [Query::Shot, Query::Sight].map(|query| collision.blocked_beyond_panes(from, to, query));
-                if shot || sight {
+                let [shot, sight] = [Query::Shot, Query::Sight].map(|query| collision.blocked_beyond_panes(from, to, query)
+                    .then(|| collision.impact(from, to, query)));
+                if shot.is_some() || sight.is_some() {
                     blocked += 1;
-                    eprintln!("{} origin {origin:?} impact {impact:?} range {range:.1} shot {:?} sight {:?}", value["utc"],
-                        shot.then(|| collision.impact(from, to, Query::Shot)).flatten(), sight.then(|| collision.impact(from, to, Query::Sight)).flatten());
+                    eprintln!("{utc} origin {origin:?} impact {impact:?} range {range:.1} shot {:?} sight {:?}", shot.flatten(), sight.flatten());
                 }
             }
         }
         eprintln!("{blocked} of {hits} reported hits blocked");
     }
-}
 
-#[cfg(test)]
-mod object_scan {
-    use crate::wire::Message;
-
-    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints the skill object requests clients sent.
     #[test]
-    #[ignore]
+    #[ignore = "reads a session log"]
     fn print_logged_object_requests() {
-        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
-        let build = crate::build::season3();
-        for line in std::fs::read_to_string(path).unwrap().lines() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_object_request)) { continue; }
-            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
-            let message = Message::parse(&frame).unwrap();
-            let actor = crate::game::skills::ObjectRequest::actor(build, &message.body).unwrap();
-            eprintln!("{} {:?}", value["utc"], crate::game::skills::ObjectRequest::parse(build, &message.body, actor));
+        for (value, message) in events(season3().events.skill_object_request) {
+            let actor = ObjectRequest::actor(season3(), &message.body).unwrap();
+            eprintln!("{} {:?}", value["utc"], ObjectRequest::parse(season3(), &message.body, actor));
         }
     }
-}
 
-#[cfg(test)]
-mod start_scan {
-    use crate::wire::Message;
-
-    /// Debug aid: BATTLECAT_SCAN_LOG=<gameserver.ndjson> prints skill start requests with their argument texts.
     #[test]
-    #[ignore]
+    #[ignore = "reads a session log"]
     fn print_logged_skill_starts() {
-        let Ok(path) = std::env::var("BATTLECAT_SCAN_LOG") else { return };
-        let build = crate::build::season3();
-        for line in std::fs::read_to_string(path).unwrap().lines() {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            if value["event"] != "client-event" || value["delimiter"].as_u64() != Some(u64::from(build.events.skill_start)) { continue; }
-            let frame = crate::wire::hex::decode(value["hex"].as_str().unwrap()).unwrap();
-            let message = Message::parse(&frame).unwrap();
-            match crate::game::skills::StartRequest::parse(&message.body, crate::game::world::LOCAL_PLAYER) {
+        for (value, message) in events(season3().events.skill_start) {
+            match StartRequest::parse(&message.body, LOCAL_PLAYER) {
                 Ok(request) => {
                     eprintln!("{} conn={} script={} flags={}", value["utc"], value["conn"], request.scripts[0].to_guid(), request.flags);
                     for argument in &request.arguments { eprintln!("   {}: {}", argument.type_name, argument.text); }

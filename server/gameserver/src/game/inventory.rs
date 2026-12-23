@@ -32,7 +32,6 @@ const ABILITY_SLOT: i32 = 3;
 const ULTIMATE_SLOT: i32 = 4;
 /// InventoryItemPouchType for skill weapons; pouch 0 rejects these items.
 pub(super) const SKILL_POUCH: i32 = 5;
-/// Equipped slot for the throwable gadget.
 const GADGET_SLOT: i32 = 5;
 /// Native `SignatureWeaponSlot` (6) where Ultimate sidearms like the Flash Shield 93R live.
 const SIGNATURE_SLOT: i32 = 6;
@@ -1809,7 +1808,7 @@ mod tests {
         let mut inventory = armed();
         let mut action = shot();
         let start = inventory.weapon(action.item).unwrap().0;
-        // The clips an M4A1 reported at 160 ms (2026-12-22): seven of these twelve hits were dropped.
+        // The clips an M4A1 reported at 160 ms.
         let reported = [33, 32, 33, 32, 31, 31, 30, 30, 30, 29, 28, 29];
         for (counter, clip) in reported.into_iter().enumerate() {
             let before = inventory.weapon(action.item).unwrap().0;

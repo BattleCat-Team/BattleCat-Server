@@ -45,7 +45,6 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
 
     const pathname = url.pathname;
 
-    // POST /revival/v1/federation/heartbeat
     if (method === "POST" && pathname === "/revival/v1/federation/heartbeat") {
       const payload = parseJson(body);
       if (!payload) return { status: 400, body: { error: "invalid_json" } };
@@ -69,7 +68,6 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       };
     }
 
-    // POST /revival/v1/federation/sessions/verify
     if (method === "POST" && pathname === "/revival/v1/federation/sessions/verify") {
       const payload = parseJson(body);
       if (!payload || !payload.sessionId || !payload.profileId || !payload.appBuildId) {
@@ -98,7 +96,6 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       }
     }
 
-    // POST /revival/v1/federation/matches/start
     if (method === "POST" && pathname === "/revival/v1/federation/matches/start") {
       const payload = parseJson(body);
       if (!payload || !payload.matchId) return { status: 400, body: { error: "missing_match_id" } };
@@ -110,7 +107,6 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       return { status: 200, body: { ok: true, matchId: nonce.matchId, startedAt: nonce.startedAt } };
     }
 
-    // POST /revival/v1/federation/matches/report
     if (method === "POST" && pathname === "/revival/v1/federation/matches/report") {
       if (!node.allowRanked) {
         return { status: 403, body: { error: "node_unranked", message: "This node is not allowed to submit progression." } };

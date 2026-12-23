@@ -306,44 +306,20 @@ test("late joining fills open bot slots on the smaller team, supports parties, a
   assert.equal(f.allocator.canLateJoin(f.allocator.running.get(match.id)), false);
 });
 
-test("Escort is playable with its own objectives on Jorvik", () => {
-  const f = setup();
-  f.join();
-  f.join();
-  f.maker.edit(f.lobby.id, "escort", "jorvik", 12);
-  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
-  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
-  assert(catalog.maps.find(map => map.key === "jorvik").playable.includes("escort"));
-  const match = f.allocator.start(f.lobby.id);
-  assert.equal(match.mode, "escort");
-  assert.equal(match.map, "jorvik");
-});
-
-test("Occupy is playable with its own objectives on Air & Space", () => {
-  const f = setup();
-  f.join();
-  f.join();
-  f.maker.edit(f.lobby.id, "occupy", "air-space", 12);
-  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
-  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
-  assert(catalog.maps.find(map => map.key === "air-space").playable.includes("occupy"));
-  const match = f.allocator.start(f.lobby.id);
-  assert.equal(match.mode, "occupy");
-  assert.equal(match.map, "air-space");
-});
-
-test("Hot Shot is playable on Arena", () => {
-  const f = setup();
-  f.join();
-  f.join();
-  f.maker.edit(f.lobby.id, "hot-shot", "arena", 12);
-  f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
-  const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
-  assert(catalog.maps.find(map => map.key === "arena").playable.includes("hot-shot"));
-  const match = f.allocator.start(f.lobby.id);
-  assert.equal(match.mode, "hot-shot");
-  assert.equal(match.map, "arena");
-});
+for (const [mode, map] of [["escort", "jorvik"], ["occupy", "air-space"], ["hot-shot", "arena"]]) {
+  test(`${mode} is playable on ${map}`, () => {
+    const f = setup();
+    f.join();
+    f.join();
+    f.maker.edit(f.lobby.id, mode, map, 12);
+    f.lobby.ballot.pin(f.lobby.ballot.choices[0]);
+    const catalog = f.maker.snapshot().catalogs.find(c => c.build === "main_1963");
+    assert(catalog.maps.find(entry => entry.key === map).playable.includes(mode));
+    const match = f.allocator.start(f.lobby.id);
+    assert.equal(match.mode, mode);
+    assert.equal(match.map, map);
+  });
+}
 
 test("match leases track gameplay, reject foreign reports and release empty or abandoned matches", () => {
   const f = setup(), a = f.join(), b = f.join();

@@ -38,8 +38,6 @@ class Hosts {
     return peer?.connected && peer.build === build ? peer : null;
   }
 
-  // ---- election -----------------------------------------------------------------------------------------
-
   signature(lobby) { return [lobby.map, lobby.mode, ...[...lobby.members.keys()].sort()].join("|"); }
 
   eligible(lobby, members) {
@@ -151,8 +149,6 @@ class Hosts {
     for (const [profile, path] of election.route) if (!profiles.has(profile)) { election.route.delete(profile); this.paths.close(path); }
     election.signature = this.signature(lobby);
   }
-
-  // ---- running matches ------------------------------------------------------------------------------------
 
   /// The host of a lobby whose election is over; throws otherwise.
   chosen(lobby) {
@@ -276,8 +272,6 @@ class Hosts {
       .sort((a, b) => b.accounts.get(profile).joinedAt - a.accounts.get(profile).joinedAt)[0] ?? null;
   }
 
-  // ---- experience -------------------------------------------------------------------------------------------
-
   account(hosted, profile) {
     if (!hosted.accounts.has(profile)) hosted.accounts.set(profile, this.guard.account());
     return hosted.accounts.get(profile);
@@ -310,8 +304,6 @@ class Hosts {
         .catch(error => this.log("peer-progress-failed", { match: hosted.id, profile, message: error.message }));
     }
   }
-
-  // ---- upkeep -------------------------------------------------------------------------------------------------
 
   tick(lobbies) {
     for (const id of this.elections.keys()) if (!lobbies.has(id)) this.discard(id);

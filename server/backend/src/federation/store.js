@@ -85,7 +85,6 @@ export async function createFederationStore({ directory, federation, logger }) {
   const redis = federation.role === "central" ? await connectRedis(federation.redisUrl, logger) : null;
   const mongo = federation.role === "central" ? await connectMongo(federation.mongoUrl, federation.mongoDatabase, logger) : null;
 
-  // Hydrate federation_nodes from MongoDB if MongoDB is configured.
   if (mongo) {
     const remoteNodes = await mongo.db.collection("nodes").find({}).toArray();
     const upsertNode = db.prepare(`
