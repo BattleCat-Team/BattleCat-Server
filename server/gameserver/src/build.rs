@@ -199,6 +199,13 @@ pub struct Events {
     /// Game mode tracked entities (S3 489, `BCShared_PvPGameModeTrackedEntityNetworkEvent`): the payload and who
     /// stands at it.
     pub tracked_entities: Option<u16>,
+    /// The preset loadouts and the factions the selection offers (S3 478 and 464).
+    pub loadout_rules: Option<u16>,
+    pub faction_rules: Option<u16>,
+    /// How many players of a team may choose each ability (S3 466). The client adds every one it receives.
+    pub ability_limits: Option<u16>,
+    /// Whether an agent may use its ability (S3 10).
+    pub ability_usage: Option<u16>,
     /// The game mode's tracked path (S3 490, `BCShared_PvPGameModeTrackedPathNetworkEvent`).
     pub tracked_path: Option<u16>,
     /// Puts an NPC on a baked spline (S3 398, `RShared_NPCSplineNetworkEvent`), changes its speed (399) or its
@@ -567,6 +574,13 @@ pub struct MatchCatalog {
     pub playlists: Vec<MatchPreset>,
 }
 
+impl MatchCatalog {
+    /// A native mode, or the variant of it.
+    pub fn mode(&self, id: Id, variant: i32) -> Option<&MatchMode> {
+        self.modes.iter().find(|mode| mode.id == id && mode.variant_type == variant)
+    }
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchPreset {
@@ -596,7 +610,17 @@ pub struct MatchMode {
     pub icon_sprite: Option<String>,
     pub large_icon_sprite: Option<String>,
     pub native_type: i32,
+    /// `PvPGameModeVariantType`; 0 for the mode itself. A variant shares its base mode's `id` and native type.
+    #[serde(default)]
+    pub variant_type: i32,
+    /// The key of the mode a variant plays on: its spawns and challenges.
+    #[serde(default)]
+    pub base: Option<String>,
     pub rules: Option<MatchRules>,
+}
+
+impl MatchMode {
+    pub fn base(&self) -> &str { self.base.as_deref().unwrap_or(&self.key) }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -656,6 +680,15 @@ pub struct MatchRules {
     /// Bomb! (`scr_pvp_gm_017`): the attackers plant a detonator that the defenders defuse, with one life per round.
     #[serde(default)]
     pub bomb: Option<BombRules>,
+    /// The attackers of a one-life mode change once, after this many rounds; without it they change every round.
+    #[serde(default)]
+    pub swap_after: Option<i32>,
+    /// What each round allows, in play order; a match longer than the list repeats its last entry.
+    #[serde(default)]
+    pub round_rules: Vec<RoundRules>,
+    /// `FactionSkill_RANKED`: each ability only once in a team.
+    #[serde(default)]
+    pub unique_abilities: bool,
     /// The mode's entries of `ultimate_settings.juice`, where they replace the build's.
     #[serde(default)]
     pub ultimate_charge: Option<UltimateCharge>,
@@ -666,6 +699,25 @@ impl MatchRules {
     pub fn one_life(&self) -> bool {
         self.elimination_draws.is_some() || self.bomb.is_some()
     }
+}
+
+/// `game_mode_rules.juice`: what soldiers may use in a round.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoundRules {
+    /// The preset loadouts to choose from; empty for the player's own choice.
+    #[serde(default)]
+    pub loadouts: Vec<Id>,
+    /// `SkillsAvailable` off: no abilities, but ultras stay.
+    #[serde(default)]
+    pub no_abilities: bool,
+    /// The factions the attackers and the defenders may play; empty for all.
+    #[serde(default)]
+    pub factions: [Vec<i32>; 2],
+}
+
+impl RoundRules {
+    pub fn factions_of(&self, attacks: bool) -> &[i32] { &self.factions[usize::from(!attacks)] }
 }
 
 /// `scr_pvp_gm_017`, its phase attributes and `gm017_hold_interaction_setting`.
@@ -683,6 +735,28 @@ pub struct BombRules {
     /// Ultra charge for a kill near a terminal, and how near that is (`NearGM017ObjectiveDistance`).
     pub near_kill_charge: i32,
     pub near_kill_radius: f32,
+    /// The `DynamicPropSpawnInfo` of the terminals and the detonator.
+    pub terminal_prop: String,
+    pub detonator_prop: String,
+    /// `ultimate_settings.juice` "Survival": Ultra charge for every interval alive.
+    #[serde(default)]
+    pub survival_charge: i32,
+    /// Defuse: Ultra charge for dying.
+    #[serde(default)]
+    pub death_charge: i32,
+    #[serde(default)]
+    pub ultra_pickups: Option<UltraPickupRules>,
+}
+
+/// Defuse's Ultra pickups (`scr_pvp_pick_up_manager`), collected by holding an interaction.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UltraPickupRules {
+    pub prop: String,
+    pub hold_ms: u64,
+    pub charge: i32,
+    /// How many appear in each round, each in another sector of the map.
+    pub per_round: Vec<usize>,
 }
 
 /// `scr_pvp_gm_012` and its `pvp_gamemodes_dictionnary` HotShot attributes.
@@ -691,6 +765,9 @@ pub struct BombRules {
 pub struct HotShotRules {
     /// The `DynamicPropSpawnInfo` of a bounty, which `HotShot_TokenProp` selects.
     pub bounty_prop: String,
+    /// Lum Hunt: bounties that lie in the world for either team.
+    #[serde(default)]
+    pub lums: Option<LumRules>,
     /// `HotShot_ValueForStandardToken`: team score of an enemy bounty.
     pub bounty_value: i32,
     /// `GM012_HVTMultiplier`: the Hot Shot's pickups score this many times the bounty value.
@@ -709,6 +786,62 @@ pub struct HotShotRules {
     pub status: crate::content::SelfStatus,
     /// Network IDs of the replicated `_bc_metadata.juice` variables the mode sets.
     pub metadata: HotShotMetadata,
+}
+
+/// `scr_pvp_gm_012_inworldspawning`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LumRules {
+    pub prop: String,
+    pub value: i32,
+    /// A collected lum returns to its place after this long.
+    pub respawn_ms: u64,
+    #[serde(default)]
+    pub power_ups: Option<PowerUpRules>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PowerUpKind { Health, Weapon }
+
+/// The status effects `GM012V002_01` (health) and `GM012V002_02` (weapon) and the props that give them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PowerUpRules {
+    pub health_prop: String,
+    pub weapon_prop: String,
+    pub radius: f32,
+    /// When a power-up first appears, and returns after it was collected.
+    pub respawn_ms: u64,
+    /// `GM012V002_01_Duration_Final`, which no game file defines (server policy).
+    pub duration_ms: u64,
+    pub health_status: crate::content::SelfStatus,
+    pub weapon_status: crate::content::SelfStatus,
+    /// Added to the maximum health, which fills at once.
+    pub extra_health: crate::content::HealthBonus,
+    /// `WeaponDamageModBonus` and `WeaponRPMModBonus`.
+    pub weapon_damage: f32,
+    pub weapon_rpm: f32,
+}
+
+impl PowerUpRules {
+    pub fn prop(&self, kind: PowerUpKind) -> &str {
+        match kind { PowerUpKind::Health => &self.health_prop, PowerUpKind::Weapon => &self.weapon_prop }
+    }
+
+    pub fn status(&self, kind: PowerUpKind) -> crate::content::SelfStatus {
+        match kind { PowerUpKind::Health => self.health_status, PowerUpKind::Weapon => self.weapon_status }
+    }
+
+    pub fn weapon_bonus(&self) -> CombatBonus {
+        CombatBonus { damage: self.weapon_damage, rpm: self.weapon_rpm, ..CombatBonus::default() }
+    }
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct PowerUpPlace {
+    pub kind: PowerUpKind,
+    pub position: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -799,6 +932,12 @@ pub struct MapLoading {
     pub team_elimination: Option<TeamElimination>,
     /// The `scr_pvp_gm_017` root's terminals and detonator.
     pub bomb: Option<BombSites>,
+    /// Lum Hunt: the places of the lums (`BCGameModeTokenSpawnLocation` type `Token`).
+    #[serde(default)]
+    pub lums: Vec<[f32; 3]>,
+    /// Lum Hunt: the places of the types `HealthPowerUp` and `PowerUp`.
+    #[serde(default)]
+    pub power_ups: Vec<PowerUpPlace>,
     /// The capture points `scr_pvp_dom` registers.
     pub domination: Option<Domination>,
     /// The rotating hills of the map's `scr_pvp_HDP` root.
@@ -980,6 +1119,13 @@ pub struct TeamElimination {
 pub struct BombSites {
     pub terminals: [Terminal; 2],
     pub detonator: [f32; 3],
+    /// Defuse: the `vfx_gm_020_spawn_barrier_plane_1m` props that close both spawns until play starts
+    /// (`scr_pvp_warmup_zone` pin 113).
+    #[serde(default)]
+    pub gates: Vec<Id>,
+    /// Defuse: the places of the Ultra pickups in each sector (`scr_pvp_pick_up_manager` pins 105 to 107).
+    #[serde(default)]
+    pub ultra_sectors: Vec<Vec<[f32; 3]>>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -1310,13 +1456,27 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                         && rules.occupy.is_none() && rules.kill_score == 0 && hot_shot.bounty_value > 0
                         && hot_shot.hot_shot_multiplier > 0 && (1..=5).contains(&hot_shot.player_bounties)
                         && (1..=5).contains(&hot_shot.hot_shot_bounties) && hot_shot.hot_shot_streak > 0
-                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty())
+                        && hot_shot.pickup_charge >= 0 && !hot_shot.bounty_prop.is_empty()
+                        && hot_shot.lums.as_ref().and_then(|lums| lums.power_ups.as_ref()).is_none_or(|power_ups| power_ups.radius > 0.
+                            && (1..=power_ups.respawn_ms).contains(&power_ups.duration_ms) && power_ups.extra_health.amount > 0
+                            && power_ups.weapon_damage >= 0. && power_ups.weapon_rpm >= 0.))
                     && rules.bomb.as_ref().is_none_or(|bomb| !rules.attack_defend && rules.elimination_draws.is_none()
                         && rules.kill_score == 0 && bomb.fuse_ms > bomb.defuse_ms && bomb.plant_ms > 0 && bomb.defuse_ms > 0
-                        && bomb.pickup_radius > 0. && bomb.near_kill_radius >= 0.),
+                        && bomb.pickup_radius > 0. && bomb.near_kill_radius >= 0. && bomb.survival_charge >= 0
+                        && bomb.death_charge >= 0 && bomb.ultra_pickups.as_ref().is_none_or(|ultra| !ultra.prop.is_empty() && ultra.hold_ms > 0
+                            && ultra.charge > 0 && ultra.per_round.len() == rules.rounds as usize)
+                        && !bomb.terminal_prop.is_empty() && !bomb.detonator_prop.is_empty())
+                    && rules.swap_after.is_none_or(|rounds| rules.bomb.is_some() && (1..rules.rounds).contains(&rounds))
+                    && rules.round_rules.iter().flat_map(|round| round.factions.iter().flatten())
+                        .all(|&faction| (0..build.layout.faction_none).contains(&faction)),
                     "invalid reconstructed match rules in {}", path.display());
             }
         }
+        anyhow::ensure!(build.matchmaking.modes.iter().all(|mode| match &mode.base {
+                Some(base) => mode.variant_type > 0 && build.matchmaking.modes.iter().any(|other| &other.key == base
+                    && other.base.is_none() && other.id == mode.id && other.native_type == mode.native_type),
+                None => mode.variant_type == 0,
+            }), "invalid game mode variant in {}", path.display());
         let mut maps = std::collections::HashSet::new();
         for map in &build.matchmaking.maps {
             anyhow::ensure!(!map.key.is_empty() && !map.name.is_empty() && map.id != Id::NULL

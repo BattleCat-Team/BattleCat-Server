@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createAvatars, providerAvatar } from "../src/avatars.js";
 
-const PNG = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(40, 1)]);
+const PNG = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(40)]);
 const JPEG = Buffer.concat([Buffer.from("ffd8ffe0", "hex"), Buffer.alloc(40, 2)]);
 const DISCORD = "11111111-1111-4111-8111-111111111111", STEAM = "22222222-2222-4222-8222-222222222222", NONE = "33333333-3333-4333-8333-333333333333";
 const path = profile => `/${profile}/default_146_146.png`;

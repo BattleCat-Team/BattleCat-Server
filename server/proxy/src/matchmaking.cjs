@@ -229,7 +229,7 @@ class Matchmaking {
           if (lobby.definition.items.length >= 256) throw Error("Playlist item limit reached");
           choice.itemIndex = lobby.definition.items.length;
           const name = this.catalog(lobby.build).maps.find(m => m.key === map).name;
-          lobby.definition.items.push({ map: choice.mapId, mode: choice.modeId, name });
+          lobby.definition.items.push({ map: choice.mapId, mode: choice.modeId, variant: choice.variant, name });
           lobby.ballot.pool.push(choice);
         } else { lobby.ballot = new Ballot([choice], [choice], this.choose); }
       }
@@ -278,7 +278,10 @@ class Matchmaking {
     const catalog = this.catalog(build);
     const hosts = map => any ? (isDisabled(catalog, "maps", map.key) ? [] : map.modes.filter(mode => !isDisabled(catalog, "modes", mode))) : playableModes(catalog, map);
     return maps.flatMap(map => modes.filter(mode => hosts(catalog.maps.find(m => m.key === map)).includes(mode))
-      .map(mode => ({ map, mode, random: false, mapId: catalog.maps.find(m => m.key === map).id, modeId: catalog.modes.find(m => m.key === mode).id })))
+      .map(key => {
+        const mode = catalog.modes.find(m => m.key === key);
+        return { map, mode: key, random: false, mapId: catalog.maps.find(m => m.key === map).id, modeId: mode.id, variant: mode.variantType ?? 0 };
+      }))
       .map((item, itemIndex) => ({ ...item, itemIndex }));
   }
 
@@ -317,9 +320,10 @@ class Matchmaking {
   frontend(lobby) {
     const catalog = this.catalog(lobby.build);
     const playlist = { ...lobby.definition, items: [...lobby.definition.items], maximumPlayers: lobby.capacity };
+    const mode = catalog.modes.find(m => m.key === lobby.mode);
     return { id: lobby.id, playlist,
       selected: lobby.ballot.state === "ready" ? { map: catalog.maps.find(m => m.key === lobby.map).id,
-        mode: catalog.modes.find(m => m.key === lobby.mode).id } : null, ...lobby.ballot.snapshot(this.clock()) };
+        mode: mode.id, variant: mode.variantType ?? 0 } : null, ...lobby.ballot.snapshot(this.clock()) };
   }
 
   watch(gameSession, callback) {

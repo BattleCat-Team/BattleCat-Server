@@ -251,7 +251,7 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     -> anyhow::Result<Member> {
     let bots = &content::get().bots;
     let team = index % 2;
-    let spawn = plan.loading.spawns.get(&plan.mode.key).context("the mode's initial spawns are not reconstructed")?[team]
+    let spawn = plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[team]
         .get(index / 2).copied().context("the bot's slot has no spawn")?;
     let plan = Plan { team: if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo }, slot: index / 2, spawn, ..plan };
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
@@ -372,7 +372,7 @@ pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
     let collision = super::collision::for_map(build, plan.map, 0);
     let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
-    let sectors = if plan.rules.one_life() { &plan.loading.spawns[&plan.mode.key][..] } else { plan.respawns };
+    let sectors = if plan.rules.one_life() { &plan.loading.spawns[plan.mode.base()][..] } else { plan.respawns };
     let seeds: Vec<[f32; 3]> = sectors.iter().flatten().map(|spawn| spawn.position).collect();
     let open = super::collision::for_map(build, plan.map, super::collision::Openings { checkpoints: usize::MAX, spawns: usize::MAX });
     let solid = |from, to| open.is_some_and(|open| open.obstacle(from, to).is_some());
@@ -543,7 +543,8 @@ impl Member {
         let held = player.abilities.flash_shield_active(now).then(|| player.inventory.sidearm_weapon()).flatten()
             .or_else(|| player.inventory.held_weapon());
         let weapon = held.and_then(|held| {
-            let bonus = player.inventory.weapon(held.item).map(|(_, bonus)| bonus).unwrap_or_default();
+            let mut bonus = player.inventory.weapon(held.item).map(|(_, bonus)| bonus).unwrap_or_default();
+            bonus.add(player.power_up_weapon);
             Some(brain::Held { item: held.item, item_type: held.item_type,
                 clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity,
                 combat: build.combat.weapons.get(&held.item_type)?, bonus })

@@ -24,7 +24,12 @@ pub struct Candidate {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Selection { map: Id, mode: Id }
+pub struct Selection {
+    map: Id,
+    mode: Id,
+    #[serde(default)]
+    variant: i32,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,13 +61,20 @@ impl Snapshot {
                 .is_some_and(|m| m.map == item.map_id && m.mode == item.mode_id), "ballot item does not match its frozen playlist");
         }
         ensure!(match &self.selected {
-            Some(selected) => self.state == Phase::Ready && self.playlist.items.iter().any(|m| m.map == selected.map && m.mode == selected.mode),
+            Some(selected) => self.state == Phase::Ready && self.playlist.items.iter().any(|m|
+                (m.map, m.mode, m.variant) == (selected.map, selected.mode, selected.variant)),
             None => self.state != Phase::Ready,
         }, "invalid selected map/mode");
         Ok(())
     }
 
-    fn mode(&self) -> Id { self.selected.as_ref().map_or(self.candidates[0].mode_id, |s| s.mode) }
+    /// The selected mode, or the first candidate's, and its variant.
+    fn mode(&self) -> (Id, i32) {
+        self.selected.as_ref().map_or_else(|| {
+            let item = &self.playlist.items[self.candidates[0].item_index as usize];
+            (item.mode, item.variant)
+        }, |s| (s.mode, s.variant))
+    }
 
     fn packet(&self, build: &Build, ids: &IdTable, remaining: Duration) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
@@ -94,7 +106,7 @@ pub fn vote(build: &Build, body: &[u8]) -> anyhow::Result<Vote> {
 pub struct Frontend {
     snapshot: Option<(Snapshot, Instant)>,
     announced: Option<Definition>,
-    last_mode: Option<Id>,
+    last_mode: Option<(Id, i32)>,
 }
 
 impl Frontend {
@@ -124,8 +136,8 @@ impl Frontend {
             self.announced = self.snapshot.as_ref().map(|(s, _)| s.playlist.clone());
         }
         let Some((snapshot, received)) = &self.snapshot else {
-            if let Some(mode) = self.last_mode {
-                let mode = build.matchmaking.modes.iter().find(|m| m.id == mode).expect("validated lobby mode");
+            if let Some((mode, variant)) = self.last_mode {
+                let mode = build.matchmaking.mode(mode, variant).expect("validated lobby mode");
                 frames.extend(super::events::announce(build, ids, &match_info::lobby_ids(mode, None)));
                 frames.extend(match_info::lobby(build, ids, mode, None, &[]));
             }
@@ -136,7 +148,8 @@ impl Frontend {
         let duration = Duration::from_millis(snapshot.duration_ms);
         let remaining = Duration::from_millis(snapshot.remaining_ms).saturating_sub(crate::game::time::since(*received));
         let state = if snapshot.state == Phase::Waiting { GameModeState::Lobby } else { GameModeState::WaitingForPlayers };
-        let mode = build.matchmaking.modes.iter().find(|m| m.id == snapshot.mode()).expect("validated lobby mode");
+        let (mode, variant) = snapshot.mode();
+        let mode = build.matchmaking.mode(mode, variant).expect("validated lobby mode");
         let map = snapshot.selected.as_ref().map(|s| build.matchmaking.maps.iter().find(|m| m.id == s.map).expect("validated lobby map"));
         let mut wanted = match_info::lobby_ids(mode, map);
         wanted.push(snapshot.playlist.id);
@@ -179,7 +192,7 @@ mod tests {
             definition.maximum_players = 4;
             let item = &definition.items[0];
             let (map, mode) = (item.map, item.mode);
-            let snapshot = |ready: bool| Snapshot { playlist: definition.clone(), selected: ready.then_some(Selection { map, mode }),
+            let snapshot = |ready: bool| Snapshot { playlist: definition.clone(), selected: ready.then_some(Selection { map, mode, variant: 0 }),
                 state: if ready { Phase::Ready } else { Phase::Voting }, duration_ms: 25_000,
                 remaining_ms: if ready { 0 } else { 20_000 }, winner: ready.then_some(0),
                 candidates: vec![Candidate { map_id: map, mode_id: mode, item_index: 0, votes: 1 }] };

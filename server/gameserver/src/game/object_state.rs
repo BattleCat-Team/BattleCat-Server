@@ -41,10 +41,9 @@ pub fn prop_inputs(build: &Build, props: &[Id], inputs: &[(i32, bool)], ids: &Id
     w.into_message(build.events.object_state)
 }
 
-/// Configures spawn barrier props (`vfx_gamemode_spawn_barrier_plane_1m`) with their authored
-/// visibility (`pin 101`) and `PvPGameModeTeamRole` (`pin 102`: `"Attacker"` or `"Defender"`),
+/// Configures spawn barrier props (`vfx_gamemode_spawn_barrier_plane_1m`): whether they are up (`pin 101`) and `PvPGameModeTeamRole` (`pin 102`: `"Attacker"` or `"Defender"`),
 /// matching `scr_bc_spawnarea`'s `ScriptPropModifierDynamic`.
-pub fn spawn_barriers(build: &Build, barriers: &[(Id, &str)], ids: &IdTable) -> Vec<u8> {
+pub fn spawn_barriers(build: &Build, barriers: &[(Id, &str)], up: bool, ids: &IdTable) -> Vec<u8> {
     if barriers.is_empty() { return Vec::new(); }
     let mut w = Writer::with_ids(ids);
     w.uint(0); // Persistent state group.
@@ -55,7 +54,7 @@ pub fn spawn_barriers(build: &Build, barriers: &[(Id, &str)], ids: &IdTable) -> 
         w.empty(); // Fragment state.
         w.uint(2);
         w.string("bool");
-        w.string("true");
+        w.string(if up { "true" } else { "false" });
         w.int(101);
         w.string("PvPGameModeTeamRole");
         w.string(&format!("\"{role}\""));

@@ -47,6 +47,11 @@ pub struct Plan {
     pub respawns: &'static [Vec<Spawn>],
 }
 
+/// Who attacks in the first round. Alpha defends first where the sides change once (`scr_pvp_gm_020`).
+pub fn first_attacker(rules: &crate::build::MatchRules) -> Team {
+    if rules.swap_after.is_some() { Team::Bravo } else { Team::Alpha }
+}
+
 impl Plan {
     /// The match's ID as the proxy writes it.
     pub fn instance(&self) -> String {
@@ -76,11 +81,12 @@ impl Plan {
             && (rules.occupy.is_none() || loading.occupy.is_some())
             && (rules.trophy.is_none() || loading.team_elimination.is_some())
             && (rules.bomb.is_none() || loading.bomb.is_some()), "the map's objectives are not reconstructed");
-        let spawn = loading.spawns.get(&mode.key).context("the mode's initial spawns are not reconstructed")?
-            [placement.team][placement.slot];
+        let team = if placement.team == 0 { Team::Alpha } else { Team::Bravo };
+        let spawn = loading.spawns.get(mode.base()).context("the mode's initial spawns are not reconstructed")?
+            [usize::from(team != first_attacker(rules))][placement.slot];
         // With one life per round players respawn only at their initial spawns.
         let respawns = if rules.one_life() { &[][..] } else {
-            loading.respawns.get(&mode.key).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
+            loading.respawns.get(mode.base()).filter(|sectors| !sectors.is_empty() && sectors.iter().all(|points| !points.is_empty()))
                 .context("the mode's respawn sectors are not reconstructed")?
         };
         let playlist = match placement.playlist.as_deref() {
@@ -89,12 +95,12 @@ impl Plan {
         };
         Ok(Self { id, map, mode, playlist, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
             roster_team_sizes: placement.roster_team_sizes, party: placement.party, rating: placement.rating,
-            team: if placement.team == 0 { Team::Alpha } else { Team::Bravo }, slot: placement.slot, spawn, respawns })
+            team, slot: placement.slot, spawn, respawns })
     }
 
     /// The initial spawn in a team's assigned sector for the round.
     pub fn round_spawn(&self, first_sector: bool, slot: usize) -> Spawn {
-        self.loading.spawns[&self.mode.key][usize::from(!first_sector)][slot]
+        self.loading.spawns[self.mode.base()][usize::from(!first_sector)][slot]
     }
 
     /// The playlist MatchInfo names. The client looks it up in its catalog for the team layout and, in S3's
@@ -103,7 +109,8 @@ impl Plan {
     pub fn playlist(&self) -> Definition {
         Definition { key: self.mode.key.clone(), id: self.playlist, name: self.mode.name.clone(), label: self.mode.label,
             label_version: self.mode.label_version, screen: 3, minimum_players: 2, maximum_players: self.capacity as u32,
-            items: vec![DefinitionItem { name: self.map.name.clone(), map: self.map.id, mode: self.mode.id }] }
+            items: vec![DefinitionItem { name: self.map.name.clone(), map: self.map.id, mode: self.mode.id,
+                variant: self.mode.variant_type }] }
     }
 
     pub fn info(&self, build: &Build, ids: &crate::wire::IdTable) -> Vec<u8> {
@@ -336,7 +343,9 @@ impl Flow {
     }
 
     pub fn attacker(&self) -> Team {
-        if self.round % 2 == 0 { Team::Alpha } else { Team::Bravo }
+        let swapped = self.rules.swap_after.map_or(self.round % 2 != 0, |rounds| self.round >= rounds);
+        let first = first_attacker(self.rules);
+        if swapped { first.opponent() } else { first }
     }
 
     pub fn attack_won(&self) -> bool {
@@ -346,6 +355,16 @@ impl Flow {
 
     pub fn round(&self) -> i32 {
         self.round
+    }
+
+    /// What the current round allows.
+    pub fn round_rules(&self) -> Option<&'static crate::build::RoundRules> {
+        self.rules.round_rules.get(self.round as usize).or(self.rules.round_rules.last())
+    }
+
+    /// This round's attackers defended until now, or the other way round (`swap_after`).
+    pub fn half_time(&self) -> bool {
+        self.rules.swap_after == Some(self.round)
     }
 
     /// One life per round: a knockout wins the round and expiry draws it, unless the mode names its winner.
@@ -729,6 +748,26 @@ mod tests {
         let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
+    }
+
+    #[test]
+    fn defuse_restricts_its_rounds_and_swaps_sides_once() {
+        let now = crate::game::time::now();
+        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000007".into(),
+            map: "animus-glitch-109".into(), mode: "defuse".into(),
+            playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
+        let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap(), now);
+        let rounds: Vec<_> = (0..9).map(|round| {
+            flow.round = round;
+            let rules = flow.round_rules().unwrap();
+            (flow.attacker(), flow.half_time(), rules.loadouts.len(), rules.no_abilities)
+        }).collect();
+        use Team::{Alpha, Bravo};
+        assert_eq!(rounds, [(Bravo, false, 4, true), (Bravo, false, 5, true), (Bravo, false, 5, false), (Bravo, false, 0, false),
+            (Alpha, true, 4, true), (Alpha, false, 5, true), (Alpha, false, 5, false), (Alpha, false, 0, false), (Alpha, false, 0, false)]);
+        for rules in &flow.rules.round_rules {
+            assert!(rules.loadouts.iter().all(|&id| crate::content::get().loadout(id).is_some()));
+        }
     }
 
     #[test]

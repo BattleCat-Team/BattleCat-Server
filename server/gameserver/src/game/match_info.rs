@@ -38,7 +38,7 @@ pub fn practice_ids() -> [Id; 2] {
 
 /// Native MatchInfo serializers: Season 3 266be00, Season 2 1b208b0.
 pub fn practice(build: &Build, ids: &IdTable) -> Vec<u8> {
-    definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, mode_name: LocText::EMPTY,
+    definition(build, ids, Definition { mode: PRACTICE_MODE, mode_type: SHOOTING_RANGE, variant_type: 0, mode_name: LocText::EMPTY,
         map: PRACTICE_MAP, map_name: LocText::EMPTY, map_description: LocText::EMPTY, teams: &[], score_limit: 0, rounds: 1, rounds_to_win: 1, playlist: Id::NULL,
         icons: ["", ""] })
 }
@@ -68,7 +68,7 @@ pub(super) fn match_definition(build: &Build, ids: &IdTable, mode: &MatchMode, m
 
 fn played<'a>(mode: &'a MatchMode, map: Option<&'a MatchMap>, teams: &'a [TeamLayout<'a>], score_limit: i32, playlist: Id) -> Definition<'a> {
     Definition { playlist,
-        mode: mode.id, mode_type: mode.native_type,
+        mode: mode.id, mode_type: mode.native_type, variant_type: mode.variant_type,
         mode_name: LocText { guid: mode.label, text: &mode.name, line_version: mode.label_version },
         map: map.map_or(Id::NULL, |m| m.id),
         map_name: map.map_or(LocText::EMPTY, |m| LocText { guid: m.label, text: &m.name, line_version: m.label_version }),
@@ -82,6 +82,7 @@ fn played<'a>(mode: &'a MatchMode, map: Option<&'a MatchMap>, teams: &'a [TeamLa
 struct Definition<'a> {
     mode: Id,
     mode_type: i32,
+    variant_type: i32,
     mode_name: LocText<'a>,
     map: Id,
     map_name: LocText<'a>,
@@ -108,7 +109,7 @@ fn write_definition(w: &mut Writer, codec: Codec, info: &Definition<'_>, match_i
     w.id(info.mode);
     w.id(match_id);
     w.int(info.mode_type);
-    w.int(0);
+    w.int(info.variant_type);
     info.mode_name.write(w);
     LocText::EMPTY.write(w);
     w.empty();
@@ -192,6 +193,48 @@ fn write_round(w: &mut Writer<'_>, duration: Duration, elapsed: Duration, winner
     if let Some(winner) = winner { w.int(winner as i32); }
     w.uint(12);
     for slot in 0..12 { w.int(scores.get(slot).copied().unwrap_or(0)); }
+}
+
+/// The preset loadouts the selection offers in place of the default ones, and the factions. Each event replaces three
+/// lists of the client's game mode rules: what is available, hidden and locked.
+pub(super) fn round_rules(build: &Build, rules: &crate::build::RoundRules, attacks: bool, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = Vec::new();
+    if let Some(opcode) = build.events.loadout_rules {
+        let offered = if rules.loadouts.is_empty() {
+            crate::content::get().loadouts.iter().map(|loadout| loadout.id).collect()
+        } else { rules.loadouts.clone() };
+        frames.extend(super::events::announce(build, ids, &offered));
+        let mut w = Writer::with_ids(ids);
+        w.uint(offered.len() as u32);
+        for &loadout in &offered { w.id(loadout); }
+        w.uint(0);
+        w.uint(0);
+        frames.extend(w.into_message(opcode));
+    }
+    let factions = rules.factions_of(attacks);
+    if let Some(opcode) = build.events.faction_rules.filter(|_| !factions.is_empty()) {
+        let hidden: Vec<i32> = crate::content::get().factions.keys().copied().filter(|faction| !factions.contains(faction)).collect();
+        let mut w = Writer::default();
+        for list in [factions, &hidden, &[]] {
+            w.uint(list.len() as u32);
+            for &faction in list { w.int(faction); }
+        }
+        frames.extend(w.into_message(opcode));
+    }
+    frames
+}
+
+/// Lets each ability be chosen once in a team.
+pub(super) fn unique_abilities(build: &Build, ids: &mut IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.ability_limits else { return Vec::new() };
+    let mut abilities: Vec<Id> = crate::content::get().factions.values().flat_map(|faction| faction.abilities.iter().copied()).collect();
+    abilities.sort_by_key(|id| (id.high, id.low));
+    let mut frames = super::events::announce(build, ids, &abilities);
+    let mut w = Writer::with_ids(ids);
+    w.uint(abilities.len() as u32);
+    for &ability in &abilities { w.id(ability); w.int(1); }
+    frames.extend(w.into_message(opcode));
+    frames
 }
 
 pub(super) enum EliminationNotice {

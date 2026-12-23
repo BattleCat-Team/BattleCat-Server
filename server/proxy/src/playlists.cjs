@@ -118,8 +118,10 @@ class Playlists {
         const map = catalog.maps.find(m => m.key === key);
         // The same pairs, in the same order, as Matchmaking.pool: votes name an item by its index.
         const playable = playableModes(catalog, map);
-        return playlist.modes.filter(mode => playable.includes(mode)).map(key => ({ map: map.id,
-          mode: catalog.modes.find(m => m.key === key).id, name: map.name }));
+        return playlist.modes.filter(mode => playable.includes(mode)).map(key => {
+          const mode = catalog.modes.find(m => m.key === key);
+          return { map: map.id, mode: mode.id, variant: mode.variantType ?? 0, name: map.name };
+        });
       }) };
   }
 

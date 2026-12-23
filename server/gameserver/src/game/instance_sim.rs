@@ -272,7 +272,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
         .map(crate::game::domination::Domination::new);
     let occupy = plan.loading.occupy.as_ref().zip(plan.rules.occupy)
         .map(|(data, rules)| crate::game::occupy::Occupy::new(data, rules));
-    let hot_shot = plan.rules.hot_shot.as_ref().map(crate::game::hot_shot::HotShot::new);
+    let hot_shot = plan.rules.hot_shot.as_ref().map(|rules| crate::game::hot_shot::HotShot::new(rules, &plan.loading.lums, &plan.loading.power_ups));
     let bomb = super::bomb::Play::new(&plan);
 
     let mut instance = Instance {

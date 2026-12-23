@@ -1,7 +1,7 @@
 //! Bomb! (`scr_pvp_gm_017`, `GameMode_017`): one side carries a detonator to either of two terminals and plants it by
 //! holding an interaction; the other side defuses the armed terminal the same way before its fuse ends.
 //!
-//! Teams have one life per round and swap roles every round. The attackers win when the terminal explodes, or when
+//! Teams have one life per round and swap roles every round, or once (Defuse, `scr_pvp_gm_020`). The attackers win when the terminal explodes, or when
 //! every defender is down; the defenders win when the round's time runs out before a plant, when they defuse, or when
 //! every attacker is down before a plant. Attackers lost after the plant do not end the round.
 
@@ -20,13 +20,11 @@ const PICKUP_HEIGHT: f32 = 2.;
 /// its own prompt range first).
 pub const REACH: f32 = 3.;
 const REACH_HEIGHT: f32 = 2.5;
-/// `ScriptPropSpawn` names of the terminals and the detonator.
-const TERMINAL_PROP: &str = "GM_017_Terminal_Long";
-const DETONATOR_PROP: &str = "GM_017_Prop";
 /// Session-scoped IDs of the detonators (a new prop each time it lies down), the terminals and their site records.
 const FIRST_DETONATOR: u64 = 0xC_0000_0000;
 const FIRST_TERMINAL: u64 = 0xC_1000_0000;
 const FIRST_SITE: u64 = 0xC_2000_0000;
+const FIRST_PICKUP: u64 = 0xC_3000_0000;
 /// Object state section of bomb sites (`D1A40E0`: container bit 29).
 const BOMB_SITES: u32 = 1 << 29;
 /// The interactions of `gm017_hold_interaction_setting.propinteraction`, by component index.
@@ -96,6 +94,14 @@ pub enum RoundEnd {
     DefendersDownAfterPlant = 5,
 }
 
+/// Defuse: an Ultra pickup and the soldier holding its interaction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UltraPickup {
+    prop: Id,
+    position: [f32; 3],
+    holder: Option<(usize, Instant)>,
+}
+
 /// A living soldier: connection, team and feet.
 pub type Soldier = (usize, Team, [f32; 3]);
 
@@ -110,11 +116,84 @@ pub struct Bomb {
     carrier_ground: Option<[f32; 3]>,
     /// How this round ended, once it has.
     ended: Option<RoundEnd>,
+    ultra_pickups: Vec<UltraPickup>,
+    laid_pickups: u64,
 }
 
 impl Bomb {
-    pub fn new(data: &'static BombSites, rules: &'static BombRules) -> Self {
-        Self { rules, data, attacker: Team::Alpha, stage: Stage::Idle, hold: None, detonators: 0, carrier_ground: None, ended: None }
+    pub fn new(data: &'static BombSites, rules: &'static BombRules, attacker: Team) -> Self {
+        Self { rules, data, attacker, stage: Stage::Idle, hold: None, detonators: 0, carrier_ground: None, ended: None,
+            ultra_pickups: Vec::new(), laid_pickups: 0 }
+    }
+
+    /// Lays the Ultra pickups of round `round` (from 0): each in another sector, at a place that `random` picks below
+    /// its argument (`scr_pvp_pick_up_manager`).
+    pub fn lay_pickups(&mut self, round: usize, mut random: impl FnMut(usize) -> usize) {
+        self.ultra_pickups.clear();
+        let Some(rules) = &self.rules.ultra_pickups else { return };
+        let mut sectors: Vec<_> = self.data.ultra_sectors.iter().filter(|places| !places.is_empty()).collect();
+        for _ in 0..rules.per_round.get(round).copied().unwrap_or(0) {
+            if sectors.is_empty() { break; }
+            let places = sectors.swap_remove(random(sectors.len()));
+            self.laid_pickups += 1;
+            self.ultra_pickups.push(UltraPickup { prop: Id { low: FIRST_PICKUP | self.laid_pickups, ..LOCAL_PLAYER },
+                position: places[random(places.len())], holder: None });
+        }
+    }
+
+    /// Takes the remaining pickups away; returns their props.
+    pub fn clear_pickups(&mut self) -> Vec<Id> {
+        self.ultra_pickups.drain(..).map(|pickup| pickup.prop).collect()
+    }
+
+    /// `soldier` starts or stops holding the pickup `prop`; false when it is none.
+    pub fn work_pickup(&mut self, now: Instant, (conn, _, feet): Soldier, prop: Id, working: bool) -> bool {
+        let Some(pickup) = self.ultra_pickups.iter_mut().find(|pickup| pickup.prop == prop) else { return false };
+        if working {
+            if pickup.holder.is_none() && at_pickup(feet, pickup.position) { pickup.holder = Some((conn, now)); }
+        } else if pickup.holder.is_some_and(|(holder, _)| holder == conn) {
+            pickup.holder = None;
+        }
+        true
+    }
+
+    /// The pickups collected this tick, with their collectors.
+    pub fn take_pickups(&mut self, now: Instant, soldiers: &[Soldier]) -> Vec<(Id, usize)> {
+        let Some(rules) = &self.rules.ultra_pickups else { return Vec::new() };
+        let mut taken = Vec::new();
+        self.ultra_pickups.retain_mut(|pickup| {
+            let Some((conn, since)) = pickup.holder else { return true };
+            if !soldiers.iter().any(|&(other, _, feet)| other == conn && at_pickup(feet, pickup.position)) {
+                pickup.holder = None;
+                return true;
+            }
+            if now.saturating_duration_since(since) < Duration::from_millis(rules.hold_ms) { return true; }
+            taken.push((pickup.prop, conn));
+            false
+        });
+        taken
+    }
+
+    /// The lying pickups, their interactions open to both teams.
+    pub fn show_pickups(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let Some(rules) = self.rules.ultra_pickups.as_ref().filter(|_| !self.ultra_pickups.is_empty()) else { return Vec::new() };
+        let props: Vec<Id> = self.ultra_pickups.iter().map(|pickup| pickup.prop).collect();
+        let mut frames = super::events::announce(build, ids, &props);
+        let spawns: Vec<_> = self.ultra_pickups.iter().map(|pickup| (pickup.prop, pickup.position)).collect();
+        frames.extend(super::trophy::spawn_props(build, &rules.prop, &spawns, ids));
+        frames.extend(super::trophy::dynamic_props(build, &props, true, 0, ids));
+        let mut w = Writer::with_ids(ids);
+        super::zone_control::write_components(&mut w, &props.iter().map(|&prop| (prop, 0, true)).collect::<Vec<_>>());
+        frames.extend(w.into_message(build.events.object_state));
+        frames
+    }
+
+    pub fn hide_pickups(build: &Build, props: &[Id], ids: &IdTable) -> Vec<u8> {
+        let props: Vec<Id> = props.iter().copied().filter(|&prop| ids.index(prop).is_some()).collect();
+        if props.is_empty() { return Vec::new(); }
+        let mut frames = super::trophy::remove_props(build, &props, ids);
+        frames.extend(super::trophy::dynamic_props(build, &props, false, 0, ids));
+        frames
     }
 
     pub fn rules(&self) -> &'static BombRules { self.rules }
@@ -169,6 +248,12 @@ impl Bomb {
                 .map(|(side, along)| [x + cos * side + sin * along, z - sin * side + cos * along]).to_vec();
             crate::build::SpawnZone { floor: y, height: 2.34, polygon }
         })
+    }
+
+    /// Both spawns stay closed until play starts; the props' own team roles play no part.
+    pub fn gates(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let gates: Vec<_> = self.data.gates.iter().map(|&gate| (gate, "None")).collect();
+        super::object_state::spawn_barriers(build, &gates, self.stage == Stage::Idle, ids)
     }
 
     /// Where the detonator lies when play starts.
@@ -334,16 +419,19 @@ impl Bomb {
     /// Everything a soldier entering the match sees: both terminals, their states and prompts, and a lying detonator.
     pub fn show(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
         let sites = 0..self.data.terminals.len();
-        let named: Vec<Id> = sites.clone().flat_map(|site| [Self::terminal_prop(site), Self::site_element(site)]).collect();
+        let named: Vec<Id> = sites.clone().flat_map(|site| [Self::terminal_prop(site), Self::site_element(site)])
+            .chain(self.data.gates.iter().copied()).collect();
         let mut frames = super::events::announce(build, ids, &named);
         let terminals: Vec<_> = sites.map(|site| {
             let terminal = &self.data.terminals[site];
             (Self::terminal_prop(site), terminal.position, terminal.angle)
         }).collect();
-        frames.extend(super::trophy::spawn_turned_props(build, TERMINAL_PROP, &terminals, ids));
+        frames.extend(super::trophy::spawn_turned_props(build, &self.rules.terminal_prop, &terminals, ids));
+        frames.extend(self.gates(build, ids));
         frames.extend(self.sites(build, ids));
         frames.extend(self.show_detonator(build, ids));
         frames.extend(self.place_blast(build, ids));
+        frames.extend(self.show_pickups(build, ids));
         frames
     }
 
@@ -388,7 +476,7 @@ impl Bomb {
         let Some(at) = self.lying() else { return Vec::new() };
         let prop = self.detonator_prop();
         let mut frames = super::events::announce(build, ids, &[prop]);
-        frames.extend(super::trophy::spawn_props(build, DETONATOR_PROP, &[(prop, at)], ids));
+        frames.extend(super::trophy::spawn_props(build, &self.rules.detonator_prop, &[(prop, at)], ids));
         frames.extend(super::trophy::team_props(build, &[prop], true, 0, &[self.attacker], ids));
         frames
     }
@@ -438,6 +526,10 @@ impl Bomb {
     }
 }
 
+fn at_pickup(feet: [f32; 3], at: [f32; 3]) -> bool {
+    horizontal(feet, at) <= REACH && (feet[1] - at[1]).abs() <= REACH_HEIGHT
+}
+
 fn horizontal(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[2] - b[2])
 }
@@ -451,10 +543,35 @@ mod tests {
         let build = season3();
         let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "bomb").unwrap().rules.as_ref().unwrap();
         let data = build.matchmaking.maps.iter().find(|map| map.key == "arena").unwrap().loading.as_ref().unwrap().bomb.as_ref().unwrap();
-        let mut bomb = Bomb::new(data, rules.bomb.as_ref().unwrap());
+        let mut bomb = Bomb::new(data, rules.bomb.as_ref().unwrap(), Team::Alpha);
         bomb.start_round(Team::Alpha);
         bomb.open();
         bomb
+    }
+
+    #[test]
+    fn defuse_lays_ultra_pickups_in_different_sectors_for_whoever_holds_them() {
+        let build = season3();
+        let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "defuse").unwrap().rules.as_ref().unwrap();
+        let data = build.matchmaking.maps.iter().find(|map| map.key == "animus-glitch-109").unwrap().loading.as_ref().unwrap().bomb.as_ref().unwrap();
+        let mut bomb = Bomb::new(data, rules.bomb.as_ref().unwrap(), Team::Bravo);
+        for (round, count) in [2, 2, 2, 3, 2, 2, 2, 3, 3].into_iter().enumerate() {
+            bomb.lay_pickups(round, |choices| choices - 1);
+            let sectors: std::collections::HashSet<_> = bomb.ultra_pickups.iter()
+                .map(|pickup| data.ultra_sectors.iter().position(|places| places.contains(&pickup.position)).unwrap()).collect();
+            assert_eq!((bomb.ultra_pickups.len(), sectors.len()), (count, count), "round {round}");
+        }
+        let (now, first) = (Instant::now(), bomb.ultra_pickups[0]);
+        let (near, far) = ((4, Team::Alpha, first.position), (4, Team::Alpha, [0.; 3]));
+        let hold = Duration::from_millis(rules.bomb.as_ref().unwrap().ultra_pickups.as_ref().unwrap().hold_ms);
+        assert!(!bomb.work_pickup(now, near, Bomb::terminal_prop(0), true), "a terminal is no pickup");
+        assert!(bomb.work_pickup(now, near, first.prop, true));
+        assert_eq!(bomb.take_pickups(now + hold / 2, &[near]), []);
+        assert_eq!(bomb.take_pickups(now + hold / 2, &[far]), [], "walking off lets go");
+        assert_eq!(bomb.take_pickups(now + hold, &[near]), []);
+        bomb.work_pickup(now, near, first.prop, true);
+        assert_eq!(bomb.take_pickups(now + hold, &[near]), [(first.prop, 4)]);
+        assert_eq!(bomb.clear_pickups().len(), 2);
     }
 
     fn collected(now: Instant) -> Bomb {

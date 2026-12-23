@@ -2,7 +2,7 @@
 // Frozen rosters and private handoffs outlive their matchmaking channels.
 const { randomUUID } = require("node:crypto");
 const { nativeUuid, packet, varint } = require("./wire.cjs");
-const { objectivesReady } = require("./match-catalog.cjs");
+const { objectivesReady, modeSpawns } = require("./match-catalog.cjs");
 const { issueTicket, ticketPlayer } = require("./tickets.cjs");
 const { placeTeams } = require("./team-placement.cjs");
 const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, pushMenuReturn, loadedMatchResponse } = require("./services/group.cjs");
@@ -44,7 +44,7 @@ class MatchAllocations {
     }
     const catalog = this.matchmaking.catalog(lobby.build);
     const map = catalog.maps.find(m => m.key === lobby.map);
-    if (!map.loading?.spawns[lobby.mode]) return "Loading data for this map and mode has not been reconstructed";
+    if (!modeSpawns(catalog, map, lobby.mode)) return "Loading data for this map and mode has not been reconstructed";
     const rules = catalog.modes.find(m => m.key === lobby.mode).rules;
     if (!rules) return "Match rules for this mode have not been reconstructed";
     if (!objectivesReady(rules, map.loading)) {

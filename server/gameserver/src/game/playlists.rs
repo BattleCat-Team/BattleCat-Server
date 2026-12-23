@@ -28,7 +28,7 @@ impl Definition {
             && (p.screen != 6 || p.maximum_players <= 6)
             && !p.items.is_empty() && p.items.len() <= 256, "invalid playlist definition");
         for item in &p.items {
-            let mode = build.matchmaking.modes.iter().find(|m| m.id == item.mode).context("unknown playlist mode")?;
+            let mode = build.matchmaking.mode(item.mode, item.variant).context("unknown playlist mode")?;
             ensure!(build.matchmaking.maps.iter().any(|m| m.id == item.map && m.modes.contains(&mode.key)), "unknown playlist map/mode pair");
         }
         Ok(())
@@ -40,6 +40,8 @@ pub struct DefinitionItem {
     pub name: String,
     pub map: Id,
     pub mode: Id,
+    #[serde(default)]
+    pub variant: i32,
 }
 
 #[cfg(test)]
@@ -49,9 +51,9 @@ pub fn defaults(build: &crate::build::Build) -> Vec<Definition> {
         screen: p.screen, minimum_players: p.minimum_players, maximum_players: p.maximum_players,
         items: p.maps.iter().flat_map(|key| {
             let map = build.matchmaking.maps.iter().find(|m| &m.key == key).expect("preset map");
-            p.modes.iter().filter(|k| map.modes.contains(k)).map(|key| DefinitionItem {
-                name: map.name.clone(), map: map.id,
-                mode: build.matchmaking.modes.iter().find(|m| &m.key == key).expect("preset mode").id,
+            p.modes.iter().filter(|k| map.modes.contains(k)).map(|key| {
+                let mode = build.matchmaking.modes.iter().find(|m| &m.key == key).expect("preset mode");
+                DefinitionItem { name: map.name.clone(), map: map.id, mode: mode.id, variant: mode.variant_type }
             })
         }).collect(),
     }).collect()
@@ -361,7 +363,7 @@ pub fn offered(definitions: &[Definition]) -> Vec<Playlist<'_>> {
             all_maps_in_game_mode: Id::NULL,
             all_game_modes_in_map: Id::NULL,
             test_map_game_mode: Id::NULL,
-            variant_type: 0,
+            variant_type: map.variant,
         }).collect();
         playlist.rejoin_matchmaking = true;
         playlist.available_in_private_match = true;

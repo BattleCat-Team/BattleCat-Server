@@ -129,6 +129,19 @@ impl Mechanic {
             _ => None,
         }
     }
+
+    /// The equipment graph whose cooldown the ability's HUD shows.
+    pub fn equip_script(self) -> Option<Id> {
+        match self {
+            Self::ThrownScript(thrown) => Some(thrown.equip_script),
+            Self::DeployedNpc(npc) => Some(npc.equip_script),
+            Self::EquippedTimed(timed) => Some(timed.equip_script),
+            Self::DeployedField(field) => Some(field.equip_script),
+            Self::ShockWire(wire) => Some(wire.equip_script),
+            Self::Hijack(hijack) => Some(hijack.equip_script),
+            Self::ThrownImpact(_) | Self::FlashShield(_) => None,
+        }
+    }
 }
 
 /// An ability whose equipment graph asks the server which hostile devices it may take over.
@@ -1116,7 +1129,10 @@ pub struct Content {
     pub practice_zone: PracticeZone,
     pub factions: HashMap<i32, Faction>,
     pub characters: HashMap<Id, Character>,
+    /// The default preset loadouts.
     pub loadouts: Vec<Loadout>,
+    /// Those a mode's rules offer instead.
+    pub rule_loadouts: Vec<Loadout>,
     ammo: HashMap<Id, Ammo>,
     weapon_groups: HashMap<Id, WeaponGroup>,
     /// `myFireEvents` index of `ThrowableFireEvent` (`WeaponDrop`) per loadout weapon.
@@ -1258,7 +1274,7 @@ impl Content {
     }
 
     pub fn loadout(&self, id: Id) -> Option<&Loadout> {
-        self.loadouts.iter().find(|loadout| loadout.id == id)
+        self.loadouts.iter().chain(&self.rule_loadouts).find(|loadout| loadout.id == id)
     }
 
     pub fn ammo(&self, item_type: Id) -> Option<Ammo> {
@@ -1475,12 +1491,13 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         item_type: weapon.id,
         modifiers: modifiers.iter().map(|modifier| modifier.id).collect(),
     };
-    let loadouts: Vec<Loadout> = read::<LoadoutFile>(&folder.join("practice-loadouts.json"))?.loadouts.into_iter().map(|entry| Loadout {
+    let presets = |file: &str| anyhow::Ok(read::<LoadoutFile>(&folder.join(file))?.loadouts.into_iter().map(|entry| Loadout {
         id: entry.id,
         primary: weapon(entry.primary, entry.primary_modifiers),
         secondary: weapon(entry.secondary, entry.secondary_modifiers),
         gadget: entry.gadget.map(|gadget| gadget.id),
-    }).collect();
+    }).collect::<Vec<_>>());
+    let (loadouts, rule_loadouts) = (presets("practice-loadouts.json")?, presets("rule-loadouts.json")?);
     let ammo_file = read::<AmmoFile>(&folder.join("weapons/ammo.json"))?;
     let weapon_groups = ammo_file.weapons.iter()
         .filter_map(|(&item_type, entry)| Some((item_type, entry.weapon_group?))).collect();
@@ -1516,6 +1533,7 @@ fn read_all(data: &Path) -> anyhow::Result<Content> {
         factions,
         characters,
         loadouts,
+        rule_loadouts,
         ammo,
         weapon_groups,
         drop_variants,

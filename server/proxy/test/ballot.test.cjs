@@ -14,6 +14,15 @@ test("random nomination prefers distinct maps and preserves published playlist i
   assert.deepEqual(candidates([pool[0]], () => 0), [pool[0]]);
 });
 
+test("a mode with a single map is nominated as often as the others", () => {
+  const pool = [..."abcdef"].map((map, itemIndex) => ({ map, mode: "tdm", itemIndex }));
+  pool.push({ map: "forest", mode: "lum-hunt", itemIndex: 6 });
+  assert.equal(candidates(pool, n => n-1)[0].mode, "lum-hunt");
+  const calls = [];
+  candidates(pool, n => { calls.push(n); return 0; });
+  assert.deepEqual(calls.slice(0, 2), [2, 6], "one of two modes, then one of its six maps");
+});
+
 test("the native random option resolves to an unlisted eligible pair and rejects forged or repeated votes", () => {
   const pool = [0,1,2,3].map(i => ({ map: `map-${i}`, mode: "tdm", mapId: `m${i}`, modeId: "mode", itemIndex: i }));
   const choices = [...pool.slice(0,2), { random: true, mapId: "random", modeId: "null", itemIndex: -1 }];
@@ -117,7 +126,7 @@ test("host overrides publish the frozen playlist, preserve the ballot layout and
   const snapshot = updates.at(-1);
   assert.equal(snapshot.state, "ready");
   assert.equal(snapshot.candidates.length, 3, "the native voting widget retains all of its slots");
-  assert.deepEqual(snapshot.selected, { map: replacement.mapId, mode: replacement.modeId });
+  assert.deepEqual(snapshot.selected, { map: replacement.mapId, mode: replacement.modeId, variant: 0 });
   assert.equal(snapshot.candidates[snapshot.winner].modeId, replacement.modeId);
   assert.equal(snapshot.candidates.reduce((n,c)=>n+c.votes,0),0, "a host override does not attribute player votes to a different map");
   assert.equal(store.forBuild("main_1963").find(p=>p.id===playlist.id).maximumPlayers,12,"other lobbies retain host playlist policy");
@@ -137,7 +146,7 @@ test("an operator can force a different compatible mode without changing other q
   assert.deepEqual(after.playlist.items.slice(0,-1), before.playlist.items);
   assert.equal(after.playlist.items.length, before.playlist.items.length+1);
   assert.equal(after.candidates[after.winner].itemIndex, before.playlist.items.length);
-  assert.deepEqual(after.selected, { map:after.playlist.items.at(-1).map, mode:after.playlist.items.at(-1).mode });
+  assert.deepEqual(after.selected, { map:after.playlist.items.at(-1).map, mode:after.playlist.items.at(-1).mode, variant:0 });
   assert.equal(after.playlist.maximumPlayers,4);
   assert.equal(maker.snapshot().lobbies[0].mode,"occupy");
   assert.equal(store.forBuild("main_1963").find(p=>p.id===playlist.id).modes.length,1);

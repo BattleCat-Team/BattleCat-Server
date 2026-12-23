@@ -101,7 +101,11 @@ test("playlists offer only playable pairs and presets without any start disabled
     const playlist = s3.find(p => p.key === key);
     assert(playlist.enabled && playlist.playable && playlist.maximumPlayers === 12, key);
   }
-  for (const key of ["capture-the-flag", "tilt", "defuse", "team-elimination"]) assert(!s3.find(p => p.key === key).enabled, key);
+  for (const key of ["capture-the-flag", "tilt", "team-elimination"]) assert(!s3.find(p => p.key === key).enabled, key);
+  const party = s3.find(p => p.key === "party-modes");
+  assert(party.enabled && party.playable && !s3.some(p => p.key === "new-bomb"));
+  const listed = store.menu("main_1963").find(p => p.key === "party-modes").items;
+  assert.deepEqual([...new Set(listed.map(item => item.variant))].sort((a, b) => a - b), [8, 10, 11, 12, 13, 15, 16, 26]);
   const moshpit = store.menu("main_1963").find(p => p.key === "arena-moshpit");
   const catalog = CATALOGS.find(c => c.build === "main_1963");
   assert(moshpit.items.every(item => !["capture-the-flag"].includes(catalog.modes.find(m => m.id === item.mode).key)));

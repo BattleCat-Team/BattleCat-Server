@@ -231,7 +231,7 @@ impl ZoneControl {
         }
         records.sort_unstable_by_key(|(id, _)| (id.high, id.low));
         records.dedup_by_key(|(id, _)| *id);
-        super::object_state::spawn_barriers(build, &records, ids)
+        super::object_state::spawn_barriers(build, &records, true, ids)
     }
 
     /// Resets all mechanical doors to closed (`state = 0`) when a new round begins.

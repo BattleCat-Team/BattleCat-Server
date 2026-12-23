@@ -1,13 +1,21 @@
 "use strict";
 const { randomInt } = require("node:crypto");
 
+// The mode first, then one of its maps: a mode with a single map comes up as often as the others.
+function draw(items, choose) {
+  const modes = [...new Set(items.map(item => item.mode))];
+  const mode = modes.length > 1 ? modes[choose(modes.length)] : modes[0];
+  const maps = items.filter(item => item.mode === mode);
+  return maps[choose(maps.length)];
+}
+
 // Prefer different maps; each choice retains its index in the published playlist.
 function candidates(pool, choose = randomInt) {
   const remaining = [...pool], result = [];
   while (remaining.length && result.length < 2) {
     const distinct = remaining.filter(item => !result.some(previous => previous.map === item.map));
     const options = distinct.length ? distinct : remaining;
-    const item = options[choose(options.length)];
+    const item = draw(options, choose);
     result.push(item);
     remaining.splice(remaining.indexOf(item), 1);
   }
@@ -69,7 +77,7 @@ class Ballot {
     if (!winner.random) return winner;
     const others = this.pool.filter(item => !this.choices.some(choice => choice.itemIndex === item.itemIndex));
     const options = others.length ? others : this.pool;
-    return options[this.choose(options.length)];
+    return draw(options, this.choose);
   }
 
   snapshot(now) {

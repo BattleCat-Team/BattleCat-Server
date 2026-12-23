@@ -25,6 +25,8 @@ use super::collision::{Collision, Query};
 use super::plausibility::{self, HitChecks, REWIND_LIMIT_MS, SHOOTER_WINDOW_MS};
 use super::{ClientEvent, Choice, Member, Shared, admin, collision, input, remote_player, score_feedback, team};
 
+#[path = "instance_power_ups.rs"]
+mod instance_power_ups;
 #[path = "instance_bomb.rs"]
 mod bomb;
 #[path = "instance_highwaymen.rs"]
@@ -270,7 +272,7 @@ impl Instances {
         let domination = member.match_plan().filter(|p| p.rules.capture_points)
             .and_then(|p| p.loading.domination.as_ref()).map(super::domination::Domination::new);
         let occupy = member.match_plan().and_then(|p| Some(super::occupy::Occupy::new(p.loading.occupy.as_ref()?, p.rules.occupy?)));
-        let hot_shot = member.match_plan().and_then(|p| p.rules.hot_shot.as_ref()).map(super::hot_shot::HotShot::new);
+        let hot_shot = member.match_plan().and_then(|p| Some(super::hot_shot::HotShot::new(p.rules.hot_shot.as_ref()?, &p.loading.lums, &p.loading.power_ups)));
         let bomb = member.match_plan().as_ref().and_then(bomb::Play::new);
         let mut instance = Instance { id, first_blood: false, match_flow, members: vec![Seat { member, outgoing, slot: 0 }], next_slot: 1, roam: None, zone_control,
             domination, occupy, hot_shot, bomb, escort, weapon_drops: Default::default(),
@@ -821,6 +823,8 @@ impl Instance {
             let frames = if selects { member.select_to_join() } else { member.match_state(&snapshot).1 };
             let reply = &mut reply.as_mut().expect("PlayerReady supplies EnterWorld").1;
             reply.extend(flow.round_info(member.build));
+            // Before the state that opens the selection.
+            if let Some(rules) = flow.round_rules() { reply.extend(member.enter_round(rules, member.team == Some(flow.attacker()))); }
             reply.extend(frames);
             if (self.zone_control.is_some() || self.domination.is_some() || self.occupy.is_some() || self.hot_shot.is_some()
                 || self.escort.is_some() || flow.elimination())
@@ -866,6 +870,7 @@ impl Instance {
         if !was_ready && member.ready && let Some(hot_shot) = &self.hot_shot {
             let seconds_left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(crate::game::time::now()));
             let mut frames = hot_shot.show(member.build, hot_shot.bounties(), seconds_left, &mut member.ids);
+            if let Some(power_ups) = &hot_shot.power_ups { frames.extend(power_ups.show(member.build, &power_ups.lying(), &mut member.ids)); }
             let view: &Member = member;
             frames.extend(hot_shot.tracked(view.build, &view.ids, |conn| agent_in_view(view, conn)));
             reply.as_mut().expect("PlayerReady supplies EnterWorld").1.extend(frames);
@@ -1132,7 +1137,7 @@ impl Instance {
                 let draw = winners.is_empty() || winners.len() > 1;
                 let best_on_team = member.team.is_some_and(|own| players.iter()
                     .filter(|(_, _, _, team, ..)| *team == own).all(|(_, _, _, _, stats, ..)| stats.score <= member.stats.score));
-                let medals = super::progression::match_medals(&plan.mode.key, won, draw, best_on_team, plan.party);
+                let medals = super::progression::match_medals(plan.mode.base(), won, draw, best_on_team, plan.party);
                 frames.extend(super::progression::match_medal_completions(member.build, &mut member.ids, &medals));
             }
             frames.extend(super::match_info::match_winners(member.build, &winners));
@@ -1201,7 +1206,7 @@ impl Instance {
                         weapon_xp: weapon_xp_delta,
                         stat_deltas: {
                             let mut deltas = super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats);
-                            super::progression::add_match_challenge_deltas(&mut deltas, &member.stats, won, &plan.mode.key);
+                            super::progression::add_match_challenge_deltas(&mut deltas, &member.stats, won, plan.mode.base());
                             deltas
                         },
                         character_xp: member.match_character_xp.iter().map(|(id, &xp)| (id.to_guid(), xp)).collect(),
@@ -2798,6 +2803,15 @@ impl Instance {
                 seat.send(("round-roles", frames), &self.log);
             }
             let member = &mut seat.member;
+            if let Some(rules) = flow.round_rules().filter(|_| member.ready) {
+                let mut frames = member.enter_round(rules, team == attacker);
+                if flow.half_time() {
+                    let abilities = &mut member.gameplay.as_mut().expect("a match member plays").player.abilities;
+                    frames.extend(abilities.drain_charge(build, &member.ids));
+                }
+                if announce { seat.send(("round-rules", frames), &self.log); }
+            }
+            let member = &mut seat.member;
             let gameplay = member.gameplay.as_mut().expect("a match member plays");
             if flow.elimination() { gameplay.elimination_spawn(spawn, false); }
             if !flow.elimination() || gameplay.spawned() {
@@ -3169,6 +3183,7 @@ impl Instance {
     fn drop_bounties(&mut self, victim_conn: usize, team: Option<team::Team>, killer: Option<usize>, feet: [f32; 3]) {
         use super::match_info::HotShotNotice;
         self.lose_detonator(victim_conn, feet);
+        self.charge_victim(victim_conn);
         if self.hot_shot.is_none() || !self.match_flow.as_ref().is_some_and(|flow| flow.in_game()) { return; }
         let Some(team) = team else { return };
         let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().expect("a match world").scores());
@@ -3298,6 +3313,7 @@ impl Instance {
             seat.send(("hot-shot-graph", frames), &self.log);
         }
         let (soldiers, scores) = (self.living_soldiers(), self.match_flow.as_ref().expect("a match world").scores());
+        self.play_power_ups(now, &soldiers);
         let update = self.hot_shot.as_mut().expect("a Hot Shot match").tick(now, &soldiers, scores);
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(self.hot_shot.as_ref().expect("a Hot Shot match").objectives()); }
         self.hot_shot_changed(None, update);
@@ -3320,6 +3336,16 @@ impl Instance {
     fn hot_shot_changed(&mut self, defeated: Option<usize>, update: super::hot_shot::Update) {
         use super::{hot_shot::{HotShot, Pickup}, match_info::HotShotNotice, score_feedback::Kind};
         let Some(rules) = self.hot_shot.as_ref().map(|hot_shot| hot_shot.rules()) else { return };
+        if !update.lums.is_empty() {
+            let seconds_left = self.match_flow.as_ref().map_or(0, |flow| flow.seconds_left(crate::game::time::now()));
+            let hot_shot = self.hot_shot.as_ref().expect("a Hot Shot match");
+            for seat in &mut self.members {
+                let member = &mut seat.member;
+                if !member.ready || member.brain.is_some() { continue; }
+                let frames = hot_shot.show(member.build, &update.lums, seconds_left, &mut member.ids);
+                seat.send(("lums", frames), &self.log);
+            }
+        }
         if !update.collected.is_empty() {
             let bounties: Vec<_> = update.collected.iter().map(|&(bounty, _)| bounty).collect();
             for seat in &mut self.members {
@@ -5416,7 +5442,10 @@ impl Instance {
                 Ok(mut member) => {
                     self.log.event("bot-joined", json!({"instance": self.id, "conn": member.conn(), "team": member.team,
                         "name": member.admission.player.name}));
-                    if let Some(flow) = &self.match_flow { member.match_state(&flow.current(crate::game::time::now())); }
+                    if let Some(flow) = &self.match_flow {
+                        member.match_state(&flow.current(crate::game::time::now()));
+                        if let Some(rules) = flow.round_rules() { member.enter_round(rules, member.team == Some(flow.attacker())); }
+                    }
                     // Bots send nothing; their seat's queue stays unused.
                     let (outgoing, _) = channel(1);
                     self.members.push(Seat { member, outgoing, slot: self.next_slot });
@@ -5461,6 +5490,7 @@ impl Instance {
                         self.log.event("bot-refilled", json!({"instance": self.id, "conn": member.conn(), "team": team,
                             "name": member.admission.player.name}));
                         member.match_state(&snapshot);
+                        if let Some(rules) = flow.round_rules() { member.enter_round(rules, member.team == Some(flow.attacker())); }
                         let (outgoing, _) = channel(1);
                         self.members.push(Seat { member, outgoing, slot: self.next_slot });
                         self.next_slot += 1;
@@ -5470,6 +5500,27 @@ impl Instance {
             }
         }
         if self.members.len() > before { self.balance_bots(); }
+    }
+
+    /// Keeps each ability to one player of a team, where the mode limits them: bots give way to players, and who asks
+    /// for an ability to who has it.
+    fn share_abilities(&mut self) {
+        if !self.members.first().and_then(|seat| seat.member.match_plan()).is_some_and(|plan| plan.rules.unique_abilities) { return; }
+        let mut order: Vec<_> = self.members.iter().enumerate().filter_map(|(index, Seat { member, .. })| {
+            let (_, has) = member.gameplay.as_ref()?.player.chosen_ability()?;
+            Some((member.brain.is_some(), !has, index))
+        }).collect();
+        order.sort_unstable();
+        let mut taken: [Vec<Id>; 2] = Default::default();
+        for (.., index) in order {
+            let member = &mut self.members[index].member;
+            let (Some(team), Some(gameplay)) = (member.team, member.gameplay.as_mut()) else { continue };
+            let taken = &mut taken[team as usize];
+            if gameplay.player.chosen_ability().is_some_and(|(ability, _)| taken.contains(&ability)) {
+                gameplay.player.yield_ability(member.build, taken);
+            }
+            taken.extend(gameplay.player.chosen_ability().map(|(ability, _)| ability));
+        }
     }
 
     /// Plays each bot's input of this tick as its client would send it.
@@ -5744,6 +5795,7 @@ impl Instance {
     /// Advances every member's world state, drops members whose session ended and shows new players.
     fn on_tick(&mut self) {
         self.ads_interceptions();
+        self.share_abilities();
         let log = &self.log;
         let mut left = Vec::new();
         let is_match = self.match_flow.is_some();
@@ -6331,7 +6383,7 @@ mod tests {
         flow.tick(start + Duration::from_secs(5), 2);
         assert!(flow.in_game());
         flow.set_scores([3, 0]);
-        let mut hot_shot = HotShot::new(plan.rules.hot_shot.as_ref().unwrap());
+        let mut hot_shot = HotShot::new(plan.rules.hot_shot.as_ref().unwrap(), &[], &[]);
         hot_shot.died(now, 3, team::Team::Bravo, [371., 3.7, 391.8], Some(2), &[], [3, 0]);
         let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
             joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
@@ -6594,6 +6646,44 @@ mod tests {
         assert!(!late.spawned(), "the late arrival follows the first-spawn lifecycle");
         assert_eq!(late.player.phase, super::super::player::Phase::Playing);
         assert_eq!(late.spawn.position, plan.spawn.position);
+    }
+
+    #[tokio::test]
+    async fn defuse_gives_each_ability_to_one_player_of_a_team() {
+        use super::super::{bots, match_world};
+        let build = crate::build::season3();
+        let log = log("unique-abilities");
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+            id: "00000000-0000-0000-0000-000000000009".into(), map: "animus-glitch-109".into(),
+            mode: "defuse".into(), playlist: None, capacity: 12, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
+        }).unwrap();
+        let mut roster = bots::Roster::default();
+        let mut members = vec![match_member(1, plan, &log)];
+        members.extend((1..12).map(|index| bots::member(build, plan, index, bots::Difficulty::Medium, false, &mut roster, log.clone()).unwrap()));
+        let cleaners = crate::content::get().faction(0).unwrap().abilities[0];
+        for (index, member) in members.iter_mut().enumerate().filter(|(index, _)| index % 2 == 0) {
+            // The whole team asks for the same ability, and a bot already has it.
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.choose_kit(0, cleaners, Id::NULL);
+            if index == 2 { player.apply_faction(build, &mut member.ids, 0); }
+        }
+        let members = members.into_iter().enumerate().map(|(slot, member)| Seat { member, outgoing: channel(64).0, slot: slot as u64 }).collect();
+        let status = Arc::new(Mutex::new(Status { world: WorldKind::Match, build: "test", members: vec![1],
+            joining: Vec::new(), match_id: Some(plan.id), profiles: HashMap::new(), load: 0.0, slowest_tick: Duration::ZERO }));
+        let mut instance = Instance { id: 1, first_blood: false, match_flow: None, members, next_slot: 12, roam: None, zone_control: None, weapon_drops: Default::default(),
+            domination: None, occupy: None, hot_shot: None, bomb: None, escort: None, tick: Duration::from_millis(33), status, log, instances: Arc::new(Instances::new(4, 30, HitChecks::Block)) };
+        instance.share_abilities();
+        let chosen = |instance: &Instance, team: usize| -> Vec<Id> {
+            instance.members.iter().skip(team).step_by(2).map(|seat| seat.member.gameplay.as_ref().unwrap().player.chosen_ability().unwrap().0).collect()
+        };
+        assert_eq!(chosen(&instance, 0)[0], cleaners, "a bot gives way to the player");
+        for team in 0..2 {
+            let abilities = chosen(&instance, team);
+            assert_eq!(abilities.iter().collect::<std::collections::HashSet<_>>().len(), 6, "{abilities:?}");
+        }
+        let before = [chosen(&instance, 0), chosen(&instance, 1)];
+        instance.share_abilities();
+        assert_eq!([chosen(&instance, 0), chosen(&instance, 1)], before, "a shared-out team keeps its abilities");
     }
 
     #[tokio::test]

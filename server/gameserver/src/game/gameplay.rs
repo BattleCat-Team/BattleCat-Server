@@ -58,6 +58,7 @@ pub struct Gameplay {
     pub(super) burning: Option<super::skills::fire::Burning>,
     /// Hot Shot's status while this player is the Hot Shot.
     pub(super) hot_shot: Option<super::skills::UserStatus>,
+    pub(super) power_ups: Vec<(crate::build::PowerUpKind, super::skills::UserStatus)>,
     pub(super) fire_patches: Vec<super::skills::fire::FirePatch>,
     /// Sweeps that already reached this player, by owner connection and graph instance.
     pub(super) swept_by: Vec<(usize, Id)>,
@@ -131,7 +132,7 @@ impl Gameplay {
         let refill = Refill { ability_ms: ABILITY_REFILL_MS, ultimate_ms: ULTIMATE_REFILL_MS,
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
-            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
             initial_spawn: InitialSpawn::Completed,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
@@ -146,7 +147,7 @@ impl Gameplay {
         player.origin = plan.spawn.position;
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
-            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
+            stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
             suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -348,6 +349,10 @@ impl Gameplay {
     /// depending on the host setting.
     pub fn on_respawn_loadout(&mut self, build: &Build, loadout: LoadoutId, ids: &mut IdTable, server_clock: u64)
         -> anyhow::Result<Option<Vec<u8>>> {
+        // Once the match runs, the client names even a first loadout as one for the next respawn.
+        if self.plan.is_some() && self.player.phase == Phase::SelectingLoadout {
+            return self.on_loadout(build, loadout, ids);
+        }
         if self.player.phase != Phase::Playing {
             return Ok(None);
         }
@@ -516,7 +521,7 @@ impl Gameplay {
         let acted_at = if held == 0 { player.position.position } else {
             player.trail.sample_at(server_clock, held, player.current_pose(server_clock)).position
         };
-        player.on_faction_requests(&batch.faction_requests);
+        player.on_faction_requests(build, &batch.faction_requests);
         let mut echoes = Vec::new();
         let mut confirmed = Vec::new();
         // C4 swaps use canonical inventory frames; their request payload is uninitialized.
@@ -557,6 +562,7 @@ impl Gameplay {
                     // This client already predicted its shots and reload transitions.
                     // Confirm the input and authoritative ammo without replaying its effects.
                     player.weapon = Some(action.echo.sequence);
+                    bonus.add(player.power_up_weapon);
                     confirm_ammo |= confirm;
                     let after = player.inventory.weapon(action.item).unwrap().0;
                     let health_ammo = player.abilities.equipped.filter(|skill| skill.item == action.item).and_then(|skill| skill.health_ammo());
@@ -579,7 +585,7 @@ impl Gameplay {
                         if player.inventory.is_sidearm(action.item) {
                             if !player.abilities.can_fire_sidearm(player.aiming, server_clock) { continue; }
                         } else if player.inventory.is_skill_weapon(action.item)
-                            && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved)) { continue; }
+                            && !player.abilities.equipped.is_some_and(|skill| skill.can_fire(server_clock, revved + player.power_up_weapon.rpm)) { continue; }
                         bonus.rpm += revved;
                         // Nor do rounds beyond the weapon's cadence or right after implausible movement.
                         let plausible = server_clock >= *suspect_until && build.combat.weapons.get(&action.item_type)
@@ -900,6 +906,11 @@ mod tests {
             assert_eq!(game.player.position, plan.spawn);
             assert!(game.on_loadout(build, LoadoutId::Custom(1), &mut ids).unwrap().is_none(), "in-game changes wait for respawn");
             assert_eq!(game.player.respawn_loadout, Some(LoadoutId::Custom(1)));
+
+            game.player.loadout = None;
+            game.player.phase = Phase::SelectingLoadout;
+            assert!(game.on_respawn_loadout(build, LoadoutId::Custom(0), &mut ids, 2000).unwrap().is_some(), "a first loadout named for the next respawn");
+            assert_eq!((game.player.loadout, game.player.phase), (Some(LoadoutId::Custom(0)), Phase::Playing));
         }
     }
 
@@ -2448,28 +2459,61 @@ mod tests {
     }
 
     #[test]
+    fn a_round_replaces_loadout_faction_and_ability_and_the_next_one_returns_them() {
+        use crate::build::RoundRules;
+        let build = season3();
+        let pistols = build.matchmaking.modes.iter().find(|mode| mode.key == "defuse").unwrap().rules.as_ref().unwrap().round_rules[0].loadouts.clone();
+        let restricted: &'static RoundRules = Box::leak(Box::new(RoundRules { loadouts: pistols.clone(), no_abilities: true, factions: [vec![7, 1, 4], vec![0, 8]] }));
+        let open: &'static RoundRules = Box::leak(Box::default());
+        let (mut game, mut table) = (Gameplay::default(), ids());
+        let own = LoadoutId::Preset(content::get().loadouts[2].id);
+        game.player.choose_kit(0, content::get().faction(0).unwrap().abilities[0], Id::NULL);
+        game.player.phase = super::super::player::Phase::Playing;
+        game.on_loadout(build, own, &mut table).unwrap();
+        game.player.apply_faction(build, &mut table, 0);
+        let spawn = content::get().practice_zone.spawn;
+
+        let count = |frames: &[u8], opcode| opcodes(frames).iter().filter(|&&found| found == opcode).count();
+        game.player.enter_round(build, restricted, true, &mut table);
+        let frames = game.respawn(build, spawn, &mut table, 10).unwrap();
+        assert!(count(&frames, build.events.ability_usage.unwrap()) > 0, "the client locks the ability");
+        assert_eq!(game.player.loadout, Some(LoadoutId::Preset(pistols[0])));
+        assert!([7, 1, 4].contains(&game.player.applied.unwrap().faction));
+        assert_eq!(game.player.abilities.deployment_refill.map(|(_, at)| at), Some(u64::MAX), "the server refuses the ability");
+        assert_eq!(game.player.permitted(LoadoutId::Preset(pistols[2])), LoadoutId::Preset(pistols[2]));
+        assert_eq!(game.player.permitted(LoadoutId::Custom(1)), LoadoutId::Preset(pistols[0]), "a custom loadout waits");
+        assert_eq!(game.player.permitted(own), LoadoutId::Preset(pistols[0]));
+
+        let frames = game.player.enter_round(build, open, false, &mut table);
+        assert_eq!(count(&frames, build.events.ability_usage.unwrap()), 1, "the client frees the ability");
+        game.respawn(build, spawn, &mut table, 20).unwrap();
+        assert_eq!((game.player.loadout, game.player.applied.unwrap().faction), (Some(own), 0));
+        assert_ne!(game.player.abilities.deployment_refill.map(|(_, at)| at), Some(u64::MAX));
+    }
+
+    #[test]
     fn preferred_characters_belong_to_their_faction_and_do_not_select_it() {
         let body = late_faction_input(season3());
         let requests = input::decode(season3(), &body, LOCAL_PLAYER, None).unwrap().faction_requests;
         let mut player = Player::new(None, HashMap::new());
-        player.on_faction_requests(&requests[..1]);
+        player.on_faction_requests(season3(), &requests[..1]);
         assert_eq!(player.faction, None);
         assert_eq!(player.character(), None);
-        player.on_faction_requests(&requests[1..]);
+        player.on_faction_requests(season3(), &requests[1..]);
         assert_eq!(player.character(), Some(requests[0].character));
         let mut other = requests[0].clone();
         other.faction = 0;
         other.character.low += 1;
         other.sequence += 10;
-        player.on_faction_requests(&[other.clone()]);
+        player.on_faction_requests(season3(), &[other.clone()]);
         assert_eq!(player.character(), Some(requests[0].character), "another faction's preference cannot replace the active character");
         let mut activate = requests[1].clone();
         activate.faction = other.faction;
         activate.ability = content::get().faction(other.faction).unwrap().abilities[0];
         activate.sequence = other.sequence + 1;
-        player.on_faction_requests(&[activate]);
+        player.on_faction_requests(season3(), &[activate]);
         assert_eq!(player.character(), Some(other.character));
-        player.on_faction_requests(&requests);
+        player.on_faction_requests(season3(), &requests);
         assert_eq!(player.character(), Some(other.character), "an old activation cannot restore the previous faction");
     }
 

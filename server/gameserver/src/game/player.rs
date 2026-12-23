@@ -69,6 +69,9 @@ pub struct Player {
     pub(super) damage_sequence: u64,
     /// What an active status adds to the faction's maximum health.
     health_bonus: i32,
+    /// What Lum Hunt's power-ups add: health to the maximum, damage and fire rate to every weapon.
+    power_up_health: i32,
+    pub(super) power_up_weapon: crate::build::CombatBonus,
     /// The server clock of the latest damage, and up to which regeneration has been applied.
     damaged_at: u64,
     regenerated_until: u64,
@@ -86,8 +89,16 @@ pub struct Player {
     /// A loadout changed during play, granted at the next respawn.
     pub(super) respawn_loadout: Option<LoadoutId>,
     custom_loadouts: HashMap<usize, CustomLoadout>,
+    /// What the running round allows, and the player's own loadout while the round replaces it.
+    pub(super) round_rules: Option<&'static crate::build::RoundRules>,
+    own_loadout: Option<LoadoutId>,
+    /// The factions the player's side may play, and their own one while it is not among them.
+    round_factions: &'static [i32],
+    own_faction: Option<(i32, Id)>,
     /// The loadout the `kit` admin command chose.
     admin_loadout: Option<content::Loadout>,
+    /// A bot's own loadout while rounds replace it.
+    bot_loadout: Option<content::Loadout>,
     /// Each faction's character choice and its newest request sequence.
     characters: HashMap<i32, (Id, u32)>,
     /// Newest faction and ability choice and the sequence of its request.
@@ -142,10 +153,10 @@ impl Player {
     pub fn new(refill: Option<Refill>, outfits: HashMap<Id, Id>) -> Self {
         let spawn = content::get().practice_zone.spawn;
         Self { phase: Phase::default(), input: None, input_history: super::input::History::default(), position: spawn, crouched: false,
-            health_bonus: 0, godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), sprinting: false, streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, audible_until: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
+            health_bonus: 0, power_up_health: 0, power_up_weapon: Default::default(), godmode: false, infinite_ammo: false, aiming: false, damage_sequence: 0, trail: super::plausibility::Trail::default(), sprinting: false, streak: 0, revved_kills: 0, ads_destroyed_gadgets: 0, next_melee: 0, audible_until: 0, warning_graph: None, hijack_alert: None, revealed_by: Vec::new(), attackers: Vec::new(), arrivals: super::plausibility::Arrivals::default(), origin: spawn.position, health: INITIAL_HEALTH as f32, damaged_at: 0, regenerated_until: 0, incarnation: 0,
             position_correction: None, clock: Clock::default(), action: None,
             navigation: None, weapon: None, equip: None, loadout: None, loadout_contents: None,
-            respawn_loadout: None, custom_loadouts: HashMap::new(), admin_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
+            respawn_loadout: None, custom_loadouts: HashMap::new(), round_rules: None, own_loadout: None, round_factions: &[], own_faction: None, admin_loadout: None, bot_loadout: None, characters: HashMap::new(), faction: None, applied: None, confirmed: None,
             inventory: Inventory::default(), abilities: Abilities::new(refill), talents: Talents::default(), outfits }
     }
 
@@ -209,13 +220,23 @@ impl Player {
     }
 
     pub(super) fn maximum_health(&self, build: &Build) -> f32 {
-        (max_health(build, self.applied.map(|applied| applied.faction)) + self.health_bonus) as f32
+        (max_health(build, self.applied.map(|applied| applied.faction)) + self.health_bonus + self.power_up_health) as f32
     }
 
     /// Applies or, with an amount of 0, removes a status's bonus: a raised maximum fills at once,
     /// a removed one takes the health above it along.
     pub fn set_health_bonus(&mut self, build: &Build, bonus: content::HealthBonus, amount: i32, ids: &IdTable, server_clock: u64) -> Vec<u8> {
         self.health_bonus = amount;
+        self.fill_health(build, bonus, amount, ids, server_clock)
+    }
+
+    /// `set_health_bonus` for the health power-up, whose bonus is another attribute.
+    pub fn set_power_up_health(&mut self, build: &Build, bonus: content::HealthBonus, amount: i32, ids: &IdTable, server_clock: u64) -> Vec<u8> {
+        self.power_up_health = amount;
+        self.fill_health(build, bonus, amount, ids, server_clock)
+    }
+
+    fn fill_health(&mut self, build: &Build, bonus: content::HealthBonus, amount: i32, ids: &IdTable, server_clock: u64) -> Vec<u8> {
         let max = self.maximum_health(build);
         self.health = if amount > 0 { max } else { self.health.min(max) };
         events::health_bonus_snapshot(build, LOCAL_PLAYER, self.snapshot_clock(build, server_clock), self.shown_health(), bonus.attribute, amount as f32, ids)
@@ -334,7 +355,7 @@ impl Player {
     }
 
     /// Records character and faction choices; a delayed request cannot replace a newer selection.
-    pub fn on_faction_requests(&mut self, requests: &[FactionRequest]) {
+    pub fn on_faction_requests(&mut self, build: &Build, requests: &[FactionRequest]) {
         for request in requests {
             if let Some(character) = request.selected_character()
                 && self.characters.get(&request.faction).is_none_or(|&(_, sequence)| request.sequence > sequence)
@@ -346,6 +367,89 @@ impl Player {
                 self.faction = Some((request.faction, request.ability, request.sequence));
             }
         }
+        self.permit_faction(build);
+    }
+
+    fn allows(&self, loadout: LoadoutId) -> bool {
+        let offered = self.round_rules.map_or(&[][..], |rules| &rules.loadouts[..]);
+        match loadout {
+            LoadoutId::Admin => true,
+            LoadoutId::Preset(id) if offered.is_empty() => content::get().loadouts.iter().any(|loadout| loadout.id == id),
+            LoadoutId::Preset(id) => offered.contains(&id),
+            LoadoutId::Custom(_) => offered.is_empty(),
+        }
+    }
+
+    /// The loadout the round lets the player have for the one they ask for; their own waits for a round that allows it.
+    pub fn permitted(&mut self, loadout: LoadoutId) -> LoadoutId {
+        if self.allows(loadout) { return loadout; }
+        let own = match loadout {
+            LoadoutId::Preset(id) => content::get().loadouts.iter().any(|loadout| loadout.id == id),
+            _ => true,
+        };
+        if own { self.own_loadout = Some(loadout); }
+        let current = self.respawn_loadout.or(self.loadout).filter(|&current| self.allows(current));
+        let offered = self.round_rules.and_then(|rules| rules.loadouts.first()).map_or(content::get().loadouts[0].id, |&id| id);
+        current.unwrap_or(LoadoutId::Preset(offered))
+    }
+
+    /// A round with these rules starts: queues a loadout it offers in place of the current one, or the player's own again.
+    pub fn enter_round(&mut self, build: &Build, rules: &'static crate::build::RoundRules, attacks: bool, ids: &mut IdTable) -> Vec<u8> {
+        self.round_rules = Some(rules);
+        self.round_factions = rules.factions_of(attacks);
+        if let (Some((faction, ability)), Some((_, _, sequence))) = (self.own_faction, self.faction)
+            && (self.round_factions.is_empty() || self.round_factions.contains(&faction)) {
+            self.own_faction = None;
+            self.faction = Some((faction, ability, sequence));
+        }
+        self.permit_faction(build);
+        if let Some(current) = self.respawn_loadout.or(self.loadout).filter(|&current| current != LoadoutId::Admin) {
+            let own = self.own_loadout.filter(|&own| self.allows(own));
+            if own.is_some() { self.own_loadout = None; }
+            let next = own.unwrap_or_else(|| self.permitted(current));
+            self.respawn_loadout = (self.loadout != Some(next)).then_some(next);
+        }
+        self.abilities.allow_ability(build, &mut self.inventory, !rules.no_abilities, ids)
+    }
+
+    /// Replaces a faction the player's side may not play by one it may.
+    fn permit_faction(&mut self, build: &Build) {
+        let Some((faction, ability, sequence)) = self.faction else { return };
+        if self.round_factions.is_empty() || self.round_factions.contains(&faction) { return; }
+        let other = self.round_factions[faction as usize % self.round_factions.len()];
+        self.own_faction = Some((faction, ability));
+        let abilities = content::get().faction(other).map_or(&[][..], |data| &data.abilities[..]);
+        let Some(&ability) = abilities.iter().find(|ability| build.ability_mechanics.contains(ability)) else { return };
+        self.faction = Some((other, ability, sequence));
+        self.default_character(other);
+    }
+
+    pub fn in_rounds(&self) -> bool { self.round_rules.is_some() }
+
+    /// The ability the player chose, and whether they already have it.
+    pub fn chosen_ability(&self) -> Option<(Id, bool)> {
+        self.wanted().map(|wanted| (wanted.ability, self.applied.is_some_and(|applied| applied.ability == wanted.ability)))
+    }
+
+    /// Replaces an ability a teammate has: by their faction's other one, or else by another faction's.
+    pub fn yield_ability(&mut self, build: &Build, taken: &[Id]) {
+        let Some((faction, _, sequence)) = self.faction else { return };
+        let content = content::get();
+        let mut others: Vec<i32> = content.factions.keys().copied()
+            .filter(|other| self.round_factions.is_empty() || self.round_factions.contains(other)).collect();
+        others.sort_by_key(|&other| (other != faction, other));
+        let free = |other: &i32| content.factions[other].abilities.iter().copied()
+            .find(|ability| build.ability_mechanics.contains(ability) && !taken.contains(ability));
+        let Some((other, ability)) = others.iter().find_map(|other| free(other).map(|ability| (*other, ability))) else { return };
+        self.faction = Some((other, ability, sequence));
+        self.default_character(other);
+    }
+
+    fn default_character(&mut self, faction: i32) {
+        let std::collections::hash_map::Entry::Vacant(slot) = self.characters.entry(faction) else { return };
+        let character = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
+            .map(|(&id, _)| id).min_by_key(|id| (id.high, id.low));
+        if let Some(character) = character { slot.insert((character, 0)); }
     }
 
     /// Grants a selected loadout; None when it is the loadout the player already has.
@@ -411,6 +515,8 @@ impl Player {
         frames.extend(self.admin_heal(build, ids, server_clock)?);
         frames.extend(events::stamina_snapshot(build, LOCAL_PLAYER, build.practice.initial_stamina, ids));
         frames.extend(ExitAfterlife::spawn(LOCAL_PLAYER, spawn).message(build, ids));
+        // The respawn refilled it.
+        frames.extend(self.abilities.withhold_ability(build, &self.inventory, ids));
         self.position_correction = Some(spawn);
         self.position = spawn;
         self.trail.clear();
@@ -519,7 +625,10 @@ impl Player {
             self.health = max_health(build, Some(faction)) as f32;
             frames.extend(self.health_snapshot(build, ids, server_clock));
         }
-        if skills_changed { frames.extend(self.abilities.select_ultimate(build, data.ultimate, faction_changed, ids)); }
+        if skills_changed {
+            frames.extend(self.abilities.select_ultimate(build, data.ultimate, faction_changed, ids));
+            frames.extend(self.abilities.withhold_ability(build, &self.inventory, ids));
+        }
         if let Some(character) = character_changed {
             let outfit = self.outfits.get(&character).copied()
                 .or_else(|| content::get().character(character).and_then(|character| character.default_outfit));
@@ -592,11 +701,7 @@ impl Player {
         }
         let sequence = self.faction.map_or(0, |(_, _, sequence)| sequence);
         self.faction = Some((faction, ability, sequence));
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.characters.entry(faction) {
-            let character = content::get().characters.iter().filter(|(_, character)| character.faction == faction)
-                .map(|(&id, _)| id).min_by_key(|id| (id.high, id.low));
-            if let Some(character) = character { slot.insert((character, 0)); }
-        }
+        self.default_character(faction);
         Ok(())
     }
 
@@ -609,6 +714,16 @@ impl Player {
     /// Sets a bot's custom-built loadout before selecting `LoadoutId::Admin`.
     pub fn set_bot_loadout(&mut self, loadout: content::Loadout) {
         self.admin_loadout = Some(loadout);
+    }
+
+    /// Gives a bot one of the round's loadouts, or its own again; `seed` spreads them over the bots.
+    pub fn offer_bot_loadout(&mut self, build: &Build, rules: &crate::build::RoundRules, seed: usize, ids: &mut IdTable) {
+        let Some(current) = self.admin_loadout.clone() else { return };
+        let own = self.bot_loadout.get_or_insert(current).clone();
+        let offered = (!rules.loadouts.is_empty()).then(|| rules.loadouts[(seed + self.incarnation as usize) % rules.loadouts.len()]);
+        self.admin_loadout = Some(offered.and_then(|id| content::get().loadout(id)).cloned().unwrap_or(own));
+        // A bot's client is the server: nothing to send.
+        let _ = self.select(build, LoadoutId::Admin, ids);
     }
 
     /// Turning it on fills the reserves at once; a spawned player's client learns the counts.
@@ -685,13 +800,13 @@ mod debug_tests {
         let request = FactionRequest { sequence: 41, kind: FactionUpdate::FACTION_ON_RESPAWN,
             faction: 8, ability: phantoms.abilities[1], character: Id::NULL, outfit: Id::NULL,
             echo: captured.echo };
-        player.on_faction_requests(std::slice::from_ref(&request));
+        player.on_faction_requests(crate::build::season3(), std::slice::from_ref(&request));
         assert_eq!(player.faction, Some((8, phantoms.abilities[1], 41)));
         let stale = FactionRequest { sequence: 40, faction: 2, ability: wolves.abilities[0], ..request.clone() };
-        player.on_faction_requests(&[stale]);
+        player.on_faction_requests(crate::build::season3(), &[stale]);
         assert_eq!(player.faction.unwrap().0, 8, "older selections remain rejected");
         player.admin_kit(8, phantoms.abilities[0], None).unwrap();
-        player.on_faction_requests(&[FactionRequest { sequence: 42, kind: FactionUpdate::PREFERRED_CHARACTER, character, ..request }]);
+        player.on_faction_requests(crate::build::season3(), &[FactionRequest { sequence: 42, kind: FactionUpdate::PREFERRED_CHARACTER, character, ..request }]);
         assert_eq!(player.characters[&8], (character, 42));
     }
 

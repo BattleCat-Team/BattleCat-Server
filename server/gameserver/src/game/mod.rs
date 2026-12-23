@@ -48,6 +48,7 @@ mod domination;
 mod occupy;
 mod bomb;
 mod hot_shot;
+mod power_ups;
 mod escort;
 mod trophy;
 mod weapon_drops;
@@ -584,6 +585,20 @@ impl Member {
 
     /// Opens the kit selection of a player who joins after the match's own. They stay out of the world until they
     /// confirm it (`confirm_join_selection`).
+    /// A round with these rules starts, or the player joins during it: what they may use, and what they hold of it.
+    fn enter_round(&mut self, rules: &'static crate::build::RoundRules, attacks: bool) -> Vec<u8> {
+        let (build, bot) = (self.build, self.brain.is_some());
+        let player = &mut self.gameplay.as_mut().expect("a match member plays").player;
+        if bot { player.offer_bot_loadout(build, rules, self.conn, &mut self.ids); }
+        let first = !player.in_rounds();
+        let mut frames = player.enter_round(build, rules, attacks, &mut self.ids);
+        if first && !bot && self.match_plan().is_some_and(|plan| plan.rules.unique_abilities) {
+            frames.extend(match_info::unique_abilities(build, &mut self.ids));
+        }
+        if !bot { frames.extend(match_info::round_rules(build, rules, attacks, &mut self.ids)); }
+        frames
+    }
+
     fn select_to_join(&mut self) -> Vec<u8> {
         let (_, frames) = self.match_state(&self.selection_state());
         self.gameplay.as_mut().expect("match gameplay").hold_spawn();
@@ -743,7 +758,7 @@ impl Member {
             if let Some(status) = practice.burning.and_then(|burn| burn.status).filter(|status| now < status.until) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until - now, ..status }));
             }
-            if let Some(status) = practice.hot_shot {
+            for status in practice.hot_shot.into_iter().chain(practice.power_ups.iter().map(|&(_, status)| status)) {
                 shown.push(Shown::Status(skills::UserStatus { remaining_ms: status.until.saturating_sub(now), ..status }));
             }
             shown
@@ -1175,6 +1190,7 @@ impl Member {
                 if let Some(reason) = self.loadout_lock(loadout) {
                     return self.rejected(event, anyhow::anyhow!(reason));
                 }
+                let loadout = self.gameplay.as_mut()?.player.permitted(loadout);
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 let reply = match self.gameplay.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
@@ -1192,6 +1208,7 @@ impl Member {
                 if let Some(reason) = self.loadout_lock(loadout) {
                     return self.rejected(event, anyhow::anyhow!(reason));
                 }
+                let loadout = self.gameplay.as_mut()?.player.permitted(loadout);
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 match self.gameplay.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {

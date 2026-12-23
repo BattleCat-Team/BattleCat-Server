@@ -1,5 +1,6 @@
 // Profile pictures. The client asks `avatars.ubisoft.com/<profile>/default_146_146.png` for every player it shows and
 // cannot be told another address, so the backend fetches the picture of the account's sign-in provider for it.
+import { fillTransparency } from "./png.js";
 
 /// The picture hosts of the sign-in providers. A new provider stores its `avatar_url` with the account and adds its
 /// host here; nothing else depends on the provider.
@@ -8,6 +9,9 @@ const PROVIDER_HOSTS = new Set([
   "avatars.steamstatic.com", "avatars.akamai.steamstatic.com", "avatars.cloudflare.steamstatic.com", "avatars.fastly.steamstatic.com",
 ]);
 const PROFILE_AVATAR = /^\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/[a-z0-9_]+\.png$/iu;
+/// The colour of a player's row in the social menu. The game's widget (`bc_ui_profile_picture`) draws a white plate behind
+/// each picture, so transparent parts would show white.
+const ROW_COLOUR = [0x38, 0x3f, 0x45];
 const MAX_BYTES = 1024 * 1024;
 const MAX_CACHED = 256;
 const FRESH_MS = 60 * 60_000;
@@ -54,7 +58,7 @@ export function createAvatars({ avatarUrl, fetchImpl = globalThis.fetch, logger 
       const body = await readLimited(response);
       const type = imageType(body);
       if (!type) throw new Error("the answer is no PNG or JPEG picture");
-      return { type, body };
+      return { type, body: type === "image/png" ? fillTransparency(body, ROW_COLOUR) : body };
     } catch (error) {
       logger?.warn("avatar.unavailable", { host: new URL(url).hostname, error: error.message });
       return null;

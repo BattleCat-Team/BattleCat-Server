@@ -11,8 +11,7 @@ const PLAYERS_FIRST: Duration = Duration::from_secs(12);
 const BOT_REACH: f32 = 1.3;
 /// How far from a terminal's middle a bot stands to work on it: clear of its body, corners included.
 const STAND_OFF: f32 = 1.4;
-/// `ultimate_settings.juice` GameMode017 "Survival": this much Ultra charge for every interval alive.
-const SURVIVAL_CHARGE: i32 = 20;
+/// `ultimate_settings.juice` GameMode017 "Survival" charges Ultras this often.
 const SURVIVAL_INTERVAL: Duration = Duration::from_secs(15);
 
 /// What the instance remembers of a Bomb! round beside its rules.
@@ -31,7 +30,9 @@ pub(super) struct Play {
 
 impl Play {
     pub fn new(plan: &super::super::match_world::Plan) -> Option<Self> {
-        let bomb = Bomb::new(plan.loading.bomb.as_ref()?, plan.rules.bomb.as_ref()?);
+        let mut bomb = Bomb::new(plan.loading.bomb.as_ref()?, plan.rules.bomb.as_ref()?,
+            super::super::match_world::first_attacker(plan.rules));
+        bomb.lay_pickups(0, random_index);
         Some(Self { bomb, lying_since: None, target: 0, last_alive: [false; 2], next_survival: None, stands: None })
     }
 }
@@ -39,9 +40,13 @@ impl Play {
 impl Instance {
     /// Prepares the terminals for a round in which `attacker` attacks.
     pub(super) fn start_bomb_round(&mut self, attacker: team::Team) {
-        if self.bomb.is_none() { return; }
+        let round = self.match_flow.as_ref().map_or(0, |flow| flow.round()) as usize;
+        let Some(play) = &mut self.bomb else { return };
+        let old = play.bomb.clear_pickups();
+        play.bomb.lay_pickups(round, random_index);
         self.send_bomb("detonator-removed", |bomb, member| {
             let mut frames = bomb.hide_detonator(member.build, &member.ids);
+            frames.extend(Bomb::hide_pickups(member.build, &old, &member.ids));
             frames.extend(bomb.clear_blast(member.build, &member.ids));
             frames
         });
@@ -51,6 +56,8 @@ impl Instance {
         play.lying_since = None;
         self.send_bomb("bomb-round", |bomb, member| {
             let mut frames = super::super::zone_control::roles(member.build, bomb.attacker());
+            frames.extend(bomb.gates(member.build, &member.ids));
+            frames.extend(bomb.show_pickups(member.build, &mut member.ids));
             frames.extend(bomb.sites(member.build, &member.ids));
             frames.extend(bomb.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn)));
             frames
@@ -67,6 +74,7 @@ impl Instance {
         play.next_survival = Some(now + SURVIVAL_INTERVAL);
         self.send_bomb("bomb-open", |bomb, member| {
             let mut frames = bomb.show_detonator(member.build, &mut member.ids);
+            frames.extend(bomb.gates(member.build, &member.ids));
             frames.extend(bomb.sites(member.build, &member.ids));
             frames
         });
@@ -124,14 +132,34 @@ impl Instance {
         let play = self.bomb.as_mut().expect("a Bomb! match");
         let changes = play.bomb.tick(now, &soldiers, ground);
         self.bomb_changed(now, changes);
+        self.collect_ultra_pickups(now, &soldiers);
         self.announce_last_alive(&soldiers);
         let play = self.bomb.as_mut().expect("a Bomb! match");
         let survived = play.next_survival.is_some_and(|at| now >= at);
         if survived { play.next_survival = Some(now + SURVIVAL_INTERVAL); }
-        let winner = play.bomb.expiry_winner();
+        let (winner, charge) = (play.bomb.expiry_winner(), play.bomb.rules().survival_charge);
         self.match_flow.as_mut().expect("a match world").set_expiry_winner(winner);
-        if survived { for (conn, _, _) in soldiers { self.charge_objective(conn, SURVIVAL_CHARGE); } }
+        if survived && charge > 0 { for (conn, _, _) in soldiers { self.charge_objective(conn, charge); } }
         self.bomb_goals(now);
+    }
+
+    fn collect_ultra_pickups(&mut self, now: Instant, soldiers: &[Soldier]) {
+        let play = self.bomb.as_mut().expect("a Bomb! match");
+        let taken = play.bomb.take_pickups(now, soldiers);
+        if taken.is_empty() { return; }
+        let charge = play.bomb.rules().ultra_pickups.as_ref().map_or(0, |rules| rules.charge);
+        let props: Vec<Id> = taken.iter().map(|&(prop, _)| prop).collect();
+        self.send_bomb("ultra-pickup-removed", |_, member| Bomb::hide_pickups(member.build, &props, &member.ids));
+        for (_, conn) in taken {
+            self.log.event("ultra-pickup", json!({"instance": self.id, "conn": conn}));
+            self.charge_objective(conn, charge);
+        }
+    }
+
+    /// Defuse: dying charges the victim's Ultra (`scr_pvp_gm_020` "Enable Death Listener to Award Ultra Charge").
+    pub(super) fn charge_victim(&mut self, conn: usize) {
+        let charge = self.bomb.as_ref().map_or(0, |play| play.bomb.rules().death_charge);
+        if charge > 0 { self.charge_objective(conn, charge); }
     }
 
     fn bomb_changed(&mut self, now: Instant, changes: Vec<Change>) {
@@ -238,9 +266,11 @@ impl Instance {
         let Some(play) = &mut self.bomb else { return };
         let end = play.bomb.finish(None);
         let attackers = play.bomb.attacker();
+        let pickups = play.bomb.clear_pickups();
         self.log.event("bomb-round-end", json!({"instance": self.id, "round": round, "end": format!("{end:?}"), "attackers": attackers}));
         self.send_bomb("bomb-round-end", |bomb, member| {
             let mut frames = bomb.sites(member.build, &member.ids);
+            frames.extend(Bomb::hide_pickups(member.build, &pickups, &member.ids));
             frames.extend(bomb.tracked(member.build, &member.ids, |conn| agent_in_view(member, conn)));
             frames.extend(bomb.explosion(member.build, round, &mut member.ids));
             frames
@@ -259,6 +289,10 @@ impl Instance {
         let now = crate::game::time::now();
         if !self.match_flow.as_ref().is_some_and(|flow| flow.round_open()) { return; }
         let Some(play) = &mut self.bomb else { return };
+        if play.bomb.work_pickup(now, soldier, prop, working) {
+            self.log.event("ultra-pickup-hold", json!({"instance": self.id, "conn": conn, "working": working}));
+            return;
+        }
         let Some(site) = play.bomb.site_of(prop) else { return };
         let change = if !working { play.bomb.abandon(conn) }
             else if play.bomb.workable(soldier) == Some(site) { play.bomb.begin(now, soldier) } else { None };

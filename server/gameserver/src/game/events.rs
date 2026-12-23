@@ -305,6 +305,18 @@ pub fn ultimate_snapshot(build: &Build, agent: Id, charge: i32, ids: &IdTable) -
     w.into_message(build.events.health_snapshot)
 }
 
+/// The client's ability usage modifier: flag 1 ties the ability to the first charge, which only 1000 makes usable, and
+/// flag 2 the ultra to the second.
+pub fn ability_usage(build: &Build, agent: Id, withheld: bool, ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.ability_usage else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.id(agent);
+    w.byte(u8::from(withheld));
+    w.int(if withheld { 0 } else { 1000 });
+    w.int(0);
+    w.into_message(opcode)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MetaValue { Bool(bool), Int(i32), Float(f32), Id(Id) }
 
@@ -511,7 +523,7 @@ mod tests {
     #[test]
     fn the_respawn_timer_stamps_its_delays_with_the_game_clock_it_sets() {
         let rules = crate::build::MatchRules { state_durations_ms: [0; 22], score_limit: 100, kill_score: 1,
-            respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800, attack_defend: false, capture_points: false, rounds: 1, rounds_to_win: 1, elimination_draws: None, later_selection_ms: None, capture_bonus_ms: 0, escort: None, occupy: None, hot_shot: None, bomb: None, ultimate_charge: None,
+            respawn_delay_ms: 1800, forced_respawn_delay_ms: 9800, attack_defend: false, capture_points: false, rounds: 1, rounds_to_win: 1, elimination_draws: None, later_selection_ms: None, swap_after: None, round_rules: Vec::new(), unique_abilities: false, capture_bonus_ms: 0, escort: None, occupy: None, hot_shot: None, bomb: None, ultimate_charge: None,
             overtime_depletion_ms: 0, overtime_max_active_ms: 0, between_rounds_ms: 0, trophy: None };
         // S2 331/478 and S3 334/480 have the same layouts (`1a79360`/`1a567a0`, `217d0c0`/`2177f80`).
         for (build, clock_event, timer_event) in [(season2(), 331, 478), (season3(), 334, 480)] {

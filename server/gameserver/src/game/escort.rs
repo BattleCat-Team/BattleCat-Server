@@ -405,7 +405,7 @@ impl Escort {
         }
         records.sort_unstable_by_key(|(id, _)| (id.high, id.low));
         records.dedup_by_key(|(id, _)| *id);
-        super::object_state::spawn_barriers(build, &records, ids)
+        super::object_state::spawn_barriers(build, &records, true, ids)
     }
 
     /// Resets all mechanical spawn doors (`state = 0`) and checkpoint props (`state = 1`) to closed when a new round begins.

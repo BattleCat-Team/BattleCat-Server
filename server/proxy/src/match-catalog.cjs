@@ -24,6 +24,7 @@ function readCatalog(build) {
     if (!Number.isInteger(mode.nativeType) || mode.nativeType < 0 || mode.nativeType > 255 ||
         !key(mode.key) || !label(mode.name) || !guid(mode.id) || !guid(mode.playlist) || !guid(mode.label) ||
         !Number.isInteger(mode.labelVersion) || mode.labelVersion < 0 || mode.labelVersion > 0xffffffff ||
+        (mode.base !== undefined && (!modes.has(mode.base) || !(mode.variantType > 0))) ||
         modes.has(mode.key) || playlists.has(mode.playlist)) throw Error(`Invalid matchmaking mode for ${build.name}`);
     modes.add(mode.key); playlists.add(mode.playlist);
     if (mode.rules && (!Array.isArray(mode.rules.stateDurationsMs) || mode.rules.stateDurationsMs.length !== 22 ||
@@ -75,7 +76,13 @@ function objectivesReady(rules, loading) {
   const attackObjective = rules.escort ? loading.escort : loading.zoneControl;
   return (!rules.attackDefend || Boolean(attackObjective))
     && (!rules.capturePoints || Boolean(loading.domination))
-    && (!rules.occupy || Boolean(loading.occupy));
+    && (!rules.occupy || Boolean(loading.occupy))
+    && (!rules.bomb || Boolean(loading.bomb));
+}
+
+/** A variant plays on its base mode's spawns. */
+function modeSpawns(catalog, map, key) {
+  return map.loading?.spawns[catalog.modes.find(m => m.key === key).base ?? key];
 }
 
 /** Maps and modes the catalog's `disabled` lists take out of play (menus, votes and custom lobbies). */
@@ -89,8 +96,8 @@ function playableModes(catalog, map) {
   return map.modes.filter(mode => {
     if (isDisabled(catalog, "modes", mode)) return false;
     const rules = catalog.modes.find(m => m.key === mode).rules;
-    return Boolean(map.loading?.spawns[mode] && rules && objectivesReady(rules, map.loading));
+    return Boolean(modeSpawns(catalog, map, mode) && rules && objectivesReady(rules, map.loading));
   });
 }
 
-module.exports = { CATALOGS, nativeGuid, objectivesReady, playableModes, isDisabled };
+module.exports = { CATALOGS, nativeGuid, objectivesReady, modeSpawns, playableModes, isDisabled };

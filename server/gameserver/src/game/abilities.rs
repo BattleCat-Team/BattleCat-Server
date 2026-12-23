@@ -200,6 +200,8 @@ pub struct Abilities {
     locked_until: u64,
     /// Hijack answers no request before this server clock.
     hijack_ready_at: u64,
+    /// The round's rules disable abilities.
+    withheld: bool,
     pub(super) flash_shield: Option<skills::FlashShield>,
     flash_shield_position: [f32; 3],
     flash_shield_flashes: Vec<skills::flash_shield::FlashPulse>,
@@ -234,7 +236,7 @@ impl Abilities {
         Self { refill, ultimate_charge: 0, charge_rules: None, pulses: 0, thrown: None, grenades: Vec::new(), detonated: Vec::new(), emp_pulses: Vec::new(), flashes: Vec::new(), smoke_clouds: Vec::new(), projectiles: Vec::new(), rev_rpm: 0., deployment: None,
             bot_route: BotRoute::default(), view_owner: None, pending_view: None,
             equipped: None, firing: None, fire_credit: None, field: None, ability_field: None, pending_shock_punch: None, status: None, object_removal: None,
-            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0,
+            ultra_refill: None, deployment_refill: None, area_shot: None, last_area_shot: None, gadget_refill_at: None, locked_until: 0, hijack_ready_at: 0, withheld: false,
             flash_shield: None, flash_shield_position: [0.; 3], flash_shield_flashes: Vec::new(),
             shock_wire: skills::ShockWireState::default(), shock_victim: None, last_clock: TransientClock(0), shown: Vec::new() }
     }
@@ -248,6 +250,12 @@ impl Abilities {
         };
         if faction_changed { self.ultimate_charge = rules.starting_charge.min(maximum); }
         events::ultimate_snapshot(build, LOCAL_PLAYER, self.ultimate_charge, ids)
+    }
+
+    /// Empties the Ultra charge, as when the teams swap sides (`ConsumePlayerUltimateCharge`).
+    pub fn drain_charge(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        if std::mem::replace(&mut self.ultimate_charge, 0) == 0 { return Vec::new(); }
+        events::ultimate_snapshot(build, LOCAL_PLAYER, 0, ids)
     }
 
     pub fn add_charge(&mut self, build: &Build, inventory: &Inventory, event: ChargeEvent, ids: &IdTable) -> Vec<u8> {
@@ -761,7 +769,7 @@ impl Abilities {
             self.shock_wire.sync_config(Some((weapon, wire)));
             if request.scripts[0] == wire.equip_script {
                 let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-                if self.locked(now) || !self.shock_wire.can_deploy(now) {
+                if self.locked(now) || self.withheld || !self.shock_wire.can_deploy(now) {
                     frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
                 } else {
                     frames.extend(request.message(ids, build));
@@ -770,7 +778,7 @@ impl Abilities {
             }
             if request.scripts[0] == wire.deploy_script || request.scripts[0] == wire.object.script {
                 let mut frames = events::announce(build, ids, &[request.scripts[0], request.instance]);
-                if self.locked(now) {
+                if self.locked(now) || self.withheld {
                     frames.extend(skills::stop(build, LOCAL_PLAYER, request.instance, ids));
                     return Some(frames);
                 }
@@ -1368,6 +1376,30 @@ impl Abilities {
         self.locked_until = 0;
     }
 
+    /// Takes the ability away for a round whose rules disable skills, or gives it back; the ultra stays. As in
+    /// `scr_pvp_gm_020`, the client's ability usage modifier holds the ability at no charge, without a cooldown.
+    pub fn allow_ability(&mut self, build: &Build, inventory: &mut Inventory, allowed: bool, ids: &mut IdTable) -> Vec<u8> {
+        if allowed == !self.withheld { return Vec::new(); }
+        self.withheld = !allowed;
+        let mut frames = self.reset_cooldowns(build, inventory, ids);
+        if allowed {
+            // The next tick refills it.
+            self.deployment_refill = inventory.ability().map(|(item, _)| (item, 0));
+            frames.extend(events::ability_usage(build, LOCAL_PLAYER, false, ids));
+        } else {
+            frames.extend(self.withhold_ability(build, inventory, ids));
+        }
+        frames
+    }
+
+    /// Locks the granted ability while the round withholds abilities.
+    pub(super) fn withhold_ability(&mut self, build: &Build, inventory: &Inventory, ids: &IdTable) -> Vec<u8> {
+        let Some((item, _)) = inventory.ability().filter(|_| self.withheld) else { return Vec::new() };
+        self.deployment_refill = Some((item, u64::MAX));
+        self.hijack_ready_at = u64::MAX;
+        events::ability_usage(build, LOCAL_PLAYER, true, ids)
+    }
+
     /// Clears ability/gadget cooldown locks (e.g., on admin `refill`) and pushes ready snapshots.
     pub fn reset_cooldowns(&mut self, build: &Build, inventory: &mut Inventory, ids: &mut IdTable) -> Vec<u8> {
         self.deployment_refill = None;
@@ -1379,15 +1411,7 @@ impl Abilities {
         let mut frames = Vec::new();
         if let Some((item, item_type)) = inventory.ability() {
             if let Some((_, mechanic)) = granted_item(build, inventory) {
-                let equip_script = match mechanic {
-                    Mechanic::DeployedNpc(npc) => Some(npc.equip_script),
-                    Mechanic::ThrownScript(thrown) => Some(thrown.equip_script),
-                    Mechanic::ShockWire(wire) => Some(wire.equip_script),
-                    Mechanic::Hijack(hijack) => Some(hijack.equip_script),
-                    _ => self.ability_field.map(|field| field.equip_script())
-                        .or_else(|| self.equipped.map(|skill| skill.equip_script())),
-                };
-                if let Some(script) = equip_script {
+                if let Some(script) = mechanic.equip_script() {
                     // The client may not know the script yet (Cleaners' drone before its first use).
                     frames.extend(events::announce(build, ids, &[script]));
                     frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, 0., ids).unwrap_or_default());
@@ -1835,7 +1859,7 @@ impl Abilities {
             } else if let Some((weapon, Mechanic::ShockWire(wire))) = ability {
                 if request.fuse_ms != -1 || request.variant != 0 { continue; }
                 self.thrown = Some(request.echo.sequence);
-                if self.locked(server_clock) || !self.shock_wire.begin_deploy(weapon, wire, self.refill, request.end.position, server_clock) {
+                if self.locked(server_clock) || self.withheld || !self.shock_wire.begin_deploy(weapon, wire, self.refill, request.end.position, server_clock) {
                     frames.extend(inventory::ammo_snapshot(build, LOCAL_PLAYER, &[(request.item, Ammo { clip: 0, reserve: 0 })], ids));
                     continue;
                 }
