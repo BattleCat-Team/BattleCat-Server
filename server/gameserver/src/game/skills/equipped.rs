@@ -100,6 +100,14 @@ impl Field {
         true
     }
 
+    /// Updates a pending healing field's position while the owner is still in the deploy animation
+    /// (the client places Medico Supremo where the slam finishes, not where the key was pressed).
+    pub fn track_pending_position(&mut self, position: [f32; 3]) {
+        if !self.deployed && matches!(self.field.effect, FieldEffect::Healing { .. }) {
+            self.position = position;
+        }
+    }
+
     pub fn minimum_health(self, maximum: f32, now: u64) -> f32 {
         if self.deployed || now >= self.deploy_at { return 0.; }
         let FieldEffect::Healing { activation, area_heal, .. } = self.field.effect else { return 0.; };

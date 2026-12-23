@@ -487,6 +487,7 @@ impl Gameplay {
                 frames.extend(hits);
             }
         }
+        player.abilities.track_pending_field_position(player.position.position);
         frames.extend(player.abilities.tick(build, &mut player.inventory, ids, server_clock, clock));
         let regenerates = !horde_running && self.combat_statuses.is_empty() && !self.burning.is_some_and(|burn| burn.incendiary);
         let health_ammo = player.abilities.equipped.is_some_and(|skill| skill.health_ammo().is_some());

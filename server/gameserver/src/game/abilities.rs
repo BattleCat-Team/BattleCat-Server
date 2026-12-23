@@ -279,6 +279,10 @@ impl Abilities {
         self.field.map_or(0., |field| field.minimum_health(maximum, now))
     }
 
+    pub fn track_pending_field_position(&mut self, position: [f32; 3]) {
+        if let Some(field) = self.field.as_mut() { field.track_pending_position(position); }
+    }
+
     /// `aiming`: the shield graph flashes on `ShootPressed` only while its user is not aiming; aimed
     /// presses fire the sidearm, but the network-synced listener still reports them.
     pub fn on_node_finished(&mut self, build: &Build, request: skills::NodeFinished, ids: &IdTable, now: u64, aiming: bool) -> Vec<u8> {
@@ -2553,6 +2557,28 @@ mod tests {
         assert_eq!(abilities.ultimate_charge, 0, "it stays spent while it runs");
         abilities.tick(season3(), &mut Inventory::default(), &mut ids, deployed.duration_ms, 0);
         assert!(abilities.ultimate_charge == 0 && abilities.field.is_none());
+    }
+
+    #[test]
+    fn supremo_deploys_at_position_when_slam_completes() {
+        let build = season3();
+        let supremo = Id::from_guid("D67852696238E74E0002BB4D2BB8C7B7").unwrap();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let mut inventory = Inventory::default();
+        inventory.grant_skills(build, LOCAL_PLAYER, content::items::BIOVIDA_BOOST, supremo, &mut ids);
+        let mut abilities = Abilities::new(None);
+        abilities.ultimate_charge = 2000;
+        let frame = Message::parse(&fixture!("season3-supremo-skill-start")).unwrap();
+        let request = StartRequest::parse(&frame.body, LOCAL_PLAYER).unwrap();
+        abilities.on_skill_start(build, &mut inventory, &request, &mut ids, 1000, [0., 0., 0.]).unwrap();
+        // Player sprints 7 m during the slam animation before Deploy_Supremo (node 42785) fires.
+        abilities.track_pending_field_position([7., 0., 0.]);
+        abilities.on_node_finished(build, skills::NodeFinished { instance: request.instance, node: 42785 }, &ids, 1600, false);
+        assert_eq!(abilities.healing_areas(1600)[0].position, Some([7., 0., 0.]));
+        // Moving after deployment leaves the backpack stationary where it landed.
+        abilities.track_pending_field_position([20., 0., 0.]);
+        assert_eq!(abilities.healing_areas(1700)[0].position, Some([7., 0., 0.]));
     }
 
     #[test]
