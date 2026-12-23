@@ -517,7 +517,9 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
             last_report = Instant::now();
         }
         for (name, frames) in pending.drain(..) {
-            log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
+            if packet_logging_enabled() {
+                log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
+            }
             let phase = match name {
                 "match-enter-world" => Some("ready"),
                 "match-in-game" => Some("playing"),
@@ -656,10 +658,17 @@ async fn deliver_all(conn: usize, stream_type: u16, frames: &mut FrameReader, co
     }
 }
 
+fn packet_logging_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("XD_GAMESERVER_PACKET_LOG").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
+}
+
 async fn deliver(conn: usize, stream_type: u16, frame: Vec<u8>, connection: &quinn::Connection, events: &Sender<Input>, log: &EventLog) -> bool {
     let message = Message::parse(&frame);
-    log.event("client-event", json!({"conn": conn, "type": stream_type, "hex": hex::encode(&frame),
-        "delimiter": message.as_ref().ok().map(|m| m.opcode)}));
+    if packet_logging_enabled() {
+        log.event("client-event", json!({"conn": conn, "type": stream_type, "hex": hex::encode(&frame),
+            "delimiter": message.as_ref().ok().map(|m| m.opcode)}));
+    }
     let Ok(message) = message else {
         connection.close(0u32.into(), b"invalid runtime message");
         return false;

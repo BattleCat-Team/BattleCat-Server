@@ -6,6 +6,7 @@ import { close, createBackendServer, listen } from "./server.js";
 import { closeWebSocket, createWebSocketServer, listenWebSocket } from "./websocket.js";
 import { createConsole } from "./console.js";
 import { createPartyService } from "./parties.js";
+import { createQueueService } from "./queue.js";
 import { createFederationStore } from "./federation/store.js";
 import { createAntiExploit } from "./federation/anti-exploit.js";
 import { createFederationClient } from "./federation/client.js";
@@ -28,6 +29,7 @@ const auth = createAuthService({ directory: config.authDataDirectory,
   },
 });
 const partyService = createPartyService({ auth, notify: (...message) => wsServer?.notify(...message) });
+const queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth.activeGameProfiles() });
 const federationRole = config.federation?.role ?? "standalone";
 const federationStore = federationRole === "central"
   ? await createFederationStore({ directory: config.authDataDirectory, federation: config.federation, logger })
@@ -48,13 +50,20 @@ const federationClient = federationRole === "node"
     })
   : null;
 if (federationClient) federationClient.startHeartbeats();
-const server = createBackendServer({ config, logger, auth, partyService, federationStore, antiExploit });
+const server = createBackendServer({ config, logger, auth, partyService, queueService, federationStore, antiExploit });
 wsServer = config.useTls ? createWebSocketServer({ config, logger, auth }) : null;
 const backendConsole = config.consoleAddress
-  ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService, federationStore, federationClient })
+  ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService, queueService, federationStore, federationClient })
   : null;
-const partyTimer = setInterval(partyService.prune, 1000).unref();
-const presenceTimer = setInterval(auth.pruneGamePresence, 5000).unref();
+const partyTimer = setInterval(() => {
+  try { partyService.prune(); } catch (error) { logger.error("party.prune_failed", { message: error?.message }); }
+}, 1000).unref();
+const presenceTimer = setInterval(() => {
+  try { auth.pruneGamePresence(); } catch (error) { logger.error("presence.prune_failed", { message: error?.message }); }
+}, 5000).unref();
+process.on("unhandledRejection", (reason) => {
+  logger.error("server.unhandled_rejection", { message: reason instanceof Error ? reason.message : String(reason) });
+});
 
 let shuttingDown = false;
 async function shutdown(signal) {

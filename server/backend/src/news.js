@@ -56,6 +56,7 @@ export function createNewsService(config, logger) {
       lastError = error.message;
     }
   }
+  const mediaCache = new Map();
   function match(method, url, headers, identity) {
     if (method !== "GET") return null;
     const image = /^\/revival\/news\/media\/([^/]+)$/u.exec(url.pathname);
@@ -63,8 +64,15 @@ export function createNewsService(config, logger) {
       if (!imageName.test(image[1])) return { status: 404, body: { error: "image_not_found" } };
       try {
         const file = path.join(assets, image[1]);
-        if (fs.statSync(file).size > 8388608) throw new Error("Image is too large");
-        return { status: 200, body: fs.readFileSync(file), headers: {
+        const stat = fs.statSync(file);
+        if (stat.size > 8388608) throw new Error("Image is too large");
+        let cached = mediaCache.get(image[1]);
+        if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+          cached = { mtimeMs: stat.mtimeMs, body: fs.readFileSync(file) };
+          if (mediaCache.size >= 32) mediaCache.delete(mediaCache.keys().next().value);
+          mediaCache.set(image[1], cached);
+        }
+        return { status: 200, body: cached.body, headers: {
           "content-type": image[1].endsWith(".png") ? "image/png" : "image/jpeg",
           "cache-control": "public, max-age=300",
         } };

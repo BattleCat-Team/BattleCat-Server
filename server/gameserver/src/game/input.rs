@@ -296,9 +296,15 @@ impl Relayed {
             let mut w = Writer::default();
             w.byte(0xff); w.uint((record.sequence as u32) << 1 | 1); w.uint(0); w.int(record.offset);
             w.raw(&parts[0]); w.raw(&parts[1]);
+            let mut coords = [0.0f32; 3];
+            let mut finite = true;
             for (axis, bytes) in parts[2].chunks_exact(4).enumerate() {
-                w.float(f32::from_le_bytes(bytes.try_into().expect("position coordinate")) + origin[axis]);
+                let v = f32::from_le_bytes(bytes.try_into().expect("position coordinate")) + origin[axis];
+                if !v.is_finite() { finite = false; break; }
+                coords[axis] = v;
             }
+            if !finite { continue; }
+            for v in coords { w.float(v); }
             w.raw(&parts[3]); w.int(health); w.raw(&parts[4]); w.raw(&parts[5]);
             record.complete_head = Some(w.into_bytes());
         }

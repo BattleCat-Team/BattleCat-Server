@@ -1037,6 +1037,9 @@ impl Member {
         };
         let feet = self.gameplay.as_ref()?.player.position.position;
         let valid = skills::ballistic::distance(info.position(), [feet[0], feet[1] + CAMERA_HEIGHT, feet[2]]) <= CAMERA_TOLERANCE;
+        if self.ids.index(info.instance).is_none() && self.ids.next_index() >= 8192 {
+            return self.rejected(event, anyhow::anyhow!("ID table capacity reached"));
+        }
         let mut frames = events::announce(self.build, &mut self.ids, &[info.instance]);
         frames.extend(info.reply(event_id, world::LOCAL_PLAYER, valid, &self.ids));
         self.log.event("camera-validated", json!({"conn": self.conn, "node": info.node, "valid": valid}));

@@ -8,6 +8,7 @@ function createLog(directory) {
   const stream = fs.createWriteStream(path.join(directory, "proxy.ndjson"), { flags: "a" });
   stream.on("error", () => {});
   const log = (event, fields = {}) => {
+    if (stream.writableLength > 1_048_576) return;
     stream.write(JSON.stringify({ utc: new Date().toISOString(), event, ...fields }) + "\n");
   };
   log.directory = directory;

@@ -4,6 +4,9 @@
     <Filter Include="src">
       <UniqueIdentifier>{13D10C18-09F5-5F5A-900A-2B59D5E551B5}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\p2p">
+      <UniqueIdentifier>{A5F30290-4845-5266-9C48-28F7BB6BE88F}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\services">
       <UniqueIdentifier>{393792D1-9243-5A7E-BC9D-89E6BC47F40B}</UniqueIdentifier>
     </Filter>
@@ -31,6 +34,9 @@
     <None Include="src\log.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\login-tokens.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\lz4.cjs">
       <Filter>src</Filter>
     </None>
@@ -48,6 +54,27 @@
     </None>
     <None Include="src\multiplexer.cjs">
       <Filter>src</Filter>
+    </None>
+    <None Include="src\p2p\datagrams.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\frames.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\gateway.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\hosts.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\hub.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\paths.cjs">
+      <Filter>src\p2p</Filter>
+    </None>
+    <None Include="src\p2p\xp-guard.cjs">
+      <Filter>src\p2p</Filter>
     </None>
     <None Include="src\playlists.cjs">
       <Filter>src</Filter>
@@ -118,6 +145,9 @@
     <None Include="test\group.test.cjs">
       <Filter>test</Filter>
     </None>
+    <None Include="test\hub.test.cjs">
+      <Filter>test</Filter>
+    </None>
     <None Include="test\lobbies.test.cjs">
       <Filter>test</Filter>
     </None>
@@ -128,6 +158,12 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\messaging.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\p2p.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\peer-program.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\playlists.test.cjs">

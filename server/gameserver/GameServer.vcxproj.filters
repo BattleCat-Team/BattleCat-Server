@@ -31,6 +31,9 @@
     <Filter Include="src\game\bots">
       <UniqueIdentifier>{7FEFECCC-2C06-51F2-B677-A5E315A6796B}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\game\bots\brain">
+      <UniqueIdentifier>{72C750C3-459C-5EEF-9851-3F3C7364CA34}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\game\input">
       <UniqueIdentifier>{43E717BB-55C8-5EEE-A20B-0AB060A15E6C}</UniqueIdentifier>
     </Filter>
@@ -40,8 +43,20 @@
     <Filter Include="src\keel">
       <UniqueIdentifier>{A63D85E3-44EB-5DFF-8460-3C8BF7D9CB09}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\netcode">
+      <UniqueIdentifier>{7B3F67BD-3E68-5B69-A686-C982D320A76C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\peer">
+      <UniqueIdentifier>{1B37342B-8D9F-5C68-B98F-83D79DF5C994}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\session">
+      <UniqueIdentifier>{C23A06D4-7826-53DC-AC4D-F16742E2D170}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\wire">
       <UniqueIdentifier>{342D9834-F61E-5B67-8952-A4EDC7221946}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="src\wire\compact">
+      <UniqueIdentifier>{A53F5937-F121-589C-A780-429A2ED38E98}</UniqueIdentifier>
     </Filter>
     <Filter Include="test">
       <UniqueIdentifier>{3FC3D9A0-AC9F-5777-9550-E45A6C9820C4}</UniqueIdentifier>
@@ -189,6 +204,9 @@
     <None Include="..\..\data\content\progression.json">
       <Filter>data\content</Filter>
     </None>
+    <None Include="..\..\data\content\rule-loadouts.json">
+      <Filter>data\content</Filter>
+    </None>
     <None Include="..\..\data\content\weapons\ammo.json">
       <Filter>data\content\weapons</Filter>
     </None>
@@ -207,6 +225,9 @@
       <Filter>src</Filter>
     </None>
     <None Include="src\config.rs">
+      <Filter>src</Filter>
+    </None>
+    <None Include="src\console.rs">
       <Filter>src</Filter>
     </None>
     <None Include="src\content.rs">
@@ -233,8 +254,26 @@
     <None Include="src\game\agent_state.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\bomb.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\bots\brain.rs">
       <Filter>src\game\bots</Filter>
+    </None>
+    <None Include="src\game\bots\brain\noticing.rs">
+      <Filter>src\game\bots\brain</Filter>
+    </None>
+    <None Include="src\game\bots\brain\routing.rs">
+      <Filter>src\game\bots\brain</Filter>
+    </None>
+    <None Include="src\game\bots\brain\tactics.rs">
+      <Filter>src\game\bots\brain</Filter>
+    </None>
+    <None Include="src\game\bots\brain\thinking.rs">
+      <Filter>src\game\bots\brain</Filter>
+    </None>
+    <None Include="src\game\bots\brain\walking.rs">
+      <Filter>src\game\bots\brain</Filter>
     </None>
     <None Include="src\game\bots\member.rs">
       <Filter>src\game\bots</Filter>
@@ -284,6 +323,9 @@
     <None Include="src\game\instance.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\instance_bomb.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\instance_combat_fields.rs">
       <Filter>src\game</Filter>
     </None>
@@ -297,6 +339,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\instance_lockout.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\instance_power_ups.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\instance_shots.rs">
@@ -360,6 +405,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\playlists.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\power_ups.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\practice.rs">
@@ -470,17 +518,74 @@
     <None Include="src\main.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\netcode\downlink.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\mod.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\recorded.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\tests.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\uplink.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\viewer.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\netcode\window.rs">
+      <Filter>src\netcode</Filter>
+    </None>
+    <None Include="src\peer\frames.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\link.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\mod.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\network.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\path.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\process.rs">
+      <Filter>src\peer</Filter>
+    </None>
+    <None Include="src\peer\stun.rs">
+      <Filter>src\peer</Filter>
+    </None>
     <None Include="src\proxy.rs">
       <Filter>src</Filter>
     </None>
     <None Include="src\session.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\session\packets.rs">
+      <Filter>src\session</Filter>
+    </None>
     <None Include="src\tickets.rs">
       <Filter>src</Filter>
     </None>
     <None Include="src\wire\codec.rs">
       <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\compact\coder.rs">
+      <Filter>src\wire\compact</Filter>
+    </None>
+    <None Include="src\wire\compact\mod.rs">
+      <Filter>src\wire\compact</Filter>
+    </None>
+    <None Include="src\wire\compact\movement.rs">
+      <Filter>src\wire\compact</Filter>
+    </None>
+    <None Include="src\wire\compact\native.rs">
+      <Filter>src\wire\compact</Filter>
     </None>
     <None Include="src\wire\frame.rs">
       <Filter>src\wire</Filter>
@@ -489,6 +594,9 @@
       <Filter>src\wire</Filter>
     </None>
     <None Include="src\wire\id.rs">
+      <Filter>src\wire</Filter>
+    </None>
+    <None Include="src\wire\lz4.rs">
       <Filter>src\wire</Filter>
     </None>
     <None Include="src\wire\mod.rs">

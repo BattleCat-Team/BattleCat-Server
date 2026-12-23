@@ -72,10 +72,11 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     ];
     for (const [key, limit] of keys) {
       const item = attempts.get(key);
-      if (item?.count >= limit || (!item && attempts.size >= 4096))
-        throw new AuthError(429, "too_many_attempts", "Too many attempts. Please try again later.", Math.max(1, (item?.until ?? time + 600) - time));
+      if (item?.count >= limit)
+        throw new AuthError(429, "too_many_attempts", "Too many attempts. Please try again later.", Math.max(1, item.until - time));
     }
     for (const [key] of keys) {
+      if (!attempts.has(key) && attempts.size >= 4096) attempts.delete(attempts.keys().next().value);
       const item = attempts.get(key) ?? { count: 0, until: time + 600 };
       item.count += 1;
       attempts.set(key, item);
@@ -303,6 +304,17 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     issueBootstrapTicket(token) {
       return service.issueGameTicket(token);
     },
+    async canBypassQueue(token) {
+      if (mode !== "discord" || !discordOAuth) return false;
+      const { account } = authenticated(token);
+      return discordOAuth.hasQueueBypass(account.session_discord_access_token);
+    },
+    setQueueBypassRoleIds(raw) {
+      return discordOAuth ? discordOAuth.setQueueBypassRoleIds(raw) : [];
+    },
+    queueBypassRoleIds() {
+      return discordOAuth ? discordOAuth.queueBypassRoleIds : [];
+    },
     issueGameTicket(token, appBuildId) {
       const { account, claims } = authenticated(token);
       if (appBuildId !== undefined) requireBuild(appBuildId);
@@ -383,6 +395,16 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
           presenceChanged(profileId, false, time * 1000);
         }
       }
+    },
+    activeGameProfiles() {
+      const time = now();
+      const active = new Set();
+      for (const [profileId, games] of gamePresence) {
+        for (const game of games.values()) {
+          if (activeGame(game, time)) { active.add(profileId); break; }
+        }
+      }
+      return active;
     },
     activeBuilds: () => builds,
     searchPlayers: (profileId, query) => store.searchPlayers(profileId, mode === "open" ? "open" : "account", query),

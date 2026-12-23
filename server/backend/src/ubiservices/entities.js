@@ -51,12 +51,16 @@ export function createEntityService(auth) {
       return { status: 400, body: { error: "invalid_entity" } };
     const tags = JSON.stringify(input.tags ?? []);
     const obj = JSON.stringify(input.obj);
+    if (Buffer.byteLength(obj) > 65_536) return { status: 413, body: { error: "entity_too_large" } };
     if (method === "PUT") {
       const row = auth.updateEntity(entityId, identity.userId, { tags, obj });
       return row ? { status: 200, body: view(row) } : { status: 404, body: { error: "entity_not_found" } };
     }
     if (input.profileId !== identity.userId) return { status: 403, body: { error: "foreign_profile" } };
     if (!text(input.spaceId) || !text(input.type) || !text(input.name)) return { status: 400, body: { error: "invalid_entity" } };
+    const existing = auth.listEntities(identity.userId, input.spaceId);
+    if (existing.length >= 256 && !existing.some(e => e.type === input.type && e.name === input.name))
+      return { status: 429, body: { error: "entity_limit" } };
     const row = auth.saveEntity({ profileId: identity.userId, spaceId: input.spaceId, type: input.type, name: input.name, tags, obj });
     return { status: 200, body: view(row) };
   };

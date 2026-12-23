@@ -64,16 +64,23 @@ function botName(id) {
 
 /// Matches server/backend/src/social.js: Ubisoft Connect friends are keyed by a user ID distinct
 /// from their profile ID so friend entries do not shadow match entries.
+const connectUserIds = new Map();
 function connectUserId(profile) {
+  let cached = connectUserIds.get(profile);
+  if (cached) return cached;
   const hex = crypto.createHash("sha256").update(`ubisoft-connect-user:${profile}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  cached = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  if (connectUserIds.size >= 16384) connectUserIds.delete(connectUserIds.keys().next().value);
+  connectUserIds.set(profile, cached);
+  return cached;
 }
 
 function sessionOf(issuedTokens, userId) {
   const now = Date.now();
   for (const session of issuedTokens.values())
-    if (session && session.expires > now &&
-      (session.claims.userId === userId || connectUserId(session.claims.userId) === userId)) return session;
+    if (session &&
+      (session.claims.userId === userId || connectUserId(session.claims.userId) === userId) &&
+      session.expires > now) return session;
   return undefined;
 }
 

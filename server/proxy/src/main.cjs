@@ -41,8 +41,14 @@ if (settings.p2p) {
 state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels,
   postVoteWaitMs: settings.postVoteWaitMs });
-const lobbyTimer = setInterval(() => { state.matchmaking.prune(); state.allocations.tick(); }, 1000).unref();
-const presenceTimer = setInterval(() => refreshProfilePresence(state.profileChannels, state.groupData), 10000).unref();
+const lobbyTimer = setInterval(() => {
+  try { state.matchmaking.prune(); state.allocations.tick(); }
+  catch (error) { log("lobby-tick-error", { message: error?.message }); }
+}, 1000).unref();
+const presenceTimer = setInterval(() => {
+  try { refreshProfilePresence(state.profileChannels, state.groupData); }
+  catch (error) { log("presence-tick-error", { message: error?.message }); }
+}, 10000).unref();
 const secureContext = createSecureContext(settings.certDirectory);
 const connections = new Set();
 let sequence = 0;
@@ -84,6 +90,7 @@ const servers = roles.map(([port, serve]) => listen({
 }));
 
 const proxyConsole = settings.consoleAddress ? createConsole({ address: settings.consoleAddress, state, settings, log }) : null;
+proxyConsole?.server.on("error", error => log("console-error", { message: error?.message }));
 proxyConsole?.server.listen(proxyConsole.port, proxyConsole.host, () =>
   log("console-started", { host: proxyConsole.host, port: proxyConsole.port }));
 

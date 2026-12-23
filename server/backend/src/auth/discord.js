@@ -19,12 +19,16 @@ export function parseDiscordConfig(values = {}) {
     ? values.roleIds.map(id => String(id).trim()).filter(Boolean)
     : String(values.roleIds ?? "").split(",").map(id => id.trim()).filter(Boolean);
   const roleIds = Object.freeze([...new Set(rawRoles)]);
+  const rawBypassRoles = Array.isArray(values.queueBypassRoleIds)
+    ? values.queueBypassRoleIds.map(id => String(id).trim()).filter(Boolean)
+    : String(values.queueBypassRoleIds ?? "").split(",").map(id => id.trim()).filter(Boolean);
+  const queueBypassRoleIds = Object.freeze([...new Set(rawBypassRoles)]);
   const rawMaxChanges = values.maxUsernameChanges ?? DEFAULT_MAX_USERNAME_CHANGES;
   const maxUsernameChanges = typeof rawMaxChanges === "number"
     ? rawMaxChanges
     : /^\d+$/.test(String(rawMaxChanges).trim()) ? Number(String(rawMaxChanges).trim()) : NaN;
 
-  return Object.freeze({ clientId, clientSecret, guildId, roleIds, redirectUri, maxUsernameChanges });
+  return Object.freeze({ clientId, clientSecret, guildId, roleIds, queueBypassRoleIds, redirectUri, maxUsernameChanges });
 }
 
 export function validateDiscordConfig(discord) {
@@ -33,6 +37,9 @@ export function validateDiscordConfig(discord) {
   if (!DISCORD_SNOWFLAKE.test(discord.guildId)) throw new Error("[Discord] GuildID must be a Discord server ID (snowflake)");
   for (const roleId of discord.roleIds) {
     if (!DISCORD_SNOWFLAKE.test(roleId)) throw new Error(`[Discord] Invalid role ID in RoleIDs: ${roleId}`);
+  }
+  for (const roleId of discord.queueBypassRoleIds) {
+    if (!DISCORD_SNOWFLAKE.test(roleId)) throw new Error(`[Discord] Invalid role ID in QueueBypassRoleIDs: ${roleId}`);
   }
   const parsed = URL.canParse(discord.redirectUri) ? new URL(discord.redirectUri) : null;
   const loopback = parsed?.protocol === "http:" && parsed.hostname === "127.0.0.1" && Boolean(parsed.port);
@@ -212,5 +219,35 @@ export function createDiscordOAuth({ config, AuthError, now = () => Math.floor(D
     return memberReply.json;
   }
 
-  return Object.freeze({ startFlow, exchangeCode, verifyRole: verifyGuildMember, maxUsernameChanges: settings.maxUsernameChanges });
+  let bypassRoles = [...settings.queueBypassRoleIds];
+  const bypassCache = new Map();
+  function setQueueBypassRoleIds(raw) {
+    const list = Array.isArray(raw)
+      ? raw.map(id => String(id).trim()).filter(Boolean)
+      : String(raw ?? "").split(",").map(id => id.trim()).filter(Boolean);
+    const unique = [...new Set(list)];
+    for (const roleId of unique) {
+      if (!DISCORD_SNOWFLAKE.test(roleId)) throw new Error(`[Discord] Invalid role ID in QueueBypassRoleIDs: ${roleId}`);
+    }
+    bypassRoles = unique;
+    bypassCache.clear();
+    return [...bypassRoles];
+  }
+  async function hasQueueBypass(accessToken) {
+    if (!bypassRoles.length || typeof accessToken !== "string" || !accessToken) return false;
+    const time = now();
+    const cached = bypassCache.get(accessToken);
+    if (cached && cached.until > time) return cached.allowed;
+    try {
+      const member = await verifyGuildMember(accessToken);
+      const allowed = bypassRoles.some(role => member.roles.includes(role));
+      if (bypassCache.size >= 1024) bypassCache.delete(bypassCache.keys().next().value);
+      bypassCache.set(accessToken, { allowed, until: time + 30 });
+      return allowed;
+    } catch {
+      return false;
+    }
+  }
+
+  return Object.freeze({ startFlow, exchangeCode, verifyRole: verifyGuildMember, hasQueueBypass, setQueueBypassRoleIds, get queueBypassRoleIds() { return [...bypassRoles]; }, maxUsernameChanges: settings.maxUsernameChanges });
 }

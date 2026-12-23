@@ -1164,10 +1164,45 @@ impl App {
     fn save_settings(&mut self) {
         self.settings = crate::settings::Settings::load(&self.server);
         let (Ok(settings), Ok(form)) = (&mut self.settings, &self.form) else { return };
-        self.settings_note = match form.write(settings, &self.builds).and_then(|()| settings.save()) {
+        let previous = self.saved_form.clone();
+        let saved_result = form.write(settings, &self.builds).and_then(|()| settings.save());
+        let new_max = form.max_players;
+        let new_bypass = form.discord_queue_bypass_role_ids.trim().to_owned();
+        let only_live_changed = previous.as_ref().is_some_and(|old| {
+            let mut cmp = old.clone();
+            cmp.max_players = new_max;
+            cmp.discord_queue_bypass_role_ids = form.discord_queue_bypass_role_ids.clone();
+            cmp == *form
+        });
+        let max_changed = previous.as_ref().is_none_or(|old| old.max_players != new_max);
+        let bypass_changed = previous.as_ref().is_none_or(|old| old.discord_queue_bypass_role_ids.trim() != new_bypass);
+        self.settings_note = match saved_result {
             Ok(()) => {
                 self.saved_form = Some(form.clone());
-                if self.running() { "Saved. Restart the server to apply the changes.".into() } else { "Saved.".into() }
+                if self.running() {
+                    if max_changed {
+                        let label = if new_max == 0 {
+                            "Set max players to unlimited".to_owned()
+                        } else {
+                            format!("Set max players to {new_max}")
+                        };
+                        self.admin.send_backend(Purpose::Action(label), &format!("max-players {new_max}"));
+                    }
+                    if bypass_changed {
+                        let arg = if new_bypass.is_empty() { "none".to_owned() } else { new_bypass.replace(' ', "") };
+                        self.admin.send_backend(
+                            Purpose::Action("Updated queue bypass role IDs".to_owned()),
+                            &format!("queue-bypass-roles {arg}"),
+                        );
+                    }
+                    if only_live_changed {
+                        "Saved and applied live (no restart needed).".into()
+                    } else {
+                        "Saved. Restart the server to apply the changes.".into()
+                    }
+                } else {
+                    "Saved.".into()
+                }
             }
             Err(error) => error,
         };
@@ -1506,6 +1541,10 @@ fn server_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String,
                 ui.checkbox(allowed, builds[folder].season.as_str());
             }
         }));
+        row(ui, "Max players", |ui| ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut form.max_players).range(0..=10000));
+            ui.label(RichText::new(if form.max_players == 0 { "unlimited" } else { "extra players wait in the launcher queue" }).weak());
+        }));
         row(ui, "Hosting mode", |ui| ui.vertical(|ui| {
             ui.radio_value(&mut form.p2p_enabled, false, "Dedicated server")
                 .on_hover_text("This server runs all menus, Practice worlds and matches locally.");
@@ -1545,6 +1584,8 @@ fn discord_settings(ui: &mut egui::Ui, form: &mut Form, show_secret: &mut bool) 
         text_row(ui, "Server (Guild) ID", &mut form.discord_guild_id, "17-22 digit Discord server ID");
         text_row(ui, "Role IDs (optional)", &mut form.discord_role_ids, "Comma-separated; empty = any member")
             .on_hover_text("Players must hold at least one of these Discord roles. Leave empty to allow any member of the Discord server.");
+        text_row(ui, "Queue bypass role IDs (optional)", &mut form.discord_queue_bypass_role_ids, "Comma-separated; e.g. Owner, Co-Owner")
+            .on_hover_text("Verified live against Discord: players with one of these roles bypass the MaxPlayers queue.");
         text_row(ui, "Redirect URI", &mut form.discord_redirect_uri, "http://127.0.0.1:48291/callback")
             .on_hover_text("Exact OAuth2 Redirect URI registered in your Discord application.");
         row(ui, "Max username changes", |ui| ui.add(egui::DragValue::new(&mut form.discord_max_username_changes).range(0..=100)))

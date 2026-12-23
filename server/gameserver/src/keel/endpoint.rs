@@ -37,7 +37,13 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
 
     let mut endpoint = quinn::EndpointConfig::default();
     endpoint.cid_generator(|| Box::new(quinn_proto::RandomConnectionIdGenerator::new(CONNECTION_ID_LENGTH)));
-    let socket = std::net::UdpSocket::bind(bind).with_context(|| format!("bind {bind}"))?;
+    let domain = if bind.is_ipv4() { socket2::Domain::IPV4 } else { socket2::Domain::IPV6 };
+    let sock = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))
+        .with_context(|| format!("create UDP socket for {bind}"))?;
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_send_buffer_size(4 * 1024 * 1024);
+    sock.bind(&bind.into()).with_context(|| format!("bind {bind}"))?;
+    let socket: std::net::UdpSocket = sock.into();
     let runtime = quinn::default_runtime().context("no async runtime")?;
     Ok(quinn::Endpoint::new(endpoint, Some(config), socket, runtime)?)
 }

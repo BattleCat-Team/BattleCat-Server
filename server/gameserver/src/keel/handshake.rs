@@ -48,6 +48,12 @@ impl GameStream {
     }
 
     pub async fn accept_join(&mut self, build: &Build) -> anyhow::Result<(Vec<u8>, Support)> {
+        tokio::time::timeout(std::time::Duration::from_secs(15), self.accept_join_inner(build))
+            .await
+            .map_err(|_| anyhow::anyhow!("join handshake timed out"))?
+    }
+
+    async fn accept_join_inner(&mut self, build: &Build) -> anyhow::Result<(Vec<u8>, Support)> {
         let mut challenge = [0u8; 32];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut challenge)
             .map_err(|_| anyhow::anyhow!("no secure random source"))?;

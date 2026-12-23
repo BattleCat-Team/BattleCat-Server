@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { redactHeaders } from "./logger.js";
 import { createAvatars } from "./avatars.js";
 import { createPartyService } from "./parties.js";
+import { createQueueService } from "./queue.js";
 import { AuthError } from "./auth/service.js";
 import { handleAuthRequest, isAuthPath } from "./auth/routes.js";
 import { advertisedResponse } from "./endpoints.js";
@@ -95,13 +96,15 @@ function certificateKey(file) {
   return createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
 }
 
-function discovery(config, auth, peerKey) {
+function discovery(config, auth, peerKey, queue) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   const p2p = Boolean(config.p2p?.enabled);
+  const capacity = queue && queue.limit > 0 ? queue.stats() : undefined;
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
     // Version 2: players' PCs run the matches. Version 1: dedicated game server.
     protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
+    ...(capacity && { capacity }),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
     services: {
       backend: config.publicBackendUrl || "https://127.0.0.1",
@@ -112,7 +115,7 @@ function discovery(config, auth, peerKey) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), federationStore = null, antiExploit = null }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), federationStore = null, antiExploit = null }) {
   const startedAt = Date.now();
   const peerKey = config.p2p?.enabled && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
@@ -143,13 +146,27 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     const headers = request.headers;
     if (url.pathname === "/revival/v1/server") {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      return method === "GET" ? discovery(config, auth, peerKey)
+      return method === "GET" ? discovery(config, auth, peerKey, queueService)
         : { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
+    }
+    if (url.pathname.startsWith("/revival/v1/queue/")) {
+      await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
+      if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
+      const match = /^Bearer ([A-Za-z0-9._-]+)$/u.exec(headers.authorization ?? "");
+      if (!match) throw new AuthError(401, "invalid_session", "Please sign in.");
+      const { user } = auth.session(match[1]);
+      if (url.pathname === "/revival/v1/queue/join" && method === "POST")
+        return { status: 200, headers: { "cache-control": "no-store" }, body: queueService.join(user.id) };
+      if (url.pathname === "/revival/v1/queue/status" && method === "GET")
+        return { status: 200, headers: { "cache-control": "no-store" }, body: queueService.status(user.id) };
+      if (url.pathname === "/revival/v1/queue/leave" && method === "DELETE")
+        return { status: 200, headers: { "cache-control": "no-store" }, body: queueService.leave(user.id) };
+      return { status: 405, headers: { "cache-control": "no-store" }, body: { error: "method_not_allowed" } };
     }
     if (isAuthPath(url.pathname)) {
       const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
       const result = await handleAuthRequest({ method, pathname: url.pathname, headers, body,
-        address: request.socket.remoteAddress, auth });
+        address: request.socket.remoteAddress, auth, queue: queueService });
       logger.info("account.request_completed", { requestId, method, path: url.pathname, status: result.status });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }
@@ -195,12 +212,26 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
   }
 
   return async function handleRequest(request, response) {
-    const requestId = request.headers["x-request-id"]?.toString() ?? randomUUID();
+    const rawId = request.headers["x-request-id"]?.toString() ?? "";
+    const requestId = /^[\x21-\x7e]{1,128}$/u.test(rawId) ? rawId : randomUUID();
     const started = process.hrtime.bigint();
-    const url = new URL(request.url ?? "/", "https://local.invalid");
     const method = (request.method ?? "GET").toUpperCase();
+    const safeWrite = (status, body, headers) => {
+      if (!response.headersSent && !response.destroyed && !response.writableEnded) {
+        return write(response, status, body, headers);
+      }
+      return null;
+    };
+    let url;
+    try {
+      url = new URL(request.url ?? "/", "https://local.invalid");
+      if (!response.headersSent && !response.destroyed) response.setHeader("x-request-id", requestId);
+    } catch {
+      safeWrite(400, { error: "bad_request", requestId });
+      logger.warn("request.rejected", { requestId, method, reason: "invalid_url" });
+      return;
+    }
     const fields = { requestId, method, path: url.pathname };
-    response.setHeader("x-request-id", requestId);
 
     // finish means handed to Node's transport, not received or accepted by the client.
     let finished = false;
@@ -219,7 +250,8 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
 
     try {
       const result = await route(request, url, method, requestId);
-      const written = write(response, result.status, result.body, result.headers);
+      const written = safeWrite(result.status, result.body, result.headers);
+      if (written === null) return;
       const secret = SESSION_PATH.test(url.pathname) || isAuthPath(url.pathname) || isSocialPath(url.pathname) ||
         PRIVATE_GAME_PATH.test(url.pathname);
       logger.info("request.completed", {
@@ -234,7 +266,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
       });
     } catch (error) {
       if (error instanceof AuthError) {
-        write(response, error.status, { error: error.code, message: error.message }, {
+        safeWrite(error.status, { error: error.code, message: error.message }, {
           ...(error.retryAfter ? { "retry-after": String(error.retryAfter) } : {}),
           ...(isAuthPath(url.pathname) || isSocialPath(url.pathname) ? { "cache-control": "no-store" } : {}),
         });
@@ -242,13 +274,12 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
         return;
       }
       if (error instanceof RequestTooLargeError) {
-        write(response, 413, { error: "request_too_large", requestId });
+        safeWrite(413, { error: "request_too_large", requestId });
         logger.warn("request.rejected", { requestId, reason: error.message });
         return;
       }
       logger.error("request.failed", { requestId, name: error?.name, message: error?.message });
-      if (!response.headersSent) write(response, 500, { error: "internal_error", requestId });
-      else response.destroy();
+      if (!safeWrite(500, { error: "internal_error", requestId })) response.destroy();
     }
   };
 }

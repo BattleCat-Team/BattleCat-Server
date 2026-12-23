@@ -377,6 +377,10 @@ class MatchAllocations {
     this.prune();
     this.hosts?.tick(this.matchmaking.lobbies);
     for (const lobby of this.matchmaking.lobbies.values()) {
+      if (lobby.startError && this.clock() - (lobby.startErrorAt ?? 0) >= 5000) {
+        lobby.startError = undefined;
+        lobby.startErrorAt = undefined;
+      }
       if (lobby.ballot.state !== "ready" || lobby.startError || this.reason(lobby)) continue;
       // Publish the winner and wait for more real players before leaving the frontend.
       if (lobby.selectedAt === undefined) { lobby.selectedAt = this.clock(); continue; }
@@ -389,7 +393,7 @@ class MatchAllocations {
         if (!this.matchmaking.lobbies.has(lobby.id) || this.reason(lobby) || this.hosts.prepare(lobby) !== election) continue;
       }
       try { this.start(lobby.id); }
-      catch (error) { lobby.startError = error.message; }
+      catch (error) { lobby.startError = error.message; lobby.startErrorAt = this.clock(); }
     }
   }
 

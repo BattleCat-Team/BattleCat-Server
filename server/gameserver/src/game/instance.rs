@@ -605,7 +605,8 @@ impl Instance {
         // Keep processing admissions while it builds. The match tick starts once collision is available.
         let host = &self.members[0].member;
         let mut collision_load = host.match_plan().and_then(|plan| collision::warm(host.build, plan.map));
-        let mut ticks = tokio::time::interval(self.tick);
+        let tick = if host.world.kind == WorldKind::Menu { Duration::from_secs(1) } else { self.tick };
+        let mut ticks = tokio::time::interval(tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (mut window, mut busy, mut slowest) = (Instant::now(), Duration::ZERO, Duration::ZERO);
         let mut reported = Instant::now();

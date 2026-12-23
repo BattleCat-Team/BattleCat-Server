@@ -70,6 +70,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const maxConnections = Number(value("MaxConnections", "XD_PROXY_MAX_CONNECTIONS", 256));
   if (!Number.isSafeInteger(maxConnections) || maxConnections < 8 || maxConnections > 10000)
     throw new Error("MaxConnections must be an integer from 8 to 10000");
+  const maxPlayers = whole("MaxPlayers", "XD_MAX_PLAYERS", 0, 0, 10000);
   const proxyPort = port("ProxyPort", "XD_PROXY_PORT", 11005);
   if (proxyPort === 65535) throw new Error("ProxyPort must leave room for its ping port");
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));
@@ -190,6 +191,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const discordValue = (name, env, fallback) => environment[env] ?? discordValues[name.toLowerCase()] ?? fallback;
   const rawDiscordRoles = String(discordValue("RoleIDs", "DISCORD_ROLE_IDS", environment.DISCORD_ROLE_ID ?? "")).trim();
   const discordRoleIds = Object.freeze([...new Set(rawDiscordRoles.split(",").map(id => id.trim()).filter(Boolean))]);
+  const rawQueueBypassRoles = String(discordValue("QueueBypassRoleIDs", "DISCORD_QUEUE_BYPASS_ROLE_IDS", "")).trim();
+  const discordQueueBypassRoleIds = Object.freeze([...new Set(rawQueueBypassRoles.split(",").map(id => id.trim()).filter(Boolean))]);
   const discordRedirectUri = String(discordValue("RedirectURI", "DISCORD_REDIRECT_URI", "http://127.0.0.1:48291/callback")).trim() || "http://127.0.0.1:48291/callback";
   const discordMaxUsernameChangesText = String(discordValue("MaxUsernameChanges", "DISCORD_MAX_USERNAME_CHANGES", "2")).trim();
   const discordMaxUsernameChanges = Number(discordMaxUsernameChangesText);
@@ -201,6 +204,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     clientSecret: String(discordValue("ClientSecret", "DISCORD_CLIENT_SECRET", "")).trim(),
     guildId: String(discordValue("GuildID", "DISCORD_GUILD_ID", "")).trim(),
     roleIds: discordRoleIds,
+    queueBypassRoleIds: discordQueueBypassRoleIds,
     redirectUri: discordRedirectUri,
     maxUsernameChanges: discordMaxUsernameChanges,
   });
@@ -210,6 +214,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     if (!/^\d{17,22}$/u.test(discord.guildId)) throw new Error("[Discord] GuildID must be a Discord server ID (snowflake)");
     for (const roleId of discord.roleIds) {
       if (!/^\d{17,22}$/u.test(roleId)) throw new Error(`[Discord] Invalid role ID in RoleIDs: ${roleId}`);
+    }
+    for (const roleId of discord.queueBypassRoleIds) {
+      if (!/^\d{17,22}$/u.test(roleId)) throw new Error(`[Discord] Invalid role ID in QueueBypassRoleIDs: ${roleId}`);
     }
     const parsedRedirect = URL.canParse(discord.redirectUri) ? new URL(discord.redirectUri) : null;
     const loopback = parsedRedirect?.protocol === "http:" && parsedRedirect.hostname === "127.0.0.1" && Boolean(parsedRedirect.port);
@@ -244,7 +251,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     bindLogins: p2pFlag("BindLoginsToAddress", "XD_PEER_BIND_LOGINS", true),
   });
   const backend = Object.freeze({
-    host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks,
+    host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks, maxPlayers,
     unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name, discordUrl, githubUrl,
     publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort, peerPort, p2p,
     tlsCert: path.resolve(certDirectory, value("Certificate", "TLS_CERT", "probe-server.pem")),
@@ -273,7 +280,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     gameServerTrace: value("GameServerTrace", "XD_GAMESERVER_TRACE", ""),
     netcodeDebug: flag("NetcodeDebug", "XD_NETCODE_DEBUG", false),
   });
-  return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, unlocks, developer,
+  return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
     proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
 }
@@ -305,6 +312,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     DISCORD_CLIENT_SECRET: settings.discord.clientSecret,
     DISCORD_GUILD_ID: settings.discord.guildId,
     DISCORD_ROLE_IDS: settings.discord.roleIds.join(","),
+    DISCORD_QUEUE_BYPASS_ROLE_IDS: settings.discord.queueBypassRoleIds.join(","),
     DISCORD_REDIRECT_URI: settings.discord.redirectUri,
     DISCORD_MAX_USERNAME_CHANGES: String(settings.discord.maxUsernameChanges),
     XD_ALLOWED_BUILDS: settings.allowedBuilds.join(","),
@@ -330,6 +338,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_PROXY_LIST_PORT: String(settings.proxyListPort),
     XD_PROXY_PORT: String(settings.proxyPort),
     XD_PROXY_MAX_CONNECTIONS: String(settings.maxConnections),
+    XD_MAX_PLAYERS: String(settings.maxPlayers),
     XD_PROXY_ID: "0",
     XD_GAMESERVER_ENDPOINTS: endpoints
       .map((b) => `${b.appBuildId}=${gameAddress}:${settings.gamePorts[b.name]}`)

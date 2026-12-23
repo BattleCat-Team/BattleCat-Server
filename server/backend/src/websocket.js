@@ -114,6 +114,11 @@ export function createWebSocketServer({ config, logger, auth }) {
     const spaceIds = req.headers["spaceids"] ?? SPACE_ID;
     const notificationTypes = req.headers["notificationtypes"] ?? "US_CONNECTION_ESTABLISHED";
     const stagingSpaceId = req.headers["stagingspaceid"] ?? SPACE_ID;
+    if (sockets.size >= 4096) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     const headers = [
       "HTTP/1.1 101 Switching Protocols",
       "Upgrade: websocket",
@@ -142,7 +147,7 @@ export function createWebSocketServer({ config, logger, auth }) {
       headers: Object.fromEntries(
         Object.entries(req.headers).map(([k, v]) => [
           k,
-          k === "authorization" ? "[redacted]" : v,
+          ["authorization", "cookie", "ubi-sessionid", "ubi-ticket"].includes(k) ? "[redacted]" : v,
         ]),
       ),
     });
@@ -187,14 +192,26 @@ export function createWebSocketServer({ config, logger, auth }) {
     try { profileId = auth?.gameIdentity(gameToken(req.headers)).userId; }
     catch (error) { logger.warn("ws.unauthenticated", { connId, code: error.code }); }
     if (profileId) players.set(profileId, (players.get(profileId) ?? new Set()).add(notify));
+    let establishedCount = 0;
     const pushEstablished = () => {
+      if (establishedCount >= 15) { clearInterval(establishedTimer); return; }
+      establishedCount += 1;
       notify("US_CONNECTION_ESTABLISHED", connectionContent);
       if (seq <= 3) logger.info("ws.sent_connection_established", { connId, connectionId, seq });
     };
     const initialMessageTimer = setImmediate(pushEstablished);
     const establishedTimer = setInterval(pushEstablished, 1000);
 
-    const pingTimer = setInterval(() => send(0x9), 25_000);
+    let missedPongs = 0;
+    const pingTimer = setInterval(() => {
+      if (missedPongs >= 2) {
+        logger.warn("ws.ping_timeout", { connId });
+        socket.destroy();
+        return;
+      }
+      missedPongs += 1;
+      send(0x9);
+    }, 25_000);
 
     const onData = (chunk) => {
       // Reject oversized frames before retaining their incomplete payload.
@@ -223,6 +240,7 @@ export function createWebSocketServer({ config, logger, auth }) {
         } else if (frame.opcode === 0x9) {
           send(0xa, frame.payload); // pong
         } else if (frame.opcode === 0xa) {
+          missedPongs = 0;
         } else if (frame.opcode === 0x1 || frame.opcode === 0x2) {
           const text = frame.payload.toString("utf8");
           logger.info("ws.message", {
@@ -239,7 +257,11 @@ export function createWebSocketServer({ config, logger, auth }) {
 
     socket.on("close", () => {
       sockets.delete(socket);
-      players.get(profileId)?.delete(notify);
+      const set = players.get(profileId);
+      if (set) {
+        set.delete(notify);
+        if (set.size === 0) players.delete(profileId);
+      }
       buffered = Buffer.alloc(0);
       clearImmediate(initialMessageTimer);
       clearInterval(pingTimer);

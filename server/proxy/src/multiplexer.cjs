@@ -200,6 +200,7 @@ function serveMain(socket, context) {
   socket.on("data", (chunk) => {
     blocks = Buffer.concat([blocks, chunk]);
     const decoded = [];
+    let decodedBytes = 0;
     while (blocks.length >= 2) {
       const header = blocks.readUInt16LE(0), length = header & BLOCK_LENGTH_MASK;
       if (blocks.length < 2 + length) break;
@@ -210,6 +211,11 @@ function serveMain(socket, context) {
       }
       try {
         const block = lz4Decode(blocks.subarray(2, 2 + length), history);
+        decodedBytes += block.length;
+        if (decodedBytes > 1_048_576) {
+          fail("block-error", Error("Decompressed chunk exceeded limit"));
+          return;
+        }
         history = Buffer.concat([history, block]).subarray(-65536);
         decoded.push(block);
       } catch (error) {

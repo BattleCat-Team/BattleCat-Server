@@ -51,7 +51,13 @@ function handleProfile(opcode, body, channel, issuedTokens) {
     // Startup List and later Create must return the same local profile.
     const user = session.claims.userId;
     if (!profiles.has(user)) {
-      if (profiles.size >= 64) throw Error("Local profile count limit");
+      if (profiles.size >= 1024) {
+        const now = Date.now();
+        for (const [key, entry] of profiles) {
+          if (entry.tokenExpires && entry.tokenExpires <= now) profiles.delete(key);
+        }
+      }
+      if (profiles.size >= 100_000) throw Error("Local profile count limit");
       profiles.set(user, { id: nativeUuid(session.claims.profileId), male: 1 });
     }
     channel.profileSession = session;

@@ -60,7 +60,7 @@ function argumentsOf(line, count) {
   return args;
 }
 
-export function createConsole({ address, auth, config, logger, partyService, federationStore = null, federationClient = null }) {
+export function createConsole({ address, auth, config, logger, partyService, queueService = null, federationStore = null, federationClient = null }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
@@ -82,6 +82,15 @@ export function createConsole({ address, auth, config, logger, partyService, fed
     },
     help: () => HELP,
     players: () => inventory.players(),
+    "max-players": (next) => {
+      if (!queueService) throw new Error("Queue service not available");
+      return next === undefined ? queueService.stats() : queueService.setLimit(next);
+    },
+    "queue-bypass-roles": (raw) => {
+      if (raw === undefined) return { roleIds: auth.queueBypassRoleIds?.() ?? [] };
+      const roleIds = auth.setQueueBypassRoleIds?.(raw === "none" ? "" : raw) ?? [];
+      return { roleIds };
+    },
     session: async (sessionId, profile, build) => {
       if (federationClient) {
         const res = await federationClient.verifySession(sessionId, profile, build);

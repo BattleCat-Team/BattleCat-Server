@@ -13,7 +13,7 @@ export function openAccountStore(directory) {
   catch (error) { if (error.code !== "EEXIST") throw error; }
   const db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, enableDoubleQuotedStringLiterals: false });
   try {
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
     if (version > 13) throw new Error("The account database was created by a newer server version");
@@ -35,6 +35,7 @@ export function openAccountStore(directory) {
         revoked_at INTEGER
       ) STRICT;
       CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+      CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires_at);
       CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS profile_entities (
         id TEXT PRIMARY KEY,

@@ -7,30 +7,54 @@ const { balanceRating } = require("../skill-rating.cjs");
 const { APP_ID } = require("../ubi.cjs");
 
 function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000)) {
-  let db;
+  let db, stmtSettings, stmtAccount, stmtAllowed, stmtRating;
   let publicPem, publicKey;
+  // Cache verified RSA ticket signatures (immutable claims); session revocation/ban is always checked live.
+  const verifiedTickets = new Map();
+  function ensureDb() {
+    if (db) return db;
+    db = new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
+    try { db.exec("PRAGMA busy_timeout = 5000;"); } catch { /* read-only busy_timeout best-effort */ }
+    stmtSettings = db.prepare("SELECT name, value FROM settings WHERE name IN ('public_key', 'server_id', 'auth_mode', 'auth_epoch', 'allowed_builds')");
+    stmtAccount = db.prepare(`SELECT a.id, a.username, a.kind, s.created_at, s.expires_at, s.epoch
+      FROM sessions s JOIN accounts a ON a.id = s.user_id
+      WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0`);
+    stmtAllowed = db.prepare("SELECT value FROM settings WHERE name = 'allowed_builds'");
+    stmtRating = db.prepare("SELECT kills, deaths, score, damage, playtime_seconds, mmr FROM player_progression WHERE profile_id = ?");
+    return db;
+  }
   /// A valid ticket's claims with its live account, session and the server's settings; null otherwise.
   function open(ticket, audience) {
-    db ??= new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
-    const values = Object.fromEntries(db.prepare(
-      "SELECT name, value FROM settings WHERE name IN ('public_key', 'server_id', 'auth_mode', 'auth_epoch', 'allowed_builds')"
-    ).all().map(row => [row.name, row.value]));
+    ensureDb();
+    const values = Object.fromEntries(stmtSettings.all().map(row => [row.name, row.value]));
     if (values.public_key !== publicPem) {
       publicKey = createPublicKey(values.public_key);
       publicPem = values.public_key;
+      verifiedTickets.clear();
     }
     const time = now();
-    const claims = verifyTicket(ticket, publicKey, audience, time);
+    const cacheKey = `${audience}:${ticket}`;
+    let claims = verifiedTickets.get(cacheKey);
+    if (claims) {
+      if (claims.nbf > time || claims.exp <= time) { verifiedTickets.delete(cacheKey); claims = null; }
+    } else {
+      claims = verifyTicket(ticket, publicKey, audience, time);
+      if (claims) {
+        if (verifiedTickets.size >= 8192) verifiedTickets.delete(verifiedTickets.keys().next().value);
+        verifiedTickets.set(cacheKey, claims);
+      }
+    }
     if (!claims || claims.serverId !== values.server_id || claims.mode !== values.auth_mode ||
         claims.epoch !== Number(values.auth_epoch)) return null;
-    const account = db.prepare(`SELECT a.id, a.username, a.kind, s.created_at, s.expires_at, s.epoch
-      FROM sessions s JOIN accounts a ON a.id = s.user_id
-      WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0`).get(claims.sid, time);
+    const account = stmtAccount.get(claims.sid, time);
     if (!account || account.id !== claims.sub || account.kind !== (values.auth_mode === "open" ? "open" : "account") ||
         account.epoch !== claims.epoch || claims.iat < account.created_at || claims.exp > account.expires_at) return null;
     return { claims, account };
   }
-  const allowedBuilds = () => parseAllowedBuilds(db.prepare("SELECT value FROM settings WHERE name = 'allowed_builds'").get()?.value ?? "all");
+  const allowedBuilds = () => {
+    ensureDb();
+    return parseAllowedBuilds(stmtAllowed.get()?.value ?? "all");
+  };
   function verify(ticket) {
     try {
       const opened = open(ticket, "revival-game");
@@ -55,7 +79,7 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
   }
   function readParty(build, match, ...values) {
     try {
-      db ??= new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
+      ensureDb();
       const row = db.prepare(`SELECT roster FROM party_rosters WHERE build = ? AND deadline > ? AND ${match}`)
         .get(build, now() * 1000, ...values);
       return row ? JSON.parse(row.roster) : null;
@@ -65,8 +89,8 @@ function createGameAuthority(directory, now = () => Math.floor(Date.now() / 1000
   function rating(profile) {
     let row;
     try {
-      db ??= new DatabaseSync(path.join(directory, "accounts.sqlite"), { readOnly: true });
-      row = db.prepare("SELECT kills, deaths, score, damage, playtime_seconds, mmr FROM player_progression WHERE profile_id = ?").get(profile);
+      ensureDb();
+      row = stmtRating.get(profile);
     } catch { /* A newcomer's, as for a player without matches. */ }
     return balanceRating(row);
   }

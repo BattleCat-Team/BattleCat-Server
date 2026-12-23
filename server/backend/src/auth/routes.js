@@ -22,7 +22,7 @@ function jsonBody(body, headers, fields) {
   return value;
 }
 
-export async function handleAuthRequest({ method, pathname, headers, body, address, auth }) {
+export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null }) {
   const route = pathname.slice("/revival/v1/auth".length);
   const user = /^\/users\/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/u.exec(route);
   if (user) {
@@ -56,6 +56,17 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   const token = bearer(headers);
   if (route === "/bootstrap-ticket") {
     jsonBody(body, headers, []);
+    if (queue && queue.limit > 0) {
+      const session = auth.session(token);
+      let check = queue.admit(session.user.id);
+      if (!check.allowed && await auth.canBypassQueue?.(token)) {
+        check = queue.admit(session.user.id, { bypass: true });
+      }
+      if (!check.allowed) {
+        throw new AuthError(503, "server_full",
+          `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`, 3);
+      }
+    }
     return { status: 200, body: auth.issueBootstrapTicket(token) };
   }
   if (route === "/session") return { status: 200, body: auth.session(token) };

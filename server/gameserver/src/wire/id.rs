@@ -38,6 +38,7 @@ impl<'de> serde::Deserialize<'de> for Id {
 #[derive(Debug, Clone, Default)]
 pub struct IdTable {
     ids: Vec<Id>,
+    by_id: std::collections::HashMap<Id, u32>,
 }
 
 impl IdTable {
@@ -47,14 +48,16 @@ impl IdTable {
     }
 
     pub fn index(&self, id: Id) -> Option<u32> {
-        self.ids.iter().position(|&known| known == id).map(|index| index as u32)
+        self.by_id.get(&id).copied()
     }
 
     /// Returns the IDs that were not known yet, in the order they must be announced.
     pub fn add(&mut self, ids: &[Id]) -> Vec<Id> {
         let mut added = Vec::new();
         for &id in ids {
-            if self.index(id).is_none() {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.by_id.entry(id) {
+                let index = u32::try_from(self.ids.len()).expect("ID table length");
+                entry.insert(index);
                 self.ids.push(id);
                 added.push(id);
             }

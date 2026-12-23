@@ -19,7 +19,7 @@ function partyPage(rows, query) {
 // The native schema requires all eleven fields, an object-valued obj and exact lock casing.
 export function createPartyService({
   now = Date.now,
-  maxParties = 64,
+  maxParties = 4096,
   localPartyId = process.env.XD_LOCAL_PARTY_ID,
   auth,
   notify = () => {},

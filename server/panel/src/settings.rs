@@ -135,10 +135,12 @@ pub struct Form {
     pub discord_client_secret: String,
     pub discord_guild_id: String,
     pub discord_role_ids: String,
+    pub discord_queue_bypass_role_ids: String,
     pub discord_redirect_uri: String,
     pub discord_max_username_changes: u32,
     pub seasons: BTreeMap<String, bool>,
     pub max_connections: u32,
+    pub max_players: u32,
     pub listen_address: String,
     pub public_address: String,
     pub public_url: String,
@@ -250,11 +252,13 @@ impl Form {
             discord_client_secret: text("ClientSecret", ""),
             discord_guild_id: text("GuildID", ""),
             discord_role_ids: text("RoleIDs", ""),
+            discord_queue_bypass_role_ids: text("QueueBypassRoleIDs", ""),
             discord_redirect_uri: text("RedirectURI", "http://127.0.0.1:48291/callback"),
             discord_max_username_changes,
             seasons: builds.iter().map(|(folder, build)| (folder.clone(),
                 allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),
             max_connections: number(settings, "MaxConnections", 256)?,
+            max_players: number(settings, "MaxPlayers", 0)?,
             listen_address: text("ListenAddress", "127.0.0.1"),
             public_address: text("PublicAddress", "127.0.0.1"),
             public_url: text("PublicBackendURL", ""),
@@ -332,6 +336,11 @@ impl Form {
                     return Err(format!("[Discord] Invalid role ID in Role IDs: {role}"));
                 }
             }
+            for role in self.discord_queue_bypass_role_ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !snowflake(role) {
+                    return Err(format!("[Discord] Invalid role ID in Queue bypass role IDs: {role}"));
+                }
+            }
             let uri = self.discord_redirect_uri.trim();
             let valid_loopback = uri.strip_prefix("http://127.0.0.1:").is_some_and(|rest| {
                 let port_end = rest.find('/').unwrap_or(rest.len());
@@ -350,6 +359,7 @@ impl Form {
         settings.set("Server", "Mode", self.mode.as_str().to_owned());
         settings.set("Server", "AllowedBuilds", allowed);
         settings.set("Server", "MaxConnections", self.max_connections.to_string());
+        settings.set("Server", "MaxPlayers", self.max_players.to_string());
         settings.set("Server", "ListenAddress", self.listen_address.trim().to_owned());
         settings.set("Server", "PublicAddress", self.public_address.trim().to_owned());
         settings.set("Server", "PublicBackendURL", self.public_url.trim().to_owned());
@@ -363,6 +373,7 @@ impl Form {
         settings.set("Discord", "ClientSecret", self.discord_client_secret.trim().to_owned());
         settings.set("Discord", "GuildID", self.discord_guild_id.trim().to_owned());
         settings.set("Discord", "RoleIDs", self.discord_role_ids.trim().to_owned());
+        settings.set("Discord", "QueueBypassRoleIDs", self.discord_queue_bypass_role_ids.trim().to_owned());
         settings.set("Discord", "RedirectURI", self.discord_redirect_uri.trim().to_owned());
         settings.set("Discord", "MaxUsernameChanges", self.discord_max_username_changes.to_string());
         settings.set("Backend", "DataDirectory", self.data_directory.trim().to_owned());
