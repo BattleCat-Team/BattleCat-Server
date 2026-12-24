@@ -73,10 +73,13 @@ Restart the server after changes. The important ones:
 
 | Setting | Values |
 |---|---|
-| `Mode` | `open` (any name) or `accounts` (password required) |
+| `Mode` | `open` (any name), `accounts` (password required) or `discord` (Discord sign-in) |
 | `AllowedBuilds` | `all`, `main_1963`, `s02_65` or a comma-separated list |
 | `ListenAddress` | `0.0.0.0` to accept other computers |
 | `PublicAddress` | The address players connect to |
+| `MaxPlayers` | `-1` (unlimited), `0` (maintenance mode, bypass roles only) or `1–10000` (cap with waiting queue) |
+| `DedicatedEnabled` | `true` or `false` — run matches on this server (can be combined with `[PeerToPeer]` for hybrid mode) |
+| `[PeerToPeer] Enabled` | `true` or `false` — allow player-hosted matches (requires `11007/tcp`, `11007/udp`, `11008/udp`) |
 | `Season2Port`, `Season3Port` | Game server port per season |
 | `Bots` | `Off`, `Weak`, `Medium`, `Strong` or `Random` (mixed, at most one Strong per team) |
 | `HitChecks` | `Block` refuses impossible hits, `Log` only records them |
@@ -95,6 +98,7 @@ restart. `title`, `body` and `image` can be a single text or one per language
 | [docs/hosting.md](docs/hosting.md) | Hosting over the Internet |
 | [docs/vps-sizing.md](docs/vps-sizing.md) | Server sizing |
 | [docs/linux.md](docs/linux.md) | Running the server on Linux |
+| [docs/docker-and-federation.md](docs/docker-and-federation.md) | Docker deployment and server federation |
 | [docs/multiplayer.md](docs/multiplayer.md) | Worlds, matchmaking, game modes and bots |
 | [docs/store.md](docs/store.md) | Store items, ownership and loadouts |
 
