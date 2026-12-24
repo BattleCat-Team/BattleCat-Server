@@ -94,8 +94,7 @@ class Gateway {
     const handle = randomUUID();
     peer.admissions.set(handle, { session, authentication, profile: claims.profileId, build, match: id });
     return { sessionId: handle, gameSessionId: handle, name: claims.nameOnPlatform, profile: claims.profileId,
-      purpose: opened.purpose, match,
-      ...(claims.profileId === peer.profile ? { matchmakingToken: this.matchmakingToken(authentication, build) } : {}) };
+      purpose: opened.purpose, match, matchmakingToken: this.matchmakingToken(authentication, build) };
   }
 
   matchmakingToken(authentication, build) { return issueTicket(this.settings.matchKey, "mm", build, authentication); }
