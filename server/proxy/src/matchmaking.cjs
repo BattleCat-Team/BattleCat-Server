@@ -12,7 +12,7 @@ const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
   constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt,
-    readParty, playerParty, rating, canQueue = () => true, findFollower, departure = { settleMs: 0, timeoutMs: 5000 } }) {
+    readParty, playerParty, rating, isP2p = () => false, canQueue = () => true, findFollower, departure = { settleMs: 0, timeoutMs: 5000 } }) {
     this.limit = limit;
     this.bots = bots;
     this.lobbyMs = lobbyMs;
@@ -30,6 +30,7 @@ class Matchmaking {
     this.readParty = readParty;
     this.playerParty = playerParty;
     this.rating = rating;
+    this.isP2p = isP2p;
     this.canQueue = canQueue;
     this.findFollower = findFollower;
     this.onLateJoin = null;
@@ -61,11 +62,11 @@ class Matchmaking {
     return { mode: mode.key, map: map.key, capacity };
   }
 
-  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null } = {}) {
+  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null, p2p = false } = {}) {
     const plan = this.plan(build, mode, map, capacity);
     this.prune();
     if (this.lobbies.size >= this.limit) throw Error("Lobby limit reached");
-    const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, expires: this.clock() + this.lobbyMs, members: new Map() };
+    const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, p2p: Boolean(p2p), expires: this.clock() + this.lobbyMs, members: new Map() };
     lobby.definition = playlist ? this.playlists.definition(build, playlist) : null;
     const own = this.pool(build, [map], [mode], true);
     lobby.ballot = new Ballot(choices ?? own, playlist ? this.pool(build, playlist.maps, playlist.modes) : own, this.choose);
@@ -137,12 +138,17 @@ class Matchmaking {
           this.members.has(claims.gameSessionId) || (party && !this.canQueue(authenticationToken, claims.gameSessionId)))
         throw Error("A party member is unavailable");
       return { channel, follower, search, build, gameSession: claims.gameSessionId, profile: claims.profileId,
-        name: claims.nameOnPlatform, rating: this.rating?.(claims.profileId), expires, authentication: authenticationToken,
+        name: claims.nameOnPlatform, rating: this.rating?.(claims.profileId), p2p: Boolean(this.isP2p(claims)),
+        expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
+    const poolP2p = members[0].p2p;
+    if (members.some(member => member.p2p !== poolP2p))
+      throw Error("All party members must use the same hosting mode");
     const lateJoined = this.onLateJoin?.(members, selected, party);
     if (lateJoined) return lateJoined;
     let lobby = [...this.lobbies.values()].find(lobby => lobby.build === build &&
+      Boolean(lobby.p2p) === poolP2p &&
       accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
     if (!lobby) {
       const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
@@ -152,7 +158,7 @@ class Matchmaking {
       const choices = candidates(pool, this.choose);
       if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
       const { map, mode } = choices[0];
-      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices });
+      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices, p2p: poolP2p });
     }
     if (!lobby.playlist) {
       lobby.playlist = selected.find(p => p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));

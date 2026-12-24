@@ -10,19 +10,22 @@ export function bearer(headers) {
   return match[1];
 }
 
-function jsonBody(body, headers, fields) {
+function jsonBody(body, headers, fields, optionalBooleans = []) {
   if (!/^application\/json(?:\s*;.*)?$/iu.test(headers["content-type"] ?? ""))
     throw new AuthError(415, "unsupported_media_type", "Send account requests as JSON.");
   let value;
   try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
   catch { throw new AuthError(400, "invalid_json", "The request is not valid JSON."); }
+  const allowed = new Set([...fields, ...optionalBooleans]);
   if (!value || Array.isArray(value) || typeof value !== "object" ||
-      Object.keys(value).some(field => !fields.includes(field)) || fields.some(field => typeof value[field] !== "string"))
+      Object.keys(value).some(field => !allowed.has(field)) ||
+      fields.some(field => typeof value[field] !== "string") ||
+      optionalBooleans.some(field => value[field] !== undefined && typeof value[field] !== "boolean"))
     throw new AuthError(400, "invalid_request", "The request contains missing or unsupported fields.");
   return value;
 }
 
-export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null }) {
+export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null, hosting = null }) {
   const route = pathname.slice("/revival/v1/auth".length);
   const user = /^\/users\/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/u.exec(route);
   if (user) {
@@ -55,21 +58,30 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   }
   const token = bearer(headers);
   if (route === "/bootstrap-ticket") {
-    jsonBody(body, headers, []);
+    const payload = jsonBody(body, headers, [], ["p2p"]);
+    const wantsP2p = Boolean(payload.p2p);
+    if (wantsP2p && hosting && !hosting.p2p) {
+      throw new AuthError(409, "p2p_disabled", "Peer-to-peer mode is currently disabled on this server.");
+    }
     if (queue && queue.limit >= 0) {
-      const session = auth.session(token);
-      let check = queue.admit(session.user.id);
-      if (!check.allowed && await auth.canBypassQueue?.(token)) {
-        check = queue.admit(session.user.id, { bypass: true });
-      }
-      if (!check.allowed) {
-        const message = check.maxPlayers === 0
-          ? "The server is currently in maintenance mode. Please wait in the queue."
-          : `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`;
-        throw new AuthError(503, "server_full", message, 3);
+      // Maintenance mode (MaxPlayers = 0) locks everyone except staff bypass, even for P2P.
+      // Otherwise P2P players skip the Dedicated queue and do not consume a Dedicated slot.
+      const skipDedicatedQueue = wantsP2p && queue.limit > 0 && (!hosting || hosting.p2p);
+      if (!skipDedicatedQueue) {
+        const session = auth.session(token);
+        let check = queue.admit(session.user.id);
+        if (!check.allowed && await auth.canBypassQueue?.(token)) {
+          check = queue.admit(session.user.id, { bypass: true });
+        }
+        if (!check.allowed) {
+          const message = check.maxPlayers === 0
+            ? "The server is currently in maintenance mode. Please wait in the queue."
+            : `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`;
+          throw new AuthError(503, "server_full", message, 3);
+        }
       }
     }
-    return { status: 200, body: auth.issueBootstrapTicket(token) };
+    return { status: 200, body: auth.issueBootstrapTicket(token, { p2p: wantsP2p }) };
   }
   if (route === "/session") return { status: 200, body: auth.session(token) };
   if (route === "/logout" || route === "/logout-all") {

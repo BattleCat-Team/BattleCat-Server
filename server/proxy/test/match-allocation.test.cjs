@@ -540,3 +540,53 @@ test("a late joiner goes to the weaker of two equal teams", () => {
   assert.equal(assigned(late).id, match.id);
   assert.equal(assigned(late).team, assigned(players[1]).team);
 });
+
+test("hybrid mode keeps Dedicated and P2P matchmaking pools and late-joins strictly separated", () => {
+  const f = setup();
+  const fakeHost = { profile: "host-peer" };
+  const fakeHosts = {
+    chosen: lobby => lobby.p2p ? { host: fakeHost } : null,
+    endpoint: () => ({ address: "127.0.0.1", port: 29999, connectionType: 1 }),
+    endpointIn: () => ({ address: "127.0.0.1", port: 29999, connectionType: 1 }),
+    begin() {},
+    canJoin: () => true,
+    join() {},
+    tick() {},
+  };
+  f.maker.isP2p = claims => Boolean(claims.p2p);
+  f.allocator.hosts = fakeHosts;
+  f.allocator.hosting = { dedicated: true, p2p: true };
+
+  // Dedicated player creates a Dedicated lobby.
+  const ded1 = f.player();
+  const ded2 = f.player();
+  f.queue(ded1);
+  // P2P player MUST NOT join the Dedicated lobby — creates a separate P2P lobby instead!
+  const p2p1 = f.player();
+  p2p1.claims.p2p = true;
+  f.queue(p2p1);
+  assert.equal(f.maker.lobbies.size, 2);
+  const lobbies = [...f.maker.lobbies.values()];
+  const dedLobby = lobbies.find(l => !l.p2p);
+  const p2pLobby = lobbies.find(l => l.p2p);
+  assert.ok(dedLobby && p2pLobby);
+
+  // Start Dedicated match; P2P player MUST NOT late-join Dedicated match!
+  f.queue(ded2);
+  assert.equal(dedLobby.members.size, 2);
+  f.maker.finishVoting(dedLobby.id);
+  const dedMatch = f.allocator.start(dedLobby.id);
+  assert.equal(f.allocator.running.get(dedMatch.id).p2p, false);
+  for (const p of [ded1, ded2]) for (const phase of ["ready", "playing"]) f.allocator.report(p.claims.gameSessionId, dedMatch.id, phase);
+
+  const p2pLate = f.player();
+  p2pLate.claims.p2p = true;
+  f.queue(p2pLate);
+  assert.equal(f.matches.has(p2pLate.claims.gameSessionId), false, "P2P player must never late-join Dedicated match");
+  assert.equal(p2pLobby.members.size, 2);
+
+  // Start P2P match with NO host ready -> MUST NOT fall back to Dedicated!
+  f.maker.finishVoting(p2pLobby.id);
+  fakeHosts.chosen = () => null;
+  assert.throws(() => f.allocator.start(p2pLobby.id), /No match host is ready/);
+});

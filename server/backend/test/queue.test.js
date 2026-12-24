@@ -1,6 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createQueueService } from "../src/queue.js";
+import { createAuthService } from "../src/auth/service.js";
+import { handleAuthRequest } from "../src/auth/routes.js";
+import tickets from "../src/auth/tickets.cjs";
 
 test("MaxPlayers=-1 (unlimited) admits everyone immediately without queueing", () => {
   const q = createQueueService({ maxPlayers: -1 });
@@ -74,4 +80,53 @@ test("server-verified bypass admits staff immediately even when full and queue i
   // Regular queued player p2 stays queued and cannot slip through.
   assert.equal(q.admit("p2").allowed, false);
   assert.equal(q.status("p2").status, "queued");
+});
+
+test("P2P bootstrap-ticket skips Dedicated queue, respects Maintenance Mode (0), and stamps signed p2p claim", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-p2p-queue-"));
+  const auth = createAuthService({ directory: dir, mode: "open", ipRateLimit: false });
+  try {
+    const p1 = auth.connect("PlayerOne");
+    const p2 = auth.connect("PlayerTwo");
+    const queue = createQueueService({ maxPlayers: 1 });
+    const hosting = { dedicated: true, p2p: true };
+    const call = (token, payload) => handleAuthRequest({
+      method: "POST",
+      pathname: "/revival/v1/auth/bootstrap-ticket",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: Buffer.from(JSON.stringify(payload)),
+      address: "127.0.0.1",
+      auth,
+      queue,
+      hosting,
+    });
+
+    // Dedicated slot 1/1 taken by PlayerOne.
+    const res1 = await call(p1.accessToken, {});
+    assert.equal(res1.status, 200);
+    const claims1 = tickets.verifyTicket(auth.gameSession(res1.body.ticket, "main_1963").ticket, auth.publicKey, "revival-game");
+    assert.equal(claims1.p2p, undefined);
+
+    // PlayerTwo is blocked on Dedicated while full.
+    await assert.rejects(() => call(p2.accessToken, {}), { code: "server_full" });
+
+    // PlayerTwo skips the Dedicated queue with { p2p: true } and does NOT consume a Dedicated slot.
+    const res2 = await call(p2.accessToken, { p2p: true });
+    assert.equal(res2.status, 200);
+    assert.equal(queue.stats().active, 1);
+    const claims2 = tickets.verifyTicket(auth.gameSession(res2.body.ticket, "main_1963").ticket, auth.publicKey, "revival-game");
+    assert.equal(claims2.p2p, true);
+
+    // Maintenance Mode (MaxPlayers = 0) still blocks P2P!
+    queue.setLimit(0);
+    await assert.rejects(() => call(p2.accessToken, { p2p: true }), { code: "server_full" });
+
+    // Disabling P2P rejects { p2p: true }.
+    queue.setLimit(10);
+    hosting.p2p = false;
+    await assert.rejects(() => call(p2.accessToken, { p2p: true }), { code: "p2p_disabled" });
+  } finally {
+    await auth.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

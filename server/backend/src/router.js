@@ -168,7 +168,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     if (isAuthPath(url.pathname)) {
       const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
       const result = await handleAuthRequest({ method, pathname: url.pathname, headers, body,
-        address: request.socket.remoteAddress, auth, queue: queueService });
+        address: request.socket.remoteAddress, auth, queue: queueService, hosting: hostingState });
       logger.info("account.request_completed", { requestId, method, path: url.pathname, status: result.status });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }

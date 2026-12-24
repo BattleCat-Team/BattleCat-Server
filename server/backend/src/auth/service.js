@@ -301,8 +301,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
           throw new AuthError(401, "invalid_session", "Your session has ended. Please sign in again.");
       });
     },
-    issueBootstrapTicket(token) {
-      return service.issueGameTicket(token);
+    issueBootstrapTicket(token, options) {
+      return service.issueGameTicket(token, undefined, options);
     },
     async canBypassQueue(token) {
       if (mode !== "discord" || !discordOAuth) return false;
@@ -315,14 +315,15 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     queueBypassRoleIds() {
       return discordOAuth ? discordOAuth.queueBypassRoleIds : [];
     },
-    issueGameTicket(token, appBuildId) {
+    issueGameTicket(token, appBuildId, { p2p = false } = {}) {
       const { account, claims } = authenticated(token);
       if (appBuildId !== undefined) requireBuild(appBuildId);
       const time = now(), expiresAt = Math.min(time + 600, claims.exp);
       const ticket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch,
         userId: account.id, profileId: account.id, idOnPlatform: account.id, nameOnPlatform: account.username,
-        sessionId: claims.sid, appId: ubi.APP_ID, platformType: "uplay", env: "prod", appBuildId }, "revival-upc");
+        sessionId: claims.sid, appId: ubi.APP_ID, platformType: "uplay", env: "prod", appBuildId,
+        ...(p2p ? { p2p: true } : {}) }, "revival-upc");
       return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
     },
     verifyGameTicket(ticket) {
@@ -349,7 +350,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         serverId: state.serverId, mode, epoch: state.epoch, userId: account.id, profileId: account.id,
         idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid, gameSessionId,
         appId: ubi.APP_ID, spaceId: ubi.SPACE_ID,
-        platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
+        platformType: "uplay", env: "prod", appBuildId: build,
+        ...(claims.p2p ? { p2p: true } : {}) }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
     /// PUT renews the game ticket and extends the existing session, as a game start does.

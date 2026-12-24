@@ -24,29 +24,30 @@ const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new 
   profileChannels: new Set(), groupData: new Map() };
 state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
-state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
-  votingMs: settings.votingMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
-  playerParty: authority.playerParty, rating: authority.rating,
-  findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
-  canQueue(token, gameSession) {
-    const login = state.issuedTokens.get(token);
-    return login?.claims.gameSessionId === gameSession && login.expires > Date.now() &&
-      !(state.matches.get(gameSession)?.expires > Date.now());
-  } });
 state.hosting = {
   dedicated: settings.dedicated,
   p2p: Boolean(settings.p2p),
   dedicatedAvailable: settings.dedicated,
   p2pAvailable: Boolean(settings.p2p),
 };
+const isP2pSession = claims => Boolean(state.hosting.p2p && (!state.hosting.dedicated || claims?.p2p));
+state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
+  votingMs: settings.votingMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
+  playerParty: authority.playerParty, rating: authority.rating, isP2p: isP2pSession,
+  findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
+  canQueue(token, gameSession) {
+    const login = state.issuedTokens.get(token);
+    return login?.claims.gameSessionId === gameSession && login.expires > Date.now() &&
+      !(state.matches.get(gameSession)?.expires > Date.now());
+  } });
 const dedicatedGameServer = settings.gameServer;
 if (settings.p2p) {
-  // Players' PCs run worlds when P2P is active; in hybrid mode fall back to dedicated game servers.
+  // Pure P2P routes everyone to their local host; hybrid mode enforces the signed JWT p2p claim strictly.
   state.hub = new Hub({ settings, state, authority, log, run: line => createCommands({ state, settings, log })(line) });
   settings = Object.freeze({
     ...settings,
     gameServer: session => {
-      if (state.hosting.p2p && (!state.hosting.dedicated || state.hub.hasMenuPeer(session))) {
+      if (isP2pSession(session.claims)) {
         return state.hub.menuServer(session);
       }
       return dedicatedGameServer(session);

@@ -39,6 +39,11 @@ class MatchAllocations {
 
   useP2p() { return Boolean(this.hosts && this.hosting.p2p); }
   canUseDedicated() { return Boolean(this.hosting.dedicated); }
+  lobbyUsesP2p(lobby) {
+    if (!this.useP2p()) return false;
+    if (!this.canUseDedicated()) return true;
+    return Boolean(lobby.p2p);
+  }
 
   reason(lobby, force = false) {
     if (lobby.playlist?.screen === 6) return "Versus-bots matches are not implemented";
@@ -72,8 +77,10 @@ class MatchAllocations {
     const members = [...lobby.members.values()];
     const placements = placeTeams(members, lobby.capacity);
     if (!placements) throw Error("The roster cannot fit without splitting a party");
-    const hosting = this.useP2p() ? this.hosts.chosen(lobby) : null;
-    if (!hosting && !this.canUseDedicated()) throw Error("No match host is ready");
+    const p2p = this.lobbyUsesP2p(lobby);
+    const hosting = p2p ? this.hosts.chosen(lobby) : null;
+    if (p2p && !hosting) throw Error("No match host is ready");
+    if (!p2p && !this.canUseDedicated()) throw Error("No match host is ready");
     const rosterTeamSizes = [0, 0];
     for (const { team } of placements) rosterTeamSizes[team]++;
     // Complete every credential and placement before publishing any assignment.
@@ -121,7 +128,7 @@ class MatchAllocations {
       !maker.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, lobby.build))
       throw Error("Party roster changed before allocation");
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
-      capacity: lobby.capacity, playlist: lobby.playlist.name, playlistId: lobby.playlist?.id || null, startedAt: now, inGameAt: null, joinable: true,
+      capacity: lobby.capacity, playlist: lobby.playlist.name, playlistId: lobby.playlist?.id || null, p2p: Boolean(hosting), startedAt: now, inGameAt: null, joinable: true,
       players: pending.map(({ member, value }) => ({
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId,
@@ -147,11 +154,11 @@ class MatchAllocations {
   /// Starts a lobby's match as soon as its host is chosen (the consoles' start commands).
   async startHosted(id, force = false) {
     const lobby = this.matchmaking.lobbies.get(id);
-    if (this.useP2p() && lobby && !this.reason(lobby, force)) {
+    if (lobby && this.lobbyUsesP2p(lobby) && !this.reason(lobby, force)) {
       const election = await this.hosts.prepare(lobby).done;
       if (election.state === "ready") {
         this.dropUnreachable(lobby, election);
-      } else if (!this.canUseDedicated()) {
+      } else {
         throw Error(election.reason);
       }
     }
@@ -228,10 +235,11 @@ class MatchAllocations {
     const build = members[0].build;
     const now = this.clock();
     const profiles = new Set(members.map(m => m.profile));
+    const memberP2p = this.lobbyUsesP2p({ p2p: members[0].p2p });
     let chosen = null;
     for (const record of this.running.values()) {
-      if (record.build !== build || !this.canLateJoin(record, now)) continue;
-      if (this.hosts && this.hosts.hosted.has(record.id) && !this.hosts.canJoin(record, [...profiles])) continue;
+      if (record.build !== build || Boolean(record.p2p) !== memberP2p || !this.canLateJoin(record, now)) continue;
+      if (record.p2p && this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
       if (active.some(p => profiles.has(p.profile))) continue;
@@ -265,7 +273,7 @@ class MatchAllocations {
           session.claims.profileId !== member.profile || session.claims.appBuildId !== record.build)
         return null;
       if (this.matches.has(member.gameSession)) return null;
-      const endpoint = this.hosts ? this.hosts.endpointIn(record, member.profile) : resolveGameServer(this.gameServer, session);
+      const endpoint = record.p2p ? this.hosts.endpointIn(record, member.profile) : resolveGameServer(this.gameServer, session);
       const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
@@ -310,7 +318,7 @@ class MatchAllocations {
       });
       this.matches.set(member.gameSession, value);
     }
-    this.hosts?.join(record, [...profiles]);
+    if (record.p2p) this.hosts?.join(record, [...profiles]);
     // The answer to the search carries the match only when the player has no menu to leave first.
     if (!this.matchmaking.inMenu(searcher.gameSession)) return Buffer.concat([playerCount(rosterSize), assignment]);
     this.matchmaking.afterDeparture(searcher.gameSession, () => searcher.channel.push(assignment));
@@ -401,13 +409,11 @@ class MatchAllocations {
       if (lobby.selectedAt === undefined) { lobby.selectedAt = this.clock(); continue; }
       const waitMs = lobby.members.size >= lobby.capacity ? FULL_LOBBY_WAIT_MS : this.postVoteWaitMs;
       if (this.clock() - lobby.selectedAt < waitMs) continue;
-      if (this.useP2p()) {
+      if (this.lobbyUsesP2p(lobby)) {
         const election = this.hosts.prepare(lobby);
         if (election.state === "ready") {
           this.dropUnreachable(lobby, election);
           if (!this.matchmaking.lobbies.has(lobby.id) || this.reason(lobby) || this.hosts.prepare(lobby) !== election) continue;
-        } else if (election.state === "failed" && this.canUseDedicated()) {
-          // Hybrid fallback: no player host is eligible, so allocate on the dedicated game server.
         } else {
           continue;
         }
