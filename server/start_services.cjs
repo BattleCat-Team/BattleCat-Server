@@ -20,6 +20,24 @@ const logs = path.join(
   settings.logDirectory,
   `session-${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}`,
 );
+function pruneOldSessions(logDirectory, maxSessions = 10, maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
+  try {
+    if (!fs.existsSync(logDirectory)) return;
+    const cutoff = Date.now() - maxAgeMs;
+    const sessions = fs.readdirSync(logDirectory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("session-"))
+      .map((entry) => {
+        const full = path.join(logDirectory, entry.name);
+        return { full, mtimeMs: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (let i = 0; i < sessions.length; i += 1) {
+      if (i >= maxSessions || sessions[i].mtimeMs < cutoff) {
+        fs.rmSync(sessions[i].full, { recursive: true, force: true });
+      }
+    }
+  } catch {}
+}
 const children = new Set();
 let stopping = false;
 function stop(code = 0) {
@@ -93,6 +111,7 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     ...(p2p ? [settings.p2p.port] : [])];
   for (const port of ports)
     await portAvailable(port);
+  pruneOldSessions(settings.logDirectory);
   fs.mkdirSync(logs, { recursive: true });
   const env = sessionEnvironment(logs);
   env.XD_MATCHMAKING_KEY = randomBytes(32).toString("hex");

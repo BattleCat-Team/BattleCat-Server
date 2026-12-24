@@ -21,17 +21,48 @@ export function redactHeaders(headers = {}) {
   );
 }
 
+const MAX_LOG_BYTES = 50 * 1024 * 1024;
+const MAX_ROTATED_FILES = 4;
+
+function rotatedPath(filePath, index) {
+  const ext = path.extname(filePath);
+  const base = filePath.slice(0, filePath.length - ext.length);
+  return `${base}.${index}${ext}`;
+}
+
 export function createLogger({ filePath, level = "info", consoleOutput = true,
-  fileStream, maxBufferBytes = 1_048_576 } = {}) {
+  fileStream, maxBufferBytes = 1_048_576, maxFileBytes = MAX_LOG_BYTES,
+  maxRotatedFiles = MAX_ROTATED_FILES } = {}) {
   const threshold = levels[level] ?? levels.info;
+  const managedFile = Boolean(filePath && !fileStream);
   let stream = fileStream;
+  let writtenBytes = 0;
   let droppedFileLines = 0, droppedConsoleLines = 0, fileError = null;
 
-  if (filePath && !stream) {
+  function openStream() {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    try { writtenBytes = fs.statSync(filePath).size; } catch { writtenBytes = 0; }
     stream = fs.createWriteStream(filePath, { flags: "a", encoding: "utf8" });
+    stream.on("error", (error) => { fileError = error.message; });
   }
-  stream?.on("error", (error) => { fileError = error.message; });
+
+  function rotateFile() {
+    if (!managedFile || !stream) return;
+    const old = stream;
+    old.end();
+    try {
+      fs.rmSync(rotatedPath(filePath, maxRotatedFiles), { force: true });
+      for (let i = maxRotatedFiles - 1; i >= 1; i -= 1) {
+        const from = rotatedPath(filePath, i);
+        if (fs.existsSync(from)) fs.renameSync(from, rotatedPath(filePath, i + 1));
+      }
+      if (fs.existsSync(filePath)) fs.renameSync(filePath, rotatedPath(filePath, 1));
+    } catch {}
+    openStream();
+  }
+
+  if (managedFile) openStream();
+  else stream?.on("error", (error) => { fileError = error.message; });
 
   function write(logLevel, event, fields = {}) {
     if (levels[logLevel] < threshold) return;
@@ -45,9 +76,11 @@ export function createLogger({ filePath, level = "info", consoleOutput = true,
     const bytes = Buffer.byteLength(line);
     // Drop logs under backpressure instead of retaining an unbounded queue.
     if (stream) {
-      if (!fileError && !stream.destroyed && stream.writableLength + bytes <= maxBufferBytes)
+      if (managedFile && writtenBytes > 0 && writtenBytes + bytes > maxFileBytes) rotateFile();
+      if (!fileError && !stream.destroyed && stream.writableLength + bytes <= maxBufferBytes) {
         stream.write(line);
-      else droppedFileLines += 1;
+        writtenBytes += bytes;
+      } else droppedFileLines += 1;
     }
     if (consoleOutput) {
       const output = logLevel === "error" ? process.stderr : process.stdout;

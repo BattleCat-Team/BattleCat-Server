@@ -78,8 +78,10 @@ const servers = roles.map(([port, serve]) => listen({
     log("connected", { port, id, remoteAddress: socket.remoteAddress, remotePort: socket.remotePort, protocol: socket.getProtocol?.() });
     socket.on("data", (chunk) => {
       bytes += chunk.length;
-      capture?.write(chunk);
-      log("data", { port, id, length: chunk.length, total: bytes });
+      if (capture) {
+        capture.write(chunk);
+        log("data", { port, id, length: chunk.length, total: bytes });
+      }
     });
     socket.on("close", () => {
       capture?.close();
