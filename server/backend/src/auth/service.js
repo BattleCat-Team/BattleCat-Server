@@ -60,6 +60,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   catch (error) { store.close(); throw error; }
   const attempts = new Map();
   const gamePresence = new Map();
+  const sessionP2p = new Map();
   const activeGame = (game, time) => game.until > time && store.findSession(game.sessionId, time);
   let hashing = 0, closed = false, drained, closePromise;
 
@@ -303,6 +304,15 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     },
     issueBootstrapTicket(token, options) {
       return service.issueGameTicket(token, undefined, options);
+    },
+    setSessionP2p(token, enabled) {
+      const { claims } = authenticated(token);
+      if (enabled) sessionP2p.set(claims.sid, true);
+      else sessionP2p.delete(claims.sid);
+    },
+    getSessionP2p(token) {
+      const { claims } = authenticated(token);
+      return sessionP2p.get(claims.sid) === true;
     },
     async canBypassQueue(token) {
       if (mode !== "discord" || !discordOAuth) return false;

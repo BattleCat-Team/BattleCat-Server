@@ -77,7 +77,17 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   }
   if (route === "/bootstrap-ticket") {
     const payload = jsonBody(body, headers, [], ["p2p"]);
-    const wantsP2p = Boolean(payload.p2p);
+    let wantsP2p;
+    if (payload.p2p !== undefined) {
+      wantsP2p = payload.p2p;
+      auth.setSessionP2p?.(token, wantsP2p);
+    } else if (String(headers["user-agent"] ?? "").startsWith("BattleCatLauncher/")) {
+      wantsP2p = false;
+      auth.setSessionP2p?.(token, false);
+    } else {
+      // uplay_r264.dll refreshes bootstrap-ticket with {} on game start; inherit the launcher's chosen mode.
+      wantsP2p = Boolean(auth.getSessionP2p?.(token));
+    }
     if (wantsP2p && hosting && !hosting.p2p) {
       throw new AuthError(409, "p2p_disabled", "Peer-to-peer mode is currently disabled on this server.");
     }
