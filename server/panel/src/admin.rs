@@ -32,6 +32,9 @@ pub enum Purpose {
     MatchAction,
     PlaylistAction,
     PlaylistSync,
+    RemoteMaxPlayers,
+    RemoteBypassRoles,
+    RemoteHostingModes,
 }
 
 pub struct Answer {

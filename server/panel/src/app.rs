@@ -96,6 +96,24 @@ enum ConsoleLine {
     Error(String),
 }
 
+#[derive(Default)]
+struct RemoteLive {
+    polled: bool,
+    loaded_max: bool,
+    active: u64,
+    queued: u64,
+    limit_enabled: bool,
+    max_players: u32,
+    loaded_bypass: bool,
+    bypass_roles: String,
+    loaded_hosting: bool,
+    dedicated: bool,
+    p2p: bool,
+    dedicated_available: bool,
+    p2p_available: bool,
+    last_error: Option<String>,
+}
+
 pub struct App {
     matches: crate::matches::Matches,
     server: PathBuf,
@@ -149,6 +167,8 @@ pub struct App {
     saved_form: Option<Form>,
     settings_note: String,
     show_discord_secret: bool,
+    remote_host: Option<String>,
+    remote_live: RemoteLive,
 
     console: VecDeque<ConsoleLine>,
     input: String,
@@ -216,6 +236,8 @@ impl App {
             saved_form: None,
             settings_note: String::new(),
             show_discord_secret: false,
+            remote_host: std::env::var("BATTLECAT_SSH").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            remote_live: RemoteLive::default(),
             console: VecDeque::new(),
             input: String::new(),
             history: Vec::new(),
@@ -499,6 +521,40 @@ impl App {
                     };
                     self.push_console(line);
                 }
+                Purpose::RemoteMaxPlayers => match answer.result {
+                    Ok(v) => {
+                        let max = v["maxPlayers"].as_i64().unwrap_or(-1);
+                        self.remote_live.active = v["active"].as_u64().unwrap_or(0);
+                        self.remote_live.queued = v["queueLength"].as_u64().unwrap_or(0);
+                        self.remote_live.limit_enabled = max >= 0;
+                        self.remote_live.max_players = max.max(0) as u32;
+                        self.remote_live.loaded_max = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("max-players: {e}")),
+                },
+                Purpose::RemoteBypassRoles => match answer.result {
+                    Ok(v) => {
+                        let roles: Vec<&str> = v["roleIds"].as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                            .unwrap_or_default();
+                        self.remote_live.bypass_roles = roles.join(", ");
+                        self.remote_live.loaded_bypass = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("queue-bypass-roles: {e}")),
+                },
+                Purpose::RemoteHostingModes => match answer.result {
+                    Ok(v) => {
+                        self.remote_live.dedicated = v["dedicated"].as_bool().unwrap_or(true);
+                        self.remote_live.p2p = v["p2p"].as_bool().unwrap_or(false);
+                        self.remote_live.dedicated_available = v["dedicatedAvailable"].as_bool().unwrap_or(self.remote_live.dedicated);
+                        self.remote_live.p2p_available = v["p2pAvailable"].as_bool().unwrap_or(self.remote_live.p2p);
+                        self.remote_live.loaded_hosting = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("hosting-modes: {e}")),
+                },
             }
         }
         let records: Vec<_> = self.admin.records().collect();
@@ -926,7 +982,136 @@ impl App {
         }
     }
 
+    fn refresh_remote_live(&mut self) {
+        self.remote_live.polled = true;
+        self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+        self.admin.send_backend(Purpose::RemoteBypassRoles, "queue-bypass-roles");
+        self.admin.send_backend(Purpose::RemoteHostingModes, "hosting-modes");
+    }
+
+    fn remote_settings_page(&mut self, ui: &mut egui::Ui, host: &str) {
+        if !self.remote_live.polled {
+            self.refresh_remote_live();
+        }
+        ui.heading("Remote live settings");
+        ui.colored_label(
+            YELLOW,
+            format!("Connected remotely to {host} — local server.ini editing is locked to prevent overwriting production settings."),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Refresh from server").clicked() {
+                self.refresh_remote_live();
+            }
+            if let Some(err) = &self.remote_live.last_error {
+                ui.colored_label(RED, err);
+            }
+        });
+        ui.add_space(8.0);
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Player limit & Queue (live)").strong());
+            if !self.remote_live.loaded_max {
+                ui.label(RichText::new("Loading from remote backend...").weak());
+            } else {
+                ui.label(format!(
+                    "Online: {}   ·   Queued: {}   ·   Current mode: {}",
+                    self.remote_live.active,
+                    self.remote_live.queued,
+                    if !self.remote_live.limit_enabled {
+                        "Unlimited".to_owned()
+                    } else if self.remote_live.max_players == 0 {
+                        "Maintenance (0 players — staff bypass only)".to_owned()
+                    } else {
+                        format!("Max {} players", self.remote_live.max_players)
+                    }
+                ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.remote_live.limit_enabled, "Enable limit");
+                    if self.remote_live.limit_enabled {
+                        ui.add(egui::DragValue::new(&mut self.remote_live.max_players).range(0..=10000));
+                    }
+                    if ui.button("Apply").clicked() {
+                        let next: i32 = if self.remote_live.limit_enabled { self.remote_live.max_players as i32 } else { -1 };
+                        let label = match next {
+                            -1 => "Disabled player limit (unlimited)".to_owned(),
+                            0 => "Enabled maintenance mode (0 players)".to_owned(),
+                            n => format!("Set max players to {n}"),
+                        };
+                        self.admin.send_backend(Purpose::Action(label), &format!("max-players {next}"));
+                        self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Quick presets:").weak());
+                    if ui.button("Maintenance (0)").clicked() {
+                        self.remote_live.limit_enabled = true;
+                        self.remote_live.max_players = 0;
+                        self.admin.send_backend(Purpose::Action("Enabled maintenance mode (0 players)".into()), "max-players 0");
+                        self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                    }
+                    for cap in [100u32, 120, 150] {
+                        if ui.button(format!("{cap}")).clicked() {
+                            self.remote_live.limit_enabled = true;
+                            self.remote_live.max_players = cap;
+                            self.admin.send_backend(Purpose::Action(format!("Set max players to {cap}")), &format!("max-players {cap}"));
+                            self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                        }
+                    }
+                    if ui.button("Unlimited").clicked() {
+                        self.remote_live.limit_enabled = false;
+                        self.admin.send_backend(Purpose::Action("Disabled player limit (unlimited)".into()), "max-players -1");
+                        self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                    }
+                });
+            }
+        });
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Discord queue bypass role IDs (live)").strong());
+            if !self.remote_live.loaded_bypass {
+                ui.label(RichText::new("Loading from remote backend...").weak());
+            } else {
+                ui.label(RichText::new("Comma-separated Discord role IDs (e.g. Owner, Co-Owner) that bypass MaxPlayers & Maintenance mode.").weak());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.remote_live.bypass_roles).desired_width(360.0).hint_text("123456789012345678, ..."));
+                    if ui.button("Apply").clicked() {
+                        let cleaned = self.remote_live.bypass_roles.trim().replace(' ', "");
+                        let arg = if cleaned.is_empty() { "none".to_owned() } else { cleaned };
+                        self.admin.send_backend(Purpose::Action("Updated queue bypass role IDs".into()), &format!("queue-bypass-roles {arg}"));
+                        self.admin.send_backend(Purpose::RemoteBypassRoles, "queue-bypass-roles");
+                    }
+                });
+            }
+        });
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Hosting modes (live)").strong());
+            if !self.remote_live.loaded_hosting {
+                ui.label(RichText::new("Loading from remote backend...").weak());
+            } else {
+                ui.add_enabled(self.remote_live.dedicated_available, egui::Checkbox::new(&mut self.remote_live.dedicated, "Dedicated server"));
+                ui.add_enabled(self.remote_live.p2p_available, egui::Checkbox::new(&mut self.remote_live.p2p, "Peer-to-peer (player-hosted)"));
+                let valid = self.remote_live.dedicated || self.remote_live.p2p;
+                if ui.add_enabled(valid, egui::Button::new("Apply")).clicked() {
+                    let cmd = format!("hosting-modes {} {}", self.remote_live.dedicated, self.remote_live.p2p);
+                    self.admin.send_backend(Purpose::Action("Updated backend hosting modes".into()), &cmd);
+                    self.admin.send_proxy(Purpose::Action("Updated proxy hosting modes".into()), &cmd);
+                    self.admin.send_backend(Purpose::RemoteHostingModes, "hosting-modes");
+                }
+                if !valid {
+                    ui.colored_label(RED, "At least one hosting mode must remain enabled.");
+                }
+            }
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
+        if let Some(host) = self.remote_host.clone() {
+            self.remote_settings_page(ui, &host);
+            return;
+        }
         ui.heading("Settings");
         ui.label(RichText::new("Changes take effect when the server restarts.").weak());
         ui.add_space(8.0);
