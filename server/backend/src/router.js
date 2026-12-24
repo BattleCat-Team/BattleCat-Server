@@ -100,7 +100,7 @@ function discovery(config, auth, peerKey, queue, hostingState) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   const p2p = Boolean(hostingState ? hostingState.p2p : config.p2p?.enabled);
   const dedicated = hostingState ? Boolean(hostingState.dedicated) : config.dedicated !== false;
-  const capacity = queue && queue.limit > 0 ? queue.stats() : undefined;
+  const capacity = queue && queue.limit >= 0 ? queue.stats() : undefined;
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
     // Version 2: players' PCs run the matches (or hybrid). Version 1: dedicated game server.
     protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
@@ -117,7 +117,7 @@ function discovery(config, auth, peerKey, queue, hostingState) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null }) {
   const startedAt = Date.now();
   const peerKey = hostingState.p2pAvailable && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);

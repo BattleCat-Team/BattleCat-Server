@@ -29,7 +29,7 @@ const auth = createAuthService({ directory: config.authDataDirectory,
   },
 });
 const partyService = createPartyService({ auth, notify: (...message) => wsServer?.notify(...message) });
-const queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth.activeGameProfiles() });
+const queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth.activeGameProfiles() });
 const hostingState = {
   dedicated: config.dedicated !== false,
   p2p: Boolean(config.p2p?.enabled),

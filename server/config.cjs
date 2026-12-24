@@ -70,7 +70,10 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const maxConnections = Number(value("MaxConnections", "XD_PROXY_MAX_CONNECTIONS", 256));
   if (!Number.isSafeInteger(maxConnections) || maxConnections < 8 || maxConnections > 10000)
     throw new Error("MaxConnections must be an integer from 8 to 10000");
-  const maxPlayers = whole("MaxPlayers", "XD_MAX_PLAYERS", 0, 0, 10000);
+  const rawMaxPlayers = String(value("MaxPlayers", "XD_MAX_PLAYERS", "-1")).trim().toLowerCase();
+  const maxPlayers = rawMaxPlayers === "unlimited" || rawMaxPlayers === "off" ? -1 : Number(rawMaxPlayers);
+  if (!Number.isSafeInteger(maxPlayers) || maxPlayers < -1 || maxPlayers > 10000)
+    throw new Error("MaxPlayers must be -1 (unlimited), 0 (maintenance), or 1 to 10000");
   const proxyPort = port("ProxyPort", "XD_PROXY_PORT", 11005);
   if (proxyPort === 65535) throw new Error("ProxyPort must leave room for its ping port");
   const allowedBuilds = parseAllowedBuilds(value("AllowedBuilds", "XD_ALLOWED_BUILDS", "all"));

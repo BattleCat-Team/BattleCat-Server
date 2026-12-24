@@ -140,6 +140,7 @@ pub struct Form {
     pub discord_max_username_changes: u32,
     pub seasons: BTreeMap<String, bool>,
     pub max_connections: u32,
+    pub player_limit_enabled: bool,
     pub max_players: u32,
     pub dedicated_enabled: bool,
     pub listen_address: String,
@@ -259,7 +260,8 @@ impl Form {
             seasons: builds.iter().map(|(folder, build)| (folder.clone(),
                 allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),
             max_connections: number(settings, "MaxConnections", 256)?,
-            max_players: number(settings, "MaxPlayers", 0)?,
+            player_limit_enabled: number(settings, "MaxPlayers", -1i32)? >= 0,
+            max_players: number(settings, "MaxPlayers", -1i32)?.max(0) as u32,
             dedicated_enabled: flag(settings, "DedicatedEnabled", true)?,
             listen_address: text("ListenAddress", "127.0.0.1"),
             public_address: text("PublicAddress", "127.0.0.1"),
@@ -361,7 +363,8 @@ impl Form {
         settings.set("Server", "Mode", self.mode.as_str().to_owned());
         settings.set("Server", "AllowedBuilds", allowed);
         settings.set("Server", "MaxConnections", self.max_connections.to_string());
-        settings.set("Server", "MaxPlayers", self.max_players.to_string());
+        let effective_max_players = if self.player_limit_enabled { self.max_players as i32 } else { -1 };
+        settings.set("Server", "MaxPlayers", effective_max_players.to_string());
         settings.set("Server", "ListenAddress", self.listen_address.trim().to_owned());
         settings.set("Server", "PublicAddress", self.public_address.trim().to_owned());
         settings.set("Server", "PublicBackendURL", self.public_url.trim().to_owned());

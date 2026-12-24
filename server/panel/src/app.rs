@@ -1166,19 +1166,25 @@ impl App {
         let (Ok(settings), Ok(form)) = (&mut self.settings, &self.form) else { return };
         let previous = self.saved_form.clone();
         let saved_result = form.write(settings, &self.builds).and_then(|()| settings.save());
+        let new_limit_enabled = form.player_limit_enabled;
         let new_max = form.max_players;
+        let new_effective_max: i32 = if new_limit_enabled { new_max as i32 } else { -1 };
         let new_bypass = form.discord_queue_bypass_role_ids.trim().to_owned();
         let new_dedicated = form.dedicated_enabled;
         let new_p2p = form.p2p_enabled;
         let only_live_changed = previous.as_ref().is_some_and(|old| {
             let mut cmp = old.clone();
+            cmp.player_limit_enabled = new_limit_enabled;
             cmp.max_players = new_max;
             cmp.discord_queue_bypass_role_ids = form.discord_queue_bypass_role_ids.clone();
             cmp.dedicated_enabled = new_dedicated;
             cmp.p2p_enabled = new_p2p;
             cmp == *form
         });
-        let max_changed = previous.as_ref().is_none_or(|old| old.max_players != new_max);
+        let max_changed = previous.as_ref().is_none_or(|old| {
+            let old_effective: i32 = if old.player_limit_enabled { old.max_players as i32 } else { -1 };
+            old_effective != new_effective_max
+        });
         let bypass_changed = previous.as_ref().is_none_or(|old| old.discord_queue_bypass_role_ids.trim() != new_bypass);
         let hosting_changed = previous.as_ref().is_none_or(|old| old.dedicated_enabled != new_dedicated || old.p2p_enabled != new_p2p);
         self.settings_note = match saved_result {
@@ -1186,12 +1192,12 @@ impl App {
                 self.saved_form = Some(form.clone());
                 if self.running() {
                     if max_changed {
-                        let label = if new_max == 0 {
-                            "Set max players to unlimited".to_owned()
-                        } else {
-                            format!("Set max players to {new_max}")
+                        let label = match new_effective_max {
+                            -1 => "Disabled player limit (unlimited)".to_owned(),
+                            0 => "Enabled maintenance mode (0 players)".to_owned(),
+                            n => format!("Set max players to {n}"),
                         };
-                        self.admin.send_backend(Purpose::Action(label), &format!("max-players {new_max}"));
+                        self.admin.send_backend(Purpose::Action(label), &format!("max-players {new_effective_max}"));
                     }
                     if bypass_changed {
                         let arg = if new_bypass.is_empty() { "none".to_owned() } else { new_bypass.replace(' ', "") };
@@ -1551,9 +1557,19 @@ fn server_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String,
                 ui.checkbox(allowed, builds[folder].season.as_str());
             }
         }));
-        row(ui, "Max players", |ui| ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut form.max_players).range(0..=10000));
-            ui.label(RichText::new(if form.max_players == 0 { "unlimited" } else { "extra players wait in the launcher queue" }).weak());
+        row(ui, "Player limit", |ui| ui.horizontal(|ui| {
+            ui.checkbox(&mut form.player_limit_enabled, "Enable limit");
+            if form.player_limit_enabled {
+                ui.add(egui::DragValue::new(&mut form.max_players).range(0..=10000));
+                let hint = if form.max_players == 0 {
+                    "maintenance mode (0 players — only queue bypass roles can join)"
+                } else {
+                    "extra players wait in the launcher queue"
+                };
+                ui.label(RichText::new(hint).weak());
+            } else {
+                ui.label(RichText::new("unlimited (no queue)").weak());
+            }
         }));
         row(ui, "Hosting mode", |ui| ui.vertical(|ui| {
             ui.checkbox(&mut form.dedicated_enabled, "Dedicated server")

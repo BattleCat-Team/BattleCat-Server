@@ -2,10 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createQueueService } from "../src/queue.js";
 
-test("MaxPlayers=0 admits everyone immediately without queueing", () => {
-  const q = createQueueService({ maxPlayers: 0 });
+test("MaxPlayers=-1 (unlimited) admits everyone immediately without queueing", () => {
+  const q = createQueueService({ maxPlayers: -1 });
   assert.deepEqual(q.admit("u1"), { allowed: true });
   assert.equal(q.join("u2").status, "ready");
+});
+
+test("MaxPlayers=0 (maintenance mode) blocks all regular players even when empty, while allowing bypass staff", () => {
+  const q = createQueueService({ maxPlayers: 0 });
+  assert.equal(q.admit("regular").allowed, false);
+  assert.equal(q.join("regular").status, "queued");
+  assert.equal(q.admit("owner", { bypass: true }).allowed, true);
+  // Lifting limit live to -1 immediately promotes queued players.
+  q.setLimit(-1);
+  assert.equal(q.status("regular").status, "ready");
+  assert.equal(q.admit("regular").allowed, true);
 });
 
 test("enforces MaxPlayers server-side, maintains FIFO order, promotes on leave, and evicts stale pollers", () => {

@@ -6,11 +6,12 @@ const RESERVATION_MS = 90_000;
 const MAX_QUEUE_ENTRIES = 4096;
 
 export function createQueueService({
-  maxPlayers = 0,
+  maxPlayers = -1,
   activeProfiles = () => new Set(),
   now = Date.now,
 } = {}) {
-  let limit = Math.max(0, Math.trunc(Number(maxPlayers) || 0));
+  const initial = Math.trunc(Number(maxPlayers));
+  let limit = Number.isFinite(initial) ? Math.max(-1, initial) : -1;
   const queue = new Map();        // userId -> { joinedAt, lastSeen }
   const reservations = new Map(); // userId -> expiresAt
 
@@ -35,7 +36,7 @@ export function createQueueService({
 
   function promote() {
     prune();
-    if (limit <= 0) {
+    if (limit < 0) {
       const time = now();
       for (const userId of queue.keys()) {
         reservations.set(userId, time + RESERVATION_MS);
@@ -60,7 +61,7 @@ export function createQueueService({
   function snapshot(userId) {
     promote();
     const { active, count } = occupied();
-    if (limit <= 0 || active.has(userId) || reservations.has(userId)) {
+    if (limit < 0 || active.has(userId) || reservations.has(userId)) {
       return { status: "ready", position: 0, queueLength: queue.size, active: count, maxPlayers: limit, pollMs: 3000 };
     }
     let position = 0;
@@ -76,9 +77,10 @@ export function createQueueService({
   return Object.freeze({
     get limit() { return limit; },
     setLimit(next) {
-      const parsed = Number(next);
-      if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 10000) {
-        throw new Error("MaxPlayers must be a whole number from 0 to 10000");
+      const raw = typeof next === "string" ? next.trim().toLowerCase() : next;
+      const parsed = raw === "unlimited" || raw === "off" ? -1 : Number(raw);
+      if (!Number.isSafeInteger(parsed) || parsed < -1 || parsed > 10000) {
+        throw new Error("MaxPlayers must be -1 (unlimited), 0 (maintenance), or 1 to 10000");
       }
       limit = parsed;
       promote();
@@ -92,7 +94,7 @@ export function createQueueService({
     /// Called by POST /revival/v1/auth/bootstrap-ticket. Enforces MaxPlayers server-side.
     admit(userId, { bypass = false } = {}) {
       promote();
-      if (limit <= 0) return { allowed: true };
+      if (limit < 0) return { allowed: true };
       if (bypass) {
         reservations.set(userId, now() + RESERVATION_MS);
         queue.delete(userId);
@@ -114,8 +116,8 @@ export function createQueueService({
       promote();
       const { active, count } = occupied();
       const time = now();
-      if (limit <= 0 || active.has(userId) || reservations.has(userId)) {
-        if (limit > 0) reservations.set(userId, time + RESERVATION_MS);
+      if (limit < 0 || active.has(userId) || reservations.has(userId)) {
+        if (limit >= 0) reservations.set(userId, time + RESERVATION_MS);
         queue.delete(userId);
         return snapshot(userId);
       }
