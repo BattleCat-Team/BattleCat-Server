@@ -65,21 +65,38 @@ const NETWORK_REPORT_INTERVAL: Duration = Duration::from_secs(5);
 /// Runtime streams 3 and 4 are announced with this byte (live-verified; meaning unknown).
 const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
 
+/// A client that is still here this long after it was told to leave gets its assignment anyway.
+const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Native `Finished`: the client leaves because the match is over.
+const EXIT_FINISHED: i32 = 2;
+
+/// A player's place in a match, released when the session ends.
+struct Lease {
+    game_session: String,
+    id: String,
+    profile: String,
+    /// The client was told to leave and gets its menu once its connection is gone.
+    departing: tokio::sync::watch::Sender<bool>,
+}
+
 fn stream_lz4_enabled() -> bool {
     !matches!(std::env::var("XD_STREAM_LZ4").ok().as_deref(), Some("0" | "false" | "FALSE"))
 }
 
 pub async fn run(connection: quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: Arc<Server>) {
     let conn = connection.stable_id();
-    let mut match_lease = None;
-    if let Err(error) = serve(&connection, datagrams, build, &server, &mut match_lease).await {
+    let mut lease = None;
+    if let Err(error) = serve(&connection, datagrams, build, &server, &mut lease).await {
         server.log.event("session-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
     }
     server.sessions.unregister(conn);
     server.log.event("net-path-total", path_report(conn, &quinn::ConnectionStats::default(), &connection.stats()));
     connection.close(0u32.into(), b"session ended");
-    if let Some((game_session, id)) = match_lease
-        && let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
+    let Some(Lease { game_session, id, profile, departing }) = lease else { return };
+    if *departing.borrow() && let Err(error) = server.proxy.return_departed(&profile).await {
+        server.log.event("match-menu-return-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
+    }
+    if let Err(error) = server.proxy.report_match(&game_session, &id, "left").await {
         server.log.event("match-release-ended", json!({"conn": conn, "reason": error.to_string()}));
     }
 }
@@ -103,7 +120,7 @@ fn path_report(conn: usize, before: &quinn::ConnectionStats, now: &quinn::Connec
 }
 
 async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: &Arc<Server>,
-    match_lease: &mut Option<(String, String)>) -> anyhow::Result<()> {
+    lease: &mut Option<Lease>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
@@ -163,7 +180,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     if let Some(plan) = plan {
         let id = plan.instance();
         server.proxy.report_match(&game_session, &id, "loading").await?;
-        *match_lease = Some((game_session.clone(), id));
+        *lease = Some(Lease { game_session: game_session.clone(), id, profile: profile.clone(), departing: tokio::sync::watch::Sender::new(false) });
     }
     server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
@@ -196,7 +213,22 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
             }
         });
     }
-    if let Some((game_session, id)) = match_lease.clone() {
+    let departing = lease.as_ref().filter(|_| build.events.change_server.is_some()).map(|lease| lease.departing.clone());
+    if let Some(departing) = departing.clone() {
+        let (proxy, profile, log) = (server.proxy.clone(), profile.clone(), log.clone());
+        tasks.spawn(async move {
+            let _ = departing.subscribe().wait_for(|departing| *departing).await;
+            tokio::time::sleep(DEPARTURE_TIMEOUT).await;
+            departing.send_replace(false);
+            log.event("match-departure-overdue", json!({"conn": conn}));
+            if let Err(error) = proxy.return_to_menu(&profile).await {
+                log.event("match-menu-return-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
+            }
+            std::future::pending::<()>().await;
+        });
+    }
+    if let Some(Lease { game_session, id, .. }) = &*lease {
+        let (game_session, id) = (game_session.clone(), id.clone());
         let proxy = server.proxy.clone();
         let log = log.clone();
         tasks.spawn(async move {
@@ -225,7 +257,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
             }
         });
     }
-    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session.clone(), world.kind));
+    tasks.spawn(run_connection(player_connection, event_queue, instance_inputs, server.clone(), game_session.clone(), world.kind, departing));
     if let Some(token) = issued_token { tasks.spawn(refresh_token(server.proxy.clone(), game_session, token)); }
 
     let mut outgoing_queue = Some(outgoing_queue);
@@ -318,12 +350,19 @@ async fn refresh_token(proxy: crate::proxy::Proxy, game_session: String, token: 
 /// Handles requests that need the backend or proxy, in arrival order, and forwards everything
 /// else to the player's world.
 async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>, instance: Sender<instance::Input>,
-    server: Arc<Server>, game_session: String, world: WorldKind) {
+    server: Arc<Server>, game_session: String, world: WorldKind, departing: Option<tokio::sync::watch::Sender<bool>>) {
     let conn = connection.conn();
     while let Some(input) = inputs.recv().await {
         let forward = match input {
             Input::Client(event) => {
                 if let Some(request) = connection.leave_match_request(&event) {
+                    if let (Some(departing), Ok(EXIT_FINISHED)) = (&departing, &request) {
+                        // The menu keeps the player's playlist when the client leaves before its menu is assigned.
+                        connection.menu_return_requested(EXIT_FINISHED);
+                        departing.send_replace(true);
+                        if instance.send(instance::Input::Depart { conn }).await.is_err() { return; }
+                        continue;
+                    }
                     match leave_match(&connection, request, &server.proxy, &game_session, world).await {
                         Ok(reason) => connection.menu_return_requested(reason),
                         Err(error) => connection.refused(&event, error),
@@ -354,6 +393,13 @@ async fn run_connection(mut connection: Connection, mut inputs: Receiver<Input>,
                             None
                         }
                     }
+                } else if let Some(playlists) = connection.custom_playlists(&event) {
+                    let result = async {
+                        let Some(playlists) = playlists? else { return Ok(()) };
+                        server.backend.select_playlists(connection.profile(), &connection.build().app_build_id, &playlists).await
+                    }.await;
+                    if let Err(error) = result { connection.refused(&event, error); }
+                    None
                 } else if let Some(request) = connection.choice_request(&event) {
                     match save(&connection, request, &server).await {
                         Ok(choice) => {

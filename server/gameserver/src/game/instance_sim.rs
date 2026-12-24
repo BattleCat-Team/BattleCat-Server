@@ -446,7 +446,7 @@ fn run_one(build: &'static build::Build, config: &SimConfig, run_index: usize) -
     time::start_virtual();
     let id_text = format!("00000000-0000-0000-0000-{run_index:012x}");
     let signed_id = Id::from_guid(&id_text.replace('-', ""))?;
-    let plan = Plan::admit(build, signed_id, Placement { party: false, rating: None, id: id_text, map: config.map.clone(), mode: config.mode.clone(),
+    let plan = Plan::admit(build, signed_id, Placement { party: false, searched: true, rating: None, id: id_text, map: config.map.clone(), mode: config.mode.clone(),
         playlist: None, capacity: config.capacity, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0 })?;
     let plan = Plan { roster_size: 0, ..plan };
     let log_dir = match &config.log_dir {

@@ -20,16 +20,16 @@ const STAGE_CLEARANCE: f32 = 0.05;
 const STAND_IN_PROFILE: [u8; 16] = [0x4d, 0x56, 0x50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// Creates the MVP's stand-in on the stage, standing, ahead of the cutscene. A bound soldier's animation update
-/// (S3 `210ea20`) reads the loaded weapon state of every weapon-type item it carries, and the client loads only the
-/// drawn weapon's, so the stand-in keeps just its primary; any other weapon, ability or gadget crashes the client. The
-/// overlay's name, score and player card come from the match result's MVP row, not from the stand-in.
+/// (S3 `210ea20`) reads the loaded weapon state of every weapon-type item it carries and crashes the client when that is
+/// not loaded, so the stand-in carries none; the cutscenes never show its weapon. The overlay's name, score and player
+/// card come from the match result's MVP row, not from the stand-in.
 pub fn stand_in(build: &Build, stage: Spawn, appearance: &Appearance, entity: Id, clock: u64, ids: &mut IdTable) -> anyhow::Result<Vec<u8>> {
     let [x, y, z] = stage.position;
     let spawn = Spawn { position: [x, y + STAGE_CLEARANCE, z], ..stage };
     let soldier = RemotePlayer { entity, role: PLAYER_ROLE, spawn, health: appearance.health, team: None, input_sequence: -1,
         profile: STAND_IN_PROFILE, name: "MVP".to_owned(), pose: Id::NULL, card: Id::NULL, score: 0 };
     let (mut frames, mut inventory) = remote_player::show(build, &soldier, appearance, ids, clock)?;
-    frames.extend(inventory.keep_primary_only(build, entity, ids));
+    frames.extend(inventory.drop_items(build, entity, ids));
     frames.extend(remote_player::standing(build, entity, spawn, appearance.health, clock, ids)?);
     Ok(frames)
 }
@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stand_in_stands_with_only_its_primary() {
+    fn the_stand_in_stands_without_items() {
         let build = season3();
         let entity = Id { low: 0x8000_0000, ..LOCAL_PLAYER };
         let mut ids = IdTable::default();
@@ -147,9 +147,9 @@ mod tests {
         let messages = messages(&stand_in(build, Spawn { position: [0.; 3], angle: 0. }, &appearance, entity, 0, &mut ids).unwrap());
         let opcodes: Vec<_> = messages.iter().map(|m| m.opcode).collect();
         assert_eq!(opcodes[..].iter().filter(|&&op| Some(op) == build.events.create_player).count(), 1);
-        // Secondary, ability and ultimate leave; the bot loadout's secondary carries no attachments and it has no gadget.
+        // Both weapons, ability and ultimate leave.
         let destroyed = opcodes.iter().filter(|&&op| op == build.events.inventory_destroy).count();
-        assert!(destroyed >= 3, "only {destroyed} items removed");
+        assert!(destroyed >= 4, "only {destroyed} items removed");
         assert_eq!(opcodes.last().copied(), build.events.relayed_input, "the standing record comes last");
     }
 

@@ -25,7 +25,7 @@ const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new 
 state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
 state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
 state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
-  votingMs: settings.votingMs, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
+  votingMs: settings.votingMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
   playerParty: authority.playerParty, rating: authority.rating,
   findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
   canQueue(token, gameSession) {

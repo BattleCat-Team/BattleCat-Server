@@ -12,7 +12,7 @@ const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
   constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt,
-    readParty, playerParty, rating, canQueue = () => true, findFollower }) {
+    readParty, playerParty, rating, canQueue = () => true, findFollower, departure = { settleMs: 0, timeoutMs: 5000 } }) {
     this.limit = limit;
     this.bots = bots;
     this.lobbyMs = lobbyMs;
@@ -21,6 +21,10 @@ class Matchmaking {
     this.votingMs = votingMs;
     this.choose = choose;
     this.watchers = new Map();
+    /// How long a game that left the menu needs before it can take its match, and how long it may take to leave.
+    this.departure = departure;
+    /// What follows once a player's game has left the menu, by game session.
+    this.departures = new Map();
     this.lobbies = new Map();
     this.members = new Map();
     this.readParty = readParty;
@@ -334,7 +338,30 @@ class Matchmaking {
     this.watchers.set(gameSession, callbacks);
     const member = this.members.get(gameSession);
     callback(member ? this.frontend(this.lobbies.get(member.lobby)) : null);
-    return () => { callbacks.delete(callback); if (!callbacks.size) this.watchers.delete(gameSession); };
+    return () => {
+      callbacks.delete(callback);
+      if (callbacks.size || this.watchers.get(gameSession) !== callbacks) return;
+      this.watchers.delete(gameSession);
+      const departed = this.departures.get(gameSession);
+      this.departures.delete(gameSession);
+      departed?.();
+    };
+  }
+
+  /// Whether the player's game is in a menu world, whose server watches the lobby.
+  inMenu(gameSession) { return this.watchers.has(gameSession); }
+
+  /// Tells the player's game to leave the menu for its match and runs `send` once it has. A client that is
+  /// assigned a match while it is still connected to the menu forgets its playlist, and one that is assigned it in
+  /// the moment it leaves never joins. Without a menu to leave, `send` runs at once.
+  afterDeparture(gameSession, send) {
+    if (!this.inMenu(gameSession)) { send(); return; }
+    const timer = setTimeout(() => { this.departures.delete(gameSession); send(); }, this.departure.timeoutMs);
+    this.departures.set(gameSession, () => {
+      clearTimeout(timer);
+      setTimeout(send, this.departure.settleMs);
+    });
+    this.publish(gameSession, { depart: true });
   }
 
   publish(gameSession, snapshot) { for (const callback of this.watchers.get(gameSession) ?? []) callback(snapshot); }

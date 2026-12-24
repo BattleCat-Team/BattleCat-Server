@@ -123,6 +123,8 @@ pub enum Input {
     /// A choice the backend saved.
     Choice { conn: usize, choice: Choice },
     Admin { conn: usize, command: admin::Command, answer: oneshot::Sender<anyhow::Result<Value>> },
+    /// The player moves on to another server and keeps matchmaking.
+    Depart { conn: usize },
     /// Another player entering this world.
     Join { member: Box<Member>, outgoing: Sender<Outgoing>, answer: oneshot::Sender<anyhow::Result<Vec<u8>>> },
 }
@@ -972,7 +974,7 @@ impl Instance {
         }
     }
 
-    /// Creates the MVP's stand-in in every client when the victory screen starts, so it stands with its weapon drawn
+    /// Creates the MVP's stand-in in every client when the victory screen starts, so it stands there
     /// before the presentation's cutscene binds it: the best player, as the results rank them.
     fn prepare_mvp(&mut self) {
         let Some(scene) = self.members.first().and_then(|seat| seat.member.build.mvp_scene.as_ref()) else { return };
@@ -4873,7 +4875,7 @@ mod tests {
         use crate::wire::{FrameReader, Message, Reader};
 
         let build = crate::build::season3();
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
             mode: "escort".into(), playlist: None, capacity: 4, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
@@ -4929,7 +4931,7 @@ mod tests {
         use crate::wire::{FrameReader, Message, Reader};
 
         let build = crate::build::season3();
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-000000000009".into(), map: "esperanza".into(),
             mode: "escort".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
@@ -5003,7 +5005,7 @@ mod tests {
         use crate::wire::{FrameReader, Message};
 
         let build = crate::build::season3();
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 10 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 10 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-00000000000a".into(), map: "mayday".into(),
             mode: "hot-shot".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 1,
         }).unwrap();
@@ -5201,7 +5203,7 @@ mod tests {
         use crate::wire::Message;
         let build = crate::build::season3();
         let log = log("one-life-respawn");
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
             mode: "team-elimination".into(), playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
@@ -5273,7 +5275,7 @@ mod tests {
         let build = crate::build::season3();
         let log = log("bot-sides");
         for (map, mode) in [("animus-glitch-109", "defuse"), ("arena", "tdm")] {
-            let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+            let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
                 id: "00000000-0000-0000-0000-000000000009".into(), map: map.into(),
                 mode: mode.into(), playlist: None, capacity: 12, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
             }).unwrap();
@@ -5303,7 +5305,7 @@ mod tests {
         use super::super::{bots, match_world};
         let build = crate::build::season3();
         let log = log("unique-abilities");
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-000000000009".into(), map: "animus-glitch-109".into(),
             mode: "defuse".into(), playlist: None, capacity: 12, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
@@ -5338,7 +5340,7 @@ mod tests {
         use super::super::{bots, loadout::LoadoutId, match_world};
         let build = crate::build::season3();
         let log = log("one-life-bot");
-        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, rating: None,
+        let plan = match_world::Plan::admit(build, Id { low: 0, high: 9 }, match_world::Placement { party: false, searched: true, rating: None,
             id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
             mode: "team-elimination".into(), playlist: None, capacity: 4, roster_size: 3, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();
@@ -5701,7 +5703,7 @@ mod tests {
             let mut member = playing(conn, &log);
             member.team = Some(if team == 0 { team::Team::Alpha } else { team::Team::Bravo });
             member.started -= Duration::from_secs(10);
-            member.gameplay.as_mut().unwrap().plan = Some(Plan::admit(build, Id { low: 0, high: 7 }, Placement { party: false, rating: None,
+            member.gameplay.as_mut().unwrap().plan = Some(Plan::admit(build, Id { low: 0, high: 7 }, Placement { party: false, searched: true, rating: None,
                 id: "00000000-0000-0000-0000-000000000007".into(), map: "razia-s-realm".into(), mode: "tdm".into(), playlist: None,
                 capacity: 2, roster_size: 2, roster_team_sizes: None, team, slot: 0 }).unwrap());
             let (outgoing, queue) = channel(64);

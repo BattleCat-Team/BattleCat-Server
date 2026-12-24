@@ -97,6 +97,11 @@ impl Connection {
         events::equip_request(self.build, &event.message).map(|request| request.map(|(slot, item)| Choice::Cosmetic(slot, item)))
     }
 
+    /// The custom playlist, which the session saves for the player's next menu.
+    pub fn custom_playlists(&self, event: &ClientEvent) -> Option<anyhow::Result<Option<Vec<crate::wire::Id>>>> {
+        (Some(event.message.opcode) == self.build.events.custom_playlists).then(|| super::playlists::custom(&event.message.body))
+    }
+
     /// A loadout selection, which the session remembers for the player's next world.
     pub fn loadout_selection(&self, event: &ClientEvent) -> Option<loadout::LoadoutId> {
         if event.message.opcode != self.build.events.profile_operation { return None; }

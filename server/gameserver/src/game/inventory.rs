@@ -157,12 +157,16 @@ impl Inventory {
         frames
     }
 
-    /// Removes every item but the primary weapon, its attachments and the outfit. Each weapon-type item gets an
-    /// animation layer; in a cutscene every layer needs the item's weapon state, which the client loads only for
-    /// the drawn weapon.
-    pub fn keep_primary_only(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+    /// Removes every item but the outfit, for a soldier that plays a cutscene. Each weapon-type item gets an
+    /// animation layer, which in a cutscene reads the item's weapon state without checking that it is loaded: the
+    /// client loads only the drawn weapon's, and that one too late when its streaming is behind. Season 2 keeps the
+    /// primary weapon, the only one drawn; a soldier without any is untested there.
+    pub fn drop_items(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let first = usize::from(build.codec == Codec::Season2);
         let mut items = Vec::new();
-        if let Some(weapon) = self.weapons[1].take() { items.extend(weapon.attachments().chain([weapon.item.instance])); }
+        for weapon in self.weapons[first..].iter_mut().filter_map(Option::take) {
+            items.extend(weapon.attachments().chain([weapon.item.instance]));
+        }
         items.extend(self.skill_modules.iter_mut().filter_map(Option::take).map(|module| module.instance));
         items.extend(self.skills.take().into_iter().flatten().map(|item| item.instance));
         items.extend(self.gadget.take().map(|item| item.instance));

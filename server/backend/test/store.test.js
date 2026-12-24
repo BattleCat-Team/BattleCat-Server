@@ -407,18 +407,34 @@ test("weapon setup history is bounded and a refused save leaves the current load
   assert.equal(auth.loadoutWeapon(profile, "main_1963", 0, "primary", weapon(1)), undefined);
 });
 
+test("the custom playlist is kept per build and only takes playlist UIDs", (t) => {
+  const { auth, profile } = fixture(t);
+  const inventory = createInventory(auth, { unlocks: [] });
+  const uid = (index) => index.toString(16).toUpperCase().padStart(32, "0");
+  const saved = () => inventory.player(profile, "main_1963").customPlaylists;
+  assert.deepEqual(saved(), []);
+  inventory.selectPlaylists(profile, "main_1963", [uid(2), uid(1)].join(","));
+  assert.deepEqual(saved(), [uid(2), uid(1)]);
+  for (const list of ["", "tdm", `${uid(1)},${uid(1)}`, Array.from({ length: 65 }, (_, index) => uid(index + 1)).join(",")])
+    assert.throws(() => inventory.selectPlaylists(profile, "main_1963", list), /custom playlist/u);
+  assert.deepEqual(saved(), [uid(2), uid(1)]);
+  inventory.selectPlaylists(profile, "main_1963", "none");
+  assert.deepEqual(saved(), []);
+});
+
 test("a reset empties the player's inventory, cosmetics and loadouts; deleting removes the player", (t) => {
   const { auth, profile } = fixture(t);
   const inventory = createInventory(auth, { unlocks: ["Badges"] });
   const card = released("main_1963").find((item) => item.category === "PlayerCards").item;
   inventory.grant(profile, "PlayerCards");
   inventory.equip(profile, "main_1963", "playerCard", card);
+  inventory.selectPlaylists(profile, "main_1963", "0".repeat(31) + "1");
   auth.saveEntity({ profileId: profile, spaceId: ubi.SPACE_ID, type: "GeneralProfileSave", name: "GeneralProfileSave",
     tags: "[]", obj: "{}" });
   inventory.reset(profile);
   const badges = released("main_1963").filter((item) => item.category === "Badges").map((item) => item.store);
   const { challengeLocked, ...player } = inventory.player(profile, "main_1963");
-  assert.deepEqual(player, { owned: badges, cosmetics: {}, loadouts: {}, selectedLoadout: null });
+  assert.deepEqual(player, { owned: badges, cosmetics: {}, loadouts: {}, customPlaylists: [], selectedLoadout: null });
   assert.ok(challengeLocked.length > 0, "every challenge reward is locked again");
   assert.equal(auth.listEntities(profile, ubi.SPACE_ID).length, 1, "a reset keeps the profile's saves");
   inventory.grant(profile, "PlayerCards");

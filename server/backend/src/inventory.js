@@ -230,6 +230,7 @@ export function createInventory(auth, config) {
       const boosters = auth.boosters(id);
       return { owned: items.map((item) => item.store), ...(boosters.some(Boolean) && { boosters }), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
         loadouts: Object.fromEntries(loadouts), challengeLocked: [...new Set(challengeLocked)],
+        customPlaylists: auth.customPlaylists(id, appBuildId),
         selectedLoadout: selected ? { [selected.kind]: selected.kind === "custom" ? Number(selected.value) : selected.value } : null };
     },
     /// Equips a cosmetic or a character's preferred outfit (slot outfit.<character GUID>). A
@@ -260,6 +261,14 @@ export function createInventory(auth, config) {
         throw new Error("a selected loadout is custom or preset");
       }
       auth.selectLoadout(account(profileId).id, appBuildId, kind, value);
+    },
+    /// Remembers the playlists of the player's custom playlist: playlist UIDs separated by commas, or none.
+    selectPlaylists(profileId, appBuildId, list) {
+      build(appBuildId);
+      const playlists = list === "none" ? [] : String(list).split(",");
+      if (playlists.length > 64 || new Set(playlists).size !== playlists.length || !playlists.every((uid) => /^[0-9A-F]{32}$/u.test(uid)))
+        throw new Error("a custom playlist is up to 64 different playlist UIDs");
+      auth.selectPlaylists(account(profileId).id, appBuildId, playlists);
     },
     /// Saves the custom loadout at `index` (JSON in the game server's layout).
     saveLoadout(profileId, appBuildId, index, mode, json) {

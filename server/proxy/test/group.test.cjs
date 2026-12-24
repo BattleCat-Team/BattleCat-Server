@@ -314,6 +314,15 @@ test("returning to the menu pushes to the latest active game channel and complet
     assert.equal(matches.has("other-game"), true);
     const expected = serverPlayTokenResponse(request, request.subarray(0, 16), endpoint);
     assert.deepEqual(pushed, [{ id: 6, response: expected }]);
+    matches.set(game, { profile, ticket: "practice-ticket", instance: "practice_zone" });
+    test.mock.timers.enable({ apis: ["setTimeout"] });
+    returnToMenu(profile, { matches, groupChannels: channels, gameServer: options.gameServer, delayMs: 3500 });
+    assert.equal(matches.has(game), false, "the assignment ends at once");
+    test.mock.timers.tick(3499);
+    assert.equal(pushed.length, 1, "a game that already left loads its frontend first");
+    test.mock.timers.tick(1);
+    assert.deepEqual(pushed, [{ id: 6, response: expected }, { id: 6, response: expected }]);
+    test.mock.timers.reset();
     assert.deepEqual(ask(open(9)).response, expected);
     assert.deepEqual(ask(open(10)).response, expected);
     assert.equal(ask(open(11)).response, undefined);

@@ -257,6 +257,31 @@ test("automatic handoff waits 30 seconds for more players, starts in 2 seconds w
   g.advance(35000); g.allocator.tick(); assert.equal(g.matches.size, 0);
 });
 
+test("a late joiner leaves the menu before the match arrives, and followers do not search again", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup(), a = f.join();
+  f.maker.departure = { settleMs: 3500, timeoutMs: 5000 };
+  f.maker.startVoting(f.lobby.id);
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id, true);
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+  const b = f.player(), c = f.player(), told = [];
+  f.party(b, c);
+  const leave = f.maker.watch(b.claims.gameSessionId, update => told.push(update));
+  const answer = f.queue(b, undefined, [b, c]);
+  assert.equal(answer.event, "match-queued");
+  assert.deepEqual(told.at(-1), { depart: true });
+  assert.ok(answer.response.length < 16, "only the player count");
+  assert.equal(b.channel.responses.length, 0);
+  leave();
+  t.mock.timers.tick(3499);
+  assert.equal(b.channel.responses.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(b.channel.responses.length, 1);
+  assert.equal(f.matches.get(b.claims.gameSessionId).match.searched, undefined);
+  assert.equal(f.matches.get(c.claims.gameSessionId).match.searched, false);
+});
+
 test("late joining fills open bot slots on the smaller team, supports parties, and refuses near-end matches", () => {
   const f = setup();
   const a = f.join();

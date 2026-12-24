@@ -260,6 +260,28 @@ impl Playlist<'_> {
     }
 }
 
+/// More playlists than a menu offers; bounds a client's list.
+const MAX_CUSTOM: usize = 64;
+
+/// The playlists the client reports for its custom playlist (S3 507, serializer `2248bb0`): the whole list with
+/// operation 0. Operation 1 reports the tile last played, which is not kept.
+pub fn custom(body: &[u8]) -> anyhow::Result<Option<Vec<Id>>> {
+    let mut r = crate::wire::Reader::new(body);
+    let operation = r.int()?;
+    let count = r.uint()? as usize;
+    anyhow::ensure!(count <= MAX_CUSTOM, "too many custom playlists");
+    let mut lists = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = r.raw_id()?;
+        anyhow::ensure!(id != Id::NULL && !lists.contains(&id), "invalid custom playlist");
+        lists.push(id);
+    }
+    r.raw_id()?;
+    r.boolean()?;
+    r.finish()?;
+    Ok((operation == 0).then_some(lists))
+}
+
 pub fn ids(playlists: &[Playlist]) -> Vec<Id> {
     playlists.iter().flat_map(Playlist::ids).collect()
 }
@@ -377,6 +399,55 @@ mod tests {
     use super::*;
     use crate::build::{season2, season3};
     use crate::wire::{Message, Reader};
+
+    #[test]
+    fn a_custom_playlist_report_carries_the_whole_list_once() {
+        let id = |low| Id { low, high: 9 };
+        let report = |operation: i32, lists: &[Id]| {
+            let mut w = Writer::default();
+            w.int(operation);
+            w.uint(lists.len() as u32);
+            for &list in lists { w.raw_id(list); }
+            w.raw_id(Id::NULL);
+            w.boolean(false);
+            w.into_bytes()
+        };
+        assert_eq!(custom(&report(0, &[id(2), id(1)])).unwrap(), Some(vec![id(2), id(1)]));
+        assert_eq!(custom(&report(0, &[])).unwrap(), Some(vec![]));
+        assert_eq!(custom(&report(1, &[])).unwrap(), None, "the tile last played");
+        for lists in [vec![id(1), id(1)], vec![Id::NULL], (1..=65).map(id).collect()] {
+            assert!(custom(&report(0, &lists)).is_err());
+        }
+        assert!(custom(&report(0, &[id(1)])[..4]).is_err());
+    }
+
+    #[test]
+    fn only_the_menu_restores_the_offered_part_of_a_custom_playlist() {
+        use crate::game::world::{World, WorldKind};
+        let build = season3();
+        let definitions = defaults(build);
+        let chosen = definitions[1].id;
+        let info = |kind, custom_playlists| {
+            let world = World { kind, map: crate::content::get().map("bc_frontend").unwrap() };
+            let profile = crate::backend::PlayerData { custom_playlists, ..Default::default() };
+            let (ids, frames) = world.bootstrap(build, &crate::tickets::MatchmakingToken::fixed("t"), &profile, world.player(build), &definitions).unwrap();
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let body = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.world_info).unwrap().body;
+            (ids, body)
+        };
+        let saved = || vec![chosen, Id { low: 1, high: 2 }];
+        let ((ids, full), (_, empty)) = (info(WorldKind::Menu, saved()), info(WorldKind::Menu, Vec::new()));
+        let at = full.iter().zip(&empty).position(|(a, b)| a != b).expect("the list");
+        let mut list = Writer::with_ids(&ids);
+        list.uint(1);
+        list.id(chosen);
+        let list = list.into_bytes();
+        assert_eq!((&full[at..at + list.len()], empty[at]), (&list[..], 0));
+        assert_eq!(full[at + list.len()..], empty[at + 1..], "other WorldInfo fields retain their bytes");
+        assert_eq!(info(WorldKind::Practice, saved()).1, info(WorldKind::Practice, Vec::new()).1);
+    }
 
     #[test]
     fn the_lobby_counts_each_playlists_player_limit_as_its_slots() {
