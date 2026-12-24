@@ -345,6 +345,41 @@ impl Relayed {
         Some(record.sequence)
     }
 
+    /// Lets the soldier die in this batch, which its client sent before it knew: the first record carries zero health
+    /// and `DYING`, and the body stays there. Returns that record's sequence and the body for `keep_down`; None, with
+    /// nothing changed, when no full state is known (S2, a first delta).
+    pub fn lay_down(&mut self, basic: u16, player: Id, sequence: u32) -> Option<(i32, Vec<u8>)> {
+        if self.codec != Codec::Season3 { return None; }
+        let body = self.records.first()?.body()?;
+        self.keep_down(&body, basic);
+        let record = self.records.first_mut()?;
+        let dying = BasicAction { agent: player, clock: 0, sequence, kind: super::actions::DYING }.echo();
+        record.actions = Some(vec![(basic, dying)]);
+        Some((record.sequence, body))
+    }
+
+    /// Keeps a soldier who was laid down where the body lies: what its client sent before it knew of the death moves
+    /// nothing and plays nothing. From the client's own `DYING` on, whose sequence it returns, records count again,
+    /// without that action: the others have seen the death.
+    pub fn keep_down(&mut self, body: &[u8], basic: u16) -> Option<i32> {
+        let dies = |(index, echo): &(u16, Echo)| *index == basic && echo.is_dying();
+        for record in &mut self.records {
+            if let Some(actions) = record.actions.as_mut().filter(|actions| actions.iter().any(dies)) {
+                actions.retain(|action| !dies(action));
+                // The records it builds on reached the others as the body.
+                if let Some(head) = record.complete_head.take() {
+                    record.head = head;
+                    record.base = None;
+                }
+                return Some(record.sequence);
+            }
+            let mut w = Writer::default();
+            w.byte(0xff); w.uint((record.sequence as u32) << 1 | 1); w.uint(0); w.int(record.offset); w.raw(body);
+            (record.head, record.complete_head, record.base, record.actions) = (w.into_bytes(), None, None, Some(Vec::new()));
+        }
+        None
+    }
+
     /// Upgrades delta records whose base predates `health_seq` (the last server-injected health
     /// change) to complete records carrying the current authoritative health. On high-RTT
     /// connections, delta bases trail 10-20 records behind; without this, a delta referencing a
@@ -399,6 +434,24 @@ impl Relayed {
         }).collect();
         (!records.is_empty()).then(|| Played { codec: self.codec, base: self.base.clone(), origin: self.origin, seed: playback.seed, records })
     }
+}
+
+impl RelayedRecord {
+    /// This soldier's full state with the sticks at rest, when it is known.
+    fn body(&self) -> Option<Vec<u8>> {
+        let head = self.complete_head.as_ref().or_else(|| (self.base.is_none() && self.head[0] | native::ACTIONS == 0xff).then_some(&self.head))?;
+        still_body(head).ok()
+    }
+}
+
+/// The state in a complete S3 record's head, after its clock, with the sticks at rest.
+fn still_body(head: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut r = Reader::new(head);
+    r.byte()?; r.uint()?; r.varint()?; r.int()?;
+    let mut w = Writer::default();
+    for _ in 0..4 { r.i16()?; w.int(0); }
+    w.raw(&head[r.position()..]);
+    Ok(w.into_bytes())
 }
 
 /// Where one receiver's playback of a sender's records stands.
@@ -1091,6 +1144,45 @@ mod tests {
         assert_eq!(after.records[0].base, None);
         assert_eq!(after.records[1].head, [0x02]);
         assert_eq!(after.records[1].base, Some(10));
+    }
+
+    #[test]
+    fn a_soldier_laid_down_stays_down_until_its_client_dies_too() {
+        let basic = season3().actions.basic;
+        let action = |kind| (basic, BasicAction { agent: LOCAL_PLAYER, clock: 0, sequence: 9, kind }.echo());
+        let dying = |record: &RelayedRecord| record.actions.iter().flatten().filter(|(_, echo)| echo.is_dying()).count();
+        let full = |sequence: i32, x: f32| {
+            let mut w = Writer::default();
+            w.byte(0xff); w.uint((sequence as u32) << 1 | 1); w.uint(0); w.int(33);
+            for _ in 0..4 { w.int(-900); }
+            w.raw(&[1, 2, 3, 4]); for v in [x, 0., 0.] { w.float(v); } w.raw(&[7; 12]); w.int(0); w.raw(&[1, 127]);
+            w.into_bytes()
+        };
+        let record = |sequence: i32, actions| RelayedRecord { sequence, base: Some(sequence - 6), offset: 33, complete_head: Some(full(sequence, sequence as f32)),
+            head: vec![0x02], alternate_position: None, after_position_bool: Vec::new(), actions };
+        let batch = |records| Relayed { codec: Codec::Season3, base: vec![0], origin: [0.; 3], records };
+        let state = |record: &RelayedRecord| still_body(&record.head).unwrap();
+
+        let mut killed = batch(vec![record(10, Some(vec![action(1)])), record(11, None)]);
+        let (at, body) = killed.lay_down(basic, LOCAL_PLAYER, 12).unwrap();
+        assert_eq!((at, killed.records.iter().map(dying).collect::<Vec<_>>()), (10, vec![1, 0]));
+        assert!(killed.records.iter().all(|record| record.base.is_none() && state(record) == body), "the body stays where the soldier died");
+        assert_eq!(body, still_body(&full(10, 10.)).unwrap());
+
+        let mut unaware = batch(vec![record(12, Some(vec![action(1)]))]);
+        assert_eq!(unaware.keep_down(&body, basic), None);
+        assert_eq!((state(&unaware.records[0]), &unaware.records[0].actions), (body.clone(), &Some(Vec::new())), "no move, no action");
+
+        let mut aware = batch(vec![record(13, None), record(14, Some(vec![action(crate::game::actions::DYING), action(1)])), record(15, None)]);
+        assert_eq!(aware.keep_down(&body, basic), Some(14));
+        aware.preserve_health_since(14);
+        assert!(aware.records.iter().all(|record| dying(record) == 0 && record.base.is_none()), "one death; nothing builds on the body");
+        assert_eq!((state(&aware.records[0]), aware.records[1].actions.as_ref().unwrap().len()), (body, 1));
+        assert_eq!(aware.records[2].head, full(15, 15.));
+
+        let mut unknown = batch(vec![RelayedRecord { complete_head: None, ..record(10, None) }]);
+        let before = unknown.clone();
+        assert!(unknown.lay_down(basic, LOCAL_PLAYER, 12).is_none() && unknown == before);
     }
 
     #[test]

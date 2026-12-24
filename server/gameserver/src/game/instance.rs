@@ -3052,20 +3052,28 @@ impl Instance {
         };
         relayed.complete_from(&sender.gameplay.as_ref().expect("gameplay").player.input_history, health, origin);
         relayed.lead_with(&mut sender.late_actions);
+        let basic = sender.build.actions.basic;
+        if health > 0 { sender.laid_down = None; }
+        if let Some(body) = &sender.laid_down && let Some(seq) = relayed.keep_down(body, basic) {
+            sender.laid_down = None;
+            sender.relayed_health_seq = Some(seq);
+        }
         if sender.relayed_health != Some(health) {
-            let carried = if let Some(seq) = relayed.carry_health(health, sender.build.actions.basic) {
+            let player = &sender.gameplay.as_ref().expect("gameplay").player;
+            let (now, dying) = (sender.server_clock(), player.last_action_sequence().wrapping_add(1));
+            let since = now.saturating_sub(player.damaged_at());
+            let carried = if let Some(seq) = relayed.carry_health(health, basic) {
                 Some(seq)
-            } else if health == 0 {
-                let now = sender.server_clock();
-                let delay = if live { (u64::from(sender.latency.rtt()) + 100).clamp(150, 400) } else { 0 };
-                let player = &sender.gameplay.as_ref().expect("gameplay").player;
-                if now.saturating_sub(player.damaged_at()) >= delay {
-                    relayed.carry_dying_fallback(sender.build.actions.basic, LOCAL_PLAYER, player.last_action_sequence().wrapping_add(1))
-                } else {
-                    None
-                }
-            } else {
+            } else if health > 0 {
                 None
+            } else if sender.brain.is_none() && let Some((seq, body)) = relayed.lay_down(basic, LOCAL_PLAYER, dying) {
+                // This player's client learns of the death half a round trip late; the others need not wait for its answer.
+                sender.laid_down = Some(body);
+                self.log.event("death-shown", json!({"conn": conn, "afterMs": since}));
+                Some(seq)
+            } else {
+                let delay = if live { (u64::from(sender.latency.rtt()) + 100).clamp(150, 400) } else { 0 };
+                (since >= delay).then(|| relayed.carry_dying_fallback(basic, LOCAL_PLAYER, dying)).flatten()
             };
             if let Some(seq) = carried {
                 sender.relayed_health = Some(health);

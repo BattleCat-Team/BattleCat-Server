@@ -200,6 +200,8 @@ pub struct Member {
     /// The health the other members' soldiers of this player last received.
     relayed_health: Option<i32>,
     relayed_health_seq: Option<i32>,
+    /// The body the others see since the server let this player die, until their own client reports the death.
+    laid_down: Option<Vec<u8>>,
     /// Other members by connection, as shown to this player; None when this build cannot show them.
     remotes: HashMap<usize, Option<Remote>>,
     match_roster: Vec<match_roster::Entry>,
@@ -305,7 +307,7 @@ impl Member {
             latency: Arc::default(), no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
-            relayed_health: None, relayed_health_seq: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
+            relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
             match_character_xp: HashMap::new(), booster_used_ms: [0; 2], last_booster_tick: None, match_medal_kills: HashMap::new(), action_medals: HashMap::new(), last_kill_at: None, match_badge_stats: HashMap::new(),
             legacy_progress_dirty: false, sent_legacy_progress: HashMap::new(),
             sidearm_sprint_ms: 0, faction_scored: 0, camo_until: 0, held_weapon: None, switched_at: None,
