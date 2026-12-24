@@ -184,12 +184,15 @@ export function createConsole({ address, auth, config, logger, partyService, que
     "node-audit": (nodeId) => requireCentral().auditAnomalies(nodeId === "all" ? null : nodeId),
   };
 
+  const optionalQuery = new Set(["max-players", "queue-bypass-roles", "hosting-modes"]);
+
   function run(line) {
     const verb = /^\S*/u.exec(line.trim())[0];
     const command = Object.hasOwn(commands, verb) ? commands[verb] : null;
     if (!command) throw new Error(`unknown command ${JSON.stringify(verb)}; see help`);
     const args = argumentsOf(line, command.length);
-    if (args.length !== command.length) throw new Error(`${verb} takes ${command.length} arguments; see help`);
+    if (args.length !== command.length && !(optionalQuery.has(verb) && args.length === 0))
+      throw new Error(`${verb} takes ${command.length} arguments; see help`);
     const result = command(...args);
     if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban"].includes(verb)) logger.info("console.changed", { command: verb, args });
     return result;
