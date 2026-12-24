@@ -376,7 +376,7 @@ class Matchmaking {
     const minimumPlayers = this.minimumPlayers(lobby);
     return { id: lobby.id, build: lobby.build, ...lobby.ballot.snapshot(this.clock()), ready: lobby.ballot.state === "ready" && lobby.members.size >= minimumPlayers,
       minimumPlayers, playlist: lobby.playlist?.name ?? null, mode: lobby.mode, map: lobby.map,
-      capacity: lobby.capacity, automatic: lobby.automatic, expires: lobby.expires,
+      capacity: lobby.capacity, automatic: lobby.automatic, p2p: Boolean(lobby.p2p), expires: lobby.expires,
       players: [...lobby.members.values()].map(member => ({ profile: member.profile, name: member.name,
         ...(member.partyId ? { partyId: member.partyId, partyRevision: member.partyRevision } : {}) })) };
   }

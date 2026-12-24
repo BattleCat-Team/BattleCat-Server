@@ -48,6 +48,8 @@ struct Lobby {
     playlist: Option<String>,
     players: Vec<Player>,
     start_error: Option<String>,
+    #[serde(default)]
+    p2p: bool,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +60,8 @@ struct RunningMatch {
     mode: String,
     capacity: usize,
     state: String,
+    #[serde(default)]
+    host: Option<String>,
     players: Vec<MatchPlayer>,
 }
 
@@ -157,20 +161,29 @@ impl Matches {
         });
         if !self.snapshot.running.is_empty() {
             ui.add_space(12.0);
-            ui.strong("Active matches");
+            let p2p_count = self.snapshot.running.iter().filter(|m| m.host.is_some()).count();
+            let ded_count = self.snapshot.running.len() - p2p_count;
+            ui.horizontal(|ui| {
+                ui.strong("Active matches");
+                ui.colored_label(Color32::from_rgb(130, 195, 255), format!("[Dedicated: {ded_count}]"));
+                ui.colored_label(Color32::from_rgb(240, 190, 90), format!("[P2P: {p2p_count}]"));
+            });
             egui::ScrollArea::vertical().id_salt("active-matches").max_height(240.0).show(ui, |ui| {
                 for active in &self.snapshot.running {
                     let catalog = self.snapshot.catalogs.iter().find(|c| c.build == active.build).expect("active match catalog");
                     let map = &catalog.maps.iter().find(|m| m.key == active.map).expect("active match map").name;
                     let mode = &catalog.modes.iter().find(|m| m.key == active.mode).expect("active match mode").name;
                     let present = active.players.iter().filter(|p| !matches!(p.state.as_str(), "left" | "failed")).count();
-                    egui::CollapsingHeader::new(format!("{} · {mode} · {map} · {present}/{} · {}",
+                    let badge = if active.host.is_some() { "[P2P]" } else { "[Dedicated]" };
+                    egui::CollapsingHeader::new(format!("{badge} {} · {mode} · {map} · {present}/{} · {}",
                         catalog.label(), active.capacity, active.state)).id_salt(&active.id).show(ui, |ui| {
                         ui.columns(2, |columns| {
                             for (index, column) in columns.iter_mut().enumerate() {
                                 column.strong(if index == 0 { "Alpha" } else { "Bravo" });
                                 for player in active.players.iter().filter(|p| p.team == index) {
-                                    column.label(format!("{} · {}", player.name, player.state));
+                                    let is_host = active.host.as_deref() == Some(player.profile.as_str());
+                                    let suffix = if is_host { " (Host)" } else { "" };
+                                    column.label(format!("{}{suffix} · {}", player.name, player.state));
                                 }
                             }
                         });
@@ -237,7 +250,14 @@ impl Matches {
                         let fill = if selected { ui.visuals().selection.bg_fill } else { ui.visuals().faint_bg_color };
                         let response = egui::Frame::new().fill(fill).corner_radius(6.0).inner_margin(12.0).show(ui, |ui| {
                             ui.set_width((list_width - 28.0).max(0.0));
-                            ui.strong(lobby.playlist.as_deref().unwrap_or(mode));
+                            ui.horizontal(|ui| {
+                                ui.strong(lobby.playlist.as_deref().unwrap_or(mode));
+                                if lobby.p2p {
+                                    ui.colored_label(Color32::from_rgb(240, 190, 90), "[P2P]");
+                                } else {
+                                    ui.colored_label(Color32::from_rgb(130, 195, 255), "[Dedicated]");
+                                }
+                            });
                             ui.label(format!("{} · {map}", catalog.label()));
                             ui.add_space(4.0);
                             ui.label(format!("{} / {} players · {}", lobby.players.len(), lobby.capacity, match lobby.state.as_str() {
