@@ -32,6 +32,8 @@ pub struct LocalPlayer<'a> {
     pub prestige_xp: i32,
     /// The loadout the player last selected; the loadout menu opens on its tab.
     pub selected_loadout: Option<super::loadout::LoadoutId>,
+    /// The offered playlists in the player's custom playlist. The client drops its own list in every world.
+    pub custom_playlists: &'a [Id],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,7 @@ impl World {
             prestige_level: 0,
             prestige_xp: 0,
             selected_loadout: None,
+            custom_playlists: &[],
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(content::get().practice_zone.spawn)
             } else {
@@ -102,7 +105,12 @@ impl World {
     fn bootstrap_player(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData, player: LocalPlayer<'_>,
         definitions: &[playlists::Definition], plan: Option<super::match_world::Plan>)
         -> anyhow::Result<(IdTable, Vec<u8>)> {
+        let menu = self.kind == WorldKind::Menu;
+        // A search with a playlist that is gone finds no match.
+        let custom_playlists: Vec<_> = profile.custom_playlists.iter().copied()
+            .filter(|&id| menu && definitions.iter().any(|list| list.id == id)).collect();
         let player = LocalPlayer {
+            custom_playlists: &custom_playlists,
             player_level: profile.progression.level.max(1),
             player_xp: profile.progression.xp.max(0),
             prestige_level: profile.progression.prestige_level.max(1),
@@ -110,8 +118,11 @@ impl World {
             selected_loadout: profile.selected_loadout,
             ..player
         };
-        let menu = self.kind == WorldKind::Menu;
-        let playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));
+        let mut playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));
+        // A client that did not search itself has no playlist to search with after the match.
+        if let (Some(lists), Some(plan)) = (&mut playlists, &plan) {
+            for list in lists { list.rejoin_matchmaking &= plan.searched; }
+        }
         let loadouts: Vec<_> = (0..build.custom_loadouts.count).map(|index| profile.loadouts.get(&index).cloned()
             .unwrap_or_else(|| CustomLoadout::new(&build.custom_loadouts.default))).collect();
         let mut wanted = world_info::ids(build, self.map, &player);

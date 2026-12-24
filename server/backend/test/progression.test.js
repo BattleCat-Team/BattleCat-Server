@@ -292,6 +292,7 @@ test("prestige tracks, locking, token unlocks, loadout enforcement and non-weapo
       loadoutWeapon: (id, build, slot, role, item) => store.loadoutWeapon(id, build, slot, role, item),
       saveLoadout: (id, build, slot, json) => store.saveLoadout(id, build, slot, json),
       selectedLoadout: (id, build) => store.selectedLoadout(id, build),
+      customPlaylists: (id, build) => store.customPlaylists(id, build),
       selectLoadout: (id, build, kind, value) => store.selectLoadout(id, build, kind, value),
       progression: (id) => store.progression(id),
       saveProgression: (id, row) => store.saveProgression(id, row),

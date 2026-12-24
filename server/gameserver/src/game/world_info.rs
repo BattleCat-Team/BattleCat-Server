@@ -181,7 +181,9 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     w.empty(); // +3976
     w.empty(); // +3992
     feature_rollout(w, layout, menu); // S3 +4008 / S2 +3240
-    w.empty(); // +4480
+    // +4480: the custom playlist, which the search after a match repeats (`1cacb40`).
+    w.uint(u32::try_from(player.custom_playlists.len()).expect("custom playlist count"));
+    for &playlist in player.custom_playlists { w.id(playlist); }
     w.boolean(false); // +4496
     for _ in 0..3 {
         w.id(Id::NULL); // +4504, +4520, +4536

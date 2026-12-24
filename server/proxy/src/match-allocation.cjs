@@ -82,7 +82,7 @@ class MatchAllocations {
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
         ...(lobby.playlist?.id ? { playlist: lobby.playlist.id } : {}),
         rosterSize: members.length, rosterTeamSizes, ...placements[index], rating: member.rating,
-        ...(inParty(member, members) ? { party: true } : {}) };
+        ...(inParty(member, members) ? { party: true } : {}), ...(member.follower ? { searched: false } : {}) };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
         partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
@@ -108,7 +108,7 @@ class MatchAllocations {
         followers: partyFollowers.get(member.partyId),
       };
       const response = matchAssignment(value.ticket, value.gameInfo, grant);
-      item.send = () => member.channel.push(response);
+      item.send = () => this.matchmaking.afterDeparture(member.gameSession, () => member.channel.push(response));
     }
     for (const member of members) if (member.partyId &&
       !maker.partyIsCurrent(member.partyId, member.partyGroup, member.partyRevision, lobby.build))
@@ -260,7 +260,8 @@ class MatchAllocations {
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
         ...(record.playlistId ? { playlist: record.playlistId } : {}),
-        rosterSize, team, slot: freeSlots[index], rating: member.rating, ...(inParty(member, members) ? { party: true } : {}) };
+        rosterSize, team, slot: freeSlots[index], rating: member.rating, ...(inParty(member, members) ? { party: true } : {}),
+        ...(member.follower ? { searched: false } : {}) };
       const partyGuid = member.partyId && nativeUuid(member.partyId);
       return { member, value: { ticket, gameInfo, endpoint, instance, profile: member.profile,
         partyGuid, expires: now + LOAD_TIMEOUT, loaded: false, sessionRestored: false, match: placement } };
@@ -276,7 +277,7 @@ class MatchAllocations {
         partyFollowers.get(member.partyId).push(send);
       }
     }
-    let leaderAssignment = null;
+    let searcher = null, assignment = null;
     for (const item of pending) {
       const { member, value } = item;
       if (member.follower) continue;
@@ -285,7 +286,8 @@ class MatchAllocations {
         party: value.partyGuid, grant, login: member.authentication, expires: now + LOAD_TIMEOUT,
         followers: partyFollowers.get(member.partyId),
       };
-      leaderAssignment = matchAssignment(value.ticket, value.gameInfo, grant);
+      searcher = member;
+      assignment = matchAssignment(value.ticket, value.gameInfo, grant);
     }
     if (party && !this.matchmaking.partyIsCurrent(party.id, party.groupId, party.revision, record.build))
       return null;
@@ -299,7 +301,10 @@ class MatchAllocations {
       this.matches.set(member.gameSession, value);
     }
     this.hosts?.join(record, [...profiles]);
-    return Buffer.concat([playerCount(rosterSize), leaderAssignment]);
+    // The answer to the search carries the match only when the player has no menu to leave first.
+    if (!this.matchmaking.inMenu(searcher.gameSession)) return Buffer.concat([playerCount(rosterSize), assignment]);
+    this.matchmaking.afterDeparture(searcher.gameSession, () => searcher.channel.push(assignment));
+    return playerCount(rosterSize);
   }
 
   stop(id) {

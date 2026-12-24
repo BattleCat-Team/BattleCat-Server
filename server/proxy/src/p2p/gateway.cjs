@@ -18,6 +18,7 @@ const BACKEND = Object.freeze({
   progression: { build: true, own: true, match: true },
   equip: { build: true, own: true, match: true },
   loadout: { build: true, own: true, match: true },
+  "select-playlists": { build: true, own: true },
   "select-loadout": { build: true, own: true, match: true },
   "legacy-opt-in": { own: true },
   "prestige-start": { build: true, own: true },
@@ -202,9 +203,9 @@ class Gateway {
     }
     if (verb === "match-joinable" && args.length === 2 && this.hosts.hostedBy(peer, args[0]))
       return this.run(`match-joinable ${args[0]} ${args[1]}`);
-    if (verb === "menu" && args.length === 1) {
+    if (["menu", "menu-departed"].includes(verb) && args.length === 1) {
       this.place(peer, args[0], { own: true, match: true });
-      return this.run(`menu ${args[0]}`);
+      return this.run(`${verb} ${args[0]}`);
     }
     if (verb === "menu-party" && args.length === 2) {
       const admission = this.admission(peer, args[0]);

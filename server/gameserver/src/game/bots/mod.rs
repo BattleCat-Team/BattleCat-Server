@@ -548,7 +548,7 @@ mod tests {
         let bots = &content::get().bots;
         let match_id = "11111111-1111-4111-8111-111111111111";
         let signed = Id::from_guid(&match_id.replace('-', "")).unwrap();
-        let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement { party: false, rating: None,
+        let admit = |map: &str, mode: &str| Plan::admit(build, signed, Placement { party: false, searched: true, rating: None,
             id: match_id.to_owned(), map: map.to_owned(), mode: mode.to_owned(), playlist: None,
             capacity: 12, roster_size: 12, roster_team_sizes: None, team: 0, slot: 0,
         }).unwrap();

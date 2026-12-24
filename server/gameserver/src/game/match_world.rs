@@ -22,10 +22,15 @@ pub struct Placement {
     /// The player queued in a party of two or more.
     #[serde(default)]
     pub party: bool,
+    /// The player's own client searched for this match and can search for the next one.
+    #[serde(default = "searched")]
+    pub searched: bool,
     /// The skill rating the matchmaker balanced the teams by.
     #[serde(default)]
     pub rating: Option<u32>,
 }
+
+fn searched() -> bool { true }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
@@ -40,6 +45,7 @@ pub struct Plan {
     pub rules: &'static crate::build::MatchRules,
     pub team: Team,
     pub party: bool,
+    pub searched: bool,
     pub rating: Option<u32>,
     /// The player's place within its team's initial spawns.
     pub slot: usize,
@@ -94,7 +100,7 @@ impl Plan {
             _ => mode.playlist,
         };
         Ok(Self { id, map, mode, playlist, loading, rules, capacity: placement.capacity, roster_size: placement.roster_size,
-            roster_team_sizes: placement.roster_team_sizes, party: placement.party, rating: placement.rating,
+            roster_team_sizes: placement.roster_team_sizes, party: placement.party, searched: placement.searched, rating: placement.rating,
             team, slot: placement.slot, spawn, respawns })
     }
 
@@ -134,7 +140,7 @@ impl Plan {
 pub(crate) fn test_plan(build: &'static Build, instance: u64, team: usize, slot: usize, capacity: usize) -> Plan {
     let id = Id { low: 0, high: instance };
     let text = format!("00000000-0000-0000-0000-{instance:012x}");
-    Plan::admit(build, id, Placement { party: false, rating: None, id: text, map: "arena".into(), mode: "tdm".into(), playlist: None, capacity,
+    Plan::admit(build, id, Placement { party: false, searched: true, rating: None, id: text, map: "arena".into(), mode: "tdm".into(), playlist: None, capacity,
         roster_size: capacity, roster_team_sizes: None, team, slot }).unwrap()
 }
 
@@ -729,6 +735,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_player_who_searched_searches_again_after_the_match() {
+        let build = season3();
+        let catalog = |searched| {
+            let plan = Plan { searched, ..test_plan(build, 1, 0, 0, 12) };
+            let world = crate::game::world::World { kind: crate::game::world::WorldKind::Match, map: plan.map.world };
+            let identity = crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "P".into() };
+            let (_, frames) = world.bootstrap_match(build, &crate::tickets::MatchmakingToken::fixed("t"),
+                &Default::default(), plan, Some(plan.team), &identity).unwrap();
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.playlists).unwrap().body
+        };
+        let (searched, followed) = (catalog(true), catalog(false));
+        assert_eq!(searched.len(), followed.len());
+        let changed: u32 = searched.iter().zip(&followed).map(|(a, b)| (a ^ b).count_ones()).sum();
+        assert_eq!(changed, 1, "only myRejoinMatchmaking differs");
+    }
+
+    #[test]
     fn debug_fast_start_preserves_phase_order_and_sets_one_hour() {
         let now = crate::game::time::now();
         for build in [season2(), season3()] {
@@ -745,7 +771,7 @@ mod tests {
     }
 
     fn zone_plan() -> Plan {
-        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
+        let placement = Placement { party: false, searched: true, rating: None, id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "zone-control".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap()
     }
@@ -753,7 +779,7 @@ mod tests {
     #[test]
     fn defuse_restricts_its_rounds_and_swaps_sides_once() {
         let now = crate::game::time::now();
-        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000007".into(),
+        let placement = Placement { party: false, searched: true, rating: None, id: "00000000-0000-0000-0000-000000000007".into(),
             map: "animus-glitch-109".into(), mode: "defuse".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 7 }, placement).unwrap(), now);
@@ -818,7 +844,7 @@ mod tests {
     }
 
     fn elimination_flow() -> (Flow, Instant) {
-        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
+        let placement = Placement { party: false, searched: true, rating: None, id: "00000000-0000-0000-0000-000000000009".into(), map: "air-space".into(),
             mode: "team-elimination".into(), playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let now = crate::game::time::now();
         let mut flow = Flow::new(Plan::admit(season3(), Id { low: 0, high: 9 }, placement).unwrap(), now);
@@ -943,7 +969,7 @@ mod tests {
 
     #[test]
     fn hot_shot_streak_overtime_keeps_an_expired_match_open_only_while_it_holds() {
-        let placement = Placement { party: false, rating: None, id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
+        let placement = Placement { party: false, searched: true, rating: None, id: "00000000-0000-0000-0000-000000000008".into(), map: "mayday".into(), mode: "hot-shot".into(),
             playlist: None, capacity: 2, roster_size: 2, roster_team_sizes: None, team: 0, slot: 0 };
         let plan = Plan::admit(season3(), Id { low: 0, high: 8 }, placement).unwrap();
         let now = crate::game::time::now();

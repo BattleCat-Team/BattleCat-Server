@@ -308,6 +308,8 @@ pub struct PlayerData {
     pub loadouts: HashMap<usize, CustomLoadout>,
     /// The loadout the player last selected, which the next world's loadout menu opens on.
     pub selected_loadout: Option<LoadoutId>,
+    /// The playlists of the player's custom playlist.
+    pub custom_playlists: Vec<Id>,
     /// Item UIDs of unearned challenge rewards: a loadout using one is shown but cannot be selected.
     pub challenge_locked: HashSet<Id>,
     pub progression: ProgressionData,
@@ -322,6 +324,8 @@ struct PlayerAnswer {
     cosmetics: HashMap<String, Id>,
     loadouts: HashMap<usize, CustomLoadout>,
     selected_loadout: Option<SelectedLoadout>,
+    #[serde(default)]
+    custom_playlists: Vec<Id>,
     #[serde(default)]
     challenge_locked: Vec<Id>,
 }
@@ -363,6 +367,7 @@ impl Backend {
             SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
         });
         let mut player = PlayerData { boosters: answer.boosters, owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
+            custom_playlists: answer.custom_playlists,
             challenge_locked: answer.challenge_locked.into_iter().collect(), ..PlayerData::default() };
         for (key, item) in answer.cosmetics {
             match key.strip_prefix(OUTFIT) {
@@ -416,6 +421,14 @@ impl Backend {
             LoadoutId::Admin => bail!("the admin loadout is not saved"),
         };
         self.ask(&format!("select-loadout {profile} {app_build_id} {kind} {value}")).await.map(drop)
+    }
+
+    /// Remembers the playlists of the player's custom playlist.
+    pub async fn select_playlists(&self, profile: &str, app_build_id: &str, playlists: &[Id]) -> anyhow::Result<()> {
+        let list = if playlists.is_empty() { "none".to_owned() } else {
+            playlists.iter().map(|id| id.to_guid()).collect::<Vec<_>>().join(",")
+        };
+        self.ask(&format!("select-playlists {profile} {app_build_id} {list}")).await.map(drop)
     }
 
     pub async fn progression(&self, profile: &str, app_build_id: &str) -> anyhow::Result<ProgressionData> {

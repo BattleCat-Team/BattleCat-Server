@@ -78,6 +78,10 @@ pub struct Events {
     pub pvp_score: u16,
     pub exit_afterlife: u16,
     pub leave_match: u16,
+    /// Announces that the player moves to another server (S3 442, handler `180f460`). With reason 4 the client
+    /// keeps its matchmaking state, and with it the selected playlist, across the move.
+    #[serde(default)]
+    pub change_server: Option<u16>,
     pub matchmaking_token: u16,
     pub request_matchmaking_token: u16,
     pub match_info: u16,
@@ -144,6 +148,9 @@ pub struct Events {
     /// A legacy challenge group opt-in: the cancelled and the started group (S3 530).
     #[serde(default)]
     pub legacy_opt_in: Option<u16>,
+    /// The playlists the player ticked for their custom playlist (S3 507).
+    #[serde(default)]
+    pub custom_playlists: Option<u16>,
     /// Prestige gear unlock via Prestige Token or tier reward (S3 565, S2 561).
     #[serde(default)]
     pub prestige_unlock_gear: Option<u16>,

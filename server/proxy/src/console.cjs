@@ -89,13 +89,14 @@ function createCommands({ state, settings, log }) {
       return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform,
         match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
     }
-    if ((verb === "menu" && args.length === 1) || (verb === "menu-party" && args.length === 2)) {
+    if ((["menu", "menu-departed"].includes(verb) && args.length === 1) || (verb === "menu-party" && args.length === 2)) {
       const profile = args.at(-1);
       if (verb === "menu-party" && state.matches.get(args[0])?.profile !== profile)
         throw Error("No active assignment for this player");
       const party = verb === "menu-party" ? state.allocations.returnParty(args[0]) : null;
       const result = party ?? returnToMenu(profile, { matchKey: settings.matchKey, matches: state.matches,
-        groupChannels: state.groupChannels, gameServer: settings.gameServer, playerParty: state.matchmaking?.playerParty });
+        groupChannels: state.groupChannels, gameServer: settings.gameServer, playerParty: state.matchmaking?.playerParty,
+        delayMs: verb === "menu-departed" ? settings.groupTokenDelayMs : 0 });
       log("console-menu", { profile, ...result });
       return result;
     }

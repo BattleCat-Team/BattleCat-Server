@@ -148,6 +148,18 @@ pub fn enter_world(build: &Build) -> Vec<u8> {
     message(build.events.enter_world, &[])
 }
 
+/// Sends the player to another server without ending their matchmaking. The client closes this connection and
+/// then waits for its next assignment. None in builds without the event.
+pub fn change_server(build: &Build, ids: &IdTable) -> Option<Vec<u8>> {
+    const KEEP_MATCHMAKING: i32 = 4;
+    let mut w = Writer::with_ids(ids);
+    w.id(LOCAL_PLAYER);
+    // The assignment names the real destination; the client only refuses an empty name.
+    w.string("next");
+    w.int(KEEP_MATCHMAKING);
+    Some(w.into_message(build.events.change_server?))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum SpawnReason {
     /// Completes placement during pre-match without waiting for InGame (11).
@@ -518,6 +530,19 @@ mod tests {
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, Id { low: 42, high: 0 }, LOCAL_PLAYER]);
         ids
+    }
+
+    #[test]
+    fn changing_server_keeps_the_search_and_exists_in_season_3_only() {
+        let (s2, s3) = (crate::build::season2(), crate::build::season3());
+        let mut ids = IdTable::default();
+        ids.add(&[LOCAL_PLAYER]);
+        assert!(change_server(s2, &ids).is_none());
+        let message = crate::wire::Message::parse(&change_server(s3, &ids).unwrap()).unwrap();
+        assert_eq!(message.opcode, 442);
+        let mut r = crate::wire::Reader::new(&message.body);
+        assert_eq!((r.uint().unwrap(), r.string(255).unwrap(), r.int().unwrap()), (ids.index(LOCAL_PLAYER).unwrap(), "next", 4));
+        r.finish().unwrap();
     }
 
     #[test]

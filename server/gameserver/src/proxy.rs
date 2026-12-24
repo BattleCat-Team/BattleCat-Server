@@ -38,6 +38,10 @@ struct IssuedToken {
     matchmaking_token: String,
 }
 
+/// What a lobby watch carries instead of a lobby once the player's match is allocated.
+#[derive(Deserialize)]
+struct Departure { depart: bool }
+
 #[derive(Clone)]
 pub struct Proxy {
     console: Console,
@@ -56,6 +60,11 @@ impl Proxy {
     /// `profile` comes from the signed join ticket, never from the exit event.
     pub async fn return_to_menu(&self, profile: &str) -> anyhow::Result<()> {
         self.ask(&format!("menu {profile}")).await.map(drop)
+    }
+
+    /// Returns a player whose client has already left its match and waits for the next server.
+    pub async fn return_departed(&self, profile: &str) -> anyhow::Result<()> {
+        self.ask(&format!("menu-departed {profile}")).await.map(drop)
     }
 
     pub async fn return_with_party(&self, game_session: &str, profile: &str) -> anyhow::Result<()> {
@@ -114,7 +123,15 @@ impl Proxy {
         inputs: tokio::sync::mpsc::Sender<crate::game::instance::Input>) -> anyhow::Result<()> {
         let mut updates = self.console.watch_lobby(game_session).await?;
         while let Some(update) = updates.recv().await {
-            let snapshot: Option<crate::game::lobby::Snapshot> = serde_json::from_str(&update?)?;
+            let update = update?;
+            if serde_json::from_str::<Departure>(&update).is_ok_and(|departure| departure.depart) {
+                // The proxy sends the match once this watch ends, which is with the session.
+                if build.events.change_server.is_none() || inputs.send(crate::game::instance::Input::Depart { conn }).await.is_err() {
+                    return Ok(());
+                }
+                continue;
+            }
+            let snapshot: Option<crate::game::lobby::Snapshot> = serde_json::from_str(&update)?;
             if let Some(snapshot) = &snapshot { snapshot.validate(build)?; }
             if inputs.send(crate::game::instance::Input::Lobby { conn, snapshot }).await.is_err() { return Ok(()); }
         }
@@ -187,5 +204,44 @@ mod tests {
             }
             assert_eq!(task.await.unwrap(), "menu 12345678-1234-5678-9012-345678901234\n");
         }
+    }
+
+    /// A console that answers every connection with these lines and records what it was asked.
+    async fn console(lines: &'static str) -> (Proxy, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = Proxy::new(listener.local_addr().unwrap());
+        (proxy, tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut command = String::new();
+            BufReader::new(read).read_line(&mut command).await.unwrap();
+            write.write_all(lines.as_bytes()).await.unwrap();
+            command
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_lobby_watch_tells_the_player_to_leave_the_menu_in_builds_that_can() {
+        for build in crate::build::all() {
+            let (proxy, command) = console("ok null\nok {\"depart\":true}\n").await;
+            let (inputs, mut received) = tokio::sync::mpsc::channel(4);
+            let ended = proxy.watch_lobby("session", build, 7, inputs).await;
+            assert!(command.await.unwrap().starts_with("lobby-watch session"));
+            assert!(matches!(received.recv().await, Some(crate::game::instance::Input::Lobby { conn: 7, snapshot: None })));
+            if build.events.change_server.is_some() {
+                assert!(matches!(received.recv().await, Some(crate::game::instance::Input::Depart { conn: 7 })));
+                assert!(ended.is_err(), "the watch stays until the proxy or the session ends it");
+            } else {
+                assert!(received.recv().await.is_none());
+                assert!(ended.is_ok(), "the ended watch lets the proxy send the match");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_departed_player_is_returned_with_time_to_settle() {
+        let (proxy, command) = console("ok {\"games\":1,\"channel\":11}\n").await;
+        proxy.return_departed("12345678-1234-5678-9012-345678901234").await.unwrap();
+        assert_eq!(command.await.unwrap(), "menu-departed 12345678-1234-5678-9012-345678901234\n");
     }
 }

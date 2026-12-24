@@ -18,6 +18,7 @@ const HELP = [
   "player <profile> <appBuildId>: owned store UIDs, equipped cosmetics and custom loadouts, as the game server sends them",
   "equip <profile> <appBuildId> <slot> <item UID>: equips an owned cosmetic (slots: pose, playerCard, emojiPack, outfit.<character GUID>)",
   "loadout <profile> <appBuildId> <index> <edit|primary|secondary> <JSON>: saves a loadout; primary/secondary restore that weapon's setup; returns the saved loadout",
+  "select-playlists <profile> <appBuildId> <UID,...|none>: remembers the custom playlist",
   "select-loadout <profile> <appBuildId> <custom|preset> <index|UID>: remembers the last selected loadout",
   "progression <profile> <build>: player level/XP, weapon levels/XP, career stats, skill rating, badges and last match result",
   "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
@@ -125,6 +126,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     "use-boosters": (profile, participation, weaponMs, factionMs) => inventory.useBoosters(profile, participation, weaponMs, factionMs),
     equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
     loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
+    "select-playlists": (profile, build, list) => (inventory.selectPlaylists(profile, build, list), {}),
     "select-loadout": (profile, build, kind, value) => (inventory.selectLoadout(profile, build, kind, value), {}),
     progression: async (profile, build) => {
       if (federationClient) {

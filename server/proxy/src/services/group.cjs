@@ -306,7 +306,9 @@ function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServ
 function returnToMenu(profile, options) {
   const { games, channel, response } = prepareMenuReturn(profile, options);
   for (const game of games) options.matches.delete(game);
-  pushMenuReturn(channel, response);
+  // A game that has already left its world may still be loading the frontend, as after `groupTokenDelayMs`.
+  if (options.delayMs) setTimeout(() => pushMenuReturn(channel, response), options.delayMs);
+  else pushMenuReturn(channel, response);
   return { games: games.length, channel: channel.channel };
 }
 

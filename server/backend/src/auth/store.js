@@ -92,6 +92,12 @@ export function openAccountStore(directory) {
         value TEXT NOT NULL,
         PRIMARY KEY (profile_id, build)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS custom_playlists (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        build TEXT NOT NULL,
+        playlists TEXT NOT NULL,
+        PRIMARY KEY (profile_id, build)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS loadout_weapons (
         profile_id TEXT NOT NULL REFERENCES accounts(id),
         build TEXT NOT NULL,
@@ -496,6 +502,11 @@ export function openAccountStore(directory) {
       selectLoadout: (profileId, build, kind, value) => db.prepare(`INSERT INTO selected_loadouts (profile_id, build, kind, value)
         VALUES (?, ?, ?, ?) ON CONFLICT (profile_id, build) DO UPDATE SET kind = excluded.kind, value = excluded.value`)
         .run(profileId, build, kind, value),
+      customPlaylists: (profileId, build) => JSON.parse(db.prepare("SELECT playlists FROM custom_playlists WHERE profile_id = ? AND build = ?")
+        .get(profileId, build)?.playlists ?? "[]"),
+      selectPlaylists: (profileId, build, playlists) => db.prepare(`INSERT INTO custom_playlists (profile_id, build, playlists)
+        VALUES (?, ?, ?) ON CONFLICT (profile_id, build) DO UPDATE SET playlists = excluded.playlists`)
+        .run(profileId, build, JSON.stringify(playlists)),
       loadoutWeapon: (profileId, build, slot, role, item) => db.prepare(`SELECT configuration FROM loadout_weapons
         WHERE profile_id = ? AND build = ? AND slot = ? AND role = ? AND item = ?`)
         .get(profileId, build, slot, role, item)?.configuration,
@@ -592,7 +603,7 @@ export function openAccountStore(directory) {
       resetPlayer(profileId) {
         transaction(() => {
           for (const table of [
-            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts",
+            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "custom_playlists",
             "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
@@ -602,7 +613,7 @@ export function openAccountStore(directory) {
       deleteAccount(accountId) {
         transaction(() => {
           for (const table of [
-            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "profile_entities",
+            "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "custom_playlists", "profile_entities",
             "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
