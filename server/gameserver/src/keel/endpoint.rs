@@ -27,8 +27,6 @@ pub fn server_endpoint(bind: std::net::SocketAddr) -> anyhow::Result<quinn::Endp
     let mut transport = quinn::TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(5).try_into()?));
     transport.keep_alive_interval(Some(Duration::from_secs(1)));
-    transport.max_concurrent_bidi_streams(0u32.into());
-    transport.max_concurrent_uni_streams(0u32.into());
     transport.datagram_receive_buffer_size(Some(1 << 20));
     transport.mtu_discovery_config(Some(quinn::MtuDiscoveryConfig::default()));
     transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
