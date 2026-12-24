@@ -104,5 +104,6 @@ restart. `title`, `body` and `image` can be a single text or one per language
 
 ## License
 
-Third-party licenses: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
-BattleCat's own code has no license yet.
+BattleCat's own code is licensed under the GNU General Public License v3.0
+([LICENSE](LICENSE)). Third-party libraries and their licenses are listed in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
