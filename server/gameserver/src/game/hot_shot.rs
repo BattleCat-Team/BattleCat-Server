@@ -40,6 +40,11 @@ pub struct Bounty {
     killer: Option<usize>,
 }
 
+impl Bounty {
+    /// How near a soldier must come to collect it.
+    fn radius(&self) -> f32 { if self.team.is_some() { PICKUP_RADIUS } else { LUM_RADIUS } }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pickup {
     /// An enemy bounty: the collector's team scores `points`.
@@ -108,9 +113,18 @@ impl HotShot {
     pub fn bounties(&self) -> &[Bounty] { &self.bounties }
 
     /// Where bots go: every bounty, to collect or deny it.
-    pub fn objectives(&self) -> Vec<super::bots::Objective> {
-        self.bounties.iter().map(|bounty| super::bots::Objective { spot: bounty.position, held_by: None, captor: None, contested: false })
+    pub fn pickups(&self) -> Vec<super::bots::Pickup> {
+        self.bounties.iter().map(|bounty| super::bots::Pickup { spot: bounty.position, radius: bounty.radius(), dropped: bounty.team.is_some() })
             .collect()
+    }
+
+    /// Lets the bounties a soldier just dropped fall to the ground: one who died in a jump leaves them out of reach.
+    pub fn settle(&mut self, dropped: &mut [Bounty], floor: impl Fn([f32; 3]) -> Option<[f32; 3]>) {
+        for bounty in dropped {
+            let Some(ground) = floor(bounty.position) else { continue };
+            bounty.position = ground;
+            if let Some(kept) = self.bounties.iter_mut().find(|kept| kept.prop == bounty.prop) { kept.position = ground; }
+        }
     }
 
     pub fn hot_shot(&self) -> Option<(usize, Team)> { self.hot_shot }
@@ -143,8 +157,7 @@ impl HotShot {
         let mut index = 0;
         while index < self.bounties.len() {
             let bounty = self.bounties[index];
-            let collector = soldiers.iter().filter(|&&(_, team, feet)| (bounty.team != Some(team) || self.rules.denials)
-                && reaches(feet, bounty.position, if bounty.team.is_some() { PICKUP_RADIUS } else { LUM_RADIUS }))
+            let collector = soldiers.iter().filter(|&&(_, _, feet)| reaches(feet, bounty.position, bounty.radius()))
                 .min_by(|a, b| horizontal(a.2, bounty.position).total_cmp(&horizontal(b.2, bounty.position)));
             let Some(&(conn, team, _)) = collector else { index += 1; continue };
             self.bounties.remove(index);
@@ -152,7 +165,8 @@ impl HotShot {
             if let Some(lums) = lums.filter(|_| bounty.team.is_none()) {
                 self.empty_places.push((bounty.position, Some(now + Duration::from_millis(lums.respawn_ms))));
             }
-            let pickup = if bounty.team == Some(team) {
+            // Without denials, a bounty scores for whoever collects it, the dropping team included.
+            let pickup = if bounty.team == Some(team) && self.rules.denials {
                 Pickup::Denied { collector: conn }
             } else {
                 // With lums, only they count more for the Hot Shot (`HotShot_OnlyApplyMultiplierOnSpecificTokenType`).
@@ -165,8 +179,8 @@ impl HotShot {
                 *held += points;
                 update.held.retain(|&(known, _)| known != conn);
                 update.held.push((conn, *held));
-                // The killer of an enemy is on the collector's team.
-                Pickup::Secured { collector: conn, points, assist: bounty.killer.filter(|&killer| killer != conn) }
+                // The killer of an enemy is on the collector's team; nobody assists a team with its own lum.
+                Pickup::Secured { collector: conn, points, assist: bounty.killer.filter(|&killer| killer != conn && bounty.team != Some(team)) }
             };
             update.collected.push((bounty, pickup));
             if matches!(pickup, Pickup::Secured { .. }) { self.reassess(now, soldiers, scores, &mut update); }
@@ -402,6 +416,23 @@ mod tests {
         assert!(mode.tick(later - Duration::from_millis(1), &alive, [7, 1]).lums.is_empty());
         let update = mode.tick(later, &alive, [7, 1]);
         assert_eq!((update.lums.len(), update.score), (2, [3, 1]), "but triples the world's lums");
+        mode.died(now, 3, Team::Bravo, [30.5, 0., 0.], Some(1), &alive, [10, 2]);
+        let update = mode.tick(later, &alive, [10, 2]);
+        assert_eq!(update.collected[0].1, Pickup::Secured { collector: 2, points: 3, assist: None }, "a team also collects its own lums");
+        assert_eq!((update.score, mode.bounties().len()), ([0, 3], 1), "only the lum nobody stands at is left");
+    }
+
+    #[test]
+    fn a_bounty_dropped_in_a_jump_falls_to_the_ground() {
+        let now = crate::game::time::now();
+        let mut mode = HotShot::new(rules(), &[], &[]);
+        let mut drop = mode.died(now, 3, Team::Bravo, [0., 5., 0.], Some(1), &[], [0, 0]);
+        mode.settle(&mut drop.bounties, |at| Some([at[0], 2., at[2]]));
+        assert_eq!((drop.bounties[0].position, mode.bounties()), ([0., 2., 0.], &drop.bounties[..]));
+        assert_eq!(mode.tick(now, &[(1, Team::Alpha, [0., 2., 0.])], [0, 0]).score, [1, 0]);
+        let mut drop = mode.died(now, 3, Team::Bravo, [0., 5., 0.], Some(1), &[], [0, 0]);
+        mode.settle(&mut drop.bounties, |_| None);
+        assert_eq!(mode.bounties()[0].position, [0., 5., 0.], "nothing below it");
     }
 
     #[test]

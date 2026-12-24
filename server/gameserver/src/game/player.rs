@@ -409,6 +409,13 @@ impl Player {
         self.abilities.allow_ability(build, &mut self.inventory, !rules.no_abilities, ids)
     }
 
+    /// The loadout a player who just entered the round has or gets, for their client. Before their first selection that
+    /// is what the round offers in place of `last`, the loadout they had in their last match.
+    pub fn round_loadout(&mut self, last: Option<LoadoutId>) -> Option<LoadoutId> {
+        let offered = self.round_rules.and_then(|rules| rules.loadouts.first()).map(|&id| LoadoutId::Preset(id));
+        self.respawn_loadout.or(self.loadout).or_else(|| last.map(|last| self.permitted(last))).or(offered)
+    }
+
     /// Replaces a faction the player's side may not play by one it may.
     fn permit_faction(&mut self, build: &Build) {
         let Some((faction, ability, sequence)) = self.faction else { return };

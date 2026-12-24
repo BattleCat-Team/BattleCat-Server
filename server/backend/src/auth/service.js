@@ -336,6 +336,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         throw new AuthError(400, "unsupported_build", "This game version is not supported.");
       requireBuild(build);
       const time = now();
+      // A ticket with only minutes left keeps the client at 100% loading: it signs in to the proxy again and again.
+      if (create) store.extendSession(claims.sid, time, time + sessionSeconds);
       const session = store.findSession(claims.sid, time);
       const expiresAt = session.session_expires_at;
       // Each game start opens its own UbiServices session; GET and PUT keep its ID, so the
@@ -350,7 +352,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         platformType: "uplay", env: "prod", appBuildId: build }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
-    /// PUT renews the game ticket and extends the existing session.
+    /// PUT renews the game ticket and extends the existing session, as a game start does.
     refreshGameSession(ticket, appBuildId) {
       const { claims } = authenticated(ticket, "revival-game");
       const time = now();

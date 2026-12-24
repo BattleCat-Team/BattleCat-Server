@@ -87,6 +87,41 @@ impl Hit {
     }
 }
 
+/// Damage to a skill object such as the Aegis dome (S3 event 149, serializer `2432940`), in the recipient's IDs. The
+/// client's health component takes the damage off, and the object's graph hears it in its
+/// `SkillScriptObjectOnDamageListenerNode`. [`Hit`] is for agents only: a skill object as its target crashes the client.
+pub struct ObjectHit {
+    pub attacker: Id,
+    pub object: Id,
+    pub weapon: Id,
+    pub position: [f32; 3],
+    pub damage: f32,
+}
+
+impl ObjectHit {
+    /// Nothing in builds without the event.
+    pub fn message(&self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        let Some(opcode) = build.events.object_damage else { return Vec::new() };
+        let mut frames = super::events::announce(build, ids, &[self.attacker, self.object, self.weapon]);
+        let mut w = Writer::with_ids(ids);
+        self.write(&mut w);
+        frames.extend(w.into_message(opcode));
+        frames
+    }
+
+    fn write(&self, w: &mut Writer<'_>) {
+        w.uint(1);
+        w.id(self.attacker);
+        w.id(self.object);
+        w.id(self.weapon);
+        for value in self.position { w.float(value); }
+        w.uint(1);
+        w.int(DAMAGE_TYPE_PHYSICAL);
+        w.int(0); // HEALTH_ONLY resource.
+        w.float(self.damage);
+    }
+}
+
 /// A player's death (S2 event 31, S3 34). Agents and the weapon are in the recipient's IDs; the
 /// weapon is its item type, which the client resolves in its item catalog.
 pub struct Death<'a> {
@@ -290,6 +325,20 @@ mod tests {
         let index = |id| ids.index(id).unwrap();
         assert_eq!([r.uint().unwrap(), r.uint().unwrap(), r.uint().unwrap()], [index(reaction.emoji), index(reaction.record), index(remote)]);
         assert!(Reaction::read(&message.body[..message.body.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn object_damage_matches_the_original_encoder_and_decoder() {
+        use crate::{build::{season2, season3}, game::world::LOCAL_PLAYER, wire::Message};
+        let hit = ObjectHit { attacker: LOCAL_PLAYER, object: Id { low: 0x330, ..LOCAL_PLAYER },
+            weapon: Id::from_guid("6ACD23B05EDFC45A000330FD32B42D10").unwrap(), position: [1., 2., 3.], damage: 18. };
+        let mut w = Writer::default();
+        hit.write(&mut w);
+        assert_eq!(w.into_bytes(), fixture!("season3-object-damage-raw"));
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, hit.object, hit.weapon]);
+        assert!(hit.message(season2(), &mut ids).is_empty());
+        assert_eq!(Message::parse(&hit.message(season3(), &mut ids)).unwrap().opcode, 149);
     }
 
     #[test]

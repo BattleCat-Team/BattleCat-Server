@@ -595,7 +595,13 @@ impl Member {
         if first && !bot && self.match_plan().is_some_and(|plan| plan.rules.unique_abilities) {
             frames.extend(match_info::unique_abilities(build, &mut self.ids));
         }
-        if !bot { frames.extend(match_info::round_rules(build, rules, attacks, &mut self.ids)); }
+        if !bot {
+            frames.extend(match_info::round_rules(build, rules, attacks, &mut self.ids));
+            let last = self.player.selected_loadout;
+            if let Some(loadout) = self.gameplay.as_mut().expect("a match member plays").player.round_loadout(last) {
+                frames.extend(loadout::select(build, loadout, &mut self.ids));
+            }
+        }
         frames
     }
 
@@ -935,6 +941,9 @@ impl Member {
                 Ok(completed) => {
                     if !completed { return None; }
                     let reply = gameplay.on_spawn_completed(self.build, &self.ids);
+                    if let Some(wait) = gameplay.take_spawn_wait() {
+                        self.log.event("spawn-completed", json!({"conn": self.conn, "waitMs": wait.as_millis() as u64}));
+                    }
                     self.native_spawn_confirmed |= gameplay.spawned();
                     (!reply.is_empty()).then_some(("spawn-loading-finished", reply))
                 }
@@ -1094,6 +1103,11 @@ impl Member {
                     self.log.event("implausible-input", json!({"conn": self.conn, "rejectedShots": practice.rejected_shots,
                         "implausibleMoves": practice.implausible_moves}));
                 }
+                for refused in practice.refused_ammo.drain(..) {
+                    self.log.event("ammo-corrected", json!({"conn": self.conn, "weapon": refused.weapon.to_guid(),
+                        "clip": refused.server.clip, "reserve": refused.server.reserve,
+                        "reported": refused.reported.iter().map(|operation| json!({"kind": operation.kind, "clip": operation.clip, "reserve": operation.reserve})).collect::<Vec<_>>()}));
+                }
                 if let Some((input, elapsed)) = practice.player.clock_origin().filter(|origin| Some(*origin) != previous_origin) {
                     self.log.event("practice-clock-origin", json!({"conn": self.conn,
                         "inputClock": input as i64, "connectionElapsed": elapsed}));
@@ -1194,11 +1208,14 @@ impl Member {
                 if let Some(reason) = self.loadout_lock(loadout) {
                     return self.rejected(event, anyhow::anyhow!(reason));
                 }
-                let loadout = self.gameplay.as_mut()?.player.permitted(loadout);
+                let asked = loadout;
+                let loadout = self.gameplay.as_mut()?.player.permitted(asked);
+                let replaced = if loadout == asked { Vec::new() } else { loadout::select(self.build, loadout, &mut self.ids) };
                 self.log.event("practice-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 let reply = match self.gameplay.as_mut()?.on_loadout(self.build, loadout, &mut self.ids) {
-                    Ok(reply) => reply?,
+                    Ok(None) if replaced.is_empty() => return None,
+                    Ok(reply) => [replaced, reply.unwrap_or_default()].concat(),
                     Err(error) => return self.rejected(event, error),
                 };
                 if self.world.kind == WorldKind::Practice && self.in_game_since.is_none() {
@@ -1212,11 +1229,14 @@ impl Member {
                 if let Some(reason) = self.loadout_lock(loadout) {
                     return self.rejected(event, anyhow::anyhow!(reason));
                 }
-                let loadout = self.gameplay.as_mut()?.player.permitted(loadout);
+                let asked = loadout;
+                let loadout = self.gameplay.as_mut()?.player.permitted(asked);
+                let replaced = if loadout == asked { Vec::new() } else { loadout::select(self.build, loadout, &mut self.ids) };
                 self.log.event("practice-respawn-loadout-selected", json!({"conn": self.conn,
                     "loadout": format!("{loadout:?}")}));
                 match self.gameplay.as_mut()?.on_respawn_loadout(self.build, loadout, &mut self.ids, server_clock) {
-                    Ok(reply) => reply.map(|reply| ("practice-loadout-change", reply)),
+                    Ok(None) if replaced.is_empty() => None,
+                    Ok(reply) => Some(("practice-loadout-change", [replaced, reply.unwrap_or_default()].concat())),
                     Err(error) => self.rejected(event, error),
                 }
             }

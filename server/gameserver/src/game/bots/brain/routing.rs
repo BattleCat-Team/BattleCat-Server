@@ -6,6 +6,25 @@ use super::super::Difficulty;
 /// By difficulty: how far, how long at least and how much longer at most a bot strafes in a fight.
 const STRAFES: [(f32, u64, usize); 3] = [(1.6, 1400, 1000), (2.4, 800, 650), (2.1, 850, 750)];
 
+/// How near its stand a bot collects a pickup, and how high above its feet without a jump.
+const FETCH_ARRIVED: f32 = 0.5;
+const FETCH_REACH: f32 = 1.8;
+/// How long a bot tries at the stand, and how long it then leaves the pickup alone.
+const FETCH_WAIT_MS: u64 = 1600;
+const FETCH_AGAIN_MS: u64 = 20_000;
+/// Metres a dead soldier's pickup counts as nearer than the map's own.
+const FETCH_DROPPED_BONUS: f32 = 15.;
+/// How many pickups a bot looks for a way to at once.
+const FETCH_TRIES: usize = 3;
+
+/// Where on the ground a soldier collects `pickup`, with a jump if `can_jump`; none for one that hangs too high.
+fn pickup_stand(navigation: &Navigation, pickup: Pickup, can_jump: bool) -> Option<[f32; 3]> {
+    let [x, y, z] = pickup.spot;
+    let height = if can_jump { FETCH_REACH + 0.8 * JUMP_HEIGHT } else { FETCH_REACH };
+    [0., 1., 2.].into_iter().filter_map(|below| navigation.snap([x, y - below, z]))
+        .find(|&at| flat_length(sub(at, pickup.spot)) <= pickup.radius * 0.7 && (-FETCH_REACH..=height).contains(&(y - at[1])))
+}
+
 impl Brain {
     pub(super) fn plan_route(&mut self, me: &Me, world: &World, roam: &mut Roam) {
         let Some(navigation) = world.navigation else { return };
@@ -258,6 +277,7 @@ impl Brain {
 
     fn route_without_target(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor: [f32; 3]) {
         let now = me.now;
+        if self.fetch_pickup(me, world, roam, navigation, floor) { return; }
         // Help a teammate with the enemy it fights.
         if self.join_push(me, world, roam, navigation, floor) { return; }
         if let Some(spot) = self.active_objective(me, roam, floor) {
@@ -299,6 +319,75 @@ impl Brain {
         }
         self.sprinting = true;
         self.routed_at = now;
+    }
+
+    /// Walks onto a bounty or lum and collects it, jumping for one that hangs just out of reach; false when the bot
+    /// goes for none. Bots on the objective role look for them, the others take those on their way.
+    fn fetch_pickup(&mut self, me: &Me, world: &World, roam: &mut Roam, navigation: &Navigation, floor: [f32; 3]) -> bool {
+        if roam.pickups.is_empty() { self.fetch = None; return false; }
+        let now = me.now;
+        if let Some(fetch) = &mut self.fetch {
+            let lies = roam.pickups.iter().any(|pickup| pickup.spot == fetch.spot);
+            if lies && self.path.last().is_some_and(|leg| distance(leg.end(), fetch.stand) <= FETCH_ARRIVED) { return true; }
+            if lies && self.path.is_empty() && flat_length(sub(floor, fetch.stand)) <= FETCH_ARRIVED {
+                let arrived = *fetch.arrived.get_or_insert(now);
+                if now < arrived + FETCH_WAIT_MS {
+                    if fetch.spot[1] - floor[1] > FETCH_REACH { self.start_jump(now); }
+                    return true;
+                }
+                self.given_up.push((fetch.spot, now + FETCH_AGAIN_MS));
+            }
+            // Collected, given up, or a fight led the bot away: look again from here.
+            if !lies { self.path.clear(); }
+            self.fetch = None;
+            self.next_fetch_at = now;
+        }
+        if now < self.next_fetch_at { return false; }
+        self.next_fetch_at = now + 500 + self.random.below(300) as u64;
+        self.given_up.retain(|&(_, until)| now < until);
+        let chance = self.objective_chance(true);
+        if self.role == Role::Objective && !self.random.chance(chance) {
+            self.next_fetch_at = now + 4000;
+            return false;
+        }
+        let detour = |dropped: bool| match self.role {
+            Role::Objective => f32::INFINITY,
+            Role::Flank | Role::Hunt => if dropped { 20. } else { 7. },
+            Role::Anchor => if dropped { 12. } else { 5. },
+        };
+        // Bots of one team go for different ones; those of both teams meet at the same.
+        let claimed: Vec<[f32; 3]> = roam.claims.iter().filter(|&(&conn, _)| conn != me.conn
+            && roam.roles.get(&conn).is_some_and(|&(team, _)| Some(team) == me.team)).map(|(_, &goal)| goal).collect();
+        let mut wanted: Vec<(f32, Pickup)> = roam.pickups.iter()
+            .filter(|pickup| !self.given_up.iter().any(|&(spot, _)| spot == pickup.spot)
+                && claimed.iter().all(|&goal| flat_length(sub(goal, pickup.spot)) > pickup.radius)
+                && !in_forbidden(world.forbidden_zones, pickup.spot, 0.8))
+            .map(|&pickup| (distance(floor, pickup.spot), pickup))
+            .filter(|&(away, pickup)| away <= detour(pickup.dropped))
+            .map(|(away, pickup)| {
+                let crowd: f32 = claimed.iter().map(|&goal| CROWD_COST * (1. - distance(pickup.spot, goal) / CROWD_RADIUS).max(0.)).sum();
+                (away + crowd - if pickup.dropped { FETCH_DROPPED_BONUS } else { 0. }, pickup)
+            }).collect();
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, pickup) in wanted.into_iter().take(FETCH_TRIES) {
+            let way = pickup_stand(navigation, pickup, !self.blitz_shield).and_then(|stand| {
+                let path = roam.route(!self.blitz_shield, navigation, floor, stand);
+                let reaches = path.last().map_or(distance(floor, stand) <= FETCH_ARRIVED, |leg| distance(leg.end(), stand) <= FETCH_ARRIVED);
+                (reaches && route_length(floor, &path) <= 2.5 * distance(floor, stand) + 15.).then_some((stand, path))
+            });
+            let Some((stand, path)) = way else {
+                self.given_up.push((pickup.spot, now + FETCH_AGAIN_MS));
+                continue;
+            };
+            self.path = path;
+            self.fetch = Some(Fetch { spot: pickup.spot, stand, arrived: None });
+            self.hold = None;
+            self.sprinting = true;
+            self.routed_at = now;
+            roam.claims.insert(me.conn, stand);
+            return true;
+        }
+        false
     }
 
     /// How likely the bot goes to an objective rather than elsewhere; `focused`: there are few, or they are needed.

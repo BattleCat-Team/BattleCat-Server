@@ -74,6 +74,7 @@
     "inventoryDestroy": 539,
     "agentActions": 15,
     "objectState": 43,
+    "objectDamage": 149,
     "teamRoles": 488,
     "gameModeOvertime": 486,
     "gameModeSecondaryTimer": 487,

@@ -73,11 +73,17 @@ pub struct Gameplay {
     /// Counts for the session log and the panel: shots beyond the weapon's cadence, implausible moves and the
     /// player hits the server refused, by reason.
     pub(super) rejected_shots: u64,
+    /// Weapon actions whose ammunition the server could not accept, for the session log.
+    pub(super) refused_ammo: Vec<RefusedAmmo>,
+    /// When the server last corrected the client's ammunition after such an action.
+    ammo_corrected_at: Option<u64>,
     pub(super) implausible_moves: u64,
     pub(super) rejected_hits: std::collections::BTreeMap<&'static str, u64>,
     pub(super) selection_open: bool,
     pub(super) match_started: bool,
     initial_spawn: InitialSpawn,
+    /// When the client was asked to place the player for their first spawn.
+    placing_since: Option<std::time::Instant>,
     pub player: Player,
     shots: Vec<AcceptedShot>,
     /// Hijack validation requests the world has yet to answer, with the granted Hijack.
@@ -121,6 +127,17 @@ struct Moment {
     acted_at: [f32; 3],
 }
 
+/// A weapon action's own ammunition report and the server's count it did not fit.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RefusedAmmo {
+    pub weapon: Id,
+    pub reported: Vec<super::actions::AmmoOperation>,
+    pub server: content::Ammo,
+}
+
+/// At most one ammunition correction per this time: the client's next actions were sent before it arrives.
+const AMMO_CORRECTION_MS: u64 = 500;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AcceptedShot {
     pub action: super::actions::WeaponAction,
@@ -145,8 +162,8 @@ impl Gameplay {
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
-            initial_spawn: InitialSpawn::Completed,
+            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
+            initial_spawn: InitialSpawn::Completed, placing_since: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
@@ -160,8 +177,8 @@ impl Gameplay {
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
-            initial_spawn: InitialSpawn::WaitingForCharacter, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
+            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
+            initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
             destroyed_popup: score_feedback::Popup::default(), objective_popups: Vec::new() }
@@ -286,6 +303,9 @@ impl Gameplay {
             reply.extend(navmesh::practice(build));
         }
         reply.extend(events::enter_world(build));
+        // The client loads the map around its spawn while the player chooses a kit. Without this it starts once they
+        // confirm, and a late joiner then stands in the running match without a weapon until it is done.
+        if self.plan.is_some() { reply.extend(events::prestream_spawn(build, 0, self.spawn.position)); }
         // The match instance supplies its current phase, including for late arrivals.
         if self.plan.is_none() {
             reply.extend(match_info::game_mode_state(build, GameModeState::FactionAndLoadoutSelection, Duration::ZERO, Duration::ZERO));
@@ -349,6 +369,9 @@ impl Gameplay {
             self.initial_spawn = InitialSpawn::Placed;
         }
     }
+
+    /// How long the client took to spawn the player after they confirmed their kit; reads once.
+    pub(super) fn take_spawn_wait(&mut self) -> Option<Duration> { self.placing_since.take().map(|since| since.elapsed()) }
 
     /// Records the finished initial spawn and clears the client's loading mode so mesh streaming resumes.
     pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
@@ -655,7 +678,9 @@ impl Gameplay {
         if skill_weapon && skill.is_none_or(|skill| skill.expired(server_clock)) && !(player.inventory.is_sidearm(action.item) && sidearm_drawn)
             || player.weapon.is_some_and(|newest| action.echo.sequence <= newest) { return (Vec::new(), false); }
         let Some((before, mut bonus)) = player.inventory.weapon(action.item) else { return (Vec::new(), false) };
-        let Some(confirm) = player.inventory.on_weapon(action) else { return (Vec::new(), false) };
+        let Some(confirm) = player.inventory.on_weapon(action) else {
+            return (Vec::new(), self.refuse_ammo(action, before, server_clock));
+        };
         // This client already predicted its shots and reload transitions.
         // Confirm the input and authoritative ammo without replaying its effects.
         player.weapon = Some(action.echo.sequence);
@@ -674,6 +699,18 @@ impl Gameplay {
             self.shots.push(AcceptedShot { action: action.clone(), rounds, bonus, late: Some(late), held });
         }
         (Vec::new(), confirm)
+    }
+
+    /// Records a weapon action whose ammunition does not fit the server's count; also whether to correct the client.
+    /// A client with fewer than zero rounds in its clip fires on without spending any and cannot reload, so
+    /// without the correction all its shots stay without effect until it dies.
+    fn refuse_ammo(&mut self, action: &super::actions::WeaponAction, server: content::Ammo, server_clock: u64) -> bool {
+        let Some(reported) = action.ammo_operations.as_ref().filter(|operations| !operations.is_empty()) else { return false };
+        if !self.player.alive() || self.player.inventory.is_sidearm(action.item)
+            || self.ammo_corrected_at.is_some_and(|at| server_clock < at + AMMO_CORRECTION_MS) { return false; }
+        self.ammo_corrected_at = Some(server_clock);
+        self.refused_ammo.push(RefusedAmmo { weapon: action.item_type, reported: reported.clone(), server });
+        true
     }
 
     /// Accepts the rounds a living player fired, as far as the weapon, its status and the plausibility checks allow.
@@ -812,6 +849,7 @@ impl Gameplay {
             player.trail.clear();
             player.position_correction = Some(self.spawn);
             self.initial_spawn = InitialSpawn::Placing;
+            self.placing_since = Some(std::time::Instant::now());
             let mut frames = events::spawn_transition(build, LOCAL_PLAYER, player.position, events::SpawnReason::Placement, ids);
             frames.extend(events::prestream_spawn(build, 0, player.position.position));
             return frames;
@@ -1398,6 +1436,33 @@ mod tests {
         let before = practice.clone();
         assert!(step(&mut practice, season2(), &body, &mut table, 4100).unwrap().is_none());
         assert_eq!(practice, before);
+    }
+
+    /// A Season 3 client with a clip below zero fires without end and cannot reload; it needs the server's count.
+    #[test]
+    fn a_client_with_an_impossible_clip_gets_the_servers_ammunition_back() {
+        use super::super::actions::AmmoOperation;
+        let body = Message::parse(&fixture!("season2-m4a1-shot-input")).unwrap().body;
+        let mut action = input::decode(season2(), &body, LOCAL_PLAYER, None).unwrap().weapon_actions.remove(0);
+        let mut table = ids();
+        let mut practice = playing();
+        practice.on_loadout(season3(), Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap().into(), &mut table).unwrap().unwrap();
+        practice.player.health = 100.;
+        let before = practice.player.inventory.held_weapon().unwrap();
+        (action.item, action.item_type) = (before.item, before.item_type);
+        let mut fire = |practice: &mut Gameplay, clip: i32, now: u64| {
+            action.echo.sequence += 1;
+            action.ammo_operations = Some(vec![AmmoOperation { kind: 5, counter: 0, clip: Some(clip), reserve: None }]);
+            let moment = Moment { server_clock: now, clock: now, raw_clock: now as i64, held: 0, acted_at: [0.; 3] };
+            practice.on_weapon_action(season3(), &action, &mut table, moment).1
+        };
+        assert!(fire(&mut practice, -1, 1000));
+        assert_eq!(practice.player.inventory.held_weapon().unwrap(), before, "a refused round spends nothing");
+        assert_eq!(practice.refused_ammo.len(), 1);
+        assert!(!fire(&mut practice, -1, 1100), "the correction is still on its way");
+        assert!(fire(&mut practice, -1, 1000 + AMMO_CORRECTION_MS), "it is repeated for a client that goes on");
+        assert!(!fire(&mut practice, before.ammo.clip - 1, 3000), "an accepted round needs no snapshot");
+        assert_eq!(practice.refused_ammo.len(), 2);
     }
 
     #[test]
@@ -2530,6 +2595,16 @@ mod tests {
         game.respawn(build, spawn, &mut table, 20).unwrap();
         assert_eq!((game.player.loadout, game.player.applied.unwrap().faction), (Some(own), 0));
         assert_ne!(game.player.abilities.deployment_refill.map(|(_, at)| at), Some(u64::MAX));
+
+        let mut new = Gameplay::default();
+        new.player.enter_round(build, restricted, true, &mut table);
+        assert_eq!(new.player.round_loadout(None), Some(LoadoutId::Preset(pistols[0])));
+        assert_eq!(new.player.round_loadout(Some(own)), Some(LoadoutId::Preset(pistols[0])), "before the first selection");
+        new.player.phase = super::super::player::Phase::Playing;
+        new.on_loadout(build, LoadoutId::Preset(pistols[1]), &mut table).unwrap();
+        assert_eq!(new.player.round_loadout(Some(own)), Some(LoadoutId::Preset(pistols[1])));
+        new.player.enter_round(build, open, false, &mut table);
+        assert_eq!(new.player.round_loadout(None), Some(own), "the last match's loadout returns with the first open round");
     }
 
     #[test]
@@ -2595,7 +2670,13 @@ mod tests {
             let mut game = Gameplay::for_match(plan, HashMap::new());
             let mut table = ids();
             table.add(&super::super::match_info::match_ids(plan.mode, plan.map));
-            game.on_player_ready(build, &table, 0).unwrap();
+            let ready = messages(&game.on_player_ready(build, &table, 0).unwrap());
+            if let Some(opcode) = build.events.prestream_spawn {
+                let prestream = ready.iter().find(|m| m.opcode == opcode).expect("the spawn area loads while the player chooses a kit");
+                let mut r = Reader::new(&prestream.body);
+                r.uint().unwrap();
+                assert_eq!(r.finite_vec3().unwrap(), plan.spawn.position);
+            }
             game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap();
             game.selection_open = false;
             game.match_started = true;

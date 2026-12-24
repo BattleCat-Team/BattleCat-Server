@@ -8,7 +8,7 @@ pub(super) use brain::cover_crossing;
 pub(super) use member::Scene;
 pub(super) mod record;
 
-pub use brain::{Objective, Post, Task};
+pub use brain::{Objective, Pickup, Post, Task};
 pub use brain::{OBJECTIVE_LEASH, zone_holds};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -253,9 +253,12 @@ pub fn member(build: &'static Build, plan: Plan, index: usize, preset: impl Into
     -> anyhow::Result<Member> {
     let bots = &content::get().bots;
     let team = index % 2;
-    let spawn = plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[team]
+    let side = if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo };
+    // The first sector belongs to the side that attacks first, which is Bravo in Defuse.
+    let sector = usize::from(side != super::match_world::first_attacker(plan.rules));
+    let spawn = plan.loading.spawns.get(plan.mode.base()).context("the mode's initial spawns are not reconstructed")?[sector]
         .get(index / 2).copied().context("the bot's slot has no spawn")?;
-    let plan = Plan { team: if team == 0 { super::team::Team::Alpha } else { super::team::Team::Bravo }, slot: index / 2, spawn, ..plan };
+    let plan = Plan { team: side, slot: index / 2, spawn, ..plan };
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let seed = (conn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ time;

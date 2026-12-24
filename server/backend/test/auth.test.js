@@ -76,6 +76,18 @@ test("game-server authorization follows session renewal rather than the old prox
   denied(() => f.auth.checkGameSession(login.sessionId, login.user.id, "main_1963"));
 });
 
+test("a game started at the end of a login gets a full session", async t => {
+  const f = fixture(t, { sessionSeconds: 3600 });
+  const login = await f.auth.login("Alpha", password, "127.0.0.1");
+  f.advance(3500);
+  const game = f.auth.gameSession(f.auth.issueBootstrapTicket(login.accessToken).ticket, "main_1963");
+  assert.equal(game.expiresAt, f.now() + 3600);
+  f.advance(3000);
+  f.auth.checkGameSession(login.sessionId, login.user.id, "main_1963");
+  const read = f.auth.gameSession(game.ticket, "main_1963", false);
+  assert.equal(read.expiresAt, f.now() + 600, "reading the session does not extend it");
+});
+
 async function rejected(action, code) {
   await assert.rejects(action, error => error.code === code);
 }

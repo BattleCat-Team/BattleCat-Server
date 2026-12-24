@@ -101,6 +101,9 @@ impl Connection {
     pub fn loadout_selection(&self, event: &ClientEvent) -> Option<loadout::LoadoutId> {
         if event.message.opcode != self.build.events.profile_operation { return None; }
         match loadout::selected(&event.message.body, self.build.custom_loadouts.count).ok()?? {
+            // A loadout only some rounds offer is none to open the next world's menu on.
+            loadout::Selection::Now(loadout::LoadoutId::Preset(id)) | loadout::Selection::OnRespawn(loadout::LoadoutId::Preset(id))
+                if !crate::content::get().loadouts.iter().any(|loadout| loadout.id == id) => None,
             loadout::Selection::Now(selected) | loadout::Selection::OnRespawn(selected) => Some(selected),
         }
     }

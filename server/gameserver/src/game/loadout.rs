@@ -103,6 +103,32 @@ pub fn selected(body: &[u8], count: usize) -> anyhow::Result<Option<Selection>> 
     Ok(Some(selection))
 }
 
+/// Makes `loadout` the client's current and next loadout (S3 `17fd010` case 4 -> `2513110`), as its own selection would.
+/// The loadout screen lists the kind that loadout is of, custom or preset, while a round restricts the loadouts.
+pub fn select(build: &Build, loadout: LoadoutId, ids: &mut IdTable) -> Vec<u8> {
+    let (uid, custom) = match loadout {
+        LoadoutId::Preset(id) => (id, false),
+        LoadoutId::Custom(index) => (custom_id(index), true),
+        LoadoutId::Admin => return Vec::new(),
+    };
+    let entry = CustomLoadout::new(&build.custom_loadouts.default);
+    let mut referenced = vec![Id::NULL, uid];
+    entry_ids(&entry, &mut referenced);
+    let mut frames = announce(build, ids, &referenced);
+    let mut w = Writer::with_ids(ids);
+    w.int(SELECT_LOADOUT);
+    w.id(uid);
+    w.int(-1);
+    w.int(0);
+    w.id(Id::NULL);
+    w.id(Id::NULL);
+    w.boolean(custom);
+    w.int(STANDARD);
+    write_entry(&mut w, &entry, Id::NULL); // The handler ignores it.
+    frames.extend(w.into_message(build.events.profile_operation));
+    frames
+}
+
 /// ChangeLoadoutName is separate from ProfileOperation: name, slot index, category.
 pub fn rename_request(body: &[u8], count: usize) -> anyhow::Result<(usize, String)> {
     let mut r = Reader::new(body);
@@ -455,6 +481,25 @@ mod tests {
     fn captured_normal_selection_uses_raw_ids() {
         let assault = Id { high: 844462955212494, low: 17029637830952058408 };
         assert_eq!(selected(&captured(), 10).unwrap(), Some(Selection::Now(assault.into())));
+    }
+
+    #[test]
+    fn a_loadout_the_server_chose_is_named_like_the_clients_own_selection() {
+        let build = season3();
+        for (loadout, uid, custom) in [(LoadoutId::Custom(2), custom_id(2), true),
+            (id("EC556D615F737E320003002F9517F25E").into(), id("EC556D615F737E320003002F9517F25E"), false)] {
+            let mut table = crate::wire::IdTable::default();
+            let frames = select(build, loadout, &mut table);
+            let mut reader = crate::wire::FrameReader::default();
+            reader.push(&frames);
+            let message = std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap())
+                .find(|message| message.opcode == build.events.profile_operation).unwrap();
+            let mut r = Reader::new(&message.body);
+            assert_eq!((r.int().unwrap(), r.uint().unwrap(), r.int().unwrap()), (SELECT_LOADOUT, table.index(uid).unwrap(), -1));
+            assert_eq!((r.int().unwrap(), r.uint().unwrap(), r.uint().unwrap()), (0, table.index(Id::NULL).unwrap(), table.index(Id::NULL).unwrap()));
+            assert_eq!((r.boolean().unwrap(), r.int().unwrap()), (custom, STANDARD));
+        }
+        assert!(select(build, LoadoutId::Admin, &mut crate::wire::IdTable::default()).is_empty());
     }
 
     #[test]

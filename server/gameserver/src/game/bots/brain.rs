@@ -459,6 +459,7 @@ pub struct Roam {
     lanes: std::collections::HashMap<usize, Vec<(i32, i32)>>,
     /// Objective areas (a mode's capture zones) that bots without a target head for.
     objectives: Vec<Objective>,
+    pickups: Vec<Pickup>,
     /// The first objective is a point soldiers must stand at (Occupy's hill, Escort's payload); who holds it, by connection.
     post: Option<Post>,
     posted: std::collections::HashMap<usize, Team>,
@@ -512,12 +513,30 @@ pub struct Objective {
     pub contested: bool,
 }
 
+/// Something the first soldier to reach it collects: a bounty or a lum. Unlike an `Objective` nobody stands guard at it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pickup {
+    pub spot: [f32; 3],
+    /// How far from `spot`, on the ground, a soldier's feet collect it.
+    pub radius: f32,
+    /// A dead soldier's: worth a detour, unlike the many that lie around the map.
+    pub dropped: bool,
+}
+
+/// The pickup a bot walks to, where it stands to collect it, and since when it has stood there.
+#[derive(Debug, Clone, Copy)]
+struct Fetch {
+    spot: [f32; 3],
+    stand: [f32; 3],
+    arrived: Option<u64>,
+}
+
 impl Roam {
     pub fn new(points: Vec<[f32; 3]>, ledges: Ledges) -> Self {
         let floor = points.iter().map(|point| point[1]).fold(f32::INFINITY, f32::min);
         let bias = points.iter().map(|point| if point[1] >= floor + HIGH_GROUND { -HIGH_GROUND_BONUS } else { 0. }).collect();
         Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
-            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), post: None, posted: Default::default(), tasks: Default::default(), avoided: Default::default(), side: None,
+            approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), pickups: Vec::new(), post: None, posted: Default::default(), tasks: Default::default(), avoided: Default::default(), side: None,
             reachable: Default::default(), leash: None,
             roles: Default::default(), known: Default::default() }
     }
@@ -610,6 +629,11 @@ impl Roam {
     /// Sets the areas that bots contest or defend; none sends them roaming.
     pub fn set_objectives(&mut self, objectives: Vec<Objective>) {
         self.objectives = objectives;
+    }
+
+    /// Sets what lies around to collect.
+    pub fn set_pickups(&mut self, pickups: Vec<Pickup>) {
+        self.pickups = pickups;
     }
 
     /// Gives each named bot its job; the others have none.
@@ -836,6 +860,10 @@ pub struct Brain {
     role: Role,
     /// An anchor's spot, when it moves on and where it looks while it holds.
     hold: Option<([f32; 3], u64, [f32; 3])>,
+    fetch: Option<Fetch>,
+    next_fetch_at: u64,
+    /// Pickups the bot could not get, and until when it leaves them alone.
+    given_up: Vec<([f32; 3], u64)>,
     /// Where a bot on a post stands, from the post's middle, and until when.
     stand: Option<([f32; 3], u64)>,
     /// Out-of-band skill/fire commands emitted this tick.
@@ -908,7 +936,7 @@ impl Brain {
             spotted: Default::default(), cloak_pings: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
             sniper_aim_since: None, shotgun_aim_since: None, marksman_aim_since: None, spread_blend: 0., last_round: 0,
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
-            personality, role: Role::Objective, hold: None, stand: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
+            personality, role: Role::Objective, hold: None, fetch: None, next_fetch_at: 0, given_up: Vec::new(), stand: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, swing: None, client_id_counter: 1,
             next_utility_check: 0, next_utility_at: 0, next_grenade_at: 0, next_smoke_at: 0, purifier_firing: false, purifier_sent_at: 0,
             killstar_windup_ms: 0, killstar_updated_at: 0, killstar_cooling: false, killstar_fire_state: (false, false), aiming: false,
@@ -4425,6 +4453,28 @@ mod tests {
             brain.think(&alpha(1000 + tick * 33), &world, &mut roam);
         }
         assert!(flat_length(sub(brain.position, obj_spot)) > OBJECTIVE_HOLD_RADIUS, "bot should leave once captured");
+    }
+
+    #[test]
+    fn bots_walk_onto_pickups_and_jump_for_those_that_hang_high() {
+        let navigation = floor();
+        let world = World { navigation: Some(&navigation), ..World::default() };
+        // One on the ground, one a jump collects, and one nobody reaches.
+        let lying = [[12., 0., 3.], [-9., 2.2, 8.], [4., 6., -4.]].map(|spot| Pickup { spot, radius: 1., dropped: false });
+        for seed in 1..=6 {
+            let mut roam = Roam::new(vec![[-30., 0., 0.], [30., 0., 0.], [0., 0., 30.]], Ledges::default());
+            let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+            let mut left = lying.to_vec();
+            for tick in 0..900u64 {
+                roam.set_pickups(left.clone());
+                if tick > 0 { brain.role = Role::Objective; }
+                brain.think(&Me { team: Some(Team::Alpha), ..me(1000 + tick * 33) }, &world, &mut roam);
+                let feet = brain.position;
+                left.retain(|pickup| flat_length(sub(feet, pickup.spot)) > pickup.radius || (feet[1] - pickup.spot[1]).abs() > 2.);
+                if left.len() == 1 { break; }
+            }
+            assert_eq!(left, lying[2..], "seed {seed}");
+        }
     }
 
     #[test]

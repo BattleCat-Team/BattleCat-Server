@@ -180,6 +180,9 @@ pub struct Events {
     /// Persistent object state: prop graph inputs (mask 4), interactions (mask 2), capture points (mask 1 << 26)
     /// and skill objects (mask 0x2000).
     pub object_state: u16,
+    /// Damage to skill objects (S3 149, `17f7900`): lowers the object's health and feeds its graph's damage listener.
+    #[serde(default)]
+    pub object_damage: Option<u16>,
     /// `PvPGameModeTeamRole` (None, Attacker, Defender) of each of the twelve native teams.
     pub team_roles: Option<u16>,
     pub game_mode_overtime: Option<u16>,

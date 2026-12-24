@@ -104,8 +104,8 @@ impl Instance {
     pub(super) fn damage_defense_hit(&mut self, source: usize, hit: DefenseHit, amount: f32, weapon: Id) {
         if amount <= 0. { return; }
         match hit {
-            DefenseHit::Barrier { owner, .. } => self.damage_deployment(source, owner, amount, weapon),
-            DefenseHit::Aegis { owner, .. } => self.damage_skill_object(source, owner, amount, weapon),
+            DefenseHit::Barrier { owner, point, .. } => self.damage_deployment(source, owner, amount, weapon, Some(point)),
+            DefenseHit::Aegis { owner, point, .. } => self.damage_skill_object(source, owner, amount, weapon, Some(point)),
         }
     }
 
@@ -343,7 +343,7 @@ impl Instance {
                     if let Some(owner) = device {
                         let now = self.members[thrower].member.server_clock();
                         self.members[thrower].member.gameplay.as_mut().unwrap().player.abilities.resolve_hit(index, None, now);
-                        self.damage_deployment(thrower, owner, direct.damage, grenade.weapon());
+                        self.damage_deployment(thrower, owner, direct.damage, grenade.weapon(), None);
                         continue;
                     }
                 }
@@ -687,7 +687,7 @@ impl Instance {
             let surface_dist = (distance(origin, center) - AEGIS_DOME_RADIUS).max(0.);
             let amount = blast.damage(surface_dist);
             if amount <= 0. || collision.is_some_and(|map| map.blocked(origin, center, Query::Shot)) { continue; }
-            self.damage_skill_object(source, owner, amount, weapon);
+            self.damage_skill_object(source, owner, amount, weapon, None);
         }
         for owner in 0..self.members.len() {
             let member = &mut self.members[owner].member;
@@ -702,7 +702,9 @@ impl Instance {
             let destroyed = gameplay.player.abilities.damage_deployment(amount, now);
             let frames = gameplay.player.abilities.deployment.expect("damaged device").health(member.build,
                 gameplay.player.snapshot_clock(member.build, now), &member.ids);
+            let owner_conn = member.conn();
             self.members[owner].send(("projectile-device-damage", frames), &self.log);
+            self.confirm_deployment_hit(source, owner_conn, deployment, weapon, at, before.min(amount), destroyed);
             self.count_device_damage(source, weapon, before.min(amount));
             if destroyed { self.credit_destroyed(source, owner, deployment); }
             self.show(owner);

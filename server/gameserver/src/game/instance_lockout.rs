@@ -283,7 +283,7 @@ impl Instance {
         }).collect();
         for (index, sweep) in damaged {
             if let Some(attacker) = self.index_of(sweep.controller) {
-                self.damage_deployment(attacker, index, sweep.device_damage, sweep.weapon);
+                self.damage_deployment(attacker, index, sweep.device_damage, sweep.weapon, None);
                 continue;
             }
             let member = &mut self.members[index].member;
@@ -365,7 +365,7 @@ impl Instance {
         }).collect();
         for (owner, sweep) in damaged {
             if let Some(attacker) = self.index_of(sweep.controller) {
-                self.damage_skill_object(attacker, owner, sweep.device_damage, sweep.weapon);
+                self.damage_skill_object(attacker, owner, sweep.device_damage, sweep.weapon, None);
             }
         }
     }
@@ -390,7 +390,7 @@ impl Instance {
             }
         }
         for (sweep, owner, damage) in damaged {
-            self.damage_field_object(self.index_of(sweep.controller), owner, damage, sweep.weapon);
+            self.damage_field_object(self.index_of(sweep.controller), owner, damage, sweep.weapon, None);
         }
     }
 
