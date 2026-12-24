@@ -141,6 +141,7 @@ pub struct Form {
     pub seasons: BTreeMap<String, bool>,
     pub max_connections: u32,
     pub max_players: u32,
+    pub dedicated_enabled: bool,
     pub listen_address: String,
     pub public_address: String,
     pub public_url: String,
@@ -259,6 +260,7 @@ impl Form {
                 allowed.contains(&"all") || allowed.contains(&build.app_build_id.as_str()))).collect(),
             max_connections: number(settings, "MaxConnections", 256)?,
             max_players: number(settings, "MaxPlayers", 0)?,
+            dedicated_enabled: flag(settings, "DedicatedEnabled", true)?,
             listen_address: text("ListenAddress", "127.0.0.1"),
             public_address: text("PublicAddress", "127.0.0.1"),
             public_url: text("PublicBackendURL", ""),
@@ -409,9 +411,13 @@ impl Form {
         for (category, unlocked) in &self.unlocks {
             settings.set("Unlocks", category, unlocked.to_string());
         }
+        if !self.dedicated_enabled && !self.p2p_enabled {
+            return Err("At least one hosting mode (Dedicated server or Peer-to-peer) must be enabled.".into());
+        }
         if self.peer_port == 0 || self.peer_port == 65535 {
             return Err("[PeerToPeer] PeerPort must be from 1 to 65534 (leaves room for STUN port + 1).".into());
         }
+        settings.set("Server", "DedicatedEnabled", self.dedicated_enabled.to_string());
         settings.set("PeerToPeer", "Enabled", self.p2p_enabled.to_string());
         settings.set("PeerToPeer", "PeerPort", self.peer_port.to_string());
         settings.set("PeerToPeer", "Relay", self.peer_relay.to_string());

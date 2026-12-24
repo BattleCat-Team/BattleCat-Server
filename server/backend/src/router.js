@@ -96,13 +96,15 @@ function certificateKey(file) {
   return createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
 }
 
-function discovery(config, auth, peerKey, queue) {
+function discovery(config, auth, peerKey, queue, hostingState) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
-  const p2p = Boolean(config.p2p?.enabled);
+  const p2p = Boolean(hostingState ? hostingState.p2p : config.p2p?.enabled);
+  const dedicated = hostingState ? Boolean(hostingState.dedicated) : config.dedicated !== false;
   const capacity = queue && queue.limit > 0 ? queue.stats() : undefined;
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
-    // Version 2: players' PCs run the matches. Version 1: dedicated game server.
+    // Version 2: players' PCs run the matches (or hybrid). Version 1: dedicated game server.
     protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
+    hosting: { dedicated, p2p },
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(capacity && { capacity }),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
@@ -115,9 +117,9 @@ function discovery(config, auth, peerKey, queue) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), federationStore = null, antiExploit = null }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? 0, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null }) {
   const startedAt = Date.now();
-  const peerKey = config.p2p?.enabled && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
+  const peerKey = hostingState.p2pAvailable && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
   const avatar = createAvatars({ avatarUrl: profile => auth?.avatarUrl(profile), logger });
   const entityService = createEntityService(auth);
@@ -146,7 +148,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     const headers = request.headers;
     if (url.pathname === "/revival/v1/server") {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      return method === "GET" ? discovery(config, auth, peerKey, queueService)
+      return method === "GET" ? discovery(config, auth, peerKey, queueService, hostingState)
         : { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
     }
     if (url.pathname.startsWith("/revival/v1/queue/")) {

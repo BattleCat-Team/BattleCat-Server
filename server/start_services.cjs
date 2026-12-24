@@ -95,8 +95,9 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
 );
 // The server announces its version first, so each build needs its own listener.
 (async () => {
+  const dedicated = settings.dedicated;
   const p2p = settings.p2p.enabled;
-  if (!p2p) {
+  if (dedicated) {
     if (!fs.existsSync(gameServerBinary))
       throw new Error(
         `Game server is missing. Build BattleCat.sln (Release|x64) in ${root} first.`,
@@ -130,11 +131,7 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     root,
     env,
   );
-  if (p2p) {
-    console.log(
-      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid} (peer-to-peer mode).`,
-    );
-  } else {
+  if (dedicated) {
     const gameserver = launch(
       "gameserver",
       [
@@ -145,8 +142,13 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
       env,
       gameServerBinary,
     );
+    const modeLabel = p2p ? " (dedicated + peer-to-peer hybrid mode)" : "";
     console.log(
-      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}.`,
+      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}${modeLabel}.`,
+    );
+  } else {
+    console.log(
+      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid} (peer-to-peer mode).`,
     );
   }
   console.log(

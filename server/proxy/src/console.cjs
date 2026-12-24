@@ -43,6 +43,24 @@ function createCommands({ state, settings, log }) {
       return {};
     }
     if (verb === "help" && !args.length) return HELP;
+    if (verb === "hosting-modes" && (args.length === 0 || args.length === 2)) {
+      if (!state.hosting) throw Error("Hosting mode control not available");
+      if (!args.length) return { ...state.hosting };
+      const parseBool = (v, label) => {
+        if (v === "true" || v === "1") return true;
+        if (v === "false" || v === "0") return false;
+        throw Error(`${label} must be true or false`);
+      };
+      const dedicated = parseBool(args[0], "dedicated");
+      const p2p = parseBool(args[1], "p2p");
+      if (!dedicated && !p2p) throw Error("At least one hosting mode (dedicated or p2p) must stay enabled");
+      if (dedicated && !state.hosting.dedicatedAvailable) throw Error("Restart required to start dedicated game server");
+      if (p2p && !state.hosting.p2pAvailable) throw Error("Restart required to start P2P hub");
+      state.hosting.dedicated = dedicated;
+      state.hosting.p2p = p2p;
+      log("console-hosting-modes", { dedicated, p2p });
+      return { ...state.hosting };
+    }
     if (verb === "matches" && !args.length) {
       const snapshot = state.matchmaking.snapshot();
       if (state.allocations) {

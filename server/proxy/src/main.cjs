@@ -33,12 +33,27 @@ state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: s
     return login?.claims.gameSessionId === gameSession && login.expires > Date.now() &&
       !(state.matches.get(gameSession)?.expires > Date.now());
   } });
+state.hosting = {
+  dedicated: settings.dedicated,
+  p2p: Boolean(settings.p2p),
+  dedicatedAvailable: settings.dedicated,
+  p2pAvailable: Boolean(settings.p2p),
+};
+const dedicatedGameServer = settings.gameServer;
 if (settings.p2p) {
-  // Players' PCs run the worlds: the menu and Practice on their own, matches on the chosen host's.
+  // Players' PCs run worlds when P2P is active; in hybrid mode fall back to dedicated game servers.
   state.hub = new Hub({ settings, state, authority, log, run: line => createCommands({ state, settings, log })(line) });
-  settings = Object.freeze({ ...settings, gameServer: session => state.hub.menuServer(session) });
+  settings = Object.freeze({
+    ...settings,
+    gameServer: session => {
+      if (state.hosting.p2p && (!state.hosting.dedicated || state.hub.hasMenuPeer(session))) {
+        return state.hub.menuServer(session);
+      }
+      return dedicatedGameServer(session);
+    },
+  });
 }
-state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, matchmaking: state.matchmaking, matches: state.matches,
+state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels,
   postVoteWaitMs: settings.postVoteWaitMs });
 const lobbyTimer = setInterval(() => {

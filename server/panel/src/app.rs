@@ -1168,14 +1168,19 @@ impl App {
         let saved_result = form.write(settings, &self.builds).and_then(|()| settings.save());
         let new_max = form.max_players;
         let new_bypass = form.discord_queue_bypass_role_ids.trim().to_owned();
+        let new_dedicated = form.dedicated_enabled;
+        let new_p2p = form.p2p_enabled;
         let only_live_changed = previous.as_ref().is_some_and(|old| {
             let mut cmp = old.clone();
             cmp.max_players = new_max;
             cmp.discord_queue_bypass_role_ids = form.discord_queue_bypass_role_ids.clone();
+            cmp.dedicated_enabled = new_dedicated;
+            cmp.p2p_enabled = new_p2p;
             cmp == *form
         });
         let max_changed = previous.as_ref().is_none_or(|old| old.max_players != new_max);
         let bypass_changed = previous.as_ref().is_none_or(|old| old.discord_queue_bypass_role_ids.trim() != new_bypass);
+        let hosting_changed = previous.as_ref().is_none_or(|old| old.dedicated_enabled != new_dedicated || old.p2p_enabled != new_p2p);
         self.settings_note = match saved_result {
             Ok(()) => {
                 self.saved_form = Some(form.clone());
@@ -1195,8 +1200,13 @@ impl App {
                             &format!("queue-bypass-roles {arg}"),
                         );
                     }
+                    if hosting_changed {
+                        let cmd = format!("hosting-modes {new_dedicated} {new_p2p}");
+                        self.admin.send_backend(Purpose::Action("Updated backend hosting modes".to_owned()), &cmd);
+                        self.admin.send_proxy(Purpose::Action("Updated proxy hosting modes".to_owned()), &cmd);
+                    }
                     if only_live_changed {
-                        "Saved and applied live (no restart needed).".into()
+                        "Saved and applied live (restart only needed if enabling a mode that was off at startup).".into()
                     } else {
                         "Saved. Restart the server to apply the changes.".into()
                     }
@@ -1546,10 +1556,13 @@ fn server_settings(ui: &mut egui::Ui, form: &mut Form, builds: &BTreeMap<String,
             ui.label(RichText::new(if form.max_players == 0 { "unlimited" } else { "extra players wait in the launcher queue" }).weak());
         }));
         row(ui, "Hosting mode", |ui| ui.vertical(|ui| {
-            ui.radio_value(&mut form.p2p_enabled, false, "Dedicated server")
-                .on_hover_text("This server runs all menus, Practice worlds and matches locally.");
-            ui.radio_value(&mut form.p2p_enabled, true, "Peer-to-peer (player-hosted)")
-                .on_hover_text("Players' PCs host menus, Practice and matches; this server handles sign-in, matchmaking, relay and progression.");
+            ui.checkbox(&mut form.dedicated_enabled, "Dedicated server")
+                .on_hover_text("This server runs menus, Practice worlds and dedicated matches locally.");
+            ui.checkbox(&mut form.p2p_enabled, "Peer-to-peer (player-hosted)")
+                .on_hover_text("Players' PCs can host menus, Practice and matches; this server handles sign-in, matchmaking, relay and progression.");
+            if form.dedicated_enabled && form.p2p_enabled {
+                ui.label(RichText::new("Hybrid mode: both run simultaneously and either can be toggled live without restart.").weak());
+            }
         }));
     });
 }

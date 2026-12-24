@@ -218,6 +218,12 @@ class Hub {
     }
   }
 
+  /// Whether this player has a connected peer host for their current build (used in hybrid mode).
+  hasMenuPeer(session) {
+    const peer = this.peers.get(session.claims.profileId);
+    return Boolean(peer?.connected && peer.build === session.claims.appBuildId);
+  }
+
   /// The player's own game server, which runs their menu and Practice.
   menuServer(session) {
     const peer = this.peers.get(session.claims.profileId);

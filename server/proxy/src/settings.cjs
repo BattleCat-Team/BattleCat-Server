@@ -88,6 +88,7 @@ function loadSettings(env = process.env) {
     capture: env.XD_PROXY_CAPTURE === "1",
     consoleAddress: env.XD_PROXY_CONSOLE || null,
     backendConsole: env.XD_BACKEND_CONSOLE || null,
+    dedicated: env.XD_DEDICATED_ENABLED !== "false",
     p2p: peerSettings(env, port),
   });
 }

@@ -61,7 +61,7 @@ function argumentsOf(line, count) {
   return args;
 }
 
-export function createConsole({ address, auth, config, logger, partyService, queueService = null, federationStore = null, federationClient = null }) {
+export function createConsole({ address, auth, config, logger, partyService, queueService = null, hostingState = null, federationStore = null, federationClient = null }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
@@ -91,6 +91,23 @@ export function createConsole({ address, auth, config, logger, partyService, que
       if (raw === undefined) return { roleIds: auth.queueBypassRoleIds?.() ?? [] };
       const roleIds = auth.setQueueBypassRoleIds?.(raw === "none" ? "" : raw) ?? [];
       return { roleIds };
+    },
+    "hosting-modes": (dedicatedArg, p2pArg) => {
+      if (!hostingState) throw new Error("Hosting mode control not available");
+      if (dedicatedArg === undefined && p2pArg === undefined) return { ...hostingState };
+      const parseBool = (v, label) => {
+        if (v === "true" || v === "1") return true;
+        if (v === "false" || v === "0") return false;
+        throw new Error(`${label} must be true or false`);
+      };
+      const dedicated = parseBool(dedicatedArg, "dedicated");
+      const p2p = parseBool(p2pArg, "p2p");
+      if (!dedicated && !p2p) throw new Error("At least one hosting mode (dedicated or p2p) must stay enabled");
+      if (dedicated && !hostingState.dedicatedAvailable) throw new Error("Restart required to start dedicated game server");
+      if (p2p && !hostingState.p2pAvailable) throw new Error("Restart required to start P2P hub");
+      hostingState.dedicated = dedicated;
+      hostingState.p2p = p2p;
+      return { ...hostingState };
     },
     session: async (sessionId, profile, build) => {
       if (federationClient) {

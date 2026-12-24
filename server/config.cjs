@@ -241,6 +241,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   for (const entry of stunServers) {
     if (!/^[A-Za-z0-9.-]+:\d{1,5}$/.test(entry)) throw new Error(`[PeerToPeer] StunServers entry ${entry} must be host:port`);
   }
+  const dedicated = flag("DedicatedEnabled", "XD_DEDICATED_ENABLED", true);
   const p2p = Object.freeze({
     enabled: p2pFlag("Enabled", "XD_PEER_ENABLED", false),
     port: peerPort,
@@ -250,8 +251,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     stunServers,
     bindLogins: p2pFlag("BindLoginsToAddress", "XD_PEER_BIND_LOGINS", true),
   });
+  if (!dedicated && !p2p.enabled) {
+    throw new Error("At least one of [Server] DedicatedEnabled or [PeerToPeer] Enabled must be true");
+  }
   const backend = Object.freeze({
-    host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks, maxPlayers,
+    host: listenAddress, port: backendPort, wsPort, authMode: mode, allowedBuilds, unlocks, maxPlayers, dedicated,
     unreleasedStoreItems: developer.unreleasedStoreItems, serverName: name, discordUrl, githubUrl,
     publicBackendUrl, publicWebSocketUrl, publicAddress, proxyListPort, keyStorePort, peerPort, p2p,
     tlsCert: path.resolve(certDirectory, value("Certificate", "TLS_CERT", "probe-server.pem")),
@@ -280,14 +284,14 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     gameServerTrace: value("GameServerTrace", "XD_GAMESERVER_TRACE", ""),
     netcodeDebug: flag("NetcodeDebug", "XD_NETCODE_DEBUG", false),
   });
-  return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, unlocks, developer,
+  return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
     proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
-// In dedicated mode, serve only the allowed builds whose data pack is installed; P2P hosts fetch their own.
-const packs = configured.p2p.enabled
+// In dedicated/hybrid mode, serve only allowed builds whose data pack is installed; pure P2P hosts fetch their own.
+const packs = !configured.dedicated && configured.p2p.enabled
   ? { served: configured.allowedBuilds, unserved: [] }
   : servedBuilds(BUILDS, configured.allowedBuilds, DATA_DIRECTORY);
 const settings = Object.freeze({ ...configured, allowedBuilds: Object.freeze(packs.served) });
@@ -343,6 +347,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_GAMESERVER_ENDPOINTS: endpoints
       .map((b) => `${b.appBuildId}=${gameAddress}:${settings.gamePorts[b.name]}`)
       .join(","),
+    XD_DEDICATED_ENABLED: String(settings.dedicated),
     XD_PEER_ENABLED: String(settings.p2p.enabled),
     ...(settings.p2p.enabled ? { XD_PEER_PORT: String(settings.p2p.port) } : {}),
     XD_PEER_RELAY: String(settings.p2p.relay),
