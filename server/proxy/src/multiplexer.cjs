@@ -197,20 +197,34 @@ function serveMain(socket, context) {
     }
   };
 
+  const lz4Scratch = Buffer.allocUnsafe(65536);
   socket.on("data", (chunk) => {
     blocks = Buffer.concat([blocks, chunk]);
     const decoded = [];
     let decodedBytes = 0;
+    let blockCount = 0;
     while (blocks.length >= 2) {
       const header = blocks.readUInt16LE(0), length = header & BLOCK_LENGTH_MASK;
+      if (length === 0) {
+        fail("block-error", Error("Empty compressed block"));
+        return;
+      }
       if (blocks.length < 2 + length) break;
+      if (++blockCount > 128) {
+        fail("block-error", Error("Too many compressed blocks in one chunk"));
+        return;
+      }
       if (header & ~BLOCK_LENGTH_MASK) {
         log("unsupported-block-flags", { port, id, flags: header >>> 13 });
         socket.destroy();
         return;
       }
       try {
-        const block = lz4Decode(blocks.subarray(2, 2 + length), history);
+        const block = lz4Decode(blocks.subarray(2, 2 + length), history, lz4Scratch);
+        if (block.length === 0) {
+          fail("block-error", Error("Empty decompressed block"));
+          return;
+        }
         decodedBytes += block.length;
         if (decodedBytes > 1_048_576) {
           fail("block-error", Error("Decompressed chunk exceeded limit"));
@@ -234,6 +248,10 @@ function serveMain(socket, context) {
     messages = split.rest;
     for (const frame of split.frames) {
       if (socket.destroyed) return;
+      if (frame.payload.length === 0) {
+        fail("message-error", Error("Empty frame"));
+        return;
+      }
       onMessage(frame.payload);
     }
   });

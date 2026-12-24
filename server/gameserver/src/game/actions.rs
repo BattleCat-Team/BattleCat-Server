@@ -352,7 +352,10 @@ impl Echo {
         let (mut w, mut bits) = (Writer::with_ids(ids), Vec::new());
         for field in &self.fields[2..] {
             match field {
-                Field::Bool(value) => bits.push((u16::try_from(w.len()).expect("a short action"), *value)),
+                Field::Bool(value) => {
+                    let Ok(pos) = u16::try_from(w.len()) else { break; };
+                    bits.push((pos, *value));
+                }
                 field => write_field(&mut w, *field),
             }
         }

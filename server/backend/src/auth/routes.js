@@ -57,30 +57,31 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     return { status: route === "/register" ? 201 : 200, body: result };
   }
   const token = bearer(headers);
+  async function enforceQueue(wantsP2p = false) {
+    if (!queue || queue.limit < 0) return;
+    // Maintenance mode (MaxPlayers = 0) locks everyone except staff bypass, even for P2P.
+    // Otherwise P2P players skip the Dedicated queue and do not consume a Dedicated slot.
+    const skipDedicatedQueue = wantsP2p && queue.limit > 0 && (!hosting || hosting.p2p);
+    if (skipDedicatedQueue) return;
+    const session = auth.session(token);
+    let check = queue.admit(session.user.id);
+    if (!check.allowed && await auth.canBypassQueue?.(token)) {
+      check = queue.admit(session.user.id, { bypass: true });
+    }
+    if (!check.allowed) {
+      const message = check.maxPlayers === 0
+        ? "The server is currently in maintenance mode. Please wait in the queue."
+        : `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`;
+      throw new AuthError(503, "server_full", message, 3);
+    }
+  }
   if (route === "/bootstrap-ticket") {
     const payload = jsonBody(body, headers, [], ["p2p"]);
     const wantsP2p = Boolean(payload.p2p);
     if (wantsP2p && hosting && !hosting.p2p) {
       throw new AuthError(409, "p2p_disabled", "Peer-to-peer mode is currently disabled on this server.");
     }
-    if (queue && queue.limit >= 0) {
-      // Maintenance mode (MaxPlayers = 0) locks everyone except staff bypass, even for P2P.
-      // Otherwise P2P players skip the Dedicated queue and do not consume a Dedicated slot.
-      const skipDedicatedQueue = wantsP2p && queue.limit > 0 && (!hosting || hosting.p2p);
-      if (!skipDedicatedQueue) {
-        const session = auth.session(token);
-        let check = queue.admit(session.user.id);
-        if (!check.allowed && await auth.canBypassQueue?.(token)) {
-          check = queue.admit(session.user.id, { bypass: true });
-        }
-        if (!check.allowed) {
-          const message = check.maxPlayers === 0
-            ? "The server is currently in maintenance mode. Please wait in the queue."
-            : `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`;
-          throw new AuthError(503, "server_full", message, 3);
-        }
-      }
-    }
+    await enforceQueue(wantsP2p);
     return { status: 200, body: auth.issueBootstrapTicket(token, { p2p: wantsP2p }) };
   }
   if (route === "/session") return { status: 200, body: auth.session(token) };
@@ -98,5 +99,6 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     return { status: 200, body: await auth.changeUsername(token, username, address) };
   }
   const { appBuildId } = jsonBody(body, headers, ["appBuildId"]);
+  await enforceQueue(false);
   return { status: 200, body: auth.issueGameTicket(token, appBuildId) };
 }

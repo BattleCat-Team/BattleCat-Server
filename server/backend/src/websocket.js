@@ -105,7 +105,13 @@ export function createWebSocketServer({ config, logger, auth }) {
       logger.warn("ws.bad_upgrade", { connId, path: req.url });
       return;
     }
+    if (sockets.size >= 4096) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
     // Upgrade response headers supply the ConnectionInfoOwn fields required by the SDK.
     const connectionId = randomUUID();
     const SPACE_ID = ubi.SPACE_ID;
@@ -114,11 +120,6 @@ export function createWebSocketServer({ config, logger, auth }) {
     const spaceIds = req.headers["spaceids"] ?? SPACE_ID;
     const notificationTypes = req.headers["notificationtypes"] ?? "US_CONNECTION_ESTABLISHED";
     const stagingSpaceId = req.headers["stagingspaceid"] ?? SPACE_ID;
-    if (sockets.size >= 4096) {
-      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
-      socket.destroy();
-      return;
-    }
     const headers = [
       "HTTP/1.1 101 Switching Protocols",
       "Upgrade: websocket",

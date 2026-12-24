@@ -46,15 +46,36 @@ class XpGuard {
     return allowed;
   }
 
-  /// A match result with its experience and play time limited.
+  /// A match result with its experience, combat stats, and play time limited.
   result(account, profile, payload) {
     const limited = structuredClone(payload);
     const elapsed = Math.ceil((this.clock() - account.joinedAt) / 1000) + 15;
     limited.playtimeSeconds = Math.min(amount(limited.playtimeSeconds), elapsed);
     limited.xpGained = this.player(account, profile, limited.xpGained);
-    for (const [field, kind] of [["weaponXp", "weapons"], ["characterXp", "characters"]])
-      if (limited[field] && typeof limited[field] === "object")
-        for (const [id, value] of Object.entries(limited[field])) limited[field][id] = this.item(account, kind, id, value);
+    if (limited.kills !== undefined) limited.kills = Math.min(amount(limited.kills), 250);
+    if (limited.deaths !== undefined) limited.deaths = Math.min(amount(limited.deaths), 250);
+    if (limited.assists !== undefined) limited.assists = Math.min(amount(limited.assists), 250);
+    if (limited.score !== undefined) limited.score = Math.min(amount(limited.score), 100_000);
+    if (limited.damage !== undefined) limited.damage = Math.min(amount(limited.damage), 200_000);
+    for (const flag of ["won", "lost", "mvp"]) {
+      if (limited[flag] !== undefined) limited[flag] = Boolean(limited[flag]);
+    }
+    if (limited.statDeltas && typeof limited.statDeltas === "object") {
+      const clamped = {};
+      for (const [uid, value] of Object.entries(limited.statDeltas).slice(0, 64)) {
+        clamped[uid] = Math.min(amount(value), 50_000);
+      }
+      limited.statDeltas = clamped;
+    }
+    for (const [field, kind] of [["weaponXp", "weapons"], ["characterXp", "characters"]]) {
+      if (limited[field] && typeof limited[field] === "object") {
+        const clamped = {};
+        for (const [id, value] of Object.entries(limited[field]).slice(0, 16)) {
+          clamped[id] = this.item(account, kind, id, value);
+        }
+        limited[field] = clamped;
+      }
+    }
     return limited;
   }
 }

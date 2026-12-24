@@ -16,8 +16,8 @@ const MAX_ADMISSIONS = 64;
 const BACKEND = Object.freeze({
   player: { build: true, own: true, match: true },
   progression: { build: true, own: true, match: true },
-  equip: { build: true, own: true, match: true },
-  loadout: { build: true, own: true, match: true },
+  equip: { build: true, own: true },
+  loadout: { build: true, own: true },
   "select-playlists": { build: true, own: true },
   "select-loadout": { build: true, own: true, match: true },
   "legacy-opt-in": { own: true },
@@ -94,7 +94,8 @@ class Gateway {
     const handle = randomUUID();
     peer.admissions.set(handle, { session, authentication, profile: claims.profileId, build, match: id });
     return { sessionId: handle, gameSessionId: handle, name: claims.nameOnPlatform, profile: claims.profileId,
-      purpose: opened.purpose, match, matchmakingToken: this.matchmakingToken(authentication, build) };
+      purpose: opened.purpose, match,
+      ...(claims.profileId === peer.profile ? { matchmakingToken: this.matchmakingToken(authentication, build) } : {}) };
   }
 
   matchmakingToken(authentication, build) { return issueTicket(this.settings.matchKey, "mm", build, authentication); }

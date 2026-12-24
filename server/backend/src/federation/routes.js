@@ -123,7 +123,7 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
         matchId,
         payload: payload.match,
         botRatio: payload.botRatio ?? 0,
-        requireNonce: Boolean(payload.requireNonce ?? true),
+        requireNonce: true,
         nodeMaxXpMultiplier: node.maxXpMultiplier,
       });
       if (check.rejected) {

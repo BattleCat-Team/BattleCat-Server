@@ -327,7 +327,7 @@ fn coordinate<C: Coder>(c: &mut C, rounded: bool, grid: usize, context: usize, o
 pub fn message<C: Coder>(c: &mut C, packet: &mut Packet, reference: Option<&Known>, message: &Message) -> (Message, Known) {
     c.mark("count");
     let mut known = reference.cloned().unwrap_or_default();
-    let count = c.number(COUNT, message.records.len() as u64).min(255) as usize;
+    let count = c.number(COUNT, message.records.len() as u64).min(64) as usize;
     c.mark("base");
     let changed = c.bit(BASE + usize::from(reference.is_none()), message.base != known.base);
     if reference.is_none() {
@@ -473,10 +473,15 @@ fn one<C: Coder>(c: &mut C, packet: &mut Packet, known: &mut Known, index: usize
 
 /// Codes an action list against the latest action of each class.
 fn list<C: Coder>(c: &mut C, latest: &mut [Option<Arc<Action>>; CLASSES], kind: usize, actions: &[Action]) -> Vec<Action> {
-    let count = c.number(LIST + kind * NUMBER, actions.len() as u64).min(255) as usize;
+    let count = c.number(LIST + kind * NUMBER, actions.len() as u64).min(32) as usize;
     let nothing = Action::default();
     let mut out = Vec::new();
-    while out.len() < count && !c.spent() { out.push(action(c, latest, actions.get(out.len()).unwrap_or(&nothing))); }
+    let mut total_bytes = 0usize;
+    while out.len() < count && !c.spent() && total_bytes < 8192 {
+        let item = action(c, latest, actions.get(out.len()).unwrap_or(&nothing));
+        total_bytes = total_bytes.saturating_add(item.bytes.len()).saturating_add(item.bits.len() * 3);
+        out.push(item);
+    }
     out
 }
 
@@ -489,13 +494,15 @@ fn action<C: Coder>(c: &mut C, latest: &mut [Option<Arc<Action>>; CLASSES], now:
     let layout = |action: &Action| action.bits.iter().map(|bit| bit.0).collect::<Vec<_>>();
     let mut places = before.as_deref().map(layout).unwrap_or_default();
     if !c.bit(LAYOUT + class, layout(now) == places) {
-        let count = c.number(BITS + class * NUMBER, now.bits.len() as u64).min(LONGEST_ACTION) as usize;
+        let count = c.number(BITS + class * NUMBER, now.bits.len() as u64).min(256) as usize;
         let mut last = 0u16;
-        places = (0..count).map(|at| {
+        places = Vec::new();
+        for at in 0..count {
+            if c.spent() { break; }
             let place = now.bits.get(at).map_or(0, |bit| bit.0);
             last = last.wrapping_add(c.number(GAP + class * NUMBER, u64::from(place.wrapping_sub(last))) as u16);
-            last
-        }).collect();
+            places.push(last);
+        }
     }
     action.bits = places.iter().enumerate()
         .map(|(at, place)| (*place, c.bit(BIT + class * 16 + at.min(15), now.bits.get(at).is_some_and(|bit| bit.1)))).collect();

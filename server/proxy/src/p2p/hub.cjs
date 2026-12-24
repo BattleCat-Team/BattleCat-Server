@@ -2,6 +2,7 @@
 // The control links of the players' PCs. Each running game has one: its peer program connects here over TLS,
 // proves who plays with the launcher's session, and exchanges one JSON object per line.
 const fs = require("node:fs");
+const net = require("node:net");
 const tls = require("node:tls");
 const { randomBytes, timingSafeEqual } = require("node:crypto");
 const { Datagrams } = require("./datagrams.cjs");
@@ -25,7 +26,18 @@ const RULES = ["XD_GAMESERVER_MAP", "XD_GAMESERVER_WORLD", "XD_GAMESERVER_RUNTIM
   "XD_MATCH_BOTS", "XD_MATCH_BOT_XP_MULTIPLIER", "XD_COLLISION_IMPROVEMENTS", "XD_LAG_COMPENSATION", "XD_NETCODE_DEBUG"];
 
 const port = value => Number.isInteger(value) && value > 0 && value < 65536;
-const endpoints = value => (Array.isArray(value) ? value : []).filter(text => typeof text === "string" && ENDPOINT.test(text)).slice(0, 4);
+function validEndpoint(text, allowLoopback = false) {
+  if (typeof text !== "string" || !ENDPOINT.test(text)) return false;
+  const colon = text.lastIndexOf(":");
+  const ip = text.slice(0, colon);
+  const p = Number(text.slice(colon + 1));
+  if (!net.isIPv4(ip) || !port(p)) return false;
+  const first = Number(ip.split(".")[0]);
+  // Reject unspecified (0.x), multicast/reserved (224..255.x), and loopback (127.x) for remote peers.
+  return first !== 0 && first < 224 && (allowLoopback || first !== 127);
+}
+const endpoints = (value, allowLoopback = false) =>
+  (Array.isArray(value) ? value : []).filter(text => validEndpoint(text, allowLoopback)).slice(0, 4);
 
 /// One running game: its player, its PC's connectivity and the matches it hosts.
 class Peer {
@@ -40,10 +52,12 @@ class Peer {
 
   get connected() { return this.link !== null; }
 
-  connectivity(net) {
-    this.nat = NATS.includes(net?.nat) ? net.nat : "unknown";
-    this.addresses = endpoints(net?.addresses);
-    this.local = endpoints(net?.local);
+  connectivity(netInfo) {
+    const remote = this.link?.remoteAddress?.replace(/^::ffff:/u, "") ?? "";
+    const allowLoopback = !this.link || remote === "127.0.0.1" || remote === "::1";
+    this.nat = NATS.includes(netInfo?.nat) ? netInfo.nat : "unknown";
+    this.addresses = endpoints(netInfo?.addresses, allowLoopback);
+    this.local = endpoints(netInfo?.local, allowLoopback);
   }
 
   hasMaps(maps) { this.maps = new Set((Array.isArray(maps) ? maps : []).filter(map => typeof map === "string").slice(0, 256)); }

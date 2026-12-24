@@ -14,8 +14,8 @@ function lz4Literal(data) {
   head.writeUInt16LE(block.length);
   return Buffer.concat([head, block]);
 }
-function lz4Decode(data, history = Buffer.alloc(0)) {
-  const out = Buffer.alloc(65536);
+function lz4Decode(data, history = Buffer.alloc(0), scratch = null) {
+  const out = scratch && scratch.length >= 65536 ? scratch : Buffer.allocUnsafe(65536);
   let i = 0,
     j = 0;
   while (i < data.length) {
@@ -55,6 +55,6 @@ function lz4Decode(data, history = Buffer.alloc(0)) {
       j++;
     }
   }
-  return out.subarray(0, j);
+  return Buffer.from(out.subarray(0, j));
 }
 module.exports = { lz4Literal, lz4Decode };

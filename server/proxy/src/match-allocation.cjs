@@ -410,11 +410,17 @@ class MatchAllocations {
       const waitMs = lobby.members.size >= lobby.capacity ? FULL_LOBBY_WAIT_MS : this.postVoteWaitMs;
       if (this.clock() - lobby.selectedAt < waitMs) continue;
       if (this.lobbyUsesP2p(lobby)) {
-        const election = this.hosts.prepare(lobby);
-        if (election.state === "ready") {
-          this.dropUnreachable(lobby, election);
-          if (!this.matchmaking.lobbies.has(lobby.id) || this.reason(lobby) || this.hosts.prepare(lobby) !== election) continue;
-        } else {
+        try {
+          const election = this.hosts.prepare(lobby);
+          if (election.state === "ready") {
+            this.dropUnreachable(lobby, election);
+            if (!this.matchmaking.lobbies.has(lobby.id) || this.reason(lobby) || this.hosts.prepare(lobby) !== election) continue;
+          } else {
+            continue;
+          }
+        } catch (error) {
+          lobby.startError = error.message;
+          lobby.startErrorAt = this.clock();
           continue;
         }
       }
