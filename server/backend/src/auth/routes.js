@@ -56,15 +56,17 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   const token = bearer(headers);
   if (route === "/bootstrap-ticket") {
     jsonBody(body, headers, []);
-    if (queue && queue.limit > 0) {
+    if (queue && queue.limit >= 0) {
       const session = auth.session(token);
       let check = queue.admit(session.user.id);
       if (!check.allowed && await auth.canBypassQueue?.(token)) {
         check = queue.admit(session.user.id, { bypass: true });
       }
       if (!check.allowed) {
-        throw new AuthError(503, "server_full",
-          `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`, 3);
+        const message = check.maxPlayers === 0
+          ? "The server is currently in maintenance mode. Please wait in the queue."
+          : `The server is full (${check.active}/${check.maxPlayers}). Please wait in the queue.`;
+        throw new AuthError(503, "server_full", message, 3);
       }
     }
     return { status: 200, body: auth.issueBootstrapTicket(token) };
