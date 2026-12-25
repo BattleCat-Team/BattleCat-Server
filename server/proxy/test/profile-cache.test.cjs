@@ -65,15 +65,15 @@ test("a game-server bot's identity returns the name its profile indexes", () => 
   frame.number();
   assert.deepEqual([frame.number(), frame.string(61)], [2, bot]);
   assert.equal(frame.string(63), bot);
-  assert.ok(result.response.includes("BattleCat Bot 3"));
-  // Hero names follow the twelve ally names.
-  const hero = new Reader(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-000c00000008"), channel, issued).response);
+  assert.ok(result.response.includes("[BOT] Driftwood"));
+  // Hero names follow the ally names.
+  const hero = new Reader(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-004000000008"), channel, issued).response);
   hero.number();
   hero.number();
   hero.number();
   hero.number();
   hero.string(61);
-  assert.equal(hero.string(63), "b0700000-0000-4000-8000-000c00000008");
+  assert.equal(hero.string(63), "b0700000-0000-4000-8000-004000000008");
   assert.equal(handleProfileCache(1, subscribe("b0700000-0000-4000-8000-ffff00000007"), channel, issued).event, "profile-cache-profile-unknown");
 });
 

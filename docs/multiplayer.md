@@ -99,7 +99,7 @@ The panel's Match card sets the time left (`timeleft`) and scores (`score <sessi
 
 `[Matches] Bots=Weak|Medium|Strong|Random` fills open Season 3 match slots with bots (`game/bots/`), and a single player can then start the vote. A bot is a match member without a connection: each tick its brain writes Season 3 input records that run through the same gameplay, relay and damage paths as a player's. They leave when the last player does. Season 2 would need its own input writer.
 
-**Looks.** Names, looks, loadouts and difficulty (`data/content/bots.json`) follow the original Versus Bots data. Allies ("BattleCat Bot n") wear the factions' Epic or Legendary outfits, at most two per look and team. A team without players gets the six faction heroes ("Robo Kaptan" …) with their own loadouts, minus their blocked ability. The behaviour is a scripted reconstruction of `bhv_bot`.
+**Looks.** Names, looks, loadouts and difficulty (`data/content/bots.json`) follow the original Versus Bots data. Allies (`[BOT] <name>`) wear the factions' Epic or Legendary outfits, at most two per look and team. A team without players gets the six faction heroes ("Robo Kaptan" …) with their own loadouts, minus their blocked ability. The behaviour is a scripted reconstruction of `bhv_bot`.
 
 **Roles.** Each (re)spawn gives a bot the role its team lacks most, leaning on its personality:
 

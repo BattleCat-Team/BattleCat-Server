@@ -5138,7 +5138,7 @@ mod tests {
             let bot = &seat.member;
             let name = bot.admission.player.name.as_str();
             assert!(names.insert(name), "{name} plays twice");
-            assert!(name.starts_with("BattleCat Bot "), "{name} uses a BattleCat Bot name");
+            assert!(name.starts_with("[BOT] "), "{name} uses a [BOT] name");
             let looks: Vec<_> = if bot.team == Some(team::Team::Alpha) {
                 bots.allies.profiles.iter().collect()
             } else {
@@ -5147,7 +5147,7 @@ mod tests {
             let appearance = bot.appearance().unwrap();
             assert!(looks.iter().any(|look| appearance.character == Some(look.character) && appearance.outfit == Some(look.outfit)), "{name} wears its look");
         }
-        assert_eq!(names.len(), 11, "every bot has a unique BattleCat Bot name");
+        assert_eq!(names.len(), 11, "every bot has a unique [BOT] name");
         let player = &instance.members[0].member;
         assert!(instance.members[1..].iter().all(|seat| !seat.member.gameplay.as_ref().unwrap().match_started), "the match has not started");
         assert!(instance.members[1..].iter().all(|seat| matches!(player.remotes.get(&seat.member.conn()), Some(Some(_)))),

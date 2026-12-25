@@ -221,7 +221,7 @@ impl Roster {
     }
 
     /// A distinct hero for an all-bot team, otherwise an ally look.
-    /// Every bot on both teams takes a unique BattleCat Bot name.
+    /// Every bot on both teams takes a unique `[BOT] <name>` from `bots.json`.
     fn pick(&mut self, team: usize, heroes: bool, brain: &mut Brain) -> anyhow::Result<Pick> {
         let bots = &content::get().bots;
         let allies = &bots.allies;
