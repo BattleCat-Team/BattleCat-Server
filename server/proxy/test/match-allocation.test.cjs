@@ -393,8 +393,8 @@ test("re-joining a running match after leaving replaces the stale left entry ins
 
   // Same player (same gameSessionId) searches again and late-joins the same running match.
   const rejoinChannel = { responses: [], push(data) { this.responses.push(data); } };
-  const playlists = [{ id: nativeGuid(f.playlist.id) }];
-  const reply = f.maker.join(rejoinChannel, { claims: a.claims, expires: 200000 }, playlists, a.token);
+  const tdm = CATALOGS.find(c => c.build === "main_1963").modes.find(m => m.key === "tdm");
+  const reply = f.maker.join(rejoinChannel, a.session, [{ id: nativeGuid(tdm.playlist) }], a.token);
   assert.ok(reply);
   assert.doesNotThrow(() => f.allocator.report(a.claims.gameSessionId, match.id, "ready"));
   assert.doesNotThrow(() => f.allocator.report(a.claims.gameSessionId, match.id, "playing"));
