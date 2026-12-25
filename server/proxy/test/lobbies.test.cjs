@@ -65,6 +65,48 @@ test("client builds and incompatible selected modes never share lobbies", () => 
   assert.equal(maker.snapshot().lobbies[0].players.length, 2);
 });
 
+test("multi-mode playlists share compatible waiting lobbies without forcing unwanted modes", () => {
+  const { maker } = setup();
+  const offered = hostPlaylists.forBuild("main_1963").filter(p => p.enabled && p.playable && p.screen !== 6);
+  const single = offered.find(p => p.modes.length === 1);
+  const multi = offered.find(p => p.id !== single.id && p.modes.length > 1 && p.modes.includes(single.modes[0]) &&
+    single.maps.every(m => p.maps.includes(m)));
+  assert(single && multi, "Season 3 has both a single-mode playlist and a superset multi-mode playlist");
+
+  const queue = (id, playlist) => {
+    const channel = { responses: [], push(data) { this.responses.push(data.toString("hex")); } };
+    const auth = { claims: { appBuildId: "main_1963", gameSessionId: `g-${id}`, profileId: `p-${id}`, nameOnPlatform: `P${id}` }, expires: 100000 };
+    maker.join(channel, auth, [{ id: nativeGuid(playlist.id) }]);
+    return channel;
+  };
+
+  // Multi-mode searcher joins an existing single-mode lobby whose entire pool is allowed.
+  const c1 = queue(1, single);
+  const c2 = queue(2, multi);
+  assert.equal(maker.snapshot().lobbies.length, 1);
+  assert.equal(maker.snapshot().lobbies[0].players.length, 2);
+  maker.leave(c1);
+  maker.leave(c2);
+  assert.equal(maker.snapshot().lobbies.length, 0);
+
+  // Single-mode searcher does NOT join a multi-mode lobby while incompatible modes can still win the vote.
+  const c3 = queue(3, multi);
+  const multiLobby = maker.snapshot().lobbies[0];
+  const hasOther = maker.lobbies.get(multiLobby.id).ballot.choices.some(c => c.random || c.mode !== single.modes[0]);
+  if (hasOther) {
+    const c4 = queue(4, single);
+    assert.equal(maker.snapshot().lobbies.length, 2);
+    maker.leave(c4);
+  }
+  // Once the multi-mode lobby locks onto a map+mode inside the single-mode playlist, the single-mode player joins it.
+  maker.edit(multiLobby.id, single.modes[0], single.maps[0], single.maximumPlayers);
+  const c5 = queue(5, single);
+  assert.equal(maker.snapshot().lobbies.length, 1);
+  assert.equal(maker.snapshot().lobbies[0].players.length, 2);
+  maker.leave(c3);
+  maker.leave(c5);
+});
+
 test("host-created capacity, atomic planning, cancellation and expiry bound the queue", () => {
   const { maker, join, advance } = setup(3);
   const first = maker.create("main_1963", "tdm", "arena", 2);

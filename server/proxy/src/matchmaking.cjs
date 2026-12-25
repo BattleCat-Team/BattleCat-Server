@@ -125,8 +125,19 @@ class Matchmaking {
     if (!selected.length || selected.some(p => !p) || new Set(selected).size !== selected.length)
       throw Error("Unsupported playlists");
     const playable = lobby => playableModes(catalog, catalog.maps.find(m => m.key === lobby.map)).includes(lobby.mode);
-    const accepts = lobby => lobby.playlist ? selected.some(p => p.id === lobby.playlist.id && p.revision === lobby.playlist.revision) :
-      playable(lobby) && selected.some(p => p.screen !== 6 && p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));
+    const allowsPair = (lobby, map, mode) =>
+      selected.some(p => p.screen !== 6 && lobby.capacity <= p.maximumPlayers && p.modes.includes(mode) && p.maps.includes(map));
+    const acceptsBallot = lobby => {
+      if (lobby.ballot.state === "ready") return allowsPair(lobby, lobby.map, lobby.mode);
+      const concrete = lobby.ballot.choices.filter(choice => !choice.random);
+      if (!concrete.length || !concrete.every(choice => allowsPair(lobby, choice.map, choice.mode))) return false;
+      return !lobby.ballot.choices.some(choice => choice.random) ||
+        lobby.ballot.pool.every(item => allowsPair(lobby, item.map, item.mode));
+    };
+    const accepts = lobby => lobby.playlist
+      ? (selected.some(p => p.id === lobby.playlist.id && p.revision === lobby.playlist.revision) ||
+         (lobby.playlist.screen !== 6 && acceptsBallot(lobby)))
+      : playable(lobby) && allowsPair(lobby, lobby.map, lobby.mode);
     const profiles = new Set(entries.map(entry => entry.authentication.claims.profileId));
     if (profiles.size !== entries.length || [...this.members.values()].some(member => profiles.has(member.profile)))
       throw Error("Profile is already queued");
