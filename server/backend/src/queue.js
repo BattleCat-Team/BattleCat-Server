@@ -62,7 +62,7 @@ export function createQueueService({
     promote();
     const { active, count } = occupied();
     if (limit < 0 || active.has(userId) || reservations.has(userId)) {
-      return { status: "ready", position: 0, queueLength: queue.size, active: count, maxPlayers: limit, pollMs: 3000 };
+      return { status: "ready", position: 0, queueLength: queue.size, active: count, maxPlayers: Math.max(0, limit), pollMs: 3000 };
     }
     let position = 0;
     for (const id of queue.keys()) {

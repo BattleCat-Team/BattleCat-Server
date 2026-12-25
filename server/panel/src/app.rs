@@ -111,6 +111,13 @@ struct RemoteLive {
     p2p: bool,
     dedicated_available: bool,
     p2p_available: bool,
+    loaded_unlocks: bool,
+    unlock_categories: Vec<String>,
+    unlocked: std::collections::BTreeSet<String>,
+    loaded_matchmaking: bool,
+    voting_seconds: u32,
+    post_vote_wait_seconds: u32,
+    bots_enabled: bool,
     last_error: Option<String>,
 }
 
@@ -555,6 +562,29 @@ impl App {
                     }
                     Err(e) => self.remote_live.last_error = Some(format!("hosting-modes: {e}")),
                 },
+                Purpose::RemoteUnlocks => match answer.result {
+                    Ok(v) => {
+                        self.remote_live.unlock_categories = v["categories"].as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                            .unwrap_or_default();
+                        self.remote_live.unlocked = v["unlocks"].as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+                            .unwrap_or_default();
+                        self.remote_live.loaded_unlocks = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("unlocks: {e}")),
+                },
+                Purpose::RemoteMatchmaking => match answer.result {
+                    Ok(v) => {
+                        self.remote_live.voting_seconds = v["votingSeconds"].as_u64().unwrap_or(25) as u32;
+                        self.remote_live.post_vote_wait_seconds = v["postVoteWaitSeconds"].as_u64().unwrap_or(30) as u32;
+                        self.remote_live.bots_enabled = v["bots"].as_bool().unwrap_or(true);
+                        self.remote_live.loaded_matchmaking = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("matchmaking-settings: {e}")),
+                },
             }
         }
         let records: Vec<_> = self.admin.records().collect();
@@ -987,6 +1017,8 @@ impl App {
         self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
         self.admin.send_backend(Purpose::RemoteBypassRoles, "queue-bypass-roles");
         self.admin.send_backend(Purpose::RemoteHostingModes, "hosting-modes");
+        self.admin.send_backend(Purpose::RemoteUnlocks, "unlocks");
+        self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
     }
 
     fn remote_settings_page(&mut self, ui: &mut egui::Ui, host: &str) {
@@ -1102,6 +1134,73 @@ impl App {
                 }
                 if !valid {
                     ui.colored_label(RED, "At least one hosting mode must remain enabled.");
+                }
+            }
+        });
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Unlocks for everyone (live)").strong());
+            if !self.remote_live.loaded_unlocks {
+                ui.label(RichText::new("Loading from remote backend...").weak());
+            } else {
+                ui.label(RichText::new("Checked categories are unlocked for all players (takes effect when they reload their inventory / restart the game).").weak());
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for cat in self.remote_live.unlock_categories.clone() {
+                        let mut on = self.remote_live.unlocked.contains(&cat);
+                        if ui.checkbox(&mut on, &cat).changed() {
+                            if on { self.remote_live.unlocked.insert(cat); }
+                            else { self.remote_live.unlocked.remove(&cat); }
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        let arg = if self.remote_live.unlocked.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            self.remote_live.unlocked.iter().cloned().collect::<Vec<_>>().join(",")
+                        };
+                        self.admin.send_backend(Purpose::Action("Updated live unlocks for everyone".into()), &format!("unlocks {arg}"));
+                        self.admin.send_backend(Purpose::RemoteUnlocks, "unlocks");
+                    }
+                    if ui.button("Unlock all").clicked() {
+                        self.remote_live.unlocked = self.remote_live.unlock_categories.iter().cloned().collect();
+                        self.admin.send_backend(Purpose::Action("Unlocked all categories for everyone".into()), "unlocks all");
+                        self.admin.send_backend(Purpose::RemoteUnlocks, "unlocks");
+                    }
+                    if ui.button("Lock all").clicked() {
+                        self.remote_live.unlocked.clear();
+                        self.admin.send_backend(Purpose::Action("Locked all global unlock categories".into()), "unlocks none");
+                        self.admin.send_backend(Purpose::RemoteUnlocks, "unlocks");
+                    }
+                });
+            }
+        });
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Matchmaking & Bots (live)").strong());
+            if !self.remote_live.loaded_matchmaking {
+                ui.label(RichText::new("Loading from remote proxy...").weak());
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("Map voting (s):");
+                    ui.add(egui::DragValue::new(&mut self.remote_live.voting_seconds).range(5..=120));
+                    ui.add_space(12.0);
+                    ui.label("Post-vote wait (s):");
+                    ui.add(egui::DragValue::new(&mut self.remote_live.post_vote_wait_seconds).range(0..=120));
+                });
+                ui.checkbox(&mut self.remote_live.bots_enabled, "Fill lobbies with bots (new lobbies)");
+                if ui.button("Apply").clicked() {
+                    let cmd = format!(
+                        "matchmaking-settings {} {} {}",
+                        self.remote_live.voting_seconds,
+                        self.remote_live.post_vote_wait_seconds,
+                        self.remote_live.bots_enabled
+                    );
+                    self.admin.send_proxy(Purpose::Action("Updated live matchmaking settings".into()), &cmd);
+                    self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
                 }
             }
         });

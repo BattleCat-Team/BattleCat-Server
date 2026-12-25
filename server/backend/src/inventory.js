@@ -143,13 +143,15 @@ export function createInventory(auth, config) {
     return name;
   }
 
+  let unlockedCategories = new Set(config.unlocks ?? []);
+
   /// The store items of the build the player owns: their inventory and the unlocked categories.
   function owned(profileId, appBuildId) {
     const id = account(profileId).id;
     const inventory = new Set(auth.inventory(id).map((entry) => entry.store_uid));
     const spent = new Set(auth.spentBoosterStock(id).map((row) => row.store_uid));
     return build(appBuildId).items.filter((item) => inventory.has(item.store)
-      || (config.unlocks.includes(item.category) && !spent.has(item.store)));
+      || (unlockedCategories.has(item.category) && !spent.has(item.store)));
   }
 
   // The client owns native defaults without a store inventory grant (myIsDefault).
@@ -173,7 +175,7 @@ export function createInventory(auth, config) {
       if (!BOOSTERS.has(store) || !build(appBuildId).items.some(item => item.store === store))
         throw new Error("Unknown or unavailable XP booster");
       const [kind, minutes] = BOOSTERS.get(store);
-      auth.activateBooster(id, store, kind, minutes * 60_000, config.unlocks.includes("Boosters"));
+      auth.activateBooster(id, store, kind, minutes * 60_000, unlockedCategories.has("Boosters"));
       return { remaining: auth.boosters(id), stock: Number(owned(id, appBuildId).some(item => item.store === store)) };
     },
     useBoosters(profileId, participation, weaponMs, factionMs) {
@@ -193,8 +195,20 @@ export function createInventory(auth, config) {
       return storeItems.CATEGORIES.map((name) => {
         const stores = categoryStores(name);
         return { category: name, owned: stores.filter((store) => inventory.has(store)).length, total: stores.length,
-          everyone: config.unlocks.includes(name) };
+          everyone: unlockedCategories.has(name) };
       });
+    },
+    getUnlocks: () => ({ unlocks: [...unlockedCategories], categories: [...storeItems.CATEGORIES] }),
+    setUnlocks(raw) {
+      const text = String(raw ?? "").trim();
+      if (!text || text.toLowerCase() === "none") {
+        unlockedCategories = new Set();
+      } else if (text.toLowerCase() === "all") {
+        unlockedCategories = new Set(storeItems.CATEGORIES);
+      } else {
+        unlockedCategories = new Set(storeItems.parseUnlocks(text));
+      }
+      return { unlocks: [...unlockedCategories], categories: [...storeItems.CATEGORIES] };
     },
     grant: (profileId, name) => auth.grantItems(account(profileId).id, categoryStores(category(name))),
     reset: (profileId) => auth.resetPlayer(account(profileId).id),

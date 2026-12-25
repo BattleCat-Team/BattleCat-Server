@@ -61,6 +61,29 @@ function createCommands({ state, settings, log }) {
       log("console-hosting-modes", { dedicated, p2p });
       return { ...state.hosting };
     }
+    if (verb === "matchmaking-settings" && (args.length === 0 || args.length === 3)) {
+      if (!args.length) {
+        return {
+          votingSeconds: Math.round((state.matchmaking.votingMs ?? 25000) / 1000),
+          postVoteWaitSeconds: Math.round((state.allocations?.postVoteWaitMs ?? 30000) / 1000),
+          bots: Boolean(state.matchmaking.bots),
+        };
+      }
+      const votingSec = Number(args[0]);
+      const postVoteSec = Number(args[1]);
+      if (!Number.isSafeInteger(votingSec) || votingSec < 5 || votingSec > 120)
+        throw Error("votingSeconds must be 5 to 120");
+      if (!Number.isSafeInteger(postVoteSec) || postVoteSec < 0 || postVoteSec > 120)
+        throw Error("postVoteWaitSeconds must be 0 to 120");
+      if (!["true", "false", "1", "0"].includes(args[2]))
+        throw Error("bots must be true or false");
+      const bots = args[2] === "true" || args[2] === "1";
+      state.matchmaking.votingMs = votingSec * 1000;
+      if (state.allocations) state.allocations.postVoteWaitMs = postVoteSec * 1000;
+      state.matchmaking.bots = bots;
+      log("console-matchmaking-settings", { votingSeconds: votingSec, postVoteWaitSeconds: postVoteSec, bots });
+      return { votingSeconds: votingSec, postVoteWaitSeconds: postVoteSec, bots };
+    }
     if (verb === "matches" && !args.length) {
       const snapshot = state.matchmaking.snapshot();
       if (state.allocations) {

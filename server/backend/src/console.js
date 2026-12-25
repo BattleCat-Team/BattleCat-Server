@@ -124,6 +124,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
       return socialSnapshot(auth, partyService, profile, build);
     },
     summary: (profile) => inventory.summary(profile),
+    unlocks: (raw) => raw === undefined ? inventory.getUnlocks() : inventory.setUnlocks(raw),
     grant: (profile, category) => (inventory.grant(profile, category), {}),
     revoke: (profile, category) => (inventory.revoke(profile, category), {}),
     "unlock-attachments": (profile) => (inventory.setAttachmentsUnlocked(profile, true), {}),
@@ -184,7 +185,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     "node-audit": (nodeId) => requireCentral().auditAnomalies(nodeId === "all" ? null : nodeId),
   };
 
-  const optionalQuery = new Set(["max-players", "queue-bypass-roles", "hosting-modes"]);
+  const optionalQuery = new Set(["max-players", "queue-bypass-roles", "hosting-modes", "unlocks"]);
 
   function run(line) {
     const verb = /^\S*/u.exec(line.trim())[0];

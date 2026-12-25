@@ -35,6 +35,8 @@ pub enum Purpose {
     RemoteMaxPlayers,
     RemoteBypassRoles,
     RemoteHostingModes,
+    RemoteUnlocks,
+    RemoteMatchmaking,
 }
 
 pub struct Answer {
