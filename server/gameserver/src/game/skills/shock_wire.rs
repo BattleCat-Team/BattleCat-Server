@@ -6,6 +6,7 @@ use crate::content::ShockWire;
 use crate::game::abilities::Refill;
 use crate::game::collision::Collision;
 use crate::game::events;
+use crate::game::navigation::Navigation;
 use crate::game::object_state::{self, WorldSkillObject};
 use crate::game::remote_player::Shown;
 use crate::game::world::LOCAL_PLAYER;
@@ -245,13 +246,18 @@ impl ShockWireState {
     }
 
     /// Resolves queued `WaitForSource("Server")` ground raycasts (`player_pos + (0,1,0)` down to `player_pos - (0,100,0)`).
-    pub fn resolve_raycasts(&mut self, build: &Build, collision: Option<&Collision>, ids: &IdTable) -> Vec<u8> {
+    /// Where there is no collision to hit, as in Practice, the wire falls to the navigation's `floor`.
+    pub fn resolve_raycasts(&mut self, build: &Build, collision: Option<&Collision>, floor: Option<&Navigation>, ids: &IdTable) -> Vec<u8> {
+        /// The navigation's heights are this rough; a position closer to the floor stands on it.
+        const STANDING: f32 = 0.3;
         let mut frames = Vec::new();
         for (instance, config, weapon, pos) in std::mem::take(&mut self.pending_raycast) {
             let from = [pos[0], pos[1] + 1., pos[2]];
             let to = [pos[0], pos[1] - 100., pos[2]];
             // Some floors block sight but let shots through; the wire still lands on them.
-            let ground = collision.and_then(|map| map.contact(from, to, crate::game::collision::Query::Sight)).map_or(pos, |(hit, _)| hit);
+            let ground = collision.and_then(|map| map.contact(from, to, crate::game::collision::Query::Sight)).map(|(hit, _)| hit)
+                .or_else(|| floor?.floor_below(pos).filter(|at| pos[1] - at[1] > STANDING))
+                .unwrap_or(pos);
             self.pending_objects.push((instance, config, weapon, ground));
             frames.extend(events::wait_for_source_vec3(build, LOCAL_PLAYER, instance, config.wait_node, ground, ids));
         }
@@ -452,7 +458,7 @@ mod tests {
             reused_instance: false,
         };
         assert!(state.on_skill_start(weapon, cfg, None, &start, pos, now).is_ok());
-        assert!(!state.resolve_raycasts(build, collision, ids).is_empty());
+        assert!(!state.resolve_raycasts(build, collision, None, ids).is_empty());
         let obj_req = ObjectRequest {
             source: instance,
             node: cfg.object.spawn_node,
@@ -517,13 +523,23 @@ mod tests {
             reused_instance: false,
         };
         assert!(state.on_skill_start(weapon, cfg, None, &start, [0., 4., 0.], 15000).is_ok());
-        let raycast_msg = state.resolve_raycasts(build, Some(&floor), &ids);
+        let raycast_msg = state.resolve_raycasts(build, Some(&floor), None, &ids);
         let mut reader = FrameReader::default();
         reader.push(&raycast_msg);
         let parsed = crate::wire::Message::parse(&reader.next_frame().unwrap().unwrap()).unwrap();
         assert_eq!(parsed.opcode, build.events.graph_outputs.unwrap());
         let text = String::from_utf8_lossy(&parsed.body);
         assert!(text.contains("float3") && text.contains("0 2 0"), "raycast body: {text}");
+
+        // Practice has no collision: a wire thrown during a jump falls to the navigation's floor, and one thrown
+        // from the floor stays where the client put it.
+        let floor = Navigation::new(vec![[-5., 0., -5.], [5., 0., -5.], [5., 0., 5.], [-5., 0., 5.]], vec![[0, 1, 2], [0, 2, 3]], Vec::new()).unwrap();
+        for (height, landed) in [(1.05, 0.), (0.03, 0.03)] {
+            state.pending_objects.clear();
+            state.queue_throw_deploy(weapon, cfg, [1., height, 1.], instance);
+            state.resolve_raycasts(build, None, Some(&floor), &ids);
+            assert_eq!(state.pending_objects[0].3, [1., landed, 1.]);
+        }
     }
 
     #[test]

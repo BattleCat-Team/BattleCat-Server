@@ -339,6 +339,25 @@ impl Navigation {
         best.map(|(i, at, _)| (i, at))
     }
 
+    /// The highest floor below `p`, up to a step above it. The navigation keeps its agent radius from walls and props,
+    /// so where it has no floor right below, the closest one within a metre across counts.
+    pub fn floor_below(&self, p: Point) -> Option<Point> {
+        const STEP: f32 = 0.5;
+        const REACH: f32 = 1.;
+        let (cx, cz) = grid_cell(p);
+        let nearby = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (cx + dx, cz + dz)))
+            .filter_map(|cell| self.grid.get(&cell)).flatten().copied();
+        let across = |at: Point| (at[0] - p[0]).hypot(at[2] - p[2]);
+        nearby.filter_map(|triangle| {
+                // Measured at the triangle's own height, so that only the distance across decides its closest point.
+                let level = [p[0], self.triangles[triangle].centre[1], p[2]];
+                self.nearest(std::iter::once(triangle), level).map(|(_, at)| at)
+            })
+            .filter(|&at| at[1] <= p[1] + STEP && across(at) <= REACH)
+            .min_by(|&a, &b| across(a).total_cmp(&across(b)).then(b[1].total_cmp(&a[1])))
+            .map(|at| [p[0], at[1], p[2]])
+    }
+
     fn locate(&self, p: Point) -> Option<(usize, Point)> {
         if let Some((i, at)) = self.locate_nearby(p) && distance_sq(at, p) <= GRID_CELL * GRID_CELL {
             return Some((i, at));
@@ -918,6 +937,18 @@ mod tests {
         let (end, points) = mesh.trace(0, [1., 0., 1.0001], [0.5, 0., 1.5]).expect("the trace crosses the diagonal");
         assert_eq!(end, 1);
         assert_eq!(points.last(), Some(&[0.5, 0., 1.5]));
+    }
+
+    #[test]
+    fn the_floor_below_a_jump_is_the_highest_one_under_the_feet() {
+        // A ground floor with a raised platform over its far half.
+        let vertices = vec![[0., 0., 0.], [8., 0., 0.], [8., 0., 8.], [0., 0., 8.], [4., 2., 0.], [8., 2., 0.], [8., 2., 8.], [4., 2., 8.]];
+        let mesh = Navigation::new(vertices, vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], Vec::new()).unwrap();
+        assert_eq!(mesh.floor_below([2., 1.05, 2.5]), Some([2., 0., 2.5]));
+        assert_eq!(mesh.floor_below([6., 3.05, 2.5]), Some([6., 2., 2.5]), "on the platform");
+        assert_eq!(mesh.floor_below([6., 1.05, 2.5]), Some([6., 0., 2.5]), "below the platform");
+        assert_eq!(mesh.floor_below([-0.5, 1., 2.]), Some([-0.5, 0., 2.]), "beside a wall");
+        assert_eq!(mesh.floor_below([-3., 1., 2.]), None);
     }
 
     #[test]

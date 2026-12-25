@@ -477,8 +477,9 @@ impl Abilities {
         self.shock_wire.has_pending_raycasts()
     }
 
-    pub fn resolve_shock_wires(&mut self, build: &Build, collision: Option<&crate::game::collision::Collision>, ids: &IdTable) -> Vec<u8> {
-        self.shock_wire.resolve_raycasts(build, collision, ids)
+    pub fn resolve_shock_wires(&mut self, build: &Build, collision: Option<&crate::game::collision::Collision>,
+        floor: Option<&crate::game::navigation::Navigation>, ids: &IdTable) -> Vec<u8> {
+        self.shock_wire.resolve_raycasts(build, collision, floor, ids)
     }
 
     pub fn damage_shock_wire(&mut self, build: &Build, object: Id, amount: f32, ids: &IdTable, now: u64) -> (bool, Vec<u8>) {
@@ -2855,7 +2856,7 @@ mod tests {
             ..wire_equip
         };
         abilities.on_skill_start(build, &mut inventory, &placed, &mut ids, 400, [0.; 3]).unwrap();
-        let raycast = abilities.resolve_shock_wires(build, None, &ids);
+        let raycast = abilities.resolve_shock_wires(build, None, None, &ids);
         assert_eq!(opcodes(&raycast), [build.events.graph_outputs.unwrap()]);
     }
 }

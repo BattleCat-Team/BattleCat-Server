@@ -3912,7 +3912,11 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         if !gameplay.player.abilities.has_pending_shock_wire_raycasts() { return; }
         let collision = map.and_then(|map| collision::for_map(member.build, map, opened));
-        let frames = gameplay.player.abilities.resolve_shock_wires(member.build, collision, &member.ids);
+        let floor = match map {
+            Some(map) => super::navigation::for_map(member.build, map),
+            None => super::navigation::for_practice(member.build),
+        };
+        let frames = gameplay.player.abilities.resolve_shock_wires(member.build, collision, floor, &member.ids);
         if !frames.is_empty() {
             self.members[owner].send(("shock-wire-raycast", frames), &self.log);
         }
