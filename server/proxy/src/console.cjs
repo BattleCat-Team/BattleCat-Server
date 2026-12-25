@@ -18,6 +18,7 @@ const HELP = [
   "match-start <lobby> [force]: allocates the selected map; force permits a solo host test",
   "match-stop <match>: returns its players to the menu",
   "match-cancel <lobby>: ends a waiting lobby and cancels its players' searches",
+  "matchmaking-lock [true|false]: pauses or resumes new matchmaking searches (cancels waiting lobbies)",
   "menu <profile>: sends the player from their Practice world back to the menu",
   "menu-recover <profile>: re-assigns the menu after a stuck 0% menu load",
   "menu-party <gameSession> <profile>: returns the admitted party leader and their match teammates to the menu",
@@ -62,12 +63,21 @@ function createCommands({ state, settings, log }) {
       log("console-hosting-modes", { dedicated, p2p });
       return { ...state.hosting };
     }
+    if (verb === "matchmaking-lock" && args.length <= 1) {
+      if (!args.length) return { locked: Boolean(state.matchmaking.locked) };
+      if (!["true", "false", "1", "0"].includes(args[0]))
+        throw Error("locked must be true or false");
+      const result = state.matchmaking.setLocked(args[0] === "true" || args[0] === "1");
+      log("console-matchmaking-lock", result);
+      return result;
+    }
     if (verb === "matchmaking-settings" && (args.length === 0 || args.length === 3)) {
       if (!args.length) {
         return {
           votingSeconds: Math.round((state.matchmaking.votingMs ?? 25000) / 1000),
           playerWaitSeconds: Math.round((state.matchmaking.playerWaitMs ?? 30000) / 1000),
           bots: Boolean(state.matchmaking.bots),
+          locked: Boolean(state.matchmaking.locked),
         };
       }
       const votingSec = Number(args[0]);
@@ -83,7 +93,7 @@ function createCommands({ state, settings, log }) {
       state.matchmaking.playerWaitMs = playerWaitSec * 1000;
       state.matchmaking.bots = bots;
       log("console-matchmaking-settings", { votingSeconds: votingSec, playerWaitSeconds: playerWaitSec, bots });
-      return { votingSeconds: votingSec, playerWaitSeconds: playerWaitSec, bots };
+      return { votingSeconds: votingSec, playerWaitSeconds: playerWaitSec, bots, locked: Boolean(state.matchmaking.locked) };
     }
     if (verb === "matches" && !args.length) {
       const snapshot = state.matchmaking.snapshot();

@@ -181,6 +181,42 @@ test("an HTTP request closes the console before its body runs", { timeout: 5000 
   assert.equal(received, "");
 });
 
+test("matchmaking-lock cancels waiting lobbies and blocks new searches until unlocked", { timeout: 5000 }, async t => {
+  const { randomUUID } = require("node:crypto");
+  const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
+  const { packet, varint } = require("../src/wire.cjs");
+  const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000, playerWaitMs: 0 }) };
+  const tdm = CATALOGS.find(c => c.build === "main_1963").modes.find(m => m.key === "tdm");
+  const auth = () => ({
+    claims: { sid: randomUUID(), gameSessionId: randomUUID(), profileId: randomUUID(), appBuildId: "main_1963", nameOnPlatform: "Player" },
+    expires: Date.now() + 60000,
+  });
+  const pushed = [];
+  const ch1 = { push: pkt => pushed.push(pkt) };
+  state.matchmaking.join(ch1, auth(), [{ id: nativeGuid(tdm.playlist) }], "tok-1");
+  assert.equal(state.matchmaking.lobbies.size, 1);
+
+  const { socket } = await connect(t, state);
+  const ask = async cmd => {
+    const answer = once(socket, "data");
+    socket.write(cmd + "\n");
+    return (await answer)[0];
+  };
+  assert.deepEqual(JSON.parse((await ask("matchmaking-lock")).slice(3)), { locked: false });
+  assert.deepEqual(JSON.parse((await ask("matchmaking-lock true")).slice(3)), { locked: true, cancelled: 1 });
+  assert.equal(state.matchmaking.lobbies.size, 0);
+  assert.deepEqual(pushed, [packet(1, varint(11))]);
+
+  const replyWhileLocked = state.matchmaking.join({ push() {} }, auth(), [{ id: nativeGuid(tdm.playlist) }], "tok-2");
+  assert.deepEqual(replyWhileLocked, packet(1, varint(11)));
+  assert.equal(state.matchmaking.lobbies.size, 0);
+
+  assert.deepEqual(JSON.parse((await ask("matchmaking-lock false")).slice(3)), { locked: false, cancelled: 0 });
+  const replyAfterUnlock = state.matchmaking.join({ push() {} }, auth(), [{ id: nativeGuid(tdm.playlist) }], "tok-3");
+  assert.deepEqual(replyAfterUnlock, packet(2, varint(1)));
+  assert.equal(state.matchmaking.lobbies.size, 1);
+});
+
 test("the console only accepts valid loopback addresses", () => {
   for (const address of ["127.0.0.1:20097", "::1:20097", "[::1]:20097"]) {
     const { host, port } = createConsole({ address });

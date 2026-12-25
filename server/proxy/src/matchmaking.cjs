@@ -38,6 +38,19 @@ class Matchmaking {
     this.canQueue = canQueue;
     this.findFollower = findFollower;
     this.onLateJoin = null;
+    this.locked = false;
+  }
+
+  setLocked(locked) {
+    this.locked = Boolean(locked);
+    let cancelled = 0;
+    if (this.locked) {
+      for (const id of [...this.lobbies.keys()]) {
+        this.cancel(id);
+        cancelled++;
+      }
+    }
+    return { locked: this.locked, cancelled };
   }
 
   /// Players a lobby needs before its match can start; bots fill the rest where the build has them.
@@ -80,6 +93,7 @@ class Matchmaking {
 
   join(channel, authentication, playlists, authenticationToken) {
     this.prune();
+    if (this.locked) return unavailable();
     const claims = authentication.claims;
     const search = playlists.map(p => p.id.toString("hex")).sort();
     const existing = this.members.get(claims.gameSessionId);
@@ -94,6 +108,7 @@ class Matchmaking {
 
   joinParty(party, channel, authentication, playlists, authenticationToken) {
     this.prune();
+    if (this.locked) return unavailable();
     const { appBuildId: build, profileId: profile, gameSessionId } = authentication.claims;
     if (!party.members.includes(profile) || party.members.length < 2) throw Error("Invalid party roster");
     if (profile !== party.leader) throw Error("Only the party leader can start matchmaking");

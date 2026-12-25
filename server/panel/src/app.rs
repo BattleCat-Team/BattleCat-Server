@@ -118,6 +118,7 @@ struct RemoteLive {
     voting_seconds: u32,
     player_wait_seconds: u32,
     bots_enabled: bool,
+    matchmaking_locked: bool,
     last_error: Option<String>,
 }
 
@@ -580,6 +581,7 @@ impl App {
                         self.remote_live.voting_seconds = v["votingSeconds"].as_u64().unwrap_or(25) as u32;
                         self.remote_live.player_wait_seconds = v["playerWaitSeconds"].as_u64().unwrap_or(30) as u32;
                         self.remote_live.bots_enabled = v["bots"].as_bool().unwrap_or(true);
+                        self.remote_live.matchmaking_locked = v["locked"].as_bool().unwrap_or(false);
                         self.remote_live.loaded_matchmaking = true;
                         self.remote_live.last_error = None;
                     }
@@ -1068,11 +1070,20 @@ impl App {
                         let next: i32 = if self.remote_live.limit_enabled { self.remote_live.max_players as i32 } else { -1 };
                         let label = match next {
                             -1 => "Disabled player limit (unlimited)".to_owned(),
-                            0 => "Enabled maintenance mode (0 players)".to_owned(),
+                            0 => "Enabled maintenance mode (0 players, matchmaking locked)".to_owned(),
                             n => format!("Set max players to {n}"),
                         };
                         self.admin.send_backend(Purpose::Action(label), &format!("max-players {next}"));
                         self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                        let lock = next == 0;
+                        if lock || self.remote_live.matchmaking_locked {
+                            self.remote_live.matchmaking_locked = lock;
+                            self.admin.send_proxy(
+                                Purpose::Action(if lock { "Locked matchmaking for maintenance" } else { "Unlocked matchmaking" }.into()),
+                                &format!("matchmaking-lock {lock}"),
+                            );
+                            self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                        }
                     }
                 });
                 ui.horizontal(|ui| {
@@ -1080,8 +1091,11 @@ impl App {
                     if ui.button("Maintenance (0)").clicked() {
                         self.remote_live.limit_enabled = true;
                         self.remote_live.max_players = 0;
+                        self.remote_live.matchmaking_locked = true;
                         self.admin.send_backend(Purpose::Action("Enabled maintenance mode (0 players)".into()), "max-players 0");
                         self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                        self.admin.send_proxy(Purpose::Action("Locked matchmaking for maintenance".into()), "matchmaking-lock true");
+                        self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
                     }
                     for cap in [100u32, 120, 150] {
                         if ui.button(format!("{cap}")).clicked() {
@@ -1089,12 +1103,22 @@ impl App {
                             self.remote_live.max_players = cap;
                             self.admin.send_backend(Purpose::Action(format!("Set max players to {cap}")), &format!("max-players {cap}"));
                             self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                            if self.remote_live.matchmaking_locked {
+                                self.remote_live.matchmaking_locked = false;
+                                self.admin.send_proxy(Purpose::Action("Unlocked matchmaking".into()), "matchmaking-lock false");
+                                self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                            }
                         }
                     }
                     if ui.button("Unlimited").clicked() {
                         self.remote_live.limit_enabled = false;
                         self.admin.send_backend(Purpose::Action("Disabled player limit (unlimited)".into()), "max-players -1");
                         self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
+                        if self.remote_live.matchmaking_locked {
+                            self.remote_live.matchmaking_locked = false;
+                            self.admin.send_proxy(Purpose::Action("Unlocked matchmaking".into()), "matchmaking-lock false");
+                            self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                        }
                     }
                 });
             }
@@ -1192,15 +1216,35 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.remote_live.player_wait_seconds).range(0..=120));
                 });
                 ui.checkbox(&mut self.remote_live.bots_enabled, "Fill lobbies with bots (new lobbies)");
-                if ui.button("Apply").clicked() {
-                    let cmd = format!(
-                        "matchmaking-settings {} {} {}",
-                        self.remote_live.voting_seconds,
-                        self.remote_live.player_wait_seconds,
-                        self.remote_live.bots_enabled
-                    );
-                    self.admin.send_proxy(Purpose::Action("Updated live matchmaking settings".into()), &cmd);
-                    self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                ui.horizontal(|ui| {
+                    if ui.button("Apply").clicked() {
+                        let cmd = format!(
+                            "matchmaking-settings {} {} {}",
+                            self.remote_live.voting_seconds,
+                            self.remote_live.player_wait_seconds,
+                            self.remote_live.bots_enabled
+                        );
+                        self.admin.send_proxy(Purpose::Action("Updated live matchmaking settings".into()), &cmd);
+                        self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                    }
+                    ui.add_space(12.0);
+                    let lock_label = if self.remote_live.matchmaking_locked {
+                        "Unlock matchmaking"
+                    } else {
+                        "Lock matchmaking (drain matches)"
+                    };
+                    if ui.button(lock_label).clicked() {
+                        let next = !self.remote_live.matchmaking_locked;
+                        self.remote_live.matchmaking_locked = next;
+                        self.admin.send_proxy(
+                            Purpose::Action(if next { "Locked matchmaking (no new matches)" } else { "Unlocked matchmaking" }.into()),
+                            &format!("matchmaking-lock {next}"),
+                        );
+                        self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
+                    }
+                });
+                if self.remote_live.matchmaking_locked {
+                    ui.colored_label(YELLOW, "Matchmaking is locked — active matches can finish, no new searches allowed.");
                 }
             }
         });
