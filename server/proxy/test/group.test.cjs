@@ -432,3 +432,36 @@ test("a leader's party messages are answered with the party GUID", () => {
     assert.deepEqual(r.bytes(16), party);
   }
 });
+
+test("returnToMenu retains the client's registered party GUID even after teammates leave the party", () => {
+  const profile = "b0eda3ff-714b-4f86-b0a4-b4769251b364";
+  const game = "game-session-party-dissolve";
+  const endpoint = { address: "127.0.0.1", port: 20003, connectionType: 1 };
+  const session = { expires: Date.now() + 60000, claims: { profileId: profile, gameSessionId: game, appBuildId: "main_1963" } };
+  const tokens = new Map([["tok", session]]);
+  const pushed = [];
+  const channel = { channel: 6, push: (r) => pushed.push(r) };
+
+  // Boot solo: initial playTokenRequest has ZERO_GUID as party.
+  handleGroup(0, hello("tok"), channel, tokens);
+  const bootRequest = Buffer.concat([Buffer.alloc(16), guid(profile)]);
+  handleGroup(42, bootRequest, channel, tokens, { gameServer: endpoint });
+
+  // Later in the session the player forms a party (registers party GUID via opcode 51/2).
+  const partyGuid = guid("11111111-2222-3333-4444-555555555555");
+  handleGroup(51, partyGuid, channel, tokens);
+
+  // Teammate leaves mid-match, so playerParty now reports only 1 member.
+  const matches = new Map([[game, { profile, ticket: "match-ticket", instance: "match_1" }]]);
+  returnToMenu(profile, {
+    matches,
+    groupChannels: new Set([channel]),
+    gameServer: endpoint,
+    playerParty: () => ({ id: "11111111-2222-3333-4444-555555555555", members: [profile] }),
+  });
+  assert.equal(pushed.length, 1);
+  const r = new Reader(pushed[0]);
+  r.number();
+  assert.equal(r.number(), 44);
+  assert.deepEqual(r.bytes(16), partyGuid, "pushed menu token must carry the registered party GUID, not stale ZERO_GUID");
+});

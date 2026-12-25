@@ -186,6 +186,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
         issuedTokens.get(handoff.login) !== channel.groupSession)
       return { event: "group-party-handoff-rejected", fields: {} };
     const request = Buffer.concat([party, nativeUuid(profileId)]);
+    channel.partyGuid = Buffer.from(party);
     const response = serverPlayTokenResponse(request, party, match.endpoint, match);
     const followers = handoff.followers;
     handoff.followers = [];
@@ -201,6 +202,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
       ? issueTicket(matchKey, "menu", session.claims.appBuildId, channel.groupToken, ticketPlayer(session.claims))
       : "revival-local-group-token"));
     const party = body.subarray(0, 16);
+    if (!party.equals(ZERO_GUID)) channel.partyGuid = Buffer.from(party);
     const response = opcode === 51 ? packet(52, Buffer.concat([party, grant]))
       : packet(3, Buffer.concat([party, grant, varint(0), ZERO_GUID, varint(0)]));
     return { event: "group-party-replied", fields: { opcode, bytes: response.length }, response };
@@ -208,6 +210,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   if (opcode !== 42) return { event: "group-operation-pending", fields: { opcode, bytes: body.length } };
   if (!Buffer.isBuffer(body) || body.length !== 32) throw Error("Invalid server-token request");
   channel.playTokenRequest = body;
+  if (!body.subarray(0, 16).equals(ZERO_GUID)) channel.partyGuid = Buffer.from(body.subarray(0, 16));
   const match = matches.get(channel.groupSession.claims.gameSessionId);
   if (match && match.expires <= Date.now()) return { event: "group-match-assignment-expired", fields: {} };
   gameServer = match?.endpoint ?? resolveGameServer(gameServer, channel.groupSession);
@@ -301,7 +304,7 @@ function prepareMenuReturn(profile, { matchKey, matches, groupChannels, gameServ
   const menuTicket = matchKey
     ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
     : undefined;
-  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? request.subarray(0, 16);
+  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? channel.partyGuid ?? request.subarray(0, 16);
   const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
   return { games, channel, response };
 }
@@ -344,7 +347,7 @@ function recoverMenu(profile, { matchKey, matches, groupChannels, gameServer = D
   const menuTicket = matchKey
     ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
     : undefined;
-  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? request.subarray(0, 16);
+  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? channel.partyGuid ?? request.subarray(0, 16);
   const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
   if (delayMs) {
     const tokenSeq = channel.groupSession.menuTokenSeq ?? 0;
