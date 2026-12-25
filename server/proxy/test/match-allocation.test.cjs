@@ -373,6 +373,24 @@ test("a left report lands even after return-to-menu already cleared the assignme
   assert.ok(b);
 });
 
+test("re-joining a running match after leaving replaces the stale left entry instead of failing report()", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id);
+  f.allocator.report(a.claims.gameSessionId, match.id, "playing");
+  f.allocator.report(b.claims.gameSessionId, match.id, "playing");
+  f.allocator.reportJoinable(match.id, true);
+  f.allocator.report(a.claims.gameSessionId, match.id, "left");
+
+  // Same player (same gameSessionId) searches again and late-joins the same running match.
+  const rejoinChannel = { responses: [], push(data) { this.responses.push(data); } };
+  const tdm = CATALOGS.find(c => c.build === "main_1963").modes.find(m => m.key === "tdm");
+  const reply = f.maker.join(rejoinChannel, a.session, [{ id: nativeGuid(tdm.playlist) }], a.token);
+  assert.ok(reply);
+  assert.doesNotThrow(() => f.allocator.report(a.claims.gameSessionId, match.id, "ready"));
+  assert.doesNotThrow(() => f.allocator.report(a.claims.gameSessionId, match.id, "playing"));
+});
+
 test("loaded players keep their lease during selection and while waiting for another client", () => {
   const f = setup(), a = f.join(), b = f.join();
   f.maker.finishVoting(f.lobby.id);
