@@ -12,9 +12,9 @@ const { Reader, string } = require("../src/wire.cjs");
 const { authResponse } = require("../src/services/auth.cjs");
 const { ticketKey, issueTicket } = require("../src/tickets.cjs");
 
-function setup(limit = 32, bots = false) {
+function setup(limit = 32, bots = false, playerWaitMs = 0) {
   let now = 1000;
-  const maker = new Matchmaking({ playlists: hostPlaylists, limit, lobbyMs: 60000, bots, clock: () => now });
+  const maker = new Matchmaking({ playlists: hostPlaylists, limit, lobbyMs: 60000, playerWaitMs, bots, clock: () => now });
   const join = (id, build = "main_1963", selected = [0]) => {
     const channel = { responses: [], push(data) { this.responses.push(data.toString("hex")); } };
     const authentication = { claims: { appBuildId: build, gameSessionId: `game-${id}`, profileId: `profile-${id}`,
@@ -44,6 +44,40 @@ test("a shared lobby pushes native player counts, without granting a gameplay se
   assert.equal(maker.snapshot().lobbies.length, 1);
   maker.leave(a.channel);
   assert.deepEqual(maker.snapshot().lobbies, []);
+});
+
+test("a lobby gathers players before its vote: 30 seconds, or 2 once it is full", () => {
+  const { maker, join, advance } = setup(32, true, 30000);
+  const state = () => maker.snapshot().lobbies[0].state;
+  join(1);
+  assert.equal(state(), "waiting");
+  advance(29999);
+  join(2);
+  assert.equal(state(), "waiting", "another player does not restart the wait");
+  advance(1);
+  assert.equal(state(), "voting");
+
+  const full = setup(32, true, 30000);
+  Array.from({ length: 12 }, (_, i) => full.join(i));
+  const lobby = () => full.maker.snapshot().lobbies[0];
+  assert.equal(lobby().players.length, 12);
+  full.advance(1999);
+  assert.equal(lobby().state, "waiting");
+  full.advance(1);
+  assert.equal(lobby().state, "voting");
+
+  // The wait starts again for a lobby that lost its players.
+  const left = setup(32, false, 30000);
+  left.join(1);
+  const second = left.join(2);
+  left.advance(20000);
+  left.maker.leave(second.channel);
+  left.maker.prune();
+  left.join(3);
+  left.advance(20000);
+  assert.equal(left.maker.snapshot().lobbies[0].state, "waiting");
+  left.advance(10000);
+  assert.equal(left.maker.snapshot().lobbies[0].state, "voting");
 });
 
 test("with bots a lone Season 3 player starts the vote; Season 2 still waits for a second player", () => {
@@ -147,7 +181,7 @@ for (const catalog of CATALOGS) test(`${catalog.name} joins authenticate the par
   const marker = captured.indexOf(Buffer.from("C".repeat(64))) - 1;
   const body = Buffer.concat([captured.subarray(0, marker), string(token), captured.subarray(marker + 65)]);
   nativeGuid(catalog.modes[0].playlist).copy(body, body.indexOf(PRACTICE_PLAYLIST));
-  const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000 });
+  const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000, playerWaitMs: 0 });
   const tokens = new Map([["A".repeat(43), authentication]]);
   const channel = { push() {} };
   const options = { key, matchmaking };
@@ -193,7 +227,7 @@ test("a renewed proxy login can queue with the ticket from its still-open menu w
   const body = Buffer.concat([captured.subarray(0, marker), string(ticket), captured.subarray(marker + 65)]);
   nativeGuid(CATALOGS[0].modes[0].playlist).copy(body, body.indexOf(PRACTICE_PLAYLIST));
   const withLogin = token => Buffer.concat([string(token), body.subarray(1 + request.authentication.token.length)]);
-  const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000 });
+  const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000, playerWaitMs: 0 });
   const options = { key, matchmaking };
   const channel = { push() {} };
   assert.equal(handleMatch(0, withLogin(renewed), channel, issuedTokens, options).event, "match-queued");
@@ -224,7 +258,7 @@ test("closing a native service channel or its socket removes its queue membershi
     const socket = new EventEmitter();
     socket.write = () => true;
     socket.destroy = () => { socket.destroyed = true; socket.emit("close"); };
-    const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000 });
+    const matchmaking = new Matchmaking({ playlists: hostPlaylists, limit: 32, lobbyMs: 60000, playerWaitMs: 0 });
     const state = { issuedTokens: new Map([["A".repeat(43), authentication]]), matches: new Map(), groupChannels: new Set(), profileChannels: new Set(), matchmaking };
     const errors = [];
     serveMain(socket, { state, settings: { matchKey: key }, log: (event, fields) => {

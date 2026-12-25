@@ -588,6 +588,23 @@ impl Player {
         self.applied.and_then(|applied| build.revved.get(&applied.faction)).map_or(0., |revved| revved.rpm(self.revved_kills, signature))
     }
 
+    /// The announcer a client that just started hears until its player has a faction. Without one, the lines for a
+    /// late join and for the time before the match are lost: the client looks each line up once, by announcer.
+    pub fn first_announcer(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {
+        /// The Cleaners, which the client's selection starts with.
+        const FIRST_FACTION: i32 = 0;
+        if self.applied.is_some() { return Vec::new(); }
+        self.faction_announcer(build, FIRST_FACTION, ids)
+    }
+
+    fn faction_announcer(&mut self, build: &Build, faction: i32, ids: &mut IdTable) -> Vec<u8> {
+        let Some(&announcer) = build.faction_announcers.get(&faction) else { return Vec::new() };
+        let mut frames = events::announce(build, ids, &[announcer]);
+        let update = FactionUpdate { announcer, ..FactionUpdate::new(FactionUpdate::ANNOUNCER, faction) };
+        frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
+        frames
+    }
+
     /// Grant skills before confirming faction, character and outfit with immediate actions.
     /// Only changed selections are sent.
     pub fn apply_faction(&mut self, build: &Build, ids: &mut IdTable, server_clock: u64) -> Vec<u8> {
@@ -619,11 +636,7 @@ impl Player {
         }
         // Ability and character changes within a faction keep its passive talents running.
         if faction_changed {
-            if let Some(&announcer) = build.faction_announcers.get(&faction) {
-                frames.extend(events::announce(build, ids, &[announcer]));
-                let update = FactionUpdate { announcer, ..FactionUpdate::new(FactionUpdate::ANNOUNCER, faction) };
-                frames.extend(update.message(build, LOCAL_PLAYER, self.inventory.sequence(), ids));
-            }
+            frames.extend(self.faction_announcer(build, faction, ids));
             frames.extend(self.talents.apply(build, data, &mut self.inventory, ids));
             // As at a spawn, the player starts the new faction at its full health.
             self.health = max_health(build, Some(faction)) as f32;

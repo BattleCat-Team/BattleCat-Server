@@ -63,7 +63,7 @@ async function service(t) {
   const players = new Map(), backend = [], logs = [];
   const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set() };
   state.playlists = new Playlists(path.resolve(__dirname, "../../server.ini"));
-  state.matchmaking = new Matchmaking({ playlists: state.playlists, limit: 32, lobbyMs: 60000, bots: true });
+  state.matchmaking = new Matchmaking({ playlists: state.playlists, limit: 32, lobbyMs: 60000, playerWaitMs: 0, bots: true });
   const settings = { matchKey: KEY, listenAddress: "127.0.0.1", maxConnections: 32, p2p: { port: 0, relay: true, maxRelayed: 4, relayKbit: 1500,
     stunServers: ["stun.example.com:3478"], tlsCert: path.join(CERTS, "probe-server.pem"), tlsKey: path.join(CERTS, "probe-server-key.pem"),
     rules: { XD_GAMESERVER_TICK_RATE: "30" }, xpLimits: { minMatchSeconds: 0 } } };
@@ -72,7 +72,7 @@ async function service(t) {
     run: line => createCommands({ state, settings: { ...settings, gameServer: session => hub.menuServer(session) }, log() {} })(line),
     backend: async line => { backend.push(line); return {}; }, hosts: { probeMs: 300, settleMs: 20 } });
   state.hub = hub;
-  state.allocations = new MatchAllocations({ ...state, key: KEY, hosts: hub.hosts, gameServer: session => hub.menuServer(session), postVoteWaitMs: 0 });
+  state.allocations = new MatchAllocations({ ...state, key: KEY, hosts: hub.hosts, gameServer: session => hub.menuServer(session), winnerShownMs: 0 });
   const port = await hub.listen();
   const clients = [];
   t.after(async () => { for (const client of clients) client.socket.destroy(); await hub.close(); });

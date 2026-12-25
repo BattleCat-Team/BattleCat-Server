@@ -218,7 +218,10 @@ impl Brain {
                 && (dist <= DEVICE_CLOSE_THREAT || !me.attackers.is_empty())
         });
         let Some(current) = current else {
-            let soldier = attacker.or_else(|| nearest(world.enemies.iter().filter(|soldier| self.noticed(soldier, now)), eye));
+            let free = |soldier: &&Soldier| !self.crowded.contains(&soldier.conn);
+            let noticed = || world.enemies.iter().filter(|soldier| self.noticed(soldier, now));
+            let soldier = attacker.filter(|soldier| free(&soldier)).or_else(|| nearest(noticed().filter(free), eye))
+                .or(attacker).or_else(|| nearest(noticed(), eye));
             match (soldier, device) {
                 (Some(soldier), _) if !device_first(&soldier) => self.engage_seen(soldier, me),
                 (_, Some((aim, _))) if self.target.is_none() => self.engage_device(aim, now),
@@ -226,6 +229,11 @@ impl Brain {
             }
             return;
         };
+        // Enough others shoot at that player: this bot turns to someone else it sees.
+        if self.crowded.contains(&current.conn) {
+            let other = nearest(world.enemies.iter().filter(|soldier| !self.crowded.contains(&soldier.conn) && self.noticed(soldier, now)), eye);
+            if let Some(soldier) = other { return self.engage_seen(soldier, me); }
+        }
         if self.tier == Difficulty::Weak { return; }
         // Medium/Strong bots switch to a much closer immediate threat or visible attacker.
         let current_dist = distance(eye, current.position);

@@ -40,7 +40,7 @@ Each build's modes, maps and playlists are in `data/builds/<build>/matchmaking.j
 
 - The proxy authenticates the participant against the login profile and matchmaking grant. A game session has at most one queue membership, tied to its open matchmaking channel; closing the channel leaves the queue.
 - `[Matches] LobbyMinutes` bounds a lobby's lifetime; `MaxConnections` also bounds queued players. Solo players can select several modes. Parties and custom matches are not admitted yet.
-- PvP lobbies move through waiting, voting and map-selected phases. Voting starts at the playlist minimum and lasts `[Matches] VotingSeconds` (5-120, default 25). Each member has one vote; the highest tally wins with random tie-breaking, and Random picks a compatible pair outside the two nominations.
+- PvP lobbies move through waiting, voting and map-selected phases. A lobby with the playlist minimum waits `[Matches] PlayerWaitSeconds` (2-120, default 30) for more players, or 2 seconds once full. Then voting starts and lasts `[Matches] VotingSeconds` (5-120, default 25). Each member has one vote; the highest tally wins with random tie-breaking, and Random picks a compatible pair outside the two nominations.
 - Votes and lobby updates use the verified game session, never a client-supplied identity. Updates enter the instance's input queue and are held until PlayerReady.
 
 The panel's Matches page uses the proxy console:
@@ -136,6 +136,13 @@ Flankers and hunters within 40 m defend an objective the enemy captures. Without
 - Bots with a melee (a raised shield, the Assassins' special melee) swing only at a target that has been in view without a break for 2.0/1.6/1.2 s (Weak/Medium/Strong), within 1.6 m, 1.2 m of height and 18°/22°/26° of the bot's facing. Everyone sees the swing; it hits 230 ms after it starts, if the target is still within 2 m.
 - Abilities used from the body, such as Firebomb, start with the same gesture as a player's. Firebomb goes off 600 ms after it.
 - Combat abilities wait for an enemy the bot sees, saw moments ago or is shot by; scans and cloaks may count enemies it only expects nearby.
+
+- At most two bots shoot at one player at a time. A bot counts for 1.4 s after its last round; the others hold their fire or turn to another enemy they see. Bots do not limit themselves against bots, and abilities and melee do not count.
+- A shotgun blast's centre lands up to 0.85-0.95 m off up close (`SHOTGUN_CLOSE_SLIP`), which halves the blasts that kill a healthy player outright. A marksman round that strays above its aim point keeps half of that rise, so fewer strays end in the head.
+
+**Balance.** With `Bots=Random`, each team's mix of difficulties offsets the other team's players and their ratings, within two limits: no team of several bots is all weak or all strong, and the average bots of the teams are at most one difficulty apart. A very strong player's team therefore stays somewhat stronger. `battlecat-gameserver simulate` prints kills and deaths by difficulty, which `TIER_RATINGS` follow.
+
+**Kits.** In modes with rounds, a loadout or faction chosen during the preparation of any round applies at once; one chosen while the round runs applies from the next.
 
 Bots shoot hitscan rounds from the hip; they do not aim down sights.
 

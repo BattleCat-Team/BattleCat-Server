@@ -9,8 +9,8 @@ const { matchAssignment, localGameInfo, resolveGameServer, prepareMenuReturn, pu
 
 const LOAD_TIMEOUT = 120000;
 const LEASE_TIMEOUT = 60000;
-const FULL_LOBBY_WAIT_MS = 2000;
-const DEFAULT_POST_VOTE_WAIT_MS = 30000;
+/// How long the vote's winner shows before the match starts; the lobby gathered its players before the vote.
+const WINNER_SHOWN_MS = 3000;
 const playerCount = count => packet(2, varint(count));
 /// Whether a player queued with someone else of `members`, for the Party Match Complete medal.
 const inParty = (member, members) => Boolean(member.partyId) && members.some(other => other !== member && other.partyId === member.partyId);
@@ -19,14 +19,14 @@ class MatchAllocations {
   /// `hosts` chooses the player whose PC runs each match (p2p/hosts.cjs); without it every match runs on `gameServer`.
   /// `hosting` lets hybrid servers toggle dedicated/p2p routing live without restarting.
   constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, hosts = null,
-    hosting = { dedicated: !hosts, p2p: Boolean(hosts) }, postVoteWaitMs = DEFAULT_POST_VOTE_WAIT_MS, clock = Date.now }) {
+    hosting = { dedicated: !hosts, p2p: Boolean(hosts) }, winnerShownMs = WINNER_SHOWN_MS, clock = Date.now }) {
     this.matchmaking = matchmaking;
     this.matches = matches;
     this.issuedTokens = issuedTokens;
     this.key = key;
     this.gameServer = gameServer;
     this.groupChannels = groupChannels;
-    this.postVoteWaitMs = postVoteWaitMs;
+    this.winnerShownMs = winnerShownMs;
     this.clock = clock;
     this.running = new Map();
     this.hosts = hosts;
@@ -309,6 +309,8 @@ class MatchAllocations {
     }
     if (party && !this.matchmaking.partyIsCurrent(party.id, party.groupId, party.revision, record.build))
       return null;
+    // Someone who returns to a match they left gets a new place in it; reports must not reach the old one.
+    record.players = record.players.filter(p => !profiles.has(p.profile));
     for (const { member, value } of pending) {
       record.players.push({
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
@@ -405,10 +407,9 @@ class MatchAllocations {
         lobby.startErrorAt = undefined;
       }
       if (lobby.ballot.state !== "ready" || lobby.startError || this.reason(lobby)) continue;
-      // Publish the winner and wait for more real players before leaving the frontend.
+      // Publish the winner before leaving the frontend.
       if (lobby.selectedAt === undefined) { lobby.selectedAt = this.clock(); continue; }
-      const waitMs = lobby.members.size >= lobby.capacity ? FULL_LOBBY_WAIT_MS : this.postVoteWaitMs;
-      if (this.clock() - lobby.selectedAt < waitMs) continue;
+      if (this.clock() - lobby.selectedAt < this.winnerShownMs) continue;
       if (this.lobbyUsesP2p(lobby)) {
         try {
           const election = this.hosts.prepare(lobby);

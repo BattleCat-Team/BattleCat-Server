@@ -204,6 +204,32 @@ pub fn finish_spawn_loading(build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> 
     w.into_message(opcode)
 }
 
+/// Marks the client's own player as joining a running match, for one whose WorldInfo could not say so yet.
+pub fn join_pending(build: &Build, ids: &IdTable) -> Vec<u8> { join_in_progress(build, 0, true, LOCAL_PLAYER, ids) }
+
+/// `agent` joined the running match and spawned: the match feed names them.
+pub fn joined_in_progress(build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> { join_in_progress(build, 2, false, agent, ids) }
+
+fn join_in_progress(build: &Build, step: i32, pending: bool, agent: Id, ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.join_in_progress else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.int(step);
+    w.boolean(pending);
+    w.id(agent);
+    w.into_message(opcode)
+}
+
+/// The client's step 1: its player confirmed a kit and may spawn. It names no agent.
+pub fn ready_to_join(body: &[u8]) -> anyhow::Result<()> {
+    let mut r = Reader::new(body);
+    let step = r.int()?;
+    r.boolean()?;
+    r.raw_id()?;
+    r.finish()?;
+    anyhow::ensure!(step == 1, "a client sent step {step} of joining in progress");
+    Ok(())
+}
+
 /// The owner finished a native teleport, independently of the PvP initial-spawn state.
 pub fn teleport_finished(body: &[u8]) -> anyhow::Result<()> {
     let mut r = Reader::new(body);

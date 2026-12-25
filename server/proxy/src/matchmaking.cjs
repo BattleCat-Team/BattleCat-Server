@@ -7,11 +7,14 @@ const { CATALOGS, nativeGuid, playableModes, isDisabled } = require("./match-cat
 const { Ballot, candidates } = require("./ballot.cjs");
 const { placeTeams } = require("./team-placement.cjs");
 
+/// How long a lobby waits for more players before its vote, and once it is full.
+const DEFAULT_PLAYER_WAIT_MS = 30000;
+const FULL_LOBBY_WAIT_MS = 2000;
 const playerCount = count => packet(2, varint(count));
 const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
-  constructor({ limit, lobbyMs, playlists, votingMs = 25000, bots = false, clock = Date.now, choose = randomInt,
+  constructor({ limit, lobbyMs, playlists, votingMs = 25000, playerWaitMs = DEFAULT_PLAYER_WAIT_MS, bots = false, clock = Date.now, choose = randomInt,
     readParty, playerParty, rating, isP2p = () => false, canQueue = () => true, findFollower, departure = { settleMs: 0, timeoutMs: 5000 } }) {
     this.limit = limit;
     this.bots = bots;
@@ -19,6 +22,7 @@ class Matchmaking {
     this.clock = clock;
     this.playlists = playlists;
     this.votingMs = votingMs;
+    this.playerWaitMs = playerWaitMs;
     this.choose = choose;
     this.watchers = new Map();
     /// How long a game that left the menu needs before it can take its match, and how long it may take to leave.
@@ -173,10 +177,24 @@ class Matchmaking {
       this.members.set(member.gameSession, member);
       member.channel.queueMember = member;
     }
-    if (lobby.ballot.state === "waiting" && lobby.playlist?.screen !== 6 && lobby.members.size >= this.minimumPlayers(lobby))
-      lobby.ballot.start(this.clock(), this.votingMs);
+    this.openVote(lobby);
     this.notify(lobby, except);
     return playerCount(lobby.members.size);
+  }
+
+  /// The lobby first gathers players ("Creating match"), then they vote. Returns whether the vote opened.
+  openVote(lobby) {
+    if (lobby.ballot.state !== "waiting") return false;
+    if (lobby.playlist?.screen === 6 || !lobby.members.size || lobby.members.size < this.minimumPlayers(lobby)) {
+      delete lobby.gatheringSince;
+      return false;
+    }
+    const now = this.clock();
+    lobby.gatheringSince ??= now;
+    const wait = lobby.members.size >= lobby.capacity ? Math.min(FULL_LOBBY_WAIT_MS, this.playerWaitMs) : this.playerWaitMs;
+    if (now - lobby.gatheringSince < wait) return false;
+    lobby.ballot.start(now, this.votingMs);
+    return true;
   }
 
   notify(lobby, except) {
@@ -277,6 +295,7 @@ class Matchmaking {
       this.leave(member.channel);
       member.channel.push(unavailable());
     }
+    for (const lobby of this.lobbies.values()) if (this.openVote(lobby)) this.notify(lobby);
     for (const lobby of this.lobbies.values()) if (lobby.ballot.state === "voting" && lobby.ballot.deadline <= now) {
       Object.assign(lobby, this.selectedPlan(lobby, lobby.ballot.finish()));
       this.notify(lobby);

@@ -72,6 +72,10 @@ pub struct Events {
     pub release_control: Option<u16>,
     pub teleport_finished: u16,
     pub client_spawn_state: u16,
+    /// The steps of joining a running match (S3 484, Xbox `BCShared_PvPAgentJoinedInProgressEvent`); without it the
+    /// server opens the kit selection itself.
+    #[serde(default)]
+    pub join_in_progress: Option<u16>,
     pub stream_tags: u16,
     pub match_player: u16,
     /// A player's scoreboard score (PvPScoreManager, S3 13): agent, then the signed score.

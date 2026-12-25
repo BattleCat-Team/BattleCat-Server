@@ -93,6 +93,7 @@ impl Instance {
         let plan = member.match_plan();
         member.team = plan.map(|plan| plan.team).or_else(|| (member.world.kind != WorldKind::Menu)
             .then(|| team::for_join(self.members.iter().map(|seat| seat.member.team))));
+        self.prepare_join(&mut member);
         let bootstrap = member.bootstrap();
         if bootstrap.is_ok() {
             let (conn, team, is_human) = (member.conn(), member.team, member.brain.is_none());
@@ -106,6 +107,18 @@ impl Instance {
         }
         self.publish_members();
         bootstrap
+    }
+
+    /// What WorldInfo tells a player who joins a running match: where they will spawn, so that the client loads that
+    /// place first, and that the client's own flow for joining in progress applies. Modes with one life keep the
+    /// player out until the next round's selection instead.
+    pub(super) fn prepare_join(&self, member: &mut Member) {
+        use super::super::match_info::GameModeState::*;
+        let Some(flow) = self.match_flow.as_ref().filter(|flow| !flow.elimination()) else { return; };
+        let state = flow.current(crate::game::time::now()).state;
+        if member.brain.is_some() || !matches!(state, RoundStart | PlayerPreparation | InGame | PostRoundLogic | RoundEnd) { return; }
+        if let Some(spawn) = self.objective_spawn(member) { member.gameplay.as_mut().expect("a match member plays").spawn = spawn; }
+        if member.build.events.join_in_progress.is_some() { member.join_selection = Some(super::super::JoinSelection::Native); }
     }
 
     /// Handles a client event that concerns more than its own player; false leaves it to the member.
@@ -169,15 +182,18 @@ impl Instance {
 
     /// Moves the member's spawn to where their side of Escort or Zone Control now starts.
     fn set_objective_spawn(&mut self, index: usize) {
-        let member = &mut self.members[index].member;
-        let (Some(plan), Some(team)) = (member.match_plan(), member.team) else { return; };
-        let spawn = if let Some(escort) = &self.escort {
+        let Some(spawn) = self.objective_spawn(&self.members[index].member) else { return; };
+        self.members[index].member.gameplay.as_mut().expect("a match member plays").spawn = spawn;
+    }
+
+    fn objective_spawn(&self, member: &Member) -> Option<crate::content::Spawn> {
+        let (plan, team) = (member.match_plan()?, member.team?);
+        if let Some(escort) = &self.escort {
             Some(escort_spawn(escort, plan, team))
         } else {
             self.zone_control.as_ref().and_then(|zones| plan.respawns.get(zones.respawn_sector(team)))
                 .filter(|spawns| !spawns.is_empty()).map(|spawns| spawns[plan.slot % spawns.len()])
-        };
-        if let Some(spawn) = spawn { member.gameplay.as_mut().expect("a match member plays").spawn = spawn; }
+        }
     }
 
     /// The match's state for a member who just entered it.
@@ -197,8 +213,10 @@ impl Instance {
         let (member, flow) = (&mut self.members[index].member, self.match_flow.as_ref().expect("a match"));
         let selects = matches!(snapshot.state, RoundStart | PlayerPreparation | InGame) && !flow.elimination()
             && member.brain.is_none() && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.player.loadout.is_none());
-        let state = if selects { member.select_to_join() } else { member.match_state(&snapshot).1 };
+        let state = if selects { member.select_to_join(&snapshot) } else { member.match_state(&snapshot).1 };
         let mut frames = flow.round_info(member.build);
+        // Before the state that has the announcer speak.
+        frames.extend(member.gameplay.as_mut().expect("a match member plays").player.first_announcer(member.build, &mut member.ids));
         // Before the state that opens the selection.
         if let Some(rules) = flow.round_rules() { frames.extend(member.enter_round(rules, member.team == Some(flow.attacker()))); }
         frames.extend(state);

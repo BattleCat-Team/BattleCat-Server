@@ -103,6 +103,8 @@ pub struct MatchReport {
     pub winners: Vec<Team>,
     pub team_kills: [i32; 2],
     pub team_deaths: [i32; 2],
+    /// Kills and deaths of the Weak, Medium and Strong bots.
+    pub tiers: [[i32; 2]; 3],
     pub in_game_secs: f64,
     pub total_mantles: u64,
     pub mantles_per_bot_min: f64,
@@ -416,6 +418,8 @@ impl Recorder {
                 report.team_deaths[team as usize] += member.stats.deaths;
             }
             if let Some(brain) = &member.brain {
+                let tier = &mut report.tiers[brain.tier() as usize];
+                *tier = [tier[0] + member.stats.kills, tier[1] + member.stats.deaths];
                 report.total_mantles += u64::from(brain.mantles());
                 if let Some(team) = member.team {
                     let used = brain.tactics();
@@ -498,6 +502,9 @@ fn print_summary(config: &SimConfig, reports: &[MatchReport]) {
         println!("Match {}: score {}-{} (winner: {}), InGame {:.1}s, kills {}-{}, deaths {}-{}",
             i + 1, r.scores[0], r.scores[1], winner_str, r.in_game_secs,
             r.team_kills[0], r.team_kills[1], r.team_deaths[0], r.team_deaths[1]);
+        let tiers = ["weak", "medium", "strong"].into_iter().zip(r.tiers).filter(|(_, [kills, deaths])| kills + deaths > 0)
+            .map(|(tier, [kills, deaths])| format!("{tier} {kills}/{deaths}")).collect::<Vec<_>>().join(", ");
+        println!("  kills/deaths by difficulty: {tiers}");
         println!("  mantles: {} ({:.2}/bot-min), kill-volumes: {}, implausible-moves: {}",
             r.total_mantles, r.mantles_per_bot_min, r.kill_volumes.len(), r.implausible_moves);
         println!("  tactics (waits for company, retreats, joint pushes): alpha {:?}, bravo {:?}", r.tactics[0], r.tactics[1]);

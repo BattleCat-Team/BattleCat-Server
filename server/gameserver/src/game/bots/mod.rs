@@ -79,11 +79,28 @@ const TIER_RATINGS: [f32; 3] = [85., 100., 110.];
 /// What a player without a known rating counts for: the matchmaker's rating of a newcomer.
 const NEWCOMER_RATING: u32 = 150;
 
+/// The most steps of difficulty between the average bots of the two teams.
+const MAX_TIER_GAP: f32 = 1.;
+
+/// Whether a team may have this mix of bots: several are never all weak or all strong.
+fn varied(mix: [usize; 3]) -> bool {
+    let bots = mix.iter().sum::<usize>();
+    bots < 2 || (mix[0] < bots && mix[2] < bots)
+}
+
+/// The steps of difficulty between the average bots of two teams, none if a team has no bots.
+fn tier_gap(mixes: [[usize; 3]; 2]) -> f32 {
+    let [alpha, bravo] = mixes.map(|[weak, medium, strong]| (medium + 2 * strong) as f32 / (weak + medium + strong) as f32);
+    let gap = (alpha - bravo).abs();
+    if gap.is_nan() { 0. } else { gap }
+}
+
 /// The strengths that `bots` bots of each team need so that both teams are as strong as each other, given the total
-/// rating of each team's players. Among equally good answers, the one nearest to the usual mix.
+/// rating of each team's players, as far as `varied` and `MAX_TIER_GAP` allow: a strong player still wants teammates
+/// that hold their own. Among equally good answers, the one nearest to the usual mix.
 fn balanced(players: [f32; 2], bots: [usize; 2]) -> [[usize; 3]; 2] {
     let mixes = |count: usize| {
-        (0..=count).flat_map(move |weak| (0..=count - weak).map(move |strong| [weak, count - weak - strong, strong])).map(move |mix| {
+        (0..=count).flat_map(move |weak| (0..=count - weak).map(move |strong| [weak, count - weak - strong, strong])).filter(|&mix| varied(mix)).map(move |mix| {
             let rating: f32 = mix.iter().zip(TIER_RATINGS).map(|(&bots, rating)| bots as f32 * rating).sum();
             let usual = [1., 3., 2.].map(|share: f32| share * count as f32 / 6.);
             (mix, rating, mix.iter().zip(usual).map(|(&bots, usual)| (bots as f32 - usual).abs()).sum::<f32>())
@@ -91,6 +108,7 @@ fn balanced(players: [f32; 2], bots: [usize; 2]) -> [[usize; 3]; 2] {
     };
     let cost = |alpha: f32, bravo: f32, unusual: f32| (players[0] + alpha - players[1] - bravo).abs() + unusual;
     mixes(bots[0]).flat_map(|(alpha, first, odd)| mixes(bots[1]).map(move |(bravo, second, other)| ([alpha, bravo], cost(first, second, odd + other))))
+        .filter(|&(mixes, _)| tier_gap(mixes) <= MAX_TIER_GAP)
         .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(mixes, _)| mixes).unwrap_or_default()
 }
 
@@ -423,6 +441,8 @@ impl LazyRoam {
 /// What a bot sees this tick: every other soldier with its team, feet, facing, life, health and active shields.
 pub struct Snapshot {
     pub conn: usize,
+    /// A person plays it, rather than a bot.
+    pub player: bool,
     pub team: Option<super::team::Team>,
     pub position: [f32; 3],
     pub heading: f32,
@@ -459,9 +479,15 @@ mod tests {
     fn bots_make_up_for_the_players_of_the_other_team() {
         assert_eq!(balanced([0., 0.], [6, 6]), [[1, 3, 2]; 2], "teams of bots keep the usual mix");
         assert_eq!(balanced([350., 350.], [5, 5])[0], balanced([350., 350.], [5, 5])[1]);
-        assert_eq!(balanced([350., 0.], [5, 6]), [[5, 0, 0], [0, 0, 6]], "a strong player's team gets the weak bots");
+        for (players, bots) in [([350., 0.], [5, 6]), ([200., 0.], [5, 6]), ([0., 900.], [6, 3]), ([500., 0.], [2, 2]), ([300., 0.], [1, 1])] {
+            let mixes = balanced(players, bots);
+            assert_eq!(mixes.map(|mix| mix.iter().sum::<usize>()), bots);
+            assert!(mixes.into_iter().all(varied) && tier_gap(mixes) <= MAX_TIER_GAP, "{players:?}: {mixes:?}");
+            let average = |mix: [usize; 3]| mix[2] as f32 - mix[0] as f32;
+            assert!((average(mixes[0]) < average(mixes[1])) == (players[0] > players[1]), "the stronger players get the weaker bots: {mixes:?}");
+        }
         let strength = |players: f32, mix: [usize; 3]| players + mix.iter().zip(TIER_RATINGS).map(|(&bots, rating)| bots as f32 * rating).sum::<f32>();
-        for (players, bots) in [([300., 250.], [5, 5]), ([150., 0.], [5, 6]), ([400., 330.], [4, 4])] {
+        for (players, bots) in [([300., 250.], [5, 5]), ([150., 0.], [5, 6]), ([400., 360.], [4, 4])] {
             let mixes = balanced(players, bots);
             assert!((strength(players[0], mixes[0]) - strength(players[1], mixes[1])).abs() <= 5., "{players:?}: {mixes:?}");
             assert_eq!(mixes.map(|mix| mix.iter().sum::<usize>()), bots);

@@ -32,7 +32,7 @@ state.hosting = {
 };
 const isP2pSession = claims => Boolean(state.hosting.p2p && (!state.hosting.dedicated || claims?.p2p));
 state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
-  votingMs: settings.votingMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
+  votingMs: settings.votingMs, playerWaitMs: settings.playerWaitMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
   playerParty: authority.playerParty, rating: authority.rating, isP2p: isP2pSession,
   findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
   canQueue(token, gameSession) {
@@ -55,8 +55,7 @@ if (settings.p2p) {
   });
 }
 state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
-  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels,
-  postVoteWaitMs: settings.postVoteWaitMs });
+  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => {
   try { state.matchmaking.prune(); state.allocations.tick(); }
   catch (error) { log("lobby-tick-error", { message: error?.message }); }

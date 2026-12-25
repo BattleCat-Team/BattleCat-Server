@@ -57,6 +57,10 @@ const SHOTGUN_HIP_SPREAD: f32 = 2.4;
 /// How far off a shotgun blast's centre can land, in degrees (Weak, Medium, Strong). A bot's view tracks its
 /// target far more closely than a player's, so without this every blast is centred on the body.
 const SHOTGUN_SLIP: [f32; 3] = [6.0, 5.0, 3.5];
+/// The same in metres at the target, whichever is more: up close a few degrees would still centre every blast.
+const SHOTGUN_CLOSE_SLIP: [f32; 3] = [0.95, 0.9, 0.85];
+/// How much of a marksman round's way above the point it is meant for remains: strays seldom end in the head.
+const MARKSMAN_RISE: f32 = 0.5;
 /// Marksman rifles fire from the hip within this range, and beyond it only once the sight has settled.
 const MARKSMAN_HIP_RANGE: f32 = 6.;
 const MARKSMAN_ADS_MS: u64 = 300;
@@ -64,6 +68,10 @@ const MARKSMAN_ADS_MS: u64 = 300;
 const SHOTGUN_CADENCE: [f32; 3] = [0.57, 0.65, 0.75];
 const MARKSMAN_CADENCE: [f32; 3] = [0.65, 0.72, 0.8];
 const SPRINT_SPEED: f32 = 7.2;
+/// How many bots shoot at one player at a time, and how long after its last round a bot still counts as one of them:
+/// longer than between two rounds of the slowest shotgun.
+const MAX_SHOOTERS: usize = 2;
+const SHOOTER_MS: u64 = 1400;
 const SLIDE_SPEED: f32 = 8.2;
 const SLIDE_MIN_SPEED: f32 = 5.0; // `myCrouchSlideMinVelocity`
 const SLIDE_DECEL: f32 = 4.5; // `myCrouchSlideSlopeAccelerationCurve` at 0° slope
@@ -404,6 +412,8 @@ pub struct Held<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Soldier {
     pub conn: usize,
+    /// A person plays it, rather than a bot.
+    pub player: bool,
     /// Its entity in the bot's world, once shown there.
     pub entity: Option<Id>,
     pub position: [f32; 3],
@@ -478,6 +488,8 @@ pub struct Roam {
     roles: std::collections::HashMap<usize, (Team, Role)>,
     /// What the teams learned of the fight.
     known: tactics::Knowledge,
+    /// The player each bot shot at last, and when on the clock of `known`, by the bot's connection.
+    shooters: std::collections::HashMap<usize, (usize, u64)>,
 }
 
 /// A place one bot must get to.
@@ -538,7 +550,19 @@ impl Roam {
         Self { costs: vec![0.; points.len()], bias, points, at: 0, ledges, claims: Default::default(),
             approaches: Default::default(), lanes: Default::default(), objectives: Vec::new(), pickups: Vec::new(), post: None, posted: Default::default(), tasks: Default::default(), avoided: Default::default(), side: None,
             reachable: Default::default(), leash: None,
-            roles: Default::default(), known: Default::default() }
+            roles: Default::default(), known: Default::default(), shooters: Default::default() }
+    }
+
+    /// The players that enough other bots than `conn` shoot at.
+    fn crowded(&self, conn: usize) -> Vec<usize> {
+        let now = self.known.clock;
+        let mut shot_at: Vec<_> = self.shooters.iter().filter(|&(&bot, &(_, at))| bot != conn && now < at + SHOOTER_MS)
+            .map(|(_, &(player, _))| player).collect();
+        shot_at.sort_unstable();
+        let mut crowded: Vec<_> = shot_at.windows(MAX_SHOOTERS).filter(|bots| bots.iter().all(|&player| player == bots[0]))
+            .map(|bots| bots[0]).collect();
+        crowded.dedup();
+        crowded
     }
 
     /// Sets the zones each team's routes go around; the navigation mesh, baked from static tiles, leaves them open.
@@ -845,6 +869,8 @@ pub struct Brain {
     /// How far firing has widened the weapon's spread from its least (0) to its most (1), and the last round's clock.
     spread_blend: f32,
     last_round: u64,
+    /// The players that enough other bots shoot at: this one holds its fire.
+    crowded: Vec<usize>,
     /// The last record the bot sprinted in.
     sprinted_at: u64,
     /// A reload that started: the clip and reserve before it, for the report that animates it for observers.
@@ -934,7 +960,7 @@ impl Brain {
             progress: ([0.; 3], 0), sprinting: false, chasing: false, flank: 0., target: None,
             moved_at: 0, hindrance: None, stuck_reported: false,
             spotted: Default::default(), cloak_pings: Default::default(), surprised: Default::default(), next_round: 0, burst_remaining: 0, burst_weapon: None,
-            sniper_aim_since: None, shotgun_aim_since: None, marksman_aim_since: None, spread_blend: 0., last_round: 0,
+            sniper_aim_since: None, shotgun_aim_since: None, marksman_aim_since: None, spread_blend: 0., last_round: 0, crowded: Vec::new(),
             sprinted_at: 0, reload_started: None, reload_until: None, skill_reload_until: None, strafe: 1., strafe_until: 0, paused_until: 0, actions: Vec::new(),
             personality, role: Role::Objective, hold: None, fetch: None, next_fetch_at: 0, given_up: Vec::new(), stand: None, commands: Vec::new(), throw_sequence: 0, throw_counter: 0, equip_sequence: 0,
             throw_state: None, skill_drawn_at: None, next_melee_at: 0, swing: None, client_id_counter: 1,
@@ -1926,6 +1952,7 @@ impl Brain {
             if !target.shooting && !mid_burst { self.burst_remaining = 0; }
             return;
         }
+        if !target.device && self.crowded.contains(&target.conn) { return; }
         let shotgun = weapon.combat.bullets_per_round > 1;
         let sniper = is_sniper(weapon.combat);
         let marksman = is_marksman(weapon.item_type);
@@ -2021,9 +2048,11 @@ impl Brain {
             // From the hip a weapon is as loose as a player's, moving and jumping included.
             spread_angle(&spread, self.spread_blend, speed)
         };
+        let meant = angles(eye, aim_at)[1];
         let mut view = self.view(clock);
         if shotgun {
-            let along = self.random.unit().sqrt() * SHOTGUN_SLIP[self.tier as usize].to_radians();
+            let slip = SHOTGUN_SLIP[self.tier as usize].to_radians().max((SHOTGUN_CLOSE_SLIP[self.tier as usize] / range.max(1.)).atan());
+            let along = self.random.unit().sqrt() * slip;
             let around = self.random.unit() * TAU;
             view = [view[0] + along * around.cos(), view[1] + along * around.sin()];
         }
@@ -2035,7 +2064,8 @@ impl Brain {
             let along = (if spread.uniform || shotgun || marksman { self.random.unit().sqrt() } else { self.random.unit() }) * cone;
             let around = self.random.unit() * TAU;
             let heading = view[0] + along * around.cos();
-            let pitch = view[1] + along * around.sin();
+            let mut pitch = view[1] + along * around.sin();
+            if marksman && target.aim_height < HEAD_HEIGHT && pitch > meant { pitch = meant + (pitch - meant) * MARKSMAN_RISE; }
             self.pellet_counter = self.pellet_counter.wrapping_add(1);
             self.contact_tail += 1;
             let (end, hit) = shoot_capped(eye, heading, pitch, max_range, &target, world);
@@ -3488,7 +3518,7 @@ mod tests {
     }
 
     /// An enemy in plain view; tests change what matters to them.
-    pub(super) const SOLDIER: Soldier = Soldier { conn: 2, entity: Some(Id { low: 9, high: 1 }), position: [0.; 3], heading: 0., alive: true,
+    pub(super) const SOLDIER: Soldier = Soldier { conn: 2, player: false, entity: Some(Id { low: 9, high: 1 }), position: [0.; 3], heading: 0., alive: true,
         crouched: false, shield_part: None, aegis: false, in_sight: true, cloaked: false };
 
     pub(super) fn me(now: u64) -> Me<'static> {
@@ -4138,16 +4168,18 @@ mod tests {
         let navigation = floor();
         let item_type = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         let combat = &crate::build::season3().combat.weapons[&item_type];
-        let enemy = [Soldier { position: [0., 0., 20.], ..SOLDIER }];
-        let world = World { enemies: &enemy, navigation: Some(&navigation), ..World::default() };
-        let first_shot_ms = |tier| {
+        // On average over soldiers seen from straight ahead to well aside: bots think in ticks of 33 ms.
+        let first_shot_ms = |tier| (0..16).map(|seed| {
+            let aside = seed as f32 / 16.;
+            let enemy = [Soldier { position: [20. * aside.sin(), 0., 20. * aside.cos()], ..SOLDIER }];
+            let world = World { enemies: &enemy, navigation: Some(&navigation), ..World::default() };
             let mut roam = Roam::new(vec![[0., 0., 30.]], Ledges::default());
-            let mut brain = Brain::new(tier, 42);
+            let mut brain = Brain::new(tier, seed);
             let armed = |now| Me { weapon: Some(Held { item: Id { low: 3, high: 1 }, item_type, clip: 30, reserve: 90, capacity: 30, combat, bonus: CombatBonus::default() }), ..me(now) };
             (0..90u64).find(|tick| brain.think(&armed(1000 + tick * 33), &world, &mut roam).iter()
                 .any(|record| record.actions.iter().any(|action| matches!(action, Action::Weapon(shot) if shot.ammo.kind == record::FIRE))))
                 .map(|t| t * 33).expect("bot fires")
-        };
+        }).sum::<u64>() / 16;
         let (strong, medium, weak) = (
             first_shot_ms(super::super::Difficulty::Strong),
             first_shot_ms(super::super::Difficulty::Medium),
@@ -4984,6 +5016,59 @@ mod tests {
     }
 
     #[test]
+    fn a_shotgun_blast_up_close_kills_a_healthy_soldier_less_than_half_the_time() {
+        let m870 = Id::from_guid("6ACD23B05EDFE3910003318967A52504").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&m870];
+        for range in [3., 5.] {
+            let enemy = Soldier { position: [0., 0., range], heading: PI, ..SOLDIER };
+            let world = World { enemies: &[enemy], ..World::default() };
+            let kills = (1..=512).filter(|&seed| {
+                let mut weapon = Held { item: Id { low: 3, high: 1 }, item_type: m870, clip: 8, reserve: 32, capacity: 8, combat, bonus: CombatBonus::default() };
+                let mut brain = Brain::new(super::super::Difficulty::Strong, seed);
+                brain.engage(enemy, &Me { weapon: Some(weapon.clone()), ..tests::me(1000) });
+                let target = brain.target.unwrap();
+                brain.decided_at = target.seen_at;
+                [brain.heading, brain.pitch] = angles(above(brain.position, EYE_HEIGHT), brain.aim_point(&target));
+                brain.shotgun_aim_since = Some(0);
+                brain.handle_weapon(&mut weapon, target.ready_at, 0.016, 0., &world);
+                let Some(Action::Weapon(round)) = brain.actions.pop() else { panic!("expected a blast"); };
+                round.pellets.iter().filter(|pellet| pellet.hit.is_some()).count() as f32 * combat.damage[0] >= 100.
+            }).count();
+            assert!((512 / 8..512 / 2).contains(&kills), "{kills} of 512 blasts at {range} m would kill");
+        }
+    }
+
+    #[test]
+    fn at_most_two_bots_shoot_at_one_player() {
+        let mp5 = Id::from_guid("6ACD23B05EDFD209000331287BAEF969").unwrap();
+        let combat = &crate::build::season3().combat.weapons[&mp5];
+        // Which of three bots fire at an enemy they all see, and whether the third does once the first is dead.
+        let fired = |player: bool| {
+            let enemy = [Soldier { player, position: [0., 0., 9.], heading: PI, ..SOLDIER }];
+            let world = World { enemies: &enemy, ..World::default() };
+            let mut roam = Roam::new(Vec::new(), Ledges::default());
+            let mut brains = [11, 12, 13].map(|seed| Brain::new(super::super::Difficulty::Strong, seed));
+            let mut rounds = [[0; 3]; 2];
+            for tick in 0..240u64 {
+                let now = 1000 + tick * 33;
+                roam.known.clock = now;
+                let after = tick >= 120;
+                for (index, brain) in brains.iter_mut().enumerate() {
+                    let weapon = Held { item: Id { low: 3, high: 1 }, item_type: mp5, clip: 30, reserve: 120, capacity: 30, combat, bonus: CombatBonus::default() };
+                    let me = Me { conn: 10 + index, alive: !(after && index == 0), weapon: Some(weapon), ..tests::me(now) };
+                    let records = brain.think(&me, &world, &mut roam);
+                    rounds[after as usize][index] += records.iter().flat_map(|record| &record.actions).filter(|action| matches!(action, Action::Weapon(_))).count();
+                }
+            }
+            rounds
+        };
+        let [together, after] = fired(true);
+        assert_eq!(together.iter().filter(|&&rounds| rounds > 0).count(), 2, "{together:?}");
+        assert!(after[0] == 0 && after[1] > 0 && after[2] > 0, "the third takes the place of the dead one: {after:?}");
+        assert!(fired(false)[0].iter().all(|&rounds| rounds > 0), "bots fight each other without a limit");
+    }
+
+    #[test]
     fn shotgun_blasts_land_off_centre_and_rarely_kill_outright_at_mid_range() {
         let m870 = Id::from_guid("6ACD23B05EDFE3910003318967A52504").unwrap();
         let combat = &crate::build::season3().combat.weapons[&m870];
@@ -5379,7 +5464,7 @@ mod arena_tests {
         let (baseline_hits, baseline_heads) = sample(m16, 1.);
         let (marksman_hits, marksman_heads) = sample(mk20, MARKSMAN_CADENCE[super::super::Difficulty::Strong as usize]);
         assert!(marksman_hits > 0 && marksman_hits * 4 < baseline_hits * 3, "hits {marksman_hits}/{baseline_hits}");
-        assert!(marksman_heads < baseline_heads, "headshots {marksman_heads}/{baseline_heads}");
+        assert!(marksman_heads * 2 < baseline_heads, "headshots {marksman_heads}/{baseline_heads}");
     }
 
     #[test]

@@ -90,6 +90,8 @@ enum JoinSelection {
     Opening { resend: u64 },
     /// The client follows the match while its player chooses.
     Choosing,
+    /// The client joins in progress by itself (`Events::join_in_progress`) and says when its player may spawn.
+    Native,
 }
 
 pub struct ClientEvent {
@@ -185,6 +187,8 @@ pub struct Member {
     overtime_active: bool,
     /// How far a player who joined a running match is with choosing their kit.
     join_selection: Option<JoinSelection>,
+    /// The player joined in progress and spawns; everyone hears of it once they have.
+    joined_in_progress: bool,
     /// This client has received the payload NPC and still needs its spline.
     escort_spline_pending: bool,
     /// The client has reported a completed spawn or acknowledged an authoritative respawn.
@@ -304,7 +308,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None,
+            latency: Arc::default(), no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -567,6 +571,7 @@ impl Member {
             gameplay.release_spawn();
         }
         gameplay.selection_open = matches!(snapshot.state, WaitingForPlayers | LoadoutSelection | FactionAndLoadoutSelection);
+        gameplay.preparing = snapshot.state == PlayerPreparation;
         let changed_playing = std::mem::replace(&mut gameplay.match_started, playing) != playing;
         if playing && self.in_game_since.is_none() { self.in_game_since = Some(self.server_clock()); }
         let label = match snapshot.state {
@@ -585,8 +590,6 @@ impl Member {
         (label, frames)
     }
 
-    /// Opens the kit selection of a player who joins after the match's own. They stay out of the world until they
-    /// confirm it (`confirm_join_selection`).
     /// A round with these rules starts, or the player joins during it: what they may use, and what they hold of it.
     fn enter_round(&mut self, rules: &'static crate::build::RoundRules, attacks: bool) -> Vec<u8> {
         let (build, bot) = (self.build, self.brain.is_some());
@@ -607,7 +610,17 @@ impl Member {
         frames
     }
 
-    fn select_to_join(&mut self) -> Vec<u8> {
+    /// Opens the kit selection of a player who joins after the match's own, at `current`. They stay out of the world
+    /// until they confirm it: S3 opens the selection by itself and reports that (`on_ready_to_join`), S2 is shown the
+    /// match's own selection first (`confirm_join_selection`).
+    fn select_to_join(&mut self, current: &match_world::Snapshot) -> Vec<u8> {
+        if self.build.events.join_in_progress.is_some() {
+            let known = self.join_selection.replace(JoinSelection::Native).is_some();
+            let mut frames = if known { Vec::new() } else { events::join_pending(self.build, &self.ids) };
+            self.gameplay.as_mut().expect("match gameplay").hold_spawn();
+            frames.extend(self.match_state(current).1);
+            return frames;
+        }
         let (_, frames) = self.match_state(&self.selection_state());
         self.gameplay.as_mut().expect("match gameplay").hold_spawn();
         self.join_selection = Some(JoinSelection::Opening { resend: self.server_clock() + JOIN_SELECTION_RESEND_MS });
@@ -624,10 +637,21 @@ impl Member {
     /// The client reports its default loadout as the selection opens, the character once it is picked, and the
     /// loadout again when the player confirms it.
     fn confirm_join_selection(&mut self) {
-        let Some(selection) = self.join_selection else { return };
+        let Some(selection) = self.join_selection.filter(|&selection| selection != JoinSelection::Native) else { return };
         let Some(gameplay) = self.gameplay.as_mut().filter(|gameplay| gameplay.player.character().is_some()) else { return };
         if gameplay.waiting_for_round() { gameplay.release_spawn(); }
         if selection == JoinSelection::Choosing { self.join_selection = None; }
+    }
+
+    /// The client joining in progress loaded the spawn area and its player confirmed a kit.
+    fn on_ready_to_join(&mut self) {
+        // The next round's own selection may have released them already.
+        if self.join_selection.take_if(|selection| *selection == JoinSelection::Native).is_some()
+            && let Some(gameplay) = self.gameplay.as_mut().filter(|gameplay| gameplay.waiting_for_round()) {
+            gameplay.release_spawn();
+        }
+        self.joined_in_progress = self.gameplay.as_ref().is_some_and(|gameplay| !gameplay.spawned());
+        self.log.event("join-in-progress-ready", json!({"conn": self.conn, "afterMs": self.server_clock()}));
     }
 
     /// Lets a joining player follow the match, at `current`, once their selection is open. Before InGame the match's
@@ -659,7 +683,11 @@ impl Member {
     fn bootstrap(&mut self) -> anyhow::Result<Vec<u8>> {
         let token = self.admission.issue_matchmaking_token()?;
         let (ids, frames) = match self.match_plan() {
-            Some(plan) => self.world.bootstrap_match(self.build, &token, &self.player, plan, self.team, &self.admission.player)?,
+            Some(plan) => {
+                let spawn = self.gameplay.as_ref().map_or(plan.spawn, |gameplay| gameplay.spawn);
+                self.world.bootstrap_match(self.build, &token, &self.player, plan, spawn,
+                    self.join_selection == Some(JoinSelection::Native), self.team, &self.admission.player)?
+            }
             None => {
                 // The menu's party code skips "self" by this identity and crashes on matchmaking without it.
                 let player = world::LocalPlayer { team: self.team, identity: Some(&self.admission.player),
@@ -951,6 +979,11 @@ impl Member {
                 }
                 Err(error) => self.rejected(event, error),
             }
+        } else if Some(opcode) == events.join_in_progress && self.gameplay.is_some() {
+            match events::ready_to_join(&event.message.body) {
+                Ok(()) => { self.on_ready_to_join(); None }
+                Err(error) => self.rejected(event, error),
+            }
         } else if opcode == events.request_matchmaking_token {
             let token = self.admission.issue_matchmaking_token();
             match token.and_then(|token| token.event(self.build, &event.message.body, &self.ids)) {
@@ -1200,7 +1233,7 @@ impl Member {
     fn on_profile_operation(&mut self, event: &ClientEvent, server_clock: u64) -> Option<Reply> {
         let selected = loadout::selected(&event.message.body, self.build.custom_loadouts.count).map(|selection| match selection {
             // A client in a running match names its first loadout as one for the next respawn.
-            Some(Selection::OnRespawn(loadout)) if self.join_selection.is_some() => Some(Selection::Now(loadout)),
+            Some(Selection::OnRespawn(loadout)) if self.join_selection.is_some() || self.joined_in_progress => Some(Selection::Now(loadout)),
             selection => selection,
         });
         match selected {

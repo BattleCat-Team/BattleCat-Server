@@ -18,7 +18,7 @@ function setup(build = "main_1963") {
   const clock = () => now, matches = new Map(), issuedTokens = new Map();
   const parties = new Map(), groupChannels = new Set();
   const maker = new Matchmaking({ playlists: new Playlists(require("node:path").resolve(__dirname, "../../server.ini")),
-    limit: 8, lobbyMs: 120000, clock, choose: () => 0,
+    limit: 8, lobbyMs: 120000, playerWaitMs: 0, clock, choose: () => 0,
     readParty: id => parties.get(id) ?? [...parties.values()].find(party => party.groupId === id),
     playerParty: profile => [...parties.values()].find(party => party.members.includes(profile)),
     findFollower: (profile, build) => playerHandoff(groupChannels, profile, build) });
@@ -235,21 +235,12 @@ test("allocation is atomic when a login expires, and a solo start requires expli
   assert(f.matches.has(a.claims.gameSessionId));
 });
 
-test("automatic handoff waits 30 seconds for more players, starts in 2 seconds when full, and holds unsupported maps", () => {
+test("automatic handoff shows the vote's winner for 3 seconds and holds unsupported maps", () => {
   const f = setup(); f.join(); f.join();
   f.maker.finishVoting(f.lobby.id);
   f.allocator.tick();
-  f.advance(29999); f.allocator.tick(); assert.equal(f.matches.size, 0);
+  f.advance(2999); f.allocator.tick(); assert.equal(f.matches.size, 0);
   f.advance(1); f.allocator.tick(); assert.equal(f.matches.size, 2);
-
-  // A full lobby does not wait the full 30 seconds.
-  const full = setup();
-  full.maker.edit(full.lobby.id, "tdm", "arena", 2);
-  full.join(); full.join();
-  full.maker.finishVoting(full.lobby.id);
-  full.allocator.tick();
-  full.advance(1999); full.allocator.tick(); assert.equal(full.matches.size, 0);
-  full.advance(1); full.allocator.tick(); assert.equal(full.matches.size, 2);
 
   const g = setup(); g.join(); g.join();
   g.maker.edit(g.lobby.id, "capture-the-flag", "arena", 12);
@@ -518,6 +509,18 @@ test("equal teams get the closest skill rating, with parties together", () => {
   assert.equal(teams[0], teams[1]);
   assert.deepEqual(teams, [0, 0, 0, 1, 1, 1], "a lead is worth less than equal teams");
   assert.deepEqual(placeTeams(Array.from({ length: 5 }, () => ({ rating: 150 })), 12).map(p => p.team), [0, 1, 0, 1, 0]);
+});
+
+test("a player can return to the match they just left", () => {
+  const f = setup(), a = f.join(), b = f.join();
+  f.maker.finishVoting(f.lobby.id);
+  const match = f.allocator.start(f.lobby.id, true);
+  for (const p of [a, b]) for (const phase of ["ready", "playing"]) f.allocator.report(p.claims.gameSessionId, match.id, phase);
+  f.allocator.report(b.claims.gameSessionId, match.id, "left");
+  f.queue(b);
+  assert.equal(f.matches.get(b.claims.gameSessionId).match.id, match.id);
+  for (const phase of ["loading", "ready", "playing"]) f.allocator.report(b.claims.gameSessionId, match.id, phase);
+  assert.equal(f.allocator.running.get(match.id).players.length, 2, "their old place is gone");
 });
 
 test("a late joiner goes to the weaker of two equal teams", () => {

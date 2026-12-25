@@ -35,6 +35,7 @@
     "releaseControl": 300,
     "teleportFinished": 74,
     "clientSpawnState": 483,
+    "joinInProgress": 484,
     "exitAfterlife": 155,
     "leaveMatch": 230,
     "changeServer": 442,

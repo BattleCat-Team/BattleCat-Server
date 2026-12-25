@@ -219,9 +219,11 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   };
   // The third channel waits until the current match has loaded before restoring its session ID.
   const key = `${channel.groupToken}:${fields.partyGuid}:${fields.profileGuid}:${fields.gameServer}`;
+  // Menu worlds have no ticket to tell them apart: every return to the menu is a join of its own.
   let assignment = assignments.get(key);
-  if (!assignment || assignment.ticket !== match?.ticket)
-    assignments.set(key, (assignment = { delivered: new Set(), ticket: match?.ticket }));
+  const menuReturns = channel.groupSession.menuReturns ?? 0;
+  if (!assignment || assignment.ticket !== match?.ticket || assignment.menuReturns !== menuReturns)
+    assignments.set(key, (assignment = { delivered: new Set(), ticket: match?.ticket, menuReturns }));
   if (assignment.delivered.has(channel.channel) || assignment.delivered.size >= JOIN_TOKEN_CHANNELS) {
     if (!assignment.delivered.has(channel.channel) && match?.match && !match.sessionRestored) {
       channel.pendingMatch = match;
@@ -324,6 +326,7 @@ function returnToMenu(profile, options) {
 function pushMenuReturn(channel, response) {
   channel.groupSession.menuReturnUntil = Date.now() + MENU_RETURN_WINDOW_MS;
   channel.groupSession.menuTokenSeq = (channel.groupSession.menuTokenSeq ?? 0) + 1;
+  channel.groupSession.menuReturns = (channel.groupSession.menuReturns ?? 0) + 1;
   channel.push(response);
 }
 

@@ -717,7 +717,7 @@ mod tests {
             let world = crate::game::world::World { kind: crate::game::world::WorldKind::Match, map: plan.map.world };
             let identity = crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "P".into() };
             let (ids, frames) = world.bootstrap_match(build, &crate::tickets::MatchmakingToken::fixed("t"),
-                &Default::default(), plan, Some(plan.team), &identity).unwrap();
+                &Default::default(), plan, plan.spawn, false, Some(plan.team), &identity).unwrap();
             let mut reader = crate::wire::FrameReader::default();
             reader.push(&frames);
             let catalog = std::iter::from_fn(|| reader.next_frame().unwrap())
@@ -742,7 +742,7 @@ mod tests {
             let world = crate::game::world::World { kind: crate::game::world::WorldKind::Match, map: plan.map.world };
             let identity = crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "P".into() };
             let (_, frames) = world.bootstrap_match(build, &crate::tickets::MatchmakingToken::fixed("t"),
-                &Default::default(), plan, Some(plan.team), &identity).unwrap();
+                &Default::default(), plan, plan.spawn, false, Some(plan.team), &identity).unwrap();
             let mut reader = crate::wire::FrameReader::default();
             reader.push(&frames);
             std::iter::from_fn(|| reader.next_frame().unwrap()).map(|frame| crate::wire::Message::parse(&frame).unwrap())

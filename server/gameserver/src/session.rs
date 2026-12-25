@@ -49,6 +49,7 @@ impl std::ops::Deref for Frames {
 }
 
 mod packets;
+mod recent;
 use packets::Packets;
 
 const RUNTIME_STREAMS: [u16; 3] = [2, 3, 4];
@@ -334,7 +335,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
         // Stream 2 carries the server events; the other send halves only stay open.
         let unused_send = match outgoing_queue.take() {
             Some(queue) => {
-                tasks.spawn(write_events(conn, send, queue, log.clone(), progress.take(), s2c_encoder, packets.take().filter(|_| features.any())));
+                tasks.spawn(write_events(recent::Recent::new(conn, connection.clone(), log.clone()), send, queue, log.clone(), progress.take(), s2c_encoder, packets.take().filter(|_| features.any())));
                 None
             }
             None => Some(send),
@@ -518,8 +519,9 @@ fn is_coalesceable(name: &str) -> bool {
     matches!(name, "remote-input" | "practice-input-checkpoint")
 }
 
-async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
+async fn write_events(mut recent: recent::Recent, mut send: quinn::SendStream, mut queue: Receiver<Outgoing>, log: EventLog,
     progress: Option<tokio::sync::watch::Sender<&'static str>>, mut encoder: Option<lz4::StreamEncoder>, mut packets: Option<Packets>) {
+    let conn = recent.conn();
     let mut batch = Vec::with_capacity(WRITE_BATCH);
     let mut pending = Vec::with_capacity(WRITE_BATCH);
     let mut bytes = Vec::new();
@@ -617,6 +619,7 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
                     true
                 });
             }
+            recent.add((name, frames));
         }
     }
 }

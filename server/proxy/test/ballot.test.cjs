@@ -48,7 +48,7 @@ test("the native random option resolves to an unlisted eligible pair and rejects
 const voting = CATALOGS.filter(c => c.maps.filter(map => playableModes(c, map).includes("tdm")).length >= 3);
 for (const catalog of voting) test(`${catalog.name} publishes session-bound ballots, removes departed votes and freezes the winner`, () => {
   let now = 1000;
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, votingMs: 5000, clock: () => now, choose: () => 0 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0, votingMs: 5000, clock: () => now, choose: () => 0 });
   const playlist = store.forBuild(catalog.build).find(p => p.key === "tdm");
   const updates = [];
   const close = maker.watch("game-a", update => updates.push(update));
@@ -87,7 +87,7 @@ for (const catalog of voting) test(`${catalog.name} publishes session-bound ball
 });
 
 test("the host can start with one player and select a candidate, without allocating a game server", () => {
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, choose: () => 0 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0, choose: () => 0 });
   const playlist = store.forBuild("main_1963").find(p => p.key === "tdm");
   const lobby = maker.create("main_1963", "tdm", "arena", 4);
   assert.throws(() => maker.startVoting(lobby.id), /At least one/);
@@ -106,7 +106,7 @@ test("the host can start with one player and select a candidate, without allocat
 
 
 test("host overrides publish the frozen playlist, preserve the ballot layout and synchronize capacity independently", () => {
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, choose: () => 0 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0, choose: () => 0 });
   const playlist = store.forBuild("main_1963").find(p => p.key === "arena-moshpit");
   const updates = [];
   maker.watch("g", value => updates.push(value));
@@ -134,7 +134,7 @@ test("host overrides publish the frozen playlist, preserve the ballot layout and
 
 
 test("an operator can force a different compatible mode without changing other queues or old item indices", () => {
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, choose: () => 0 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0, choose: () => 0 });
   const playlist = store.forBuild("main_1963").find(p => p.key === "tdm");
   const updates = [];
   maker.watch("g", value => updates.push(value));

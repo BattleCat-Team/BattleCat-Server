@@ -327,6 +327,12 @@ test("returning to the menu pushes to the latest active game channel and complet
     assert.deepEqual(ask(open(9)).response, expected);
     assert.deepEqual(ask(open(10)).response, expected);
     assert.equal(ask(open(11)).response, undefined);
+    // A match joined late is pushed, so nothing is asked for between two returns to the menu.
+    for (const channel of [12, 13, 14]) {
+      matches.set(game, { profile, ticket: "practice-ticket", instance: "practice_zone" });
+      returnToMenu(profile, { matches, groupChannels: channels, gameServer: options.gameServer });
+      assert.deepEqual(ask(open(channel)).response, expected, "every return to the menu gets an answer");
+    }
   }
 });
 

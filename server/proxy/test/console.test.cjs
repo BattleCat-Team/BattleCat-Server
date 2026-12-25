@@ -14,7 +14,7 @@ test("direct debug matches use authenticated group handoffs and reject busy/fore
   const { MatchAllocations } = require("../src/match-allocation.cjs");
   const { debugMatch } = require("../src/debug-match.cjs");
   const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
-    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000, playerWaitMs: 0 }) };
   state.allocations = new MatchAllocations({ ...state, key: Buffer.alloc(32, 0x17),
     gameServer: { address: "127.0.0.1", port: 20003, connectionType: 1 } });
   const profiles = [], pushed = [];
@@ -42,7 +42,7 @@ test("direct debug matches use authenticated group handoffs and reject busy/fore
 });
 
 test("host match commands prepare, edit and cancel a lobby through the loopback console", { timeout: 5000 }, async t => {
-  const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+  const state = { matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000, playerWaitMs: 0 }) };
   const { socket } = await connect(t, state);
   async function ask(command) {
     const answer = once(socket, "data");
@@ -67,7 +67,7 @@ test("a match starts through the console and admission returns only that player'
   const { MatchAllocations } = require("../src/match-allocation.cjs");
   const { CATALOGS, nativeGuid } = require("../src/match-catalog.cjs");
   const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
-    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000 }) };
+    matchmaking: new Matchmaking({ playlists: hostPlaylists, limit: 8, lobbyMs: 60000, playerWaitMs: 0 }) };
   state.allocations = new MatchAllocations({ ...state, key: Buffer.alloc(32, 0x17),
     gameServer: { address: "192.0.2.17", port: 20003, connectionType: 1 } });
   const lobby = state.matchmaking.create("main_1963", "tdm", "arena", 2);

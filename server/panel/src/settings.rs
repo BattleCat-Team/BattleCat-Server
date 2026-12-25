@@ -183,7 +183,7 @@ pub struct Form {
     pub log_hit_checks: bool,
     pub lobby_minutes: u32,
     pub voting_seconds: u32,
-    pub post_vote_wait_seconds: u32,
+    pub player_wait_seconds: u32,
     /// [Matches] Bots: Off, Weak, Medium, Strong or Random.
     pub bots: String,
     pub lag_compensation: bool,
@@ -299,7 +299,7 @@ impl Form {
             }.to_owned(),
             log_hit_checks: text("HitChecks", "Block").eq_ignore_ascii_case("log"),
             voting_seconds: number(settings, "VotingSeconds", 25)?,
-            post_vote_wait_seconds: number(settings, "PostVoteWaitSeconds", 30)?,
+            player_wait_seconds: number(settings, "PlayerWaitSeconds", number(settings, "PostVoteWaitSeconds", 30)?)?,
             bots: match text("Bots", "Random").to_ascii_lowercase().as_str() {
                 "off" => "Off", "weak" => "Weak", "medium" => "Medium", "strong" => "Strong", "random" => "Random",
                 _ => return Err("[Matches] Bots must be Off, Weak, Medium, Strong or Random".to_owned()),
@@ -407,7 +407,7 @@ impl Form {
         settings.set("Practice", "ZombieHorde", self.zombie_horde.clone());
         settings.set("AntiCheat", "HitChecks", if self.log_hit_checks { "Log" } else { "Block" }.to_owned());
         settings.set("Matches", "VotingSeconds", self.voting_seconds.to_string());
-        settings.set("Matches", "PostVoteWaitSeconds", self.post_vote_wait_seconds.to_string());
+        settings.set("Matches", "PlayerWaitSeconds", self.player_wait_seconds.to_string());
         settings.set("Matches", "Bots", self.bots.clone());
         settings.set("Matches", "LagCompensation", self.lag_compensation.to_string());
         settings.set("Matches", "LobbyMinutes", self.lobby_minutes.to_string());

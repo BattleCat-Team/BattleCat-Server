@@ -116,7 +116,7 @@ struct RemoteLive {
     unlocked: std::collections::BTreeSet<String>,
     loaded_matchmaking: bool,
     voting_seconds: u32,
-    post_vote_wait_seconds: u32,
+    player_wait_seconds: u32,
     bots_enabled: bool,
     last_error: Option<String>,
 }
@@ -578,7 +578,7 @@ impl App {
                 Purpose::RemoteMatchmaking => match answer.result {
                     Ok(v) => {
                         self.remote_live.voting_seconds = v["votingSeconds"].as_u64().unwrap_or(25) as u32;
-                        self.remote_live.post_vote_wait_seconds = v["postVoteWaitSeconds"].as_u64().unwrap_or(30) as u32;
+                        self.remote_live.player_wait_seconds = v["playerWaitSeconds"].as_u64().unwrap_or(30) as u32;
                         self.remote_live.bots_enabled = v["bots"].as_bool().unwrap_or(true);
                         self.remote_live.loaded_matchmaking = true;
                         self.remote_live.last_error = None;
@@ -1188,15 +1188,15 @@ impl App {
                     ui.label("Map voting (s):");
                     ui.add(egui::DragValue::new(&mut self.remote_live.voting_seconds).range(5..=120));
                     ui.add_space(12.0);
-                    ui.label("Post-vote wait (s):");
-                    ui.add(egui::DragValue::new(&mut self.remote_live.post_vote_wait_seconds).range(0..=120));
+                    ui.label("Player wait (s):");
+                    ui.add(egui::DragValue::new(&mut self.remote_live.player_wait_seconds).range(0..=120));
                 });
                 ui.checkbox(&mut self.remote_live.bots_enabled, "Fill lobbies with bots (new lobbies)");
                 if ui.button("Apply").clicked() {
                     let cmd = format!(
                         "matchmaking-settings {} {} {}",
                         self.remote_live.voting_seconds,
-                        self.remote_live.post_vote_wait_seconds,
+                        self.remote_live.player_wait_seconds,
                         self.remote_live.bots_enabled
                     );
                     self.admin.send_proxy(Purpose::Action("Updated live matchmaking settings".into()), &cmd);
@@ -1923,8 +1923,8 @@ fn match_settings(ui: &mut egui::Ui, form: &mut Form) {
     settings(ui, "Matches", "match-host-settings", |ui| {
         row(ui, "Waiting lobby lifetime", |ui| ui.add(egui::DragValue::new(&mut form.lobby_minutes).range(1..=1440).suffix(" min")));
         row(ui, "Map voting", |ui| ui.add(egui::DragValue::new(&mut form.voting_seconds).range(5..=120).suffix(" s")));
-        row(ui, "Post-vote player wait", |ui| ui.add(egui::DragValue::new(&mut form.post_vote_wait_seconds).range(2..=120).suffix(" s")))
-            .on_hover_text("Seconds to wait after map voting finishes so more real players can join before starting.");
+        row(ui, "Player wait", |ui| ui.add(egui::DragValue::new(&mut form.player_wait_seconds).range(2..=120).suffix(" s")))
+            .on_hover_text("Seconds a lobby waits for more players before its map vote; a full lobby votes after 2 seconds.");
         choice_row(ui, "Bots", "bots", &mut form.bots, &["Off", "Random", "Weak", "Medium", "Strong"].map(|name| (name.to_owned(), name)))
             .on_hover_text("Bots fill the open slots of Season 3 matches (Random mixes difficulties with at most one Strong bot per team). A match then starts with a single player.");
         row(ui, "Lag compensation", |ui| ui.checkbox(&mut form.lag_compensation, "Rewind player poses by latency"))

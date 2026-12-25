@@ -80,6 +80,8 @@ pub struct Gameplay {
     pub(super) implausible_moves: u64,
     pub(super) rejected_hits: std::collections::BTreeMap<&'static str, u64>,
     pub(super) selection_open: bool,
+    /// The round's preparation runs: nobody can fight yet, so a kit change still counts for this round.
+    pub(super) preparing: bool,
     pub(super) match_started: bool,
     initial_spawn: InitialSpawn,
     /// When the client was asked to place the player for their first spawn.
@@ -162,7 +164,7 @@ impl Gameplay {
             gadget_ms: GADGET_REFILL_MS };
         Self { session: settings.session, loadout_change: settings.loadout_change, stations: Some(practice_stations::Stations::default()), plan: None,
             spawn: content::get().practice_zone.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, match_started: true,
+            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: false, preparing: false, match_started: true,
             initial_spawn: InitialSpawn::Completed, placing_since: None,
             player: Player::new(Some(refill), outfits), shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
@@ -177,7 +179,7 @@ impl Gameplay {
         player.abilities.charge_rules = plan.rules.ultimate_charge;
         Self { session: Duration::ZERO, loadout_change: LoadoutChange::Respawn,
             stations: None, plan: Some(plan), spawn: plan.spawn, respawn_at: None, died_at: None, respawn_requested: false, proximity_healing: None, area_healing: Vec::new(), applied_healing_areas: Vec::new(), disruption: None, flash_looks: Vec::new(), blind: None, flash_hits: Vec::new(), smoked: None, burning: None, hot_shot: None, power_ups: Vec::new(), fire_patches: Vec::new(), swept_by: Vec::new(), devices_swept_by: Vec::new(), field_objects_swept_by: Vec::new(), combat_statuses: Vec::new(), shot_budget: Default::default(), movement_budget: Default::default(),
-            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, match_started: false,
+            suspect_until: 0, rejected_shots: 0, refused_ammo: Vec::new(), ammo_corrected_at: None, implausible_moves: 0, rejected_hits: Default::default(), selection_open: true, preparing: false, match_started: false,
             initial_spawn: InitialSpawn::WaitingForCharacter, placing_since: None, player, shots: Vec::new(), hijacks: Vec::new(), teleports: Vec::new(), dropped_in: None, weapon_drop: None, teleport_strikes: Vec::new(), popup: score_feedback::Popup::default(),
             assist_popup: score_feedback::Popup::new(score_feedback::Kind::DamageAssist),
             heal_popup: score_feedback::Popup::new(score_feedback::Kind::Heal), blocking_popup: score_feedback::Popup::new(score_feedback::Kind::Blocking),
@@ -326,11 +328,16 @@ impl Gameplay {
         self.loadout_change == LoadoutChange::Respawn
     }
 
+    /// Whether the player gets a kit they choose now at once, instead of with their next respawn.
+    fn changes_kit_at_once(&self) -> bool {
+        self.selection_open || self.preparing || self.initial_spawn != InitialSpawn::Completed || self.loadout_change == LoadoutChange::Immediate
+    }
+
     pub fn on_loadout(&mut self, build: &Build, loadout: LoadoutId, ids: &mut IdTable) -> anyhow::Result<Option<Vec<u8>>> {
         if self.player.phase == Phase::AwaitingPlayer {
             return Ok(None);
         }
-        if self.plan.is_some() && !self.selection_open && self.initial_spawn == InitialSpawn::Completed
+        if self.plan.is_some() && !self.selection_open && !self.preparing && self.initial_spawn == InitialSpawn::Completed
             && self.player.phase == Phase::Playing {
             self.player.select_on_respawn(build, loadout)?;
             return Ok(None);
@@ -392,12 +399,15 @@ impl Gameplay {
             return Ok(None);
         }
         self.player.select_on_respawn(build, loadout)?;
-        if self.selection_open || self.initial_spawn != InitialSpawn::Completed || self.loadout_change == LoadoutChange::Immediate {
+        if self.changes_kit_at_once() {
             Ok(Some(self.player.on_respawn(build, ids, server_clock)?).filter(|reply| !reply.is_empty()))
         } else {
             Ok(None)
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn complete_initial_spawn(&mut self) { self.initial_spawn = InitialSpawn::Completed; }
 
     /// Whether the player's first spawn completed; Practice starts spawned.
     pub fn spawned(&self) -> bool {
@@ -563,8 +573,7 @@ impl Gameplay {
         if playing {
             let raw_clock = checkpoint.or(batch.own.filter(|_| held > 0)).map_or(clock as i64, |newest| newest.clock);
             echoes = self.on_actions(build, &batch, ids, Moment { server_clock, clock, raw_clock, held, acted_at });
-            let initializing = self.plan.is_some() && self.initial_spawn != InitialSpawn::Completed;
-            echoes.extend(if self.selection_open || initializing || self.loadout_change == LoadoutChange::Immediate {
+            echoes.extend(if self.changes_kit_at_once() {
                 self.player.apply_faction(build, ids, server_clock)
             } else {
                 self.player.confirm_on_respawn(build, ids)
@@ -967,7 +976,7 @@ mod tests {
             let plan = super::super::match_world::test_plan(build, 1, 1, 0, 2);
             let world = super::super::world::World { kind: super::super::world::WorldKind::Match, map: plan.map.world };
             let token = crate::tickets::MatchmakingToken::fixed("test");
-            let (mut ids, _) = world.bootstrap_match(build, &token, &crate::backend::PlayerData::default(), plan, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
+            let (mut ids, _) = world.bootstrap_match(build, &token, &crate::backend::PlayerData::default(), plan, plan.spawn, false, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
             let mut game = Gameplay::for_match(plan, HashMap::new());
             assert!(game.stations.is_none());
             assert_eq!(game.player.position, plan.spawn);
@@ -1071,7 +1080,7 @@ mod tests {
             let mut game = Gameplay::for_match(plan, HashMap::new());
             let world = super::super::world::World { kind: super::super::world::WorldKind::Match, map: plan.map.world };
             let token = crate::tickets::MatchmakingToken::fixed("test");
-            let (mut table, _) = world.bootstrap_match(build, &token, &crate::backend::PlayerData::default(), plan, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
+            let (mut table, _) = world.bootstrap_match(build, &token, &crate::backend::PlayerData::default(), plan, plan.spawn, false, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
             game.on_player_ready(build, &table, 0).unwrap();
             game.on_loadout(build, LoadoutId::Custom(0), &mut table).unwrap().unwrap();
             game.selection_open = false;
@@ -1198,6 +1207,14 @@ mod tests {
                 assert!(!opcodes(&repeated).contains(&build.events.spawn_transition));
                 assert!(game.on_respawn_loadout(build, LoadoutId::Custom(0), &mut table, 100_003).unwrap().is_none());
                 assert_eq!(game.player.loadout, Some(LoadoutId::Custom(1)), "changes after spawning still wait for respawn");
+                game.preparing = true;
+                for (loadout, clock) in [(0, 100_004), (1, 100_005), (0, 100_006)] {
+                    game.on_respawn_loadout(build, LoadoutId::Custom(loadout), &mut table, clock).unwrap().unwrap();
+                    assert_eq!(game.player.loadout, Some(LoadoutId::Custom(loadout)), "every change before the round counts for it");
+                }
+                game.preparing = false;
+                assert!(game.on_respawn_loadout(build, LoadoutId::Custom(1), &mut table, 100_007).unwrap().is_none());
+                assert_eq!(game.player.loadout, Some(LoadoutId::Custom(0)));
             }
         }
     }

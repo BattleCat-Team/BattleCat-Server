@@ -92,6 +92,21 @@ impl Instance {
             }
         }
         self.share();
+        self.announce_joins();
+    }
+
+    /// Tells everyone about the players who joined in progress and have spawned.
+    pub(super) fn announce_joins(&mut self) {
+        let joined: Vec<usize> = self.members.iter_mut().map(|seat| &mut seat.member)
+            .filter(|member| member.joined_in_progress && member.gameplay.as_ref().is_some_and(|gameplay| gameplay.spawned()))
+            .map(|member| { member.joined_in_progress = false; member.conn() }).collect();
+        for conn in joined {
+            for seat in self.members.iter_mut().filter(|seat| seat.member.brain.is_none()) {
+                let Some(agent) = agent_in_view(&seat.member, conn) else { continue; };
+                let frames = super::super::events::joined_in_progress(seat.member.build, agent, &seat.member.ids);
+                if !frames.is_empty() { seat.send(("joined-in-progress", frames), &self.log); }
+            }
+        }
     }
 
     fn tick_members(&mut self) {

@@ -77,7 +77,8 @@ function loadSettings(env = process.env) {
     // A Practice assignment lives as long as the Practice world it names.
     practiceSessionMs: integer(env, "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440) * 60000,
     votingMs: integer(env, "XD_MATCH_VOTING_SECONDS", 25, 5, 120) * 1000,
-    postVoteWaitMs: integer(env, "XD_MATCH_POST_VOTE_WAIT_SECONDS", 30, 2, 120) * 1000,
+    // XD_MATCH_POST_VOTE_WAIT_SECONDS is its name from when the wait followed the vote.
+    playerWaitMs: integer(env, "XD_MATCH_PLAYER_WAIT_SECONDS", env.XD_MATCH_POST_VOTE_WAIT_SECONDS ?? 30, 2, 120) * 1000,
     lobbyMs: integer(env, "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440) * 60000,
     /// The game server fills open match slots with bots (XD_MATCH_BOTS other than Off).
     bots: botsEnabled(env.XD_MATCH_BOTS ?? "off"),

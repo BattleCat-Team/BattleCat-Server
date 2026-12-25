@@ -99,7 +99,7 @@ fn body(w: &mut Writer, layout: &WorldInfoLayout, map: Id, player: &LocalPlayer,
     // S3 1ac1990 / S2 2dcc300 copy this flag into the native IsInPvP state.
     w.boolean(!menu); // S3 +1851 / S2 +1723
     w.int(super::team::native(player.team)); // +1852 (native 184b20 zigzag serializer)
-    w.boolean(false); // +1856
+    w.boolean(player.joins_in_progress); // +1856, the agent's pending join in progress (S3 agent +586)
     w.id(player.environment); // +1784 environment preset
     w.id(Id::NULL); // +1800
     w.int(0); // +1816

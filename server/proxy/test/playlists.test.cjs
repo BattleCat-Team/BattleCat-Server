@@ -50,7 +50,7 @@ test("invalid combinations and malformed settings leave the file and active poli
 
 test("playlist revisions isolate new searches while existing rosters and repeat requests remain valid", t => {
   const { store } = setup(t);
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0 });
   const before = store.forBuild("main_1963").find(p => p.key === "tdm");
   const selection = [{ id: nativeGuid(before.id) }];
   const join = id => {
@@ -79,7 +79,7 @@ test("mixed pools sample compatible pairs and keep build-specific native map ide
   const { store } = setup(t);
   const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
   const custom = store.save("main_1963", { ...tdm, key: "custom-1", revision: null, modes: ["tdm","occupy"], maps: ["air-space"], maximumPlayers: 2 });
-  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000 });
+  const maker = new Matchmaking({ playlists: store, limit: 16, lobbyMs: 60000, playerWaitMs: 0 });
   const modes = [];
   for (let i=0;i<2;i++) {
     const channel = { push() {} };

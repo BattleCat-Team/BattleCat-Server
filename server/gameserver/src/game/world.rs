@@ -30,6 +30,9 @@ pub struct LocalPlayer<'a> {
     pub player_xp: i32,
     pub prestige_level: i32,
     pub prestige_xp: i32,
+    /// The player joins a running match: the client keeps its loading screen until the spawn area is loaded, then
+    /// opens the kit selection and reports when the player may spawn.
+    pub joins_in_progress: bool,
     /// The loadout the player last selected; the loadout menu opens on its tab.
     pub selected_loadout: Option<super::loadout::LoadoutId>,
     /// The offered playlists in the player's custom playlist. The client drops its own list in every world.
@@ -75,6 +78,7 @@ impl World {
             player_xp: 0,
             prestige_level: 0,
             prestige_xp: 0,
+            joins_in_progress: false,
             selected_loadout: None,
             custom_playlists: &[],
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
@@ -94,8 +98,9 @@ impl World {
     }
 
     pub(crate) fn bootstrap_match(&self, build: &Build, token: &MatchmakingToken, profile: &PlayerData,
-        plan: super::match_world::Plan, team: Option<super::team::Team>, identity: &crate::tickets::Player) -> anyhow::Result<(IdTable, Vec<u8>)> {
-        let player = LocalPlayer { team, initial_spawn: Some(plan.spawn), environment: plan.loading.environment,
+        plan: super::match_world::Plan, spawn: Spawn, joins_in_progress: bool, team: Option<super::team::Team>,
+        identity: &crate::tickets::Player) -> anyhow::Result<(IdTable, Vec<u8>)> {
+        let player = LocalPlayer { team, initial_spawn: Some(spawn), joins_in_progress, environment: plan.loading.environment,
             time_of_day: Some(plan.loading.time_of_day),
             identity: Some(identity),
             ..self.player(build) };

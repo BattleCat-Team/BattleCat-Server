@@ -98,7 +98,9 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     tickRate: whole("TickRate", "XD_GAMESERVER_TICK_RATE", 30, 1, 128),
   });
   const votingSeconds = whole("VotingSeconds", "XD_MATCH_VOTING_SECONDS", 25, 5, 120);
-  const postVoteWaitSeconds = whole("PostVoteWaitSeconds", "XD_MATCH_POST_VOTE_WAIT_SECONDS", 30, 2, 120);
+  // The second names are from when this wait followed the vote.
+  const playerWaitSeconds = whole("PlayerWaitSeconds", "XD_MATCH_PLAYER_WAIT_SECONDS",
+    value("PostVoteWaitSeconds", "XD_MATCH_POST_VOTE_WAIT_SECONDS", 30), 2, 120);
   const lobbyMinutes = whole("LobbyMinutes", "XD_MATCH_LOBBY_MINUTES", 15, 1, 1440);
   const bots = String(value("Bots", "XD_MATCH_BOTS", "Random")).toLowerCase();
   if (!["off", "weak", "medium", "strong", "random"].includes(bots)) throw new Error("Bots must be 'Off', 'Weak', 'Medium', 'Strong' or 'Random'");
@@ -289,7 +291,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, postVoteWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -382,7 +384,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     // Returns players to the menu, for the game server's Leave Match.
     XD_PROXY_CONSOLE: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
     XD_MATCH_VOTING_SECONDS: String(settings.votingSeconds),
-    XD_MATCH_POST_VOTE_WAIT_SECONDS: String(settings.postVoteWaitSeconds),
+    XD_MATCH_PLAYER_WAIT_SECONDS: String(settings.playerWaitSeconds),
     XD_MATCH_LOBBY_MINUTES: String(settings.lobbyMinutes),
     XD_MATCH_BOTS: settings.bots,
     XD_MATCH_BOT_XP_MULTIPLIER: String(settings.botXpMultiplier),

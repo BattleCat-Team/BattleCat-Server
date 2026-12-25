@@ -4485,7 +4485,7 @@ impl Instance {
             let player = &seat.member.gameplay.as_ref()?.player;
             let max_hp = player.applied.and_then(|a| seat.member.build.faction_max_health.get(&a.faction).copied()).unwrap_or(100) as f32;
             let now = seat.member.server_clock();
-            Some(super::bots::Snapshot { conn: seat.member.conn(), team: seat.member.team, position: player.position.position,
+            Some(super::bots::Snapshot { conn: seat.member.conn(), player: seat.member.brain.is_none(), team: seat.member.team, position: player.position.position,
                 heading: player.position.angle, alive: player.alive(), health_ratio: (player.health / max_hp.max(1.)).clamp(0., 2.),
                 crouched: player.crouched,
                 shield_part: player.abilities.shield_part(),
@@ -4812,7 +4812,7 @@ mod tests {
     async fn a_late_player_chooses_a_kit_before_spawning_into_the_running_match() {
         use super::super::{match_info::GameModeState, match_world};
         use crate::wire::{FrameReader, Message, Reader};
-        for build in [crate::build::season2(), crate::build::season3()] {
+        for build in [crate::build::season2()] {
             let log = log(&format!("late-match-ready-{}", build.name));
             let plan = match_world::test_plan(build, 1, 0, 0, 2);
             let mut member = match_member(1, plan, &log); member.build = build;
@@ -4869,6 +4869,73 @@ mod tests {
             assert!(!gameplay.waiting_for_round() && gameplay.player.alive());
             assert_eq!(gameplay.player.loadout, Some(crate::game::loadout::LoadoutId::Custom(1)), "the first spawn already has it");
         }
+    }
+
+    #[tokio::test]
+    async fn a_client_joins_in_progress_by_itself_and_everyone_hears_of_it_after_the_spawn() {
+        use super::super::{match_info::GameModeState, match_world};
+        use crate::wire::{FrameReader, Message, Reader};
+        let build = crate::build::season3();
+        let opcode = build.events.join_in_progress.expect("S3 joins in progress");
+        let log = log("join-in-progress");
+        let plan = match_world::test_plan(build, 1, 0, 0, 2);
+        let now = crate::game::time::now();
+        let mut flow = match_world::Flow::new(plan, now - Duration::from_secs(56));
+        flow.tick(now - Duration::from_secs(56), 2);
+        assert_eq!(flow.tick(now, 2).last().unwrap().state, GameModeState::InGame);
+        let resident = match_member(2, match_world::test_plan(build, 1, 1, 0, 2), &log);
+        let mut instance = instance(WorldKind::Match, Some(flow), vec![Seat { member: resident, outgoing: channel(256).0, slot: 1 }], &log);
+
+        let mut member = match_member(1, plan, &log);
+        instance.prepare_join(&mut member);
+        assert!(member.join_selection == Some(super::super::JoinSelection::Native), "WorldInfo names the pending join");
+        member.bootstrap().unwrap();
+        let (outgoing, mut queue) = channel(256);
+        instance.members.insert(0, Seat { member, outgoing, slot: 0 });
+        let client = |opcode, body: crate::wire::Writer| {
+            let frame = body.into_message(opcode);
+            Input::Client { conn: 1, event: ClientEvent { stream_type: 3, message: Message::parse(&frame).unwrap(), frame } }
+        };
+        let mut received = || {
+            let mut frames = FrameReader::default();
+            while let Ok((_, bytes)) = queue.try_recv() { frames.push(&bytes); }
+            std::iter::from_fn(|| frames.next_frame().unwrap()).map(|frame| Message::parse(&frame).unwrap()).collect::<Vec<_>>()
+        };
+        instance.handle(client(build.events.client_player_ready, crate::wire::Writer::default()));
+        let frames = received();
+        let states: Vec<_> = frames.iter().filter(|m| m.opcode == build.events.game_mode_state)
+            .map(|m| Reader::new(&m.body).int().unwrap()).collect();
+        assert_eq!(states, [GameModeState::InGame as i32], "the client sees the match as it is");
+        assert!(frames.iter().all(|m| m.opcode != opcode), "WorldInfo already said it");
+        let at = |opcode| frames.iter().position(|m| m.opcode == opcode).unwrap();
+        assert!(at(build.events.agent_actions) < at(build.events.game_mode_state), "someone can speak as the match state arrives");
+        assert!(frames.iter().any(|m| Some(m.opcode) == build.events.prestream_spawn), "the client loads the spawn area first");
+        assert!(instance.members[0].member.gameplay.as_ref().unwrap().waiting_for_round());
+
+        // The kit screen: the character, then the confirmation and the loadout, in either order.
+        let look = &crate::content::get().bots.allies.profiles[0];
+        let gameplay = instance.members[0].member.gameplay.as_mut().unwrap();
+        gameplay.player.choose_kit(look.faction, crate::content::get().faction(look.faction).unwrap().abilities[0], look.character);
+        let mut ready = crate::wire::Writer::default();
+        ready.int(1); ready.boolean(false); ready.raw_id(Id::NULL);
+        instance.handle(client(opcode, ready));
+        assert!(!instance.members[0].member.gameplay.as_ref().unwrap().waiting_for_round());
+        let mut body = crate::wire::Writer::default();
+        body.int(3); body.raw_id(Id::NULL); body.int(1); body.int(0);
+        body.raw_id(Id::NULL); body.raw_id(Id::NULL); body.boolean(true); body.int(crate::game::loadout::STANDARD);
+        instance.handle(client(build.events.profile_operation, body));
+        assert_eq!(instance.members[0].member.gameplay.as_ref().unwrap().player.loadout,
+            Some(crate::game::loadout::LoadoutId::Custom(1)), "the first spawn already has it");
+        instance.announce_joins();
+        assert!(received().iter().all(|m| m.opcode != opcode), "not before the player spawned");
+
+        instance.members[0].member.gameplay.as_mut().unwrap().complete_initial_spawn();
+        instance.announce_joins();
+        instance.announce_joins();
+        let joined: Vec<_> = received().into_iter().filter(|m| m.opcode == opcode).collect();
+        assert_eq!(joined.len(), 1, "once");
+        let mut r = Reader::new(&joined[0].body);
+        assert_eq!((r.int().unwrap(), r.boolean().unwrap()), (2, false));
     }
 
     #[tokio::test]
@@ -4969,7 +5036,7 @@ mod tests {
             .map(|frame| Message::parse(&frame).unwrap()).collect();
         let states: Vec<_> = messages.iter().filter(|msg| msg.opcode == build.events.game_mode_state)
             .map(|msg| Reader::new(&msg.body).int().unwrap()).collect();
-        assert_eq!(states, [GameModeState::FactionAndLoadoutSelection as i32]);
+        assert_eq!(states, [GameModeState::InGame as i32]);
         assert!(messages.iter().any(|msg| msg.opcode == build.events.create_npc));
         for opcode in [build.events.game_mode_checkpoints, build.events.tracked_path,
             build.events.tracked_entities] {
@@ -8630,9 +8697,9 @@ mod tests {
             for team in [team::Team::Alpha, team::Team::Bravo] {
                 assert_eq!(instance.members.iter().filter(|seat| seat.member.team == Some(team)).count(), 6, "{teams:?} {team:?}");
             }
-            // The bots offset one more newcomer entirely, three more as far as they can.
+            // The bots offset one more newcomer entirely, three more as far as the limit between the teams' bots allows.
             let [alpha, bravo] = super::super::bots::strengths(instance.members.iter().map(|seat| &seat.member));
-            assert!((alpha - bravo).abs() <= if sizes[1] == 0 { 45. } else { 5. }, "{teams:?}: {alpha} against {bravo}");
+            assert!((alpha - bravo).abs() <= if sizes[1] == 0 { 90. } else { 5. }, "{teams:?}: {alpha} against {bravo}");
         }
     }
 

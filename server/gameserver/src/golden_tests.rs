@@ -52,7 +52,7 @@ fn golden_match_loading_flow() {
     for build in all() {
         let plan = match_world::test_plan(build, 1, 1, 0, 12);
         let world = World { kind: WorldKind::Match, map: plan.map.world };
-        let (mut ids, bootstrap) = world.bootstrap_match(build, &token(), &crate::backend::PlayerData::default(), plan, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
+        let (mut ids, bootstrap) = world.bootstrap_match(build, &token(), &crate::backend::PlayerData::default(), plan, plan.spawn, false, Some(plan.team), &crate::tickets::Player { profile: "12345678-1234-5678-9012-345678901234".into(), name: "MatchPlayer".into() }).unwrap();
         let mut game = Gameplay::for_match(plan, Default::default());
         let mut out = String::new();
         lines("announce", &bootstrap, &mut out);

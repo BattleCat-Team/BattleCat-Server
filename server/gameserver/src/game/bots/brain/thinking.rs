@@ -37,7 +37,10 @@ impl Brain {
             }
             self.stand_at(me.spawn, me.now);
         }
-        if !me.alive { return self.die(me, world, roam); }
+        if !me.alive {
+            roam.shooters.remove(&me.conn);
+            return self.die(me, world, roam);
+        }
         let start = self.clock.unwrap_or(me.now.saturating_sub(RECORD_MS));
         if !me.active {
             // Until the match starts the soldier stands at its spawn; its records carry the spawn transitions.
@@ -47,7 +50,9 @@ impl Brain {
         let restoring_weapon = self.restore_weapon(me);
         let was_throwing = self.throw_state.is_some();
         self.advance_throw(me, world);
+        self.crowded = roam.crowded(me.conn);
         self.decide(me, world, roam);
+        let last_round = self.last_round;
         let throwing = was_throwing || self.throw_state.is_some();
         // Rounds and reloads of this call change the clip before the server applies them.
         let mut weapon = me.weapon.clone();
@@ -81,6 +86,10 @@ impl Brain {
                 self.handle_weapon(weapon, clock, dt, speed, world);
             }
             records.push(self.record(clock, me.origin, stick, state));
+        }
+        if self.last_round != last_round && let Some(target) = self.target.filter(|target| !target.device)
+            && world.enemies.iter().any(|enemy| enemy.conn == target.conn && enemy.player) {
+            roam.shooters.insert(me.conn, (target.conn, roam.known.clock));
         }
         records
     }
