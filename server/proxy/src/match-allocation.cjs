@@ -310,6 +310,8 @@ class MatchAllocations {
     if (party && !this.matchmaking.partyIsCurrent(party.id, party.groupId, party.revision, record.build))
       return null;
     for (const { member, value } of pending) {
+      // Remove any prior left/failed record for this player so report() does not match the stale entry.
+      record.players = record.players.filter(p => p.gameSession !== member.gameSession && p.profile !== member.profile);
       record.players.push({
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId, partyGroup: member.partyGroup,
