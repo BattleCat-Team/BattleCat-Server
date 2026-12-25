@@ -185,6 +185,7 @@ pub fn spawn_transition(build: &Build, agent: Id, spawn: crate::content::Spawn, 
 /// Sending this during pre-match lets cell-mesh streaming finish during the countdown so the
 /// subsequent `SpawnReason::PvP` transition at `InGame` sees slot 0 already active (`sub_7FF72C83A8B0`)
 /// and completes without re-clearing the movement/streaming gate.
+/// The client drops one whose timestamp is below its own spawn timestamp, which its first spawn raises above 0.
 pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec<u8> {
     let Some(opcode) = build.events.prestream_spawn else { return Vec::new() };
     let mut w = Writer::default();
@@ -192,6 +193,9 @@ pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec
     for coordinate in position { w.float(coordinate); }
     w.into_message(opcode)
 }
+
+/// The newest timestamp for `prestream_spawn`, whether the client compares it signed or not.
+pub const NEWEST_SPAWN: u32 = i32::MAX as u32;
 
 /// Ends the client's loading mode after the PvP spawn (S3 300). That transition turns loading on (`sub_7FF72C8FB1C0`)
 /// but, with focus slot 0 prestreamed, does not restart the wait that turns it off; while it is on, the mesh streamer

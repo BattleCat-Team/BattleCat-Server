@@ -380,11 +380,16 @@ impl Gameplay {
     /// How long the client took to spawn the player after they confirmed their kit; reads once.
     pub(super) fn take_spawn_wait(&mut self) -> Option<Duration> { self.placing_since.take().map(|since| since.elapsed()) }
 
-    /// Records the finished initial spawn and clears the client's loading mode so mesh streaming resumes.
+    /// Records the finished initial spawn and ends the client's loading mode so mesh streaming resumes.
+    /// A client whose placement was still loading as the PvP spawn arrived (a late join at a low ping) ended loading
+    /// by itself. Ending it once more would leave its load progress at 0.9, which caps it at 60 FPS until the next
+    /// respawn, so the spawn area is named first: that turns loading on in either case.
     pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return Vec::new(); }
         self.initial_spawn = InitialSpawn::Completed;
-        events::finish_spawn_loading(build, LOCAL_PLAYER, ids)
+        let mut frames = events::prestream_spawn(build, events::NEWEST_SPAWN, self.player.position.position);
+        frames.extend(events::finish_spawn_loading(build, LOCAL_PLAYER, ids));
+        frames
     }
 
     /// A loadout changed during play is granted at once or waits for the next respawn,
@@ -2749,10 +2754,14 @@ mod tests {
             assert_eq!(game.initial_spawn, InitialSpawn::Requested);
             let finished = messages(&game.on_spawn_completed(build, &table));
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), Vec::from_iter(build.events.release_control),
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), ends_loading(build),
                 "a prestreamed PvP spawn leaves the client in loading mode, where its mesh streamer is off");
-            for message in &finished {
-                let mut r = Reader::new(&message.body);
+            if let [area, release] = &finished[..] {
+                let mut r = Reader::new(&area.body);
+                assert_eq!(r.uint().unwrap(), events::NEWEST_SPAWN, "the client drops one older than its spawn");
+                assert_eq!(r.finite_vec3().unwrap(), game.player.position.position);
+                r.finish().unwrap();
+                let mut r = Reader::new(&release.body);
                 assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
                 r.finish().unwrap();
             }
@@ -2786,7 +2795,12 @@ mod tests {
             assert_eq!(game.initial_spawn, InitialSpawn::Placed);
             let finished = messages(&game.on_spawn_completed(build, &table));
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), Vec::from_iter(build.events.release_control));
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), ends_loading(build));
         }
+    }
+
+    /// Ending a loading mode that is already over caps the client at 60 FPS, so it is turned on first.
+    fn ends_loading(build: &Build) -> Vec<u16> {
+        build.events.prestream_spawn.into_iter().chain(build.events.release_control).collect()
     }
 }
