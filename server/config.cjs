@@ -364,11 +364,11 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     // previous world and finish level_frontend streaming (manager.flags bit 0x10) before
     // BC_SwitchGameServerStage sets loadRequested; later channels must not replay it.
     XD_GROUP_TOKEN_RESPONSE_DELAY_MS:
-      environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "3500",
+      environment.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? "6000",
     // Post-match return unloads a full gameplay map before level_frontend finishes streaming; give
-    // slower disks/CPUs enough headroom before BC_SwitchGameServerStage requests bc_frontend.
+    // slower disks/CPUs extra headroom before BC_SwitchGameServerStage requests bc_frontend.
     XD_MENU_RETURN_DELAY_MS:
-      environment.XD_MENU_RETURN_DELAY_MS ?? "7000",
+      environment.XD_MENU_RETURN_DELAY_MS ?? "7500",
     // A map name from data/content/maps.json; bc_frontend is the menu map.
     XD_GAMESERVER_MAP: environment.XD_GAMESERVER_MAP ?? "bc_frontend",
     XD_GAMESERVER_WORLD: environment.XD_GAMESERVER_WORLD ?? "menu",

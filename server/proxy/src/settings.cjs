@@ -70,7 +70,7 @@ function loadSettings(env = process.env) {
     maxConnections: integer(env, "XD_PROXY_MAX_CONNECTIONS", 256, 8, 10000),
     /// Hold the group play token in BC_WaitForModeStage so level_frontend streaming completes
     /// before BC_SwitchGameServerStage requests the next world load (see services/group.cjs).
-    groupTokenDelayMs: integer(env, "XD_GROUP_TOKEN_RESPONSE_DELAY_MS", 0, 0, 15000),
+    groupTokenDelayMs: integer(env, "XD_GROUP_TOKEN_RESPONSE_DELAY_MS", 0, 0, 20000),
     /// Post-match return settle delay before pushing the menu play token (unloading a gameplay map
     /// takes longer than initial boot or leaving the menu).
     menuReturnDelayMs: integer(env, "XD_MENU_RETURN_DELAY_MS", env.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? 0, 0, 20000),
