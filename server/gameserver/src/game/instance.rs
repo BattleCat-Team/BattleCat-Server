@@ -125,6 +125,8 @@ pub enum Input {
     Admin { conn: usize, command: admin::Command, answer: oneshot::Sender<anyhow::Result<Value>> },
     /// The player moves on to another server and keeps matchmaking.
     Depart { conn: usize },
+    /// Forces a stalled 0% menu session back through level_frontend via changeServer before ready.
+    RecoverMenu { conn: usize },
     /// Another player entering this world.
     Join { member: Box<Member>, outgoing: Sender<Outgoing>, answer: oneshot::Sender<anyhow::Result<Vec<u8>>> },
 }

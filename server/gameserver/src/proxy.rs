@@ -67,6 +67,11 @@ impl Proxy {
         self.ask(&format!("menu-departed {profile}")).await.map(drop)
     }
 
+    /// Re-issues a menu play token after a client left a stalled 0% menu load via changeServer.
+    pub async fn recover_menu(&self, profile: &str) -> anyhow::Result<()> {
+        self.ask(&format!("menu-recover {profile}")).await.map(drop)
+    }
+
     pub async fn return_with_party(&self, game_session: &str, profile: &str) -> anyhow::Result<()> {
         self.ask(&format!("menu-party {game_session} {profile}")).await.map(drop)
     }
@@ -243,5 +248,12 @@ mod tests {
         let (proxy, command) = console("ok {\"games\":1,\"channel\":11}\n").await;
         proxy.return_departed("12345678-1234-5678-9012-345678901234").await.unwrap();
         assert_eq!(command.await.unwrap(), "menu-departed 12345678-1234-5678-9012-345678901234\n");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_menu_load_requests_recovery_for_the_verified_profile() {
+        let (proxy, command) = console("ok {\"channel\":11}\n").await;
+        proxy.recover_menu("12345678-1234-5678-9012-345678901234").await.unwrap();
+        assert_eq!(command.await.unwrap(), "menu-recover 12345678-1234-5678-9012-345678901234\n");
     }
 }

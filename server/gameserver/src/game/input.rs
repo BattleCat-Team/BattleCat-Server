@@ -10,7 +10,7 @@ use crate::wire::compact::{movement as compact, native};
 use crate::wire::{Id, IdTable, Reader, Writer, varint};
 
 use super::actions::{BasicAction, DashAction, Echo, EquipRequest, FactionRequest, ImpactRequest, NavigationAction, ThrowRequest, WeaponAction,
-    SkillCooldownAction, skip_skill_deploy};
+    SkillCooldownAction, skip_skill_deploy, skip_weapon_drop};
 
 mod history;
 pub use history::History;
@@ -112,6 +112,7 @@ fn read_action(build: &Build, r: &mut Reader, index: u16, player: Id, input: Che
         _ if Some(index) == actions.dash => batch.dashes.push(DashAction::read(r, player, codec)?),
         _ if Some(index) == actions.skill_cooldown => batch.skill_cooldowns.push(SkillCooldownAction::read(r, player, codec)?),
         _ if Some(index) == actions.skill_deploy => skip_skill_deploy(r, player, codec)?,
+        _ if Some(index) == actions.weapon_drop => skip_weapon_drop(r, player, codec)?,
         _ => bail!("unsupported input action registry entry {index}"),
     }
     Ok(())
@@ -568,7 +569,7 @@ fn relayed_action(build: &Build, r: &mut Reader, index: u16, player: Id, input: 
 fn relayable_equip(build: &Build, request: &EquipRequest) -> bool {
     #[cfg(test)]
     if request.item.high >= crate::wire::RECORDED { return true; }
-    if request.c4_swap { return false; }
+    if request.c4_swap || request.action == 2 { return false; }
     match content::get().ability(request.item_type) {
         Some(ability) => build.ability_mechanics.contains(&request.item_type) && ability.mechanic.is_some()
             && !(request.action == 0 && matches!(ability.mechanic, Some(content::Mechanic::ThrownScript(_)))),
@@ -894,6 +895,36 @@ mod tests {
         assert_eq!(action.operation, 1);
         let relayed = relay(build, &frame.body, LOCAL_PLAYER, latest, 40, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap();
         assert!(relayed.records.iter().all(|record| record.actions.as_ref().unwrap().is_empty()));
+    }
+
+    #[test]
+    fn weapon_drop_after_swap_is_decoded_and_keeps_bundled_equip_and_weapon_actions() {
+        let build = season3();
+        // Live S3 captures right after a ground weapon swap: registry entry 6 (weapon drop)
+        // followed in the same record by entry 7 (unequip action 2, flags 3) and entry 12 (weapon action).
+        for (hex, previous, expected_item) in [
+            ("aa02029c890b0142e32801fc48000000bd0803060504808080801001808080801083808080c001ce88e5c4d2a1cdc0e3573b44\
+              07060204808080801001808080801083808080c0018c9199e29da1cc01a58dfff685f6c8e66a00000000010001000022040002\
+              0000000300ff0c07808080801001808080801083808080c0018c9199e29da1cc01a58dfff685f6c8e66a00000000140080",
+             1094, "0000000C000000030000000100000000"),
+            ("a20202b8e7030140cb2e01d29c0803066404808080801001808080801091808080c00187d9e243fcb6f43f5ca6cf43\
+              07650204808080801001808080801091808080c001f5b0fdf2fafe8404a5e192f285f6c8e66a00000000010001000022040002\
+              0400000300ff0c66808080801001808080801091808080c001f5b0fdf2fafe8404a5e192f285f6c8e66a00000004140080",
+             2000, "0000000C000000110000000100000000"),
+        ] {
+            let frame = crate::wire::hex::decode(hex).unwrap();
+            let message = Message::parse(&frame).unwrap();
+            let latest = Some(Checkpoint { sequence: previous, clock: 0 });
+            let batch = decode(build, &message.body, LOCAL_PLAYER, latest).unwrap();
+            assert_eq!(batch.equip_requests.len(), 1);
+            assert_eq!(batch.equip_requests[0].action, 2);
+            assert_eq!(batch.weapon_actions.len(), 1);
+            assert_eq!(batch.equip_requests[0].item, Id::from_guid(expected_item).unwrap());
+            let relayed = relay(build, &message.body, LOCAL_PLAYER, latest, 100, &mut None, RelayOrigin::sender([0.; 3])).unwrap().unwrap();
+            let indices: Vec<u16> = relayed.records.iter().flat_map(|r| r.actions.iter().flatten()).map(|(i, _)| *i).collect();
+            assert_eq!(indices, vec![build.actions.weapon],
+                "entry 6 and unequip action 2 stay with their owner while the weapon action still relays");
+        }
     }
 
     #[test]

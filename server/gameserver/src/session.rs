@@ -67,8 +67,18 @@ const RUNTIME_STREAM_ANNOUNCEMENT: [u8; 1] = [0x80];
 
 /// A client that is still here this long after it was told to leave gets its assignment anyway.
 const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a menu world may stay without ClientPlayerReady before assuming a 0% streaming deadlock.
+const DEFAULT_MENU_LOAD_TIMEOUT: Duration = Duration::from_secs(28);
 /// Native `Finished`: the client leaves because the match is over.
 const EXIT_FINISHED: i32 = 2;
+
+fn menu_load_timeout() -> Option<Duration> {
+    match std::env::var("XD_MENU_LOAD_TIMEOUT_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(0) => None,
+        Some(ms) => Some(Duration::from_millis(ms.clamp(1000, 300_000))),
+        None => Some(DEFAULT_MENU_LOAD_TIMEOUT),
+    }
+}
 
 /// A player's place in a match, released when the session ends.
 struct Lease {
@@ -86,12 +96,17 @@ fn stream_lz4_enabled() -> bool {
 pub async fn run(connection: quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: Arc<Server>) {
     let conn = connection.stable_id();
     let mut lease = None;
-    if let Err(error) = serve(&connection, datagrams, build, &server, &mut lease).await {
+    let mut menu_recovery = None;
+    if let Err(error) = serve(&connection, datagrams, build, &server, &mut lease, &mut menu_recovery).await {
         server.log.event("session-ended", json!({"conn": conn, "reason": format!("{error:#}")}));
     }
     server.sessions.unregister(conn);
     server.log.event("net-path-total", path_report(conn, &quinn::ConnectionStats::default(), &connection.stats()));
     connection.close(0u32.into(), b"session ended");
+    if let Some((profile, recover)) = menu_recovery && *recover.borrow()
+        && let Err(error) = server.proxy.recover_menu(&profile).await {
+        server.log.event("menu-load-recovery-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
+    }
     let Some(Lease { game_session, id, profile, departing }) = lease else { return };
     if *departing.borrow() && let Err(error) = server.proxy.return_departed(&profile).await {
         server.log.event("match-menu-return-failed", json!({"conn": conn, "reason": format!("{error:#}")}));
@@ -120,7 +135,7 @@ fn path_report(conn: usize, before: &quinn::ConnectionStats, now: &quinn::Connec
 }
 
 async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, build: &'static Build, server: &Arc<Server>,
-    lease: &mut Option<Lease>) -> anyhow::Result<()> {
+    lease: &mut Option<Lease>, menu_recovery: &mut Option<(String, tokio::sync::watch::Sender<bool>)>) -> anyhow::Result<()> {
     let (config, log) = (&server.config, &server.log);
     let conn = connection.stable_id();
     let mut game_stream = GameStream::open(connection, log.clone()).await?;
@@ -137,6 +152,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     let session = verified.session_id;
     let game_session = verified.game_session_id;
     let profile = admission.player.profile.clone();
+    let player_name = admission.player.name.clone();
     server.backend.check_session(&session, &profile, &build.app_build_id).await?;
     let progression = server.backend.progression(&profile, &build.app_build_id).await?;
     let mut player = server.backend.player(&profile, &build.app_build_id).await?;
@@ -184,8 +200,8 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
     }
     server.sessions.register(conn, admin::Session { instance, ..admin_session });
     let mut tasks = tokio::task::JoinSet::new();
-    let (progress, mut phases) = tokio::sync::watch::channel("loading");
-    let mut progress = (plan.is_some() || world.kind == WorldKind::Practice).then_some(progress);
+    let (progress, phases) = tokio::sync::watch::channel("loading");
+    let mut progress = Some(progress);
     if world.kind != WorldKind::Menu {
         // Hits are rewound by the connection's round trip.
         let (connection, log) = (connection.clone(), log.clone());
@@ -231,6 +247,7 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
         let (game_session, id) = (game_session.clone(), id.clone());
         let proxy = server.proxy.clone();
         let log = log.clone();
+        let mut phases = phases.clone();
         tasks.spawn(async move {
             let mut checks = tokio::time::interval(Duration::from_secs(20));
             loop {
@@ -248,6 +265,27 @@ async fn serve(connection: &quinn::Connection, datagrams: Receiver<Vec<u8>>, bui
         });
     }
     if world.kind == WorldKind::Menu {
+        if build.events.change_server.is_some() && let Some(timeout) = menu_load_timeout() {
+            let recover = tokio::sync::watch::Sender::new(false);
+            *menu_recovery = Some((profile.clone(), recover.clone()));
+            let (mut phases, instance_inputs, connection, log) = (phases.clone(), instance_inputs.clone(), connection.clone(), log.clone());
+            let player_name = player_name.clone();
+            tasks.spawn(async move {
+                let loaded = tokio::time::timeout(timeout, async {
+                    phases.wait_for(|phase| *phase != "loading").await.is_ok()
+                }).await;
+                if loaded.is_err() && *phases.borrow() == "loading" {
+                    log.event("menu-load-stuck-recovering", json!({"conn": conn, "player": player_name, "waitedMs": timeout.as_millis() as u64}));
+                    recover.send_replace(true);
+                    let _ = instance_inputs.send(instance::Input::RecoverMenu { conn }).await;
+                    tokio::time::sleep(DEPARTURE_TIMEOUT).await;
+                    if *phases.borrow() == "loading" {
+                        connection.close(2u32.into(), b"menu load recovery");
+                    }
+                }
+                std::future::pending::<()>().await;
+            });
+        }
         let (server, game_session, instance_inputs) = (server.clone(), game_session.clone(), instance_inputs.clone());
         tasks.spawn(async move {
             while let Err(error) = server.proxy.watch_lobby(&game_session, build, conn, instance_inputs.clone()).await {
@@ -567,7 +605,7 @@ async fn write_events(conn: usize, mut send: quinn::SendStream, mut queue: Recei
                 log.event("sent-event", json!({"conn": conn, "name": name, "hex": hex::encode(&frames)}));
             }
             let phase = match name {
-                "match-enter-world" => Some("ready"),
+                "enter-world" | "match-enter-world" => Some("ready"),
                 "match-in-game" => Some("playing"),
                 "practice-session-ended" => Some("ended"),
                 _ => None,

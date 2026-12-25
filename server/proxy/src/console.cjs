@@ -1,7 +1,7 @@
 "use strict";
 // Loopback menu console: replies are `ok <json>` or `error <message>`.
 const net = require("node:net");
-const { returnToMenu } = require("./services/group.cjs");
+const { returnToMenu, recoverMenu } = require("./services/group.cjs");
 
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
@@ -19,6 +19,7 @@ const HELP = [
   "match-stop <match>: returns its players to the menu",
   "match-cancel <lobby>: ends a waiting lobby and cancels its players' searches",
   "menu <profile>: sends the player from their Practice world back to the menu",
+  "menu-recover <profile>: re-assigns the menu after a stuck 0% menu load",
   "menu-party <gameSession> <profile>: returns the admitted party leader and their match teammates to the menu",
   "admit <authentication> <profile> <appBuildId>: verifies a game-server join and returns its backend session",
 ];
@@ -107,6 +108,13 @@ function createCommands({ state, settings, log }) {
       return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform,
         match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
     }
+    if (verb === "menu-recover" && args.length === 1) {
+      const result = recoverMenu(args[0], { matchKey: settings.matchKey, matches: state.matches,
+        groupChannels: state.groupChannels, gameServer: settings.gameServer, playerParty: state.matchmaking?.playerParty,
+        delayMs: settings.menuReturnDelayMs });
+      log("console-menu-recover", { profile: args[0], ...result });
+      return result;
+    }
     if ((["menu", "menu-departed"].includes(verb) && args.length === 1) || (verb === "menu-party" && args.length === 2)) {
       const profile = args.at(-1);
       if (verb === "menu-party" && state.matches.get(args[0])?.profile !== profile)
@@ -114,7 +122,7 @@ function createCommands({ state, settings, log }) {
       const party = verb === "menu-party" ? state.allocations.returnParty(args[0]) : null;
       const result = party ?? returnToMenu(profile, { matchKey: settings.matchKey, matches: state.matches,
         groupChannels: state.groupChannels, gameServer: settings.gameServer, playerParty: state.matchmaking?.playerParty,
-        delayMs: verb === "menu-departed" ? settings.groupTokenDelayMs : 0 });
+        delayMs: verb === "menu-departed" ? settings.menuReturnDelayMs : 0 });
       log("console-menu", { profile, ...result });
       return result;
     }

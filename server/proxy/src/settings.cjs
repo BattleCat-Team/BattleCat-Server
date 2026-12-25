@@ -71,6 +71,9 @@ function loadSettings(env = process.env) {
     /// Hold the group play token in BC_WaitForModeStage so level_frontend streaming completes
     /// before BC_SwitchGameServerStage requests the next world load (see services/group.cjs).
     groupTokenDelayMs: integer(env, "XD_GROUP_TOKEN_RESPONSE_DELAY_MS", 0, 0, 15000),
+    /// Post-match return settle delay before pushing the menu play token (unloading a gameplay map
+    /// takes longer than initial boot or leaving the menu).
+    menuReturnDelayMs: integer(env, "XD_MENU_RETURN_DELAY_MS", env.XD_GROUP_TOKEN_RESPONSE_DELAY_MS ?? 0, 0, 20000),
     // A Practice assignment lives as long as the Practice world it names.
     practiceSessionMs: integer(env, "XD_GAMESERVER_PRACTICE_SESSION_MINUTES", 60, 1, 1440) * 60000,
     votingMs: integer(env, "XD_MATCH_VOTING_SECONDS", 25, 5, 120) * 1000,

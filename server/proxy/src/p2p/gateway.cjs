@@ -207,6 +207,10 @@ class Gateway {
       this.place(peer, args[0], { own: true, match: true });
       return this.run(`${verb} ${args[0]}`);
     }
+    if (verb === "menu-recover" && args.length === 1) {
+      this.place(peer, args[0], { own: true });
+      return this.run(`menu-recover ${args[0]}`);
+    }
     if (verb === "menu-party" && args.length === 2) {
       const admission = this.admission(peer, args[0]);
       if (admission.profile !== args[1]) throw Error("This player is not in a world on this PC");

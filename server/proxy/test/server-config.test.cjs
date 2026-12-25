@@ -211,8 +211,13 @@ test("group play-token delay holds BC_WaitForModeStage for frontend streaming in
   const env = sessionEnvironment(os.tmpdir(), {});
   const key = { XD_MATCHMAKING_KEY: "00".repeat(32) };
   assert.equal(env.XD_GROUP_TOKEN_RESPONSE_DELAY_MS, "3500");
+  assert.equal(env.XD_MENU_RETURN_DELAY_MS, "7000");
   assert.equal(env.XD_GAMESERVER_RUNTIME_DELAY_MS, "250");
   assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "3500" }).groupTokenDelayMs, 3500);
+  assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "3500" }).menuReturnDelayMs, 3500);
+  assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "3500", XD_MENU_RETURN_DELAY_MS: "7000" }).menuReturnDelayMs, 7000);
   assert.equal(loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "15000" }).groupTokenDelayMs, 15000);
+  assert.equal(loadSettings({ ...key, XD_MENU_RETURN_DELAY_MS: "20000" }).menuReturnDelayMs, 20000);
   assert.throws(() => loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "15001" }));
+  assert.throws(() => loadSettings({ ...key, XD_MENU_RETURN_DELAY_MS: "20001" }));
 });

@@ -241,6 +241,7 @@ function handleGroup(opcode, body, channel, issuedTokens, {
   const party = (match ? match.partyGuid : returning ? sharedPartyGuid(channel.groupSession, playerParty) : undefined)
     ?? body.subarray(0, 16);
   const response = serverPlayTokenResponse(body, party, gameServer, match, menuTicket);
+  if (!match) channel.groupSession.menuTokenSeq = (channel.groupSession.menuTokenSeq ?? 0) + 1;
   return { event: "group-server-play-token-replied", fields: { ...fields, bytes: response.length }, response };
 }
 
@@ -307,14 +308,52 @@ function returnToMenu(profile, options) {
   const { games, channel, response } = prepareMenuReturn(profile, options);
   for (const game of games) options.matches.delete(game);
   // A game that has already left its world may still be loading the frontend, as after `groupTokenDelayMs`.
-  if (options.delayMs) setTimeout(() => pushMenuReturn(channel, response), options.delayMs);
-  else pushMenuReturn(channel, response);
+  if (options.delayMs) {
+    const tokenSeq = channel.groupSession.menuTokenSeq ?? 0;
+    channel.groupSession.menuReturnUntil = Date.now() + options.delayMs + MENU_RETURN_WINDOW_MS;
+    setTimeout(() => {
+      if ((channel.groupSession.menuTokenSeq ?? 0) !== tokenSeq) return;
+      pushMenuReturn(channel, response);
+    }, options.delayMs);
+  } else {
+    pushMenuReturn(channel, response);
+  }
   return { games: games.length, channel: channel.channel };
 }
 
 function pushMenuReturn(channel, response) {
   channel.groupSession.menuReturnUntil = Date.now() + MENU_RETURN_WINDOW_MS;
+  channel.groupSession.menuTokenSeq = (channel.groupSession.menuTokenSeq ?? 0) + 1;
   channel.push(response);
+}
+
+/// Re-issues a menu play token for a player whose menu world load stalled at 0% (superseded
+/// level_frontend streaming) and left via changeServer to reload level_frontend cleanly.
+function recoverMenu(profile, { matchKey, matches, groupChannels, gameServer = DEFAULT_GAME_SERVER, playerParty, delayMs = 0 }) {
+  const now = Date.now();
+  if ([...matches.values()].some((match) => match.profile === profile && match.expires > now))
+    throw Error("The player has an active match assignment");
+  const channel = [...groupChannels]
+    .filter((opened) => opened.playTokenRequest && opened.groupSession.expires > now &&
+      opened.groupSession.claims.profileId === profile).at(-1);
+  if (!channel) throw Error("The player has no group channel to receive the menu");
+  const request = channel.playTokenRequest;
+  const menuTicket = matchKey
+    ? issueTicket(matchKey, "menu", channel.groupSession.claims.appBuildId, channel.groupToken, ticketPlayer(channel.groupSession.claims))
+    : undefined;
+  const party = sharedPartyGuid(channel.groupSession, playerParty) ?? request.subarray(0, 16);
+  const response = serverPlayTokenResponse(request, party, resolveGameServer(gameServer, channel.groupSession), undefined, menuTicket);
+  if (delayMs) {
+    const tokenSeq = channel.groupSession.menuTokenSeq ?? 0;
+    channel.groupSession.menuReturnUntil = now + delayMs + MENU_RETURN_WINDOW_MS;
+    setTimeout(() => {
+      if ((channel.groupSession.menuTokenSeq ?? 0) !== tokenSeq) return;
+      pushMenuReturn(channel, response);
+    }, delayMs);
+  } else {
+    pushMenuReturn(channel, response);
+  }
+  return { channel: channel.channel };
 }
 
 module.exports = {
@@ -322,6 +361,7 @@ module.exports = {
   returnToMenu,
   prepareMenuReturn,
   pushMenuReturn,
+  recoverMenu,
   playerHandoff,
   scheduleGroupRequest,
   serverPlayTokenResponse,
