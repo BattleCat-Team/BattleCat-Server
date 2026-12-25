@@ -309,8 +309,6 @@ class MatchAllocations {
     }
     if (party && !this.matchmaking.partyIsCurrent(party.id, party.groupId, party.revision, record.build))
       return null;
-    // Someone who returns to a match they left gets a new place in it; reports must not reach the old one.
-    record.players = record.players.filter(p => !profiles.has(p.profile));
     for (const { member, value } of pending) {
       // Remove any prior left/failed record for this player so report() does not match the stale entry.
       record.players = record.players.filter(p => p.gameSession !== member.gameSession && p.profile !== member.profile);
