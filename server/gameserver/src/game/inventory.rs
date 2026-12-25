@@ -157,6 +157,14 @@ impl Inventory {
         frames
     }
 
+    fn draw_selected(&mut self, build: &Build, agent: Id, ids: &IdTable) -> Vec<u8> {
+        let Some(weapon) = &self.weapons[self.selected_weapon] else { return Vec::new() };
+        let route = Route { codec: build.codec, delimiter: build.events.inventory_equip, agent };
+        let frame = equip_item(route, self.next_sequence, &weapon.item, &weapon.modifiers, EQUIP_WEAPON, ids);
+        self.next_sequence += 1;
+        frame
+    }
+
     /// Removes every item but the outfit, for a soldier that plays a cutscene. Each weapon-type item gets an
     /// animation layer, which in a cutscene reads the item's weapon state without checking that it is loaded: the
     /// client loads only the drawn weapon's, and that one too late when its streaming is behind. Season 2 keeps the
@@ -286,14 +294,11 @@ impl Inventory {
             frames.extend(events::announce(build, ids, &[sidearm.item_type, sidearm.instance]));
             frames.extend(add_item(add, self.sequence(), &sidearm, &[], u16::try_from(SIGNATURE_SLOT).expect("signature slot"), ids));
             frames.extend(equip_item(equip, self.sequence(), &sidearm, &[], EQUIP_WEAPON, ids));
-            if self.weapons[self.selected_weapon].is_some() {
-                let sequence = self.sequence();
-                let selected = self.weapons[self.selected_weapon].as_ref().expect("checked");
-                frames.extend(equip_item(equip, sequence, &selected.item, &selected.modifiers, EQUIP_WEAPON, ids));
-            }
             frames.extend(ammo_snapshot(build, agent, &[(sidearm.instance, ammo)], ids));
             self.granted_sidearm = Some(sidearm);
         }
+        // The player may hold the sidearm or a replaced skill's weapon (the M79), whose removal would empty their hands.
+        if self.granted_sidearm.is_some() || self.skills.is_some() { frames.extend(self.draw_selected(build, agent, ids)); }
         if let Some(old) = old_sidearm {
             frames.extend(destroy_item(build.codec, destroy, agent, self.sequence(), old.instance, ids));
         }
@@ -1447,6 +1452,14 @@ mod tests {
         }).collect();
         assert_eq!(destroyed, [ability_item, ultimate_item].map(|item| u64::from(ids.index(item).unwrap())));
         assert!(!inventory.grant_skills(season3(), LOCAL_PLAYER, drone, flamethrower, &mut ids).is_empty());
+
+        // A weapon the player holds meanwhile may be the replaced skill (M79), so the selected weapon is drawn before
+        // the old skills go.
+        inventory.grant(season3(), LOCAL_PLAYER, &preset(ASSAULT), &mut ids).unwrap();
+        let events = &season3().events;
+        let changed = opcodes(&inventory.grant_skills(season3(), LOCAL_PLAYER, barrier, tankshield, &mut ids));
+        let first_removal = changed.iter().position(|&opcode| opcode == events.inventory_destroy).unwrap();
+        assert_eq!(changed[..first_removal].iter().filter(|&&opcode| opcode == events.inventory_equip).count(), 3);
     }
 
     #[test]
