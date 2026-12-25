@@ -130,3 +130,23 @@ test("P2P bootstrap-ticket skips Dedicated queue, respects Maintenance Mode (0),
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Maintenance Mode (0) blocks players with prior active sessions or reservations unless bypass is true", () => {
+  const active = new Set(["prior-player"]);
+  const q = createQueueService({ maxPlayers: 10, activeProfiles: () => active });
+
+  // Before maintenance: prior-player and reserved-player are admitted.
+  assert.equal(q.admit("prior-player").allowed, true);
+  assert.equal(q.admit("reserved-player").allowed, true);
+
+  // Switching to Maintenance Mode clears prior reservations and ignores activeGameProfiles.
+  q.setLimit(0);
+  assert.equal(q.admit("prior-player").allowed, false);
+  assert.equal(q.admit("reserved-player").allowed, false);
+  assert.equal(q.join("prior-player").status, "queued");
+  assert.equal(q.status("prior-player").status, "queued");
+
+  // Explicit staff bypass still works and grants a follow-up reservation for game-ticket refresh.
+  assert.equal(q.admit("staff-user", { bypass: true }).allowed, true);
+  assert.equal(q.admit("staff-user").allowed, true);
+});

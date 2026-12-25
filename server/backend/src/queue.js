@@ -47,7 +47,7 @@ export function createQueueService({
     let { active, count } = occupied();
     const time = now();
     for (const userId of [...queue.keys()]) {
-      if (active.has(userId) || reservations.has(userId)) {
+      if ((limit !== 0 && active.has(userId)) || reservations.has(userId)) {
         queue.delete(userId);
         continue;
       }
@@ -61,7 +61,7 @@ export function createQueueService({
   function snapshot(userId) {
     promote();
     const { active, count } = occupied();
-    if (limit < 0 || active.has(userId) || reservations.has(userId)) {
+    if (limit < 0 || (limit !== 0 && active.has(userId)) || reservations.has(userId)) {
       return { status: "ready", position: 0, queueLength: queue.size, active: count, maxPlayers: Math.max(0, limit), pollMs: 3000 };
     }
     let position = 0;
@@ -83,6 +83,7 @@ export function createQueueService({
         throw new Error("MaxPlayers must be -1 (unlimited), 0 (maintenance), or 1 to 10000");
       }
       limit = parsed;
+      if (limit === 0) reservations.clear();
       promote();
       return this.stats();
     },
@@ -101,7 +102,7 @@ export function createQueueService({
         return { allowed: true };
       }
       const { active, count } = occupied();
-      if (active.has(userId) || reservations.has(userId)) {
+      if ((limit !== 0 && active.has(userId)) || reservations.has(userId)) {
         reservations.set(userId, now() + RESERVATION_MS);
         queue.delete(userId);
         return { allowed: true };
@@ -116,7 +117,7 @@ export function createQueueService({
       promote();
       const { active, count } = occupied();
       const time = now();
-      if (limit < 0 || active.has(userId) || reservations.has(userId)) {
+      if (limit < 0 || (limit !== 0 && active.has(userId)) || reservations.has(userId)) {
         if (limit >= 0) reservations.set(userId, time + RESERVATION_MS);
         queue.delete(userId);
         return snapshot(userId);
