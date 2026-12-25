@@ -13,7 +13,7 @@ impl Instance {
     pub(super) fn handle(&mut self, input: Input) {
         let conn = match input {
             Input::Lobby { conn, .. } | Input::Client { conn, .. } | Input::Choice { conn, .. } | Input::Admin { conn, .. }
-                | Input::Depart { conn } => conn,
+                | Input::Depart { conn } | Input::RecoverMenu { conn } => conn,
             Input::Join { member, outgoing, answer } => {
                 let conn = member.conn();
                 let result = self.join(*member, outgoing);
@@ -57,6 +57,8 @@ impl Instance {
             }
             Input::Choice { choice, .. } => Some(member.confirm(choice)),
             Input::Depart { .. } => crate::game::events::change_server(member.build, &member.ids).filter(|_| member.ready)
+                .map(|frames| ("change-server", frames)),
+            Input::RecoverMenu { .. } => crate::game::events::change_server(member.build, &member.ids).filter(|_| !member.ready)
                 .map(|frames| ("change-server", frames)),
             Input::Admin { command, answer, .. } => {
                 let (result, frames) = match member.admin(&command, member.server_clock()) {

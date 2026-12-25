@@ -103,7 +103,8 @@ function serveMain(socket, context) {
       return;
     }
     if (opened.name === "group") {
-      const delayMs = opcode === 42 ? settings.groupTokenDelayMs : 0;
+      const returning = opened.groupSession?.menuReturnUntil > Date.now();
+      const delayMs = opcode === 42 ? (returning ? settings.menuReturnDelayMs : settings.groupTokenDelayMs) : 0;
       scheduleGroupRequest(opcode, body, opened, tokens,
         () => ({ matchKey: settings.matchKey, gameServer: settings.gameServer, assignments,
           matches: state.matches, playerParty: state.matchmaking?.playerParty }), {

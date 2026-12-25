@@ -48,14 +48,20 @@ impl History {
     }
 
     pub(super) fn state(&self, sequence: i32) -> Option<[Vec<u8>; 6]> {
-        self.resolve(self.records.get(&sequence)?)
+        self.resolve_with_fallback(self.records.get(&sequence)?, true)
     }
 
     fn resolve(&self, record: &Delta) -> Option<[Vec<u8>; 6]> {
+        self.resolve_with_fallback(record, false)
+    }
+
+    fn resolve_with_fallback(&self, record: &Delta, fallback: bool) -> Option<[Vec<u8>; 6]> {
         let mut parts = record.parts.clone();
         let mut base = record.base;
         while parts.iter().any(Option::is_none) {
-            let earlier = self.records.get(&base?)?;
+            let target = base?;
+            let earlier = self.records.get(&target)
+                .or_else(|| fallback.then(|| self.records.range(..target).next_back().map(|(_, record)| record)).flatten())?;
             for (part, inherited) in parts.iter_mut().zip(&earlier.parts) {
                 if part.is_none() { *part = inherited.clone(); }
             }
@@ -118,5 +124,26 @@ mod tests {
         assert_eq!(history.records.len(), RECORD_LIMIT);
         assert!(!history.records.contains_key(&full.sequence));
         assert_eq!(history.state(last).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_missing_intermediate_record_falls_back_to_the_nearest_earlier_state() {
+        let full = captured().states.remove(0);
+        let mut history = History::default();
+        history.observe(&Batch { states: vec![full.clone()], ..Batch::default() });
+        let expected = history.state(full.sequence).unwrap();
+        // Record full.sequence + 1 is lost/rejected; full.sequence + 2 deltas against it with a new position.
+        let mut after_gap = Delta {
+            sequence: full.sequence + 2,
+            base: Some(full.sequence + 1),
+            parts: std::array::from_fn(|_| None),
+        };
+        let moved = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        after_gap.parts[2] = Some(moved.clone());
+        history.observe(&Batch { states: vec![after_gap], ..Batch::default() });
+        let resolved = history.state(full.sequence + 2).unwrap();
+        assert_eq!(resolved[2], moved, "fresh fields come from the newer record");
+        assert_eq!(resolved[0], expected[0], "missing base falls back to the nearest earlier state");
+        assert_eq!(resolved[5], expected[5]);
     }
 }

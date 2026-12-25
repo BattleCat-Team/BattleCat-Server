@@ -388,7 +388,7 @@ fn write_field(w: &mut Writer, field: Field) {
 /// The item is the client's current description, including modifier socket indices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EquipRequest {
-    /// 0 draws a weapon or equips armor; 3 puts a thrown item away.
+    /// 0 draws a weapon or equips armor; 2 unequips a swapped-out weapon; 3 puts a thrown item away.
     /// C4 swaps leave this field uninitialized; `c4_swap` identifies those requests.
     pub action: i32,
     pub c4_swap: bool,
@@ -409,7 +409,7 @@ impl EquipRequest {
         ensure!(f.id()? == player, "equip action targets a different player");
         let (item, item_type) = read_item_base(&mut f)?;
         // The native C4 swap constructor leaves the action field uninitialized.
-        ensure!(matches!(action, 0 | 3) || matches!(item_type, crate::content::C4 | crate::content::C4_DETONATOR), "unsupported equip action type {action}");
+        ensure!(matches!(action, 0 | 2 | 3) || matches!(item_type, crate::content::C4 | crate::content::C4_DETONATOR), "unsupported equip action type {action}");
         f.int()?; // Item category flags, computed by the client's inventory.
         let slot = f.int()?;
         read_modifiers(&mut f, 0)?;
@@ -420,7 +420,7 @@ impl EquipRequest {
         let flags_field = f.fields.len();
         let flags = f.uint()?;
         let c4_swap = flags == 2 && slot == 5 && matches!(item_type, crate::content::C4 | crate::content::C4_DETONATOR);
-        ensure!(c4_swap || flags == 1 && matches!(action, 0 | 3), "unsupported equip request flags or action");
+        ensure!(c4_swap || flags == 1 && matches!(action, 0 | 3) || action == 2 && matches!(flags, 1 | 3), "unsupported equip request flags or action");
         f.ids()?;
         let counter = f.byte()?;
         Ok(Self { action, c4_swap, item, item_type, slot, counter, echo: Echo { sequence, fields: f.fields }, flags_field })
@@ -581,6 +581,20 @@ pub fn skip_skill_deploy(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Re
     f.int()?;
     f.boolean()?;
     f.boolean()?;
+    Ok(())
+}
+
+/// S3's ground weapon-drop action (registry 6, serializer `2247290`, payload `2249dd0`), queued on
+/// the client right after a ground weapon swap alongside the new weapon's equip and weapon actions.
+/// The swap event already updates both the server's loot piles and observers' appearance.
+pub fn skip_weapon_drop(r: &mut Reader, player: Id, codec: Codec) -> anyhow::Result<()> {
+    let mut f = Recorder::new(r, codec);
+    f.base(player)?;
+    f.int()?; // Action kind (+64, live swaps send 2).
+    let owner = f.id()?;
+    ensure!(owner == player || owner == Id::NULL, "weapon drop targets a different player");
+    f.id()?; // Swapped/dropped weapon item instance.
+    f.vec3()?; // World drop position.
     Ok(())
 }
 

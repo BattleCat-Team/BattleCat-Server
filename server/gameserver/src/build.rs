@@ -289,6 +289,9 @@ pub struct Actions {
     /// S3 dash-to-target action (DashToTarget skill node); absent in S2.
     #[serde(default)]
     pub dash: Option<u16>,
+    /// S3 ground weapon-drop action sent on weapon swaps (registry 6, serializer `2247290`).
+    #[serde(default)]
+    pub weapon_drop: Option<u16>,
 }
 
 /// Counts that differ between builds of the same codec family.

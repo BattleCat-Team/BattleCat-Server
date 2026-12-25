@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   handleGroup,
   returnToMenu,
+  recoverMenu,
   scheduleGroupRequest,
   serverPlayTokenResponse,
   gameServerEndpoint,
@@ -339,6 +340,49 @@ test("a menu command without a receiving channel or build endpoint preserves Pra
   assert.throws(() => returnToMenu("local-player", { matches, groupChannels: new Set([channel]),
     gameServer: () => { throw Error("No game server for client build"); } }), /No game server/);
   assert.equal(matches.get("local-game"), match);
+});
+
+test("recoverMenu re-issues a delayed menu token only when no active match assignment exists", (t) => {
+  const profile = "recover-player";
+  const request = Buffer.alloc(32, 0x22);
+  const endpoint = { address: "127.0.0.1", port: 20003, connectionType: 1 };
+  const pushed = [];
+  const channel = {
+    channel: 9,
+    playTokenRequest: request,
+    groupToken: "tok",
+    groupSession: { expires: Date.now() + 60000, claims: { profileId: profile, gameSessionId: "g1", appBuildId: "main_1963" } },
+    push: (response) => pushed.push(response),
+  };
+  const matches = new Map([["g1", { profile, expires: Date.now() + 60000 }]]);
+  assert.throws(() => recoverMenu(profile, { matches, groupChannels: new Set([channel]), gameServer: endpoint }), /active match/);
+  matches.clear();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.deepEqual(recoverMenu(profile, { matches, groupChannels: new Set([channel]), gameServer: endpoint, delayMs: 7000 }), { channel: 9 });
+  t.mock.timers.tick(6999);
+  assert.equal(pushed.length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(pushed, [serverPlayTokenResponse(request, request.subarray(0, 16), endpoint)]);
+  t.mock.timers.reset();
+});
+
+test("delayed menu return skips pushing a duplicate token if a reopened group channel already delivered one", (t) => {
+  const profile = "dedup-player", game = "dedup-game";
+  const request = Buffer.alloc(32, 0x33);
+  const endpoint = { address: "127.0.0.1", port: 20003, connectionType: 1 };
+  const session = { expires: Date.now() + 60000, claims: { profileId: profile, gameSessionId: game, appBuildId: "main_1963" } };
+  const tokens = new Map([["tok", session]]);
+  const pushed = [];
+  const oldChannel = { channel: 6, playTokenRequest: request, groupToken: "tok", groupSession: session, push: (r) => pushed.push(r) };
+  const newChannel = { channel: 10, groupToken: "tok", groupSession: session };
+  const matches = new Map([[game, { profile, ticket: "match-ticket", instance: "match_1" }]]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  returnToMenu(profile, { matches, groupChannels: new Set([oldChannel]), gameServer: endpoint, delayMs: 7000 });
+  assert.ok(session.menuReturnUntil > Date.now(), "menuReturnUntil is armed immediately for reopened channels");
+  assert.ok(handleGroup(42, request, newChannel, tokens, { gameServer: endpoint, matches }).response);
+  t.mock.timers.tick(7000);
+  assert.equal(pushed.length, 0, "the delayed push is suppressed once the reopened channel answered");
+  t.mock.timers.reset();
 });
 
 test("reject unknown and expired session tokens", () => {
