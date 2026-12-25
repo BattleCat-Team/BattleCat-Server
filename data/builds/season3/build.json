@@ -169,7 +169,7 @@
     "8": 115
   },
   "factionBurnMitigation": { "0": 0.3 },
-  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000, "talent": "271647AA61FB81410009788458411A87" } },
+  "incendiaryRounds": { "0": { "damage": 2, "tickMs": 1000, "burnMs": 4000, "talent": "271647AA61FB81410009788458411A87", "ranges": [-0.05, -0.05, 0] } },
   "turretAcquireMetadata": 78,
   "adsDestroyedGadgetMetadata": 66,
   "flashShieldWaitNode": 45690,

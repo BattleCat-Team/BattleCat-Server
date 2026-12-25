@@ -698,7 +698,7 @@ impl Gameplay {
         // This client already predicted its shots and reload transitions.
         // Confirm the input and authoritative ammo without replaying its effects.
         player.weapon = Some(action.echo.sequence);
-        bonus.add(player.power_up_weapon);
+        bonus.add(player.weapon_bonus(build));
         let after = player.inventory.weapon(action.item).unwrap().0;
         let health_fed = skill.is_some_and(|skill| skill.health_ammo().is_some());
         // Health-fed weapons report hit rays without consuming clip ammunition.
@@ -1399,6 +1399,36 @@ mod tests {
             let shots = game.take_shots();
             assert_eq!(shots.len(), usize::from(died != Some(499)), "died at {died:?}");
             assert_eq!(shots.first().and_then(|shot| shot.late), late);
+        }
+    }
+
+    /// Incendiary Rounds shorten the short and medium range by 5%, for a client's shots and for a bot's weapon.
+    #[test]
+    fn cleaners_hit_for_less_just_inside_a_range_band() {
+        use super::super::practice_targets;
+        let build = season3();
+        let body = Message::parse(&fixture!("season3-m4a1-shot-input")).unwrap().body;
+        let shot = input::decode(build, &body, LOCAL_PLAYER, None).unwrap().weapon_actions[0].clone();
+        let assault = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
+        let preset = content::get().loadout(assault).unwrap();
+        let bare = content::Loadout { primary: content::LoadoutWeapon { modifiers: Vec::new(), ..preset.primary.clone() }, ..preset.clone() };
+        // The M4A1 deals 18 up to 38 m, 16 up to 50 m and 14 up to 300 m.
+        for (faction, damage) in [(0, [18., 16., 16., 14., 14.]), (8, [18., 18., 16., 16., 14.])] {
+            let mut table = ids();
+            let mut game = Gameplay::default();
+            game.on_player_ready(build, &table, 0).unwrap();
+            game.on_loadout(build, assault.into(), &mut table).unwrap().unwrap();
+            game.player.applied = Some(Applied { faction, ability: Id::NULL, character: None });
+            game.player.inventory = Inventory::starting_at(shot.item.low);
+            game.player.inventory.grant(build, LOCAL_PLAYER, &bare, &mut table).unwrap();
+            let held = crate::game::bots::held_weapon(build, &game.player, 1000).unwrap();
+            game.on_input(build, &body, &mut table, 1000).unwrap();
+            let shots = game.take_shots();
+            for bonus in [shots[0].bonus, held.bonus] {
+                let dealt = [36., 37., 47., 49., 299.].map(|range|
+                    practice_targets::damage(&build.combat.weapons[&shot.item_type], bonus, range, content::TargetPart::Body));
+                assert_eq!(dealt, damage, "faction {faction}");
+            }
         }
     }
 

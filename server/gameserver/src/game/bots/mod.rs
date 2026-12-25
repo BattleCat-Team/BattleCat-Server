@@ -6,6 +6,8 @@ mod brain;
 mod member;
 pub(super) use brain::cover_crossing;
 pub(super) use member::Scene;
+#[cfg(test)]
+pub(super) use member::held_weapon;
 pub(super) mod record;
 
 pub use brain::{Objective, Pickup, Post, Task};

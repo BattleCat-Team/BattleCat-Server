@@ -588,6 +588,15 @@ impl Player {
         self.applied.and_then(|applied| build.revved.get(&applied.faction)).map_or(0., |revved| revved.rpm(self.revved_kills, signature))
     }
 
+    /// What the player adds to every weapon in their hands: a power-up, and the Cleaners' shorter range.
+    pub(super) fn weapon_bonus(&self, build: &Build) -> crate::build::CombatBonus {
+        let mut bonus = self.power_up_weapon;
+        if let Some(incendiary) = self.applied.and_then(|applied| build.incendiary_rounds.get(&applied.faction)) {
+            bonus.add(crate::build::CombatBonus { ranges: incendiary.ranges, ..Default::default() });
+        }
+        bonus
+    }
+
     /// The announcer a client that just started hears until its player has a faction. Without one, the lines for a
     /// late join and for the time before the match are lost: the client looks each line up once, by announcer.
     pub fn first_announcer(&mut self, build: &Build, ids: &mut IdTable) -> Vec<u8> {

@@ -29,6 +29,8 @@ pub struct Incendiary {
     pub burn_ms: u64,
     /// Passive talent UID (`factionattribute_ApplyBurnOnShotsFired`) attributed for burn ticks and kills.
     pub talent: Id,
+    /// The passive's drawback, from the talent's `myBonusList`: change of the weapon's short, medium and long range.
+    pub ranges: [f32; 3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

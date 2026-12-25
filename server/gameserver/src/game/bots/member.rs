@@ -93,11 +93,11 @@ fn kit(build: &Build, gameplay: &super::super::gameplay::Gameplay, now: u64) -> 
 }
 
 /// The weapon in the bot's hands. A raised Flash Shield holds its 93R; the selected weapon comes back when it ends.
-fn held_weapon<'a>(build: &'a Build, player: &Player, now: u64) -> Option<brain::Held<'a>> {
+pub(in crate::game) fn held_weapon<'a>(build: &'a Build, player: &Player, now: u64) -> Option<brain::Held<'a>> {
     let held = player.abilities.flash_shield_active(now).then(|| player.inventory.sidearm_weapon()).flatten()
         .or_else(|| player.inventory.held_weapon())?;
     let mut bonus = player.inventory.weapon(held.item).map(|(_, bonus)| bonus).unwrap_or_default();
-    bonus.add(player.power_up_weapon);
+    bonus.add(player.weapon_bonus(build));
     Some(brain::Held { item: held.item, item_type: held.item_type, clip: held.ammo.clip, reserve: held.ammo.reserve, capacity: held.capacity,
         combat: build.combat.weapons.get(&held.item_type)?, bonus })
 }
