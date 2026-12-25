@@ -158,9 +158,11 @@ class Matchmaking {
       throw Error("All party members must use the same hosting mode");
     const lateJoined = this.onLateJoin?.(members, selected, party);
     if (lateJoined) return lateJoined;
-    let lobby = [...this.lobbies.values()].find(lobby => lobby.build === build &&
-      Boolean(lobby.p2p) === poolP2p &&
-      accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
+    let lobby = [...this.lobbies.values()]
+      .filter(lobby => lobby.build === build &&
+        Boolean(lobby.p2p) === poolP2p &&
+        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
+      .sort((a, b) => b.members.size - a.members.size)[0];
     if (!lobby) {
       const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
       if (!eligible.length) throw Error("The party does not fit the selected playlists");

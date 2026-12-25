@@ -65,6 +65,19 @@ test("client builds and incompatible selected modes never share lobbies", () => 
   assert.equal(maker.snapshot().lobbies[0].players.length, 2);
 });
 
+test("waiting matchmaking prefers the eligible lobby with the most real players", () => {
+  const { maker, join } = setup();
+  join(1, "main_1963", [0]);
+  join(2, "main_1963", [1]);
+  join(3, "main_1963", [1]);
+  const c4 = join(4, "main_1963", [0, 1]);
+  const lobbies = maker.snapshot().lobbies;
+  const full = lobbies.find(l => l.players.length === 3);
+  assert(full, "joiner picked the 2-player lobby over the 1-player lobby");
+  assert(full.players.some(p => p.profile === "profile-4"));
+  maker.leave(c4.channel);
+});
+
 test("multi-mode playlists share compatible waiting lobbies without forcing unwanted modes", () => {
   const { maker } = setup();
   const offered = hostPlaylists.forBuild("main_1963").filter(p => p.enabled && p.playable && p.screen !== 6);
