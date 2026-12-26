@@ -151,6 +151,18 @@ export function openAccountStore(directory) {
         profile_id TEXT PRIMARY KEY REFERENCES accounts(id),
         result_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS rewards_progress (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        track_id TEXT NOT NULL,
+        xp INTEGER NOT NULL CHECK (xp >= 0),
+        PRIMARY KEY (profile_id, track_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS rewards_granted (
+        profile_id TEXT NOT NULL REFERENCES accounts(id),
+        store_uid TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        PRIMARY KEY (profile_id, store_uid)
       ) STRICT;`);
     if (version === 1) {
       db.exec(`ALTER TABLE accounts ADD COLUMN kind TEXT NOT NULL DEFAULT 'account' CHECK (kind IN ('account', 'open'));
@@ -484,6 +496,43 @@ export function openAccountStore(directory) {
           for (const store of stores) revoke.run(profileId, store);
         });
       },
+      rewardsProgress: profileId => db.prepare("SELECT track_id, xp FROM rewards_progress WHERE profile_id = ?").all(profileId),
+      saveRewardsProgress(profileId, entries) {
+        transaction(() => {
+          const save = db.prepare(`INSERT INTO rewards_progress (profile_id, track_id, xp) VALUES (?, ?, ?)
+            ON CONFLICT (profile_id, track_id) DO UPDATE SET xp = excluded.xp`);
+          for (const [track, xp] of entries) save.run(profileId, track, xp);
+        });
+      },
+      rewardsGranted: profileId => db.prepare("SELECT store_uid, quantity FROM rewards_granted WHERE profile_id = ?").all(profileId),
+      /// Puts rewards in the inventory and remembers them. Stacking items add to the ones the player has.
+      grantRewards(profileId, grants) {
+        transaction(() => {
+          const own = db.prepare("INSERT OR IGNORE INTO inventory (profile_id, store_uid, quantity) VALUES (?, ?, 1)");
+          const stack = db.prepare(`INSERT INTO inventory (profile_id, store_uid, quantity) VALUES (?, ?, ?)
+            ON CONFLICT (profile_id, store_uid) DO UPDATE SET quantity = quantity + excluded.quantity`);
+          const remember = db.prepare(`INSERT INTO rewards_granted (profile_id, store_uid, quantity) VALUES (?, ?, ?)
+            ON CONFLICT (profile_id, store_uid) DO UPDATE SET quantity = quantity + excluded.quantity`);
+          for (const { store, stack: stacks, quantity } of grants) {
+            if (stacks) stack.run(profileId, store, quantity);
+            else own.run(profileId, store);
+            remember.run(profileId, store, quantity);
+          }
+        });
+      },
+      /// Rewards given before, from a copy of the player's data; the inventory has its own.
+      restoreRewardsGranted(profileId, entries) {
+        transaction(() => {
+          const save = db.prepare(`INSERT INTO rewards_granted (profile_id, store_uid, quantity) VALUES (?, ?, ?)
+            ON CONFLICT (profile_id, store_uid) DO UPDATE SET quantity = excluded.quantity`);
+          for (const [store, quantity] of entries) save.run(profileId, store, quantity);
+        });
+      },
+      deleteRewards(profileId) {
+        transaction(() => {
+          for (const table of ["rewards_progress", "rewards_granted"]) db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
+        });
+      },
       cosmetics: (profileId, build) => db.prepare("SELECT slot, item FROM cosmetics WHERE profile_id = ? AND build = ?")
         .all(profileId, build),
       equip: (profileId, build, slot, item) => db.prepare(`INSERT INTO cosmetics (profile_id, build, slot, item)
@@ -596,7 +645,7 @@ export function openAccountStore(directory) {
       },
       deleteProgression(profileId) {
         transaction(() => {
-          for (const table of ["player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state"])
+          for (const table of ["player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state", "rewards_progress", "rewards_granted"])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
         });
       },
@@ -604,7 +653,7 @@ export function openAccountStore(directory) {
         transaction(() => {
           for (const table of [
             "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "custom_playlists",
-            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state", "rewards_progress", "rewards_granted",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(profileId);
           db.prepare("UPDATE accounts SET attachments_unlocked = 0 WHERE id = ?").run(profileId);
@@ -614,7 +663,7 @@ export function openAccountStore(directory) {
         transaction(() => {
           for (const table of [
             "inventory", "booster_stock_used", "boosters", "booster_usage", "cosmetics", "loadouts", "loadout_weapons", "selected_loadouts", "custom_playlists", "profile_entities",
-            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state",
+            "player_progression", "weapon_progression", "player_stats", "last_match_results", "challenge_state", "prestige_state", "rewards_progress", "rewards_granted",
           ])
             db.prepare(`DELETE FROM ${table} WHERE profile_id = ?`).run(accountId);
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(accountId);

@@ -424,6 +424,10 @@
       "battlePass",
       "playPvE"
     ],
+    "rewardsTrackSwitches": [
+      "battlePass",
+      "battlepassAsRewardsTrack"
+    ],
     "gameDisabledSwitches": [
       "kickAFK"
     ]

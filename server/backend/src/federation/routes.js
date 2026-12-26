@@ -62,9 +62,9 @@ function parseJson(body) {
   }
 }
 
-export function createFederationRouter({ config, auth, partyService = null, federationStore, antiExploit, logger, askProxy = null }) {
+export function createFederationRouter({ config, auth, partyService = null, federationStore, antiExploit, logger, askProxy = null, rewards = null }) {
   const inventory = auth ? createInventory(auth, config) : null;
-  const progression = auth ? createProgression(auth, inventory) : null;
+  const progression = auth ? createProgression(auth, inventory, null, rewards) : null;
   const proxyAsk = askProxy ?? ((line) => askProxyConsole(config.proxyConsoleAddress ?? "127.0.0.1:20097", line));
 
   return async function handleFederationRequest({ method, url, headers, body }) {
@@ -128,7 +128,8 @@ export function createFederationRouter({ config, auth, partyService = null, fede
       const build = url.searchParams.get("build");
       if (!build) return { status: 400, body: { error: "missing_build" } };
       try {
-        const player = inventory.player(profileId, build);
+        const rewardsTrack = rewards?.player(profileId, build) ?? null;
+        const player = { ...inventory.player(profileId, build), rewardsTrack };
         const prog = progression.get(profileId, build);
         return { status: 200, body: { player, progression: prog } };
       } catch (error) {

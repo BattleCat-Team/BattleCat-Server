@@ -163,7 +163,7 @@ function safeInt(value, min = 0, max = 1_000_000_000) {
   return value;
 }
 
-export function createProgression(auth, inventory = null, initialXpEvents = null) {
+export function createProgression(auth, inventory = null, initialXpEvents = null, rewards = null) {
   let xpEvents = {
     weapon: Boolean(initialXpEvents?.weapon),
     player: Boolean(initialXpEvents?.player),
@@ -331,7 +331,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
     const { legacy } = challengeState(profileId);
     const stats = new Map(auth.playerStats(profileId).map(({ stat_uid, value }) => [stat_uid, value]));
     const earned = (group) => (group.optIn ? legacy.progress[group.groupUid] ?? 0 : stats.get(group.statUid) ?? 0) >= group.threshold;
-    const kept = new Set(DATA.legacyChallenges.filter(earned).flatMap(({ rewardStoreUids }) => rewardStoreUids));
+    const kept = new Set([...DATA.legacyChallenges.filter(earned).flatMap(({ rewardStoreUids }) => rewardStoreUids),
+      ...(rewards?.granted(profileId) ?? [])]);
     const locked = [...new Set(DATA.legacyChallenges.flatMap(({ rewardStoreUids }) => rewardStoreUids))]
       .filter((uid) => !kept.has(uid));
     auth.revokeItems(profileId, locked);
@@ -555,6 +556,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       const prestigeDelta = advancePrestige(id, row, amount);
       auth.saveProgression(id, row);
       const { unlocked } = advanceChallenges(id, amount, new Map());
+      unlocked.push(...(rewards?.earn(id, { playerXp: amount }).unlocked ?? []));
       return { xpBefore, levelBefore, xpAfter: row.xp, levelAfter: row.level, unlocked, prestigeDelta };
     },
 
@@ -673,6 +675,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
         row.xp += xpReward;
         row.level = playerLevelFromXp(row.xp);
         advancePrestige(id, row, xpReward);
+        rewards?.earn(id, { dailyXp: xpReward });
       }
       auth.saveProgression(id, row);
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
@@ -762,6 +765,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
         won, mvp, statDeltas, characterXp,
       });
       newlyUnlocked.push(...unlockedBadges);
+      const track = rewards?.earn(id, { playerXp: xpGained, dailyXp: challenges.xpReward, matches: 1, wins: won ? 1 : 0 });
+      newlyUnlocked.push(...(track?.unlocked ?? []));
 
       auth.saveLastMatchResult(id, JSON.stringify(input.lastMatchResult));
 
@@ -773,6 +778,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
         prestigeDelta,
         matchSkillRating,
         dailyXp: challenges.xpReward,
+        ...(track && { rewardsTrack: { xpGained: track.xpGained, tiers: track.tiers } }),
         xpEvents: { ...xpEvents },
         weaponUpdates,
         newlyUnlocked: [...new Set(newlyUnlocked)],
@@ -785,6 +791,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       const [scope, weaponArg] = raw.includes(":") ? raw.split(":", 2) : [raw, null];
       switch (scope) {
         case "all":
+          rewards?.reset(id);
           auth.deleteProgression(id);
           relockChallenges(id);
           break;
@@ -837,11 +844,14 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
           auth.saveProgression(id, row);
           break;
         }
+        case "rewards":
+          rewards?.reset(id);
+          break;
         case "last_match":
           auth.deleteLastMatchResult(id);
           break;
         default:
-          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, prestige, weapons, weapons:<uid>, badges, challenges, stats, or last_match`);
+          throw new Error(`Unknown reset scope ${JSON.stringify(scope)}; expected all, player, prestige, weapons, weapons:<uid>, badges, challenges, stats, rewards, or last_match`);
       }
       return snapshot(id);
     },

@@ -304,6 +304,10 @@ pub struct PlayerData {
     pub boosters: [u64; 2],
     /// Owned store UIDs of the session's build.
     pub owned: Vec<Id>,
+    /// How many the player has of owned store items they have more than one of.
+    pub quantities: HashMap<Id, i32>,
+    /// Set when the backend shows a rewards track.
+    pub rewards_track: Option<RewardsTrack>,
     /// Item UID of each equipped cosmetic.
     pub cosmetics: Vec<(Slot, Id)>,
     pub outfits: HashMap<Id, Id>,
@@ -317,9 +321,28 @@ pub struct PlayerData {
     pub progression: ProgressionData,
 }
 
+impl PlayerData {
+    /// The store items the client counts as owned, each with its quantity: the player's items and the XP of
+    /// their rewards tracks, which the client reads as the quantity of a track's own item.
+    pub fn store_quantities(&self) -> Vec<(Id, i32)> {
+        let track = self.rewards_track.iter().flat_map(|track| track.progress.iter().map(|(&item, &xp)| (item, xp)));
+        self.owned.iter().map(|&item| (item, self.quantities.get(&item).copied().unwrap_or(1))).chain(track).collect()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RewardsTrack {
+    /// The XP in each open track, by the store UID the client counts it in.
+    progress: HashMap<Id, i32>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PlayerAnswer {
+    #[serde(default)]
+    quantities: HashMap<Id, i32>,
+    #[serde(default)]
+    rewards_track: Option<RewardsTrack>,
     #[serde(default)]
     boosters: [u64; 2],
     owned: Vec<Id>,
@@ -368,7 +391,7 @@ impl Backend {
             SelectedLoadout::Custom(index) => LoadoutId::Custom(index),
             SelectedLoadout::Preset(id) => LoadoutId::Preset(id),
         });
-        let mut player = PlayerData { boosters: answer.boosters, owned: answer.owned, loadouts: answer.loadouts, selected_loadout,
+        let mut player = PlayerData { boosters: answer.boosters, owned: answer.owned, quantities: answer.quantities, rewards_track: answer.rewards_track, loadouts: answer.loadouts, selected_loadout,
             custom_playlists: answer.custom_playlists,
             challenge_locked: answer.challenge_locked.into_iter().collect(), ..PlayerData::default() };
         for (key, item) in answer.cosmetics {

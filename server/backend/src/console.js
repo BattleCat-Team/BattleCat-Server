@@ -2,6 +2,7 @@
 import net from "node:net";
 import { createInventory } from "./inventory.js";
 import { createProgression } from "./progression.js";
+import { createRewardsTrack } from "./rewards-track.js";
 import { socialSnapshot } from "./social.js";
 
 const HELP = [
@@ -24,6 +25,9 @@ const HELP = [
   "match-complete <profile> <JSON>: records a completed match, updates XP/weapons/stats/badges/last-match and returns the delta",
   "match-left <profile> <JSON>: adds the playtime and combat totals of a match the player left early to the career",
   "grant-xp <profile> <amount>: grants BattleCatXP to a player",
+  "rewards-track: the rewards track's configuration, its file and what is wrong with it; rewards-items lists the items it may give",
+  "rewards-track-save <JSON>: checks and saves the configuration in the server's data folder | rewards-track-default: goes back to the one shipped with the server",
+  "rewards-status <profile>: a player's XP and tier in each track | grant-rewards-xp <profile> <amount>: adds XP to their current track",
   "legacy-opt-in <profile> <group UID|none>: makes an opt-in legacy challenge group the active one",
   "relock-challenges <profile>: revokes the legacy challenge rewards the player has not earned",
   "grant-weapon-xp <profile> <weapon UID> <amount>: grants WeaponXP and checks mastery skin unlocks",
@@ -32,7 +36,7 @@ const HELP = [
   "prestige-unlock <profile> <item UID>: spends one Prestige Token to unlock a prestige-locked weapon or gadget",
   "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
   "xp-events [<weapon> <player> <character>]: gets or sets live 2x XP event toggles (true/false)",
-  "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
+  "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|rewards|last_match>: resets progression individually or all at once; rewards also takes back what the track gave; all, badges and challenges relock unearned challenge rewards",
   "node-create <name>: (central) creates an interconnected node and prints its one-time NodeKey",
   "node-list: (central) lists registered interconnected nodes and their status",
   "node-revoke <nodeId> | node-restore <nodeId>: (central) immediately revokes or restores a node key",
@@ -42,10 +46,12 @@ const HELP = [
 const MAX_LINE = 16384;
 const MAX_MATCH_LINE = 131072;
 const MATCH_COMMAND = /^\s*match-complete[ \t]/u;
+const MAX_TRACK_LINE = 1 << 20;
+const TRACK_COMMAND = /^\s*rewards-track-save[ \t]/u;
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
 function exceedsLineLimit(line) {
-  return Buffer.byteLength(line) > (MATCH_COMMAND.test(line) ? MAX_MATCH_LINE : MAX_LINE);
+  return Buffer.byteLength(line) > (MATCH_COMMAND.test(line) ? MAX_MATCH_LINE : TRACK_COMMAND.test(line) ? MAX_TRACK_LINE : MAX_LINE);
 }
 
 /// A command's arguments; the last of `count` takes the rest of the line, so a loadout's JSON
@@ -62,7 +68,8 @@ function argumentsOf(line, count) {
   return args;
 }
 
-export function createConsole({ address, auth, config, logger, partyService, queueService = null, hostingState = null, federationStore = null, federationClient = null }) {
+export function createConsole({ address, auth, config, logger, partyService, queueService = null, hostingState = null, federationStore = null, federationClient = null,
+  rewards = createRewardsTrack({ auth, config, logger }) }) {
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
@@ -72,7 +79,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     weapon: envBool("XD_DOUBLE_WEAPON_XP"),
     player: envBool("XD_DOUBLE_PLAYER_XP"),
     character: envBool("XD_DOUBLE_CHARACTER_XP"),
-  });
+  }, rewards);
   const syncMongo = (profile) => federationStore?.syncPlayerProgression(auth, profile);
   const requireCentral = () => {
     if (!federationStore) throw new Error("node management commands require [Federation] Role=central");
@@ -159,7 +166,8 @@ export function createConsole({ address, auth, config, logger, partyService, que
         const snap = await federationClient.fetchPlayerSnapshot(profile, build);
         return snap.player;
       }
-      return inventory.player(profile, build);
+      const rewardsTrack = rewards.player(profile, build); // First: it gives rewards that are due.
+      return { ...inventory.player(profile, build), rewardsTrack };
     },
     "activate-booster": (profile, build, store) =>
       federationClient ? federationClient.playerAction(profile, "activate-booster", [build, store]) : inventory.activateBooster(profile, build, store),
@@ -199,6 +207,12 @@ export function createConsole({ address, auth, config, logger, partyService, que
       if (federationClient) return federationClient.playerAction(profile, "match-left", [json]);
       progression.recordLeave(profile, json); syncMongo(profile); return {};
     },
+    "rewards-track": () => rewards.describe(),
+    "rewards-items": () => rewards.items(),
+    "rewards-track-save": (json) => rewards.save(json),
+    "rewards-track-default": () => rewards.useDefault(),
+    "rewards-status": (profile) => rewards.status(profile),
+    "grant-rewards-xp": (profile, amount) => { const r = rewards.grantXp(profile, amount); syncMongo(profile); return r; },
     "grant-xp": (profile, amount) => { const r = progression.grantXp(profile, amount); syncMongo(profile); return r; },
     "legacy-opt-in": (profile, group) => {
       if (federationClient) return federationClient.playerAction(profile, "legacy-opt-in", [group]);
@@ -235,7 +249,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     if (args.length !== command.length && !(optionalQuery.has(verb) && args.length === 0))
       throw new Error(`${verb} takes ${command.length} arguments; see help`);
     const result = command(...args);
-    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban"].includes(verb)) logger.info("console.changed", { command: verb, args });
+    if (["grant", "revoke", "equip", "loadout", "reset", "delete", "ban", "unban", "rewards-track-default"].includes(verb)) logger.info("console.changed", { command: verb, args });
     return result;
   }
 

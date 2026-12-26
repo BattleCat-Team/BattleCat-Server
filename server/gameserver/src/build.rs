@@ -350,6 +350,9 @@ pub struct WorldInfoLayout {
     pub menu_switches: Vec<String>,
     /// Feature switches the menu hides, such as Season 3's battle pass tab.
     pub menu_hidden_switches: Vec<String>,
+    /// Menu switches that show the backend's rewards track on the battle pass screen; it stays hidden without one.
+    #[serde(default)]
+    pub rewards_track_switches: Vec<String>,
     /// Client features disabled in gameplay worlds until their server flow exists.
     pub game_disabled_switches: Vec<String>,
 }

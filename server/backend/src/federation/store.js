@@ -327,6 +327,8 @@ export async function createFederationStore({ directory, federation, logger }) {
       stats: auth.playerStats(profileId),
       challengeState: auth.challengeState(profileId) ?? null,
       prestigeState: auth.prestigeState(profileId) ?? null,
+      rewardsProgress: auth.rewardsProgress(profileId),
+      rewardsGranted: auth.rewardsGranted(profileId),
       inventory: auth.inventory(profileId),
       lastMatchResult: auth.lastMatchResult(profileId) ?? null,
       updatedAt: Date.now(),
@@ -354,6 +356,8 @@ export async function createFederationStore({ directory, federation, logger }) {
       }
       if (doc.challengeState != null) auth.saveChallengeState(doc.profileId, doc.challengeState);
       if (doc.prestigeState != null) auth.savePrestigeState(doc.profileId, doc.prestigeState);
+      if (Array.isArray(doc.rewardsProgress)) auth.saveRewardsProgress(doc.profileId, doc.rewardsProgress.map((r) => [r.track_id, r.xp]));
+      if (Array.isArray(doc.rewardsGranted)) auth.restoreRewardsGranted(doc.profileId, doc.rewardsGranted.map((r) => [r.store_uid, r.quantity]));
       if (Array.isArray(doc.inventory) && doc.inventory.length) {
         auth.grantItems(doc.profileId, doc.inventory.map((i) => i.store_uid));
       }

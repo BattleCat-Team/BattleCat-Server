@@ -1201,7 +1201,7 @@ impl Member {
         let mut reply = Vec::new();
         self.ready = true;
         if !self.player.owned.is_empty() {
-            reply.extend(events::owned_store_items(self.build, &self.player.owned, &mut self.ids));
+            reply.extend(events::owned_store_items(self.build, &self.player.store_quantities(), &mut self.ids));
         }
         for (slot, item) in equipped_cosmetics(self.build, &self.player.cosmetics) {
             reply.extend(events::equipped(self.build, slot, item, &mut self.ids));
@@ -1218,7 +1218,7 @@ impl Member {
         reply.extend(progression::weapon_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
         reply.extend(progression::character_xp_sync(self.build, &mut self.ids, world::LOCAL_PLAYER, &self.player.progression));
         reply.extend(progression::prestige_sync(self.build, &mut self.ids, &self.player.progression.prestige));
-        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu));
+        reply.extend(world_info::player_record(self.build, self.world.kind == WorldKind::Menu, self.player.rewards_track.is_some()));
         if self.world.kind == WorldKind::Menu
             && let Some(saved) = &self.player.progression.last_match_result
         {

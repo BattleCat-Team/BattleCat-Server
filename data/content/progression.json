@@ -3913,7 +3913,7 @@
         "xpReward": 50
       }
     },
-    "DD5C99645E5575690003088F6EB37A6F": {
+    "1D0A189864A6F5170008BFA9F472FFC8": {
       "cover": {
         "challengeUid": "01C1769F6705B3880002FD8B26A05343",
         "statUid": "02F480B96564E80B0002C1688B66A84D",
@@ -5072,6 +5072,54 @@
           "groupUid": "61060A69670EDE840002C5BFF1A42B8E",
           "level": 200,
           "storeUid": "B324FD1867085E7C0002C407C53F21E6"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A09BA12D0CE": {
+      "rewards": [
+        {
+          "level": 100,
+          "storeUid": "B3320D0C672018F400026C4D0D2CA651"
+        },
+        {
+          "level": 200,
+          "storeUid": "B3320D0C672018F400026C4E88E11E26"
+        },
+        {
+          "level": 300,
+          "storeUid": "B3320D0C672018F400026C4FF30236E6"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A0A1CD80758": {
+      "rewards": [
+        {
+          "level": 100,
+          "storeUid": "B3320D0C672018F400026C504ABEA8BE"
+        },
+        {
+          "level": 200,
+          "storeUid": "B3320D0C672018F400026C5122C89196"
+        },
+        {
+          "level": 300,
+          "storeUid": "B3320D0C672018F400026C5FA258ABC7"
+        }
+      ]
+    },
+    "C520FEC060392FD700050A0B128E3813": {
+      "rewards": [
+        {
+          "level": 100,
+          "storeUid": "B3320D0C672018F400026C9C400F0C6C"
+        },
+        {
+          "level": 200,
+          "storeUid": "B3320D0C672018F400026CBAFF4BA78B"
+        },
+        {
+          "level": 300,
+          "storeUid": "B3320D0C672018F400026CBC9969DDD5"
         }
       ]
     }

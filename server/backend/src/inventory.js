@@ -154,6 +154,9 @@ export function createInventory(auth, config) {
       || (unlockedCategories.has(item.category) && !spent.has(item.store)));
   }
 
+  /// How many of each item in the player's inventory they have.
+  const quantities = (id) => new Map(auth.inventory(id).map(({ store_uid, quantity }) => [store_uid, quantity]));
+
   // The client owns native defaults without a store inventory grant (myIsDefault).
   function canUse(item, items) {
     return !item || (counts(item) && (item.default || items.includes(item)));
@@ -170,13 +173,14 @@ export function createInventory(auth, config) {
 
   return Object.freeze({
     owned,
+    quantities: (profileId) => quantities(account(profileId).id),
     activateBooster(profileId, appBuildId, store) {
       const id = account(profileId).id;
       if (!BOOSTERS.has(store) || !build(appBuildId).items.some(item => item.store === store))
         throw new Error("Unknown or unavailable XP booster");
       const [kind, minutes] = BOOSTERS.get(store);
       auth.activateBooster(id, store, kind, minutes * 60_000, unlockedCategories.has("Boosters"));
-      return { remaining: auth.boosters(id), stock: Number(owned(id, appBuildId).some(item => item.store === store)) };
+      return { remaining: auth.boosters(id), stock: quantities(id).get(store) ?? Number(owned(id, appBuildId).some(item => item.store === store)) };
     },
     useBoosters(profileId, participation, weaponMs, factionMs) {
       const ms = [Number(weaponMs), Number(factionMs)];
@@ -242,7 +246,8 @@ export function createInventory(auth, config) {
         .filter((item) => CHALLENGE_REWARDS.has(item.store) && !item.default && !ownedStores.has(item.store)).map((item) => item.item);
       const selected = auth.selectedLoadout(id, appBuildId);
       const boosters = auth.boosters(id);
-      return { owned: items.map((item) => item.store), ...(boosters.some(Boolean) && { boosters }), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
+      const stacks = [...quantities(id)].filter(([store, quantity]) => quantity > 1 && ownedStores.has(store));
+      return { owned: items.map((item) => item.store), ...(stacks.length && { quantities: Object.fromEntries(stacks) }), ...(boosters.some(Boolean) && { boosters }), cosmetics: Object.fromEntries(cosmetics.map(({ slot, item }) => [slot, item])),
         loadouts: Object.fromEntries(loadouts), challengeLocked: [...new Set(challengeLocked)],
         customPlaylists: auth.customPlaylists(id, appBuildId),
         selectedLoadout: selected ? { [selected.kind]: selected.kind === "custom" ? Number(selected.value) : selected.value } : null };

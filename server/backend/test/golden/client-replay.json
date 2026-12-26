@@ -9,6 +9,10 @@
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
         "version": "<version>",
+        "hosting": {
+          "dedicated": true,
+          "p2p": false
+        },
         "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
@@ -651,8 +655,8 @@
       "body": {
         "compressedItems": "<gzip>",
         "lastModified": "<time>",
-        "sha256": "c046506b2da368e15cf1db0759a157b0d2ed357c760eddda4404dc60f7ab559b",
-        "md5": "2758551045ec2e97f739d7e077fa87f0"
+        "sha256": "2bfd4ac88b8751829c4031824e45f7d32995bfd9b66c77f7b6d490f189f0886e",
+        "md5": "d92b62379ed7afe0c9096196dde04560"
       }
     },
     {
@@ -796,7 +800,91 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "seasons": []
+        "seasons": [
+          {
+            "id": "<uuid>",
+            "applicabilityStartsAt": "<time>",
+            "applicabilityEndsAt": "<time>",
+            "visibilityStartsAt": "<time>",
+            "visibilityEndsAt": "<time>",
+            "bankingEndsAt": "<time>",
+            "battlePassSeasonItemId": "<uuid>",
+            "battlePassSeasonOfferId": null,
+            "seasonDisplayName": "Replay track",
+            "seasonDisplayDescription": "",
+            "progressionItemId": "<uuid>",
+            "progressionOfferId": null,
+            "progressionItemDisplayName": "XP",
+            "tiersCount": 2,
+            "currencyItemId": null,
+            "tiersInterval": 100,
+            "images": {
+              "seasonBackground": "",
+              "seasonDescriptionImage": "",
+              "freeTrackForeground": "",
+              "freeTrackBackground": "",
+              "premiumTrackForeground": "",
+              "premiumTrackBackground": "",
+              "progressionItemIcon": "",
+              "currencyIcon": ""
+            },
+            "primaryStoreLinks": {},
+            "obj": {
+              "BattlePassType": "BattlePass",
+              "totalNumPrestigeTiers": 0,
+              "numTiersPerPrestige": 0,
+              "seasonNum": 3,
+              "episodeNum": 1
+            },
+            "maximumSeasonRepetitions": 1,
+            "tags": [],
+            "bankingMode": "auto",
+            "tiers": [
+              {
+                "freeRewards": [
+                  {
+                    "displayName": "Cobalt",
+                    "displayDescription": "",
+                    "image": "https://public-ubiservices.ubi.com/revival/items/<hash>/mtl_skin_line012_va001_swatch.png",
+                    "thumbnailImage": "https://public-ubiservices.ubi.com/revival/items/<hash>/mtl_skin_line012_va001_swatch.png",
+                    "rarity": {
+                      "displayName": "Common",
+                      "colorCode": "#ffffff"
+                    },
+                    "itemId": "<uuid>",
+                    "quantity": 1,
+                    "obj": {}
+                  }
+                ],
+                "premiumRewards": [],
+                "obj": {},
+                "customTierInterval": null,
+                "maximumTierRepetitions": 1
+              },
+              {
+                "freeRewards": [
+                  {
+                    "displayName": "Weapon XP Booster",
+                    "displayDescription": "",
+                    "image": "https://public-ubiservices.ubi.com/revival/items/<hash>/bc_ui_weapon_xpbooster_gold_icon.png",
+                    "thumbnailImage": "https://public-ubiservices.ubi.com/revival/items/<hash>/bc_ui_weapon_xpbooster_gold_icon.png",
+                    "rarity": {
+                      "displayName": "Common",
+                      "colorCode": "#ffffff"
+                    },
+                    "itemId": "<uuid>",
+                    "quantity": 2,
+                    "obj": {}
+                  }
+                ],
+                "premiumRewards": [],
+                "obj": {},
+                "customTierInterval": null,
+                "maximumTierRepetitions": 1
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -805,7 +893,26 @@
       "status": 200,
       "type": "application/json; charset=utf-8",
       "body": {
-        "progressions": []
+        "progressions": [
+          {
+            "seasonId": "<uuid>",
+            "progression": 0,
+            "premiumTrackUnlocked": false,
+            "lastTierFreeBanked": 0,
+            "lastTierFreeBankedAt": null,
+            "lastTierPremiumBanked": 0,
+            "lastTierPremiumBankedAt": null,
+            "currentSeasonRepetition": 1,
+            "lastTierRepetition": 1,
+            "tierProgression": 0,
+            "lastModifiedAt": "<time>",
+            "lastTierReached": 0,
+            "bankableTiers": {
+              "free": [],
+              "premium": []
+            }
+          }
+        ]
       }
     },
     {
@@ -943,6 +1050,10 @@
         "protocol": "xdefiant-revival",
         "protocolVersion": 1,
         "version": "<version>",
+        "hosting": {
+          "dedicated": true,
+          "p2p": false
+        },
         "name": "BattleCat",
         "serverId": "<uuid>",
         "allowedBuilds": [
@@ -1582,8 +1693,8 @@
       "body": {
         "compressedItems": "<gzip>",
         "lastModified": "<time>",
-        "sha256": "bc70146c70dd99db75167741a066743eaae5cc394495e4e23bbcefa2a5374af3",
-        "md5": "1df36ce32abed73e3faad3ab189b9037"
+        "sha256": "ac56b29a790d5ff0a5c93a7293cff3d1be8445bb6ba70cc5007bbbd15e214352",
+        "md5": "d638e0aab55e87928ffc143d29eafd67"
       }
     },
     {

@@ -37,6 +37,8 @@ pub struct LocalPlayer<'a> {
     pub selected_loadout: Option<super::loadout::LoadoutId>,
     /// The offered playlists in the player's custom playlist. The client drops its own list in every world.
     pub custom_playlists: &'a [Id],
+    /// The menu shows the player's rewards track.
+    pub rewards_track: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,7 @@ impl World {
             joins_in_progress: false,
             selected_loadout: None,
             custom_playlists: &[],
+            rewards_track: false,
             initial_spawn: if self.kind == WorldKind::Practice && build.codec == Codec::Season3 {
                 Some(content::get().practice_zone.spawn)
             } else {
@@ -121,6 +124,7 @@ impl World {
             prestige_level: profile.progression.prestige_level.max(1),
             prestige_xp: profile.progression.prestige_xp.max(0),
             selected_loadout: profile.selected_loadout,
+            rewards_track: profile.rewards_track.is_some(),
             ..player
         };
         let mut playlists = (menu || plan.is_some()).then(|| playlists::offered(definitions));

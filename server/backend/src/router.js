@@ -14,6 +14,8 @@ import { gameToken, gameSessionResponse } from "./auth/game-routes.js";
 import { createNewsService } from "./news.js";
 import { createEntityService } from "./ubiservices/entities.js";
 import { createStoreService } from "./ubiservices/store.js";
+import { createBattlePassService } from "./ubiservices/battlepass.js";
+import { createRewardsTrack } from "./rewards-track.js";
 import { createInventory } from "./inventory.js";
 import { ubiservicesResponse } from "./ubiservices/routes.js";
 import { handleSocialRequest, isSocialPath } from "./social.js";
@@ -117,15 +119,17 @@ function discovery(config, auth, peerKey, queue, hostingState) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null,
+  rewards = auth && createRewardsTrack({ auth, config, logger }) }) {
   const startedAt = Date.now();
   const peerKey = hostingState.p2pAvailable && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
   const avatar = createAvatars({ avatarUrl: profile => auth?.avatarUrl(profile), logger });
   const entityService = createEntityService(auth);
-  const storeService = createStoreService(config, auth && createInventory(auth, config));
+  const storeService = createStoreService(config, auth && createInventory(auth, config), rewards);
+  const battlePassService = rewards ? createBattlePassService(rewards) : () => null;
   const handleFederation = federationStore && antiExploit
-    ? createFederationRouter({ config, auth, federationStore, antiExploit, logger })
+    ? createFederationRouter({ config, auth, federationStore, antiExploit, logger, rewards })
     : null;
 
   async function ubiservices(context) {
@@ -138,6 +142,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
       partyService(method, url, identity?.userId, body, identity?.appBuildId) ??
       entityService(method, url, identity, body) ??
       storeService(method, url, identity) ??
+      battlePassService(method, url, identity) ??
       ubiservicesResponse(context, auth);
     if (result) return advertisedResponse(result, config.endpoints);
     if (config.discoveryMode) return { status: config.discoveryStatus, body: {} };
