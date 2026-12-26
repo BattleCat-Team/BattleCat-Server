@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up the BattleCat server data
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/battlecat/battlecat-backup.py
+# Override the defaults of the script here, for example BATTLECAT_KEEP_DAILY_DAYS=30.
+EnvironmentFile=-/etc/battlecat-backup.env
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min
