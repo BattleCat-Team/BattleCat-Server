@@ -320,7 +320,7 @@ struct Seat {
     slot: u64,
 }
 
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(super) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|axis| (a[axis] - b[axis]).powi(2)).sum::<f32>().sqrt()
 }
 
@@ -401,6 +401,10 @@ fn track_challenge_state(member: &mut super::Member, tick_ms: u64) {
         crate::content::get().weapon_group(held.item_type) == Some(crate::content::WeaponGroup::Pistol));
     let camo = alive && skill_active(player, skill_item::ACTIVE_CAMO, now);
     let faction = player.applied.map(|applied| applied.faction);
+    if alive {
+        let rounds = held.map(|held| (held.item_type, held.ammo.clip));
+        member.badges.observe(now, player.incarnation, rounds, player.position.position, player.crouched);
+    }
     let held = held.map(|held| held.item);
     if held != member.held_weapon {
         // A respawn draws a weapon without a swap.
@@ -941,6 +945,14 @@ impl Instance {
                         rows: saved_rows,
                     };
                     let (playtime_seconds, faction_playtime) = member.playtime();
+                    member.badges.finish(super::badges::Finish {
+                        kills: member.stats.kills,
+                        objective_seconds: member.stats.capturing_time + member.stats.escorting,
+                        contesting_seconds: member.stats.contesting_time,
+                        top_objective_score: member.stats.objective_score > 0
+                            && players.iter().all(|(_, _, _, _, stats, ..)| stats.objective_score <= member.stats.objective_score),
+                        won: won && winners.len() == 1, scores, score_limit: plan.rules.score_limit,
+                    });
                     let request = crate::backend::MatchCompleteRequest {
                         xp_gained,
                         kills: member.stats.kills,
@@ -959,10 +971,11 @@ impl Instance {
                         faction_playtime,
                         weapon_xp: weapon_xp_delta,
                         stat_deltas: {
-                            let mut deltas = super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats);
+                            let mut deltas = super::progression::match_badge_deltas(&member.stats, member.match_badge_stats.iter().chain(member.badges.counts()));
                             super::progression::add_match_challenge_deltas(&mut deltas, &member.stats, won, plan.mode.base());
                             deltas
                         },
+                        stat_bests: member.badges.bests().clone(),
                         character_xp: member.match_character_xp.iter().map(|(id, &xp)| (id.to_guid(), xp)).collect(),
                         last_match_result,
                     };
@@ -1229,6 +1242,7 @@ impl Instance {
         let valid: Vec<_> = taken.iter().map(|&(_, _, target)| target).collect();
         let member = &mut self.members[index].member;
         member.count_stat(super::progression::challenge_stat::HIJACKED_DEVICES, valid.len() as u32);
+        member.badges.hijacked(valid.len() as u32);
         member.gameplay.as_mut().expect("a hijacker plays").player.abilities.hijack_answered(hijack, !valid.is_empty(), now);
         let Some(event) = member.build.events.validate_targets else { return };
         let mut frames = super::events::announce(member.build, &mut member.ids, &[targets.instance]);
@@ -1386,6 +1400,7 @@ impl Instance {
         let before = gameplay.player.abilities.equipped.and_then(|mut skill| skill.damage_object(0.)).unwrap_or(0.);
         let Some((frames, destroyed)) = gameplay.player.abilities.damage_skill_object(member.build, &mut gameplay.player.inventory, &member.ids, amount, now) else { return; };
         let owner_conn = member.conn();
+        member.badges.blocked(super::badges::stat::HOME_DEFENDER, before.min(amount));
         self.count_device_damage(attacker, weapon, before.min(amount));
         self.log.event("skill-object-damaged", json!({"instance": self.id, "attacker": self.members[attacker].member.conn(),
             "owner": owner_conn, "amount": amount, "destroyed": destroyed}));
@@ -1451,6 +1466,7 @@ impl Instance {
             if super::progression::is_skill(deployment.weapon(), super::progression::skill_item::MAG_BARRIER)
                 && let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == blocker) {
                 seat.member.count_stat(super::progression::challenge_stat::MAG_BARRIER_BLOCKED, applied.round() as u32);
+                seat.member.badges.blocked(super::badges::stat::BRICK_WALL, applied);
             }
             let shooter_conn = self.members[shooter].member.conn();
             let savior = self.index_of(blocker)
@@ -1517,6 +1533,7 @@ impl Instance {
             .unwrap_or(ads_owner);
         let target = self.members[creditee].member.remotes.get(&target_conn).and_then(|r| Some(r.as_ref()?.entity));
         self.members[creditee].member.count_stat(super::progression::challenge_stat::ADS_INTERCEPTIONS, 1);
+        self.members[creditee].member.badges.intercepted();
         self.credit_score_event(creditee, score_feedback::Kind::GrenadeDefuse, None, target, None, "ads-defuse");
     }
 
@@ -1702,6 +1719,11 @@ impl Instance {
             let mut frames = super::events::announce(build, &mut member.ids, &[group]);
             frames.extend(super::skills::pulse_state(build, LOCAL_PLAYER, group, source, duration_ms, detection.pulse_type, &member.ids));
             seat.send(("pulse-state", frames), log);
+        }
+        if duration_ms.is_some() {
+            let revealed = self.members.iter().filter(|seat| seat.member.gameplay.as_ref().is_some_and(|gameplay|
+                gameplay.player.alive() && gameplay.player.revealed_by.iter().any(|&(_, by)| by == conn))).count();
+            self.members[index].member.badges.revealed(revealed);
         }
     }
 
@@ -1996,6 +2018,7 @@ impl Instance {
         let points = kind.score(member.build);
         member.stats.score += points;
         member.stats.objective_score += points;
+        member.badges.objective(kind);
         let obj_weapon = gameplay.player.inventory.equipped_item();
         let record = score_feedback::Record { target, source: 0, clock: gameplay.player.snapshot_clock(member.build, now),
             streak: 0, kill_assist: false, savior: false, objective: None };
@@ -2295,6 +2318,7 @@ impl Instance {
         for conn in update.captors {
             if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == conn) {
                 seat.member.stats.captures += 1;
+                seat.member.badges.objective(score_feedback::Kind::Captured);
             }
         }
         if let Some(score) = update.score {
@@ -2330,6 +2354,7 @@ impl Instance {
         }).collect();
         let update = points.tick(now, &soldiers);
         if let Some(roam) = &mut self.roam { roam.get().set_objectives(points.objectives()); }
+        let holder = if update.captured.is_empty() { None } else { points.sole_owner() };
         for (label, team) in &update.captured {
             self.log.event("point-captured", json!({"instance": self.id, "label": label, "team": team}));
         }
@@ -2363,6 +2388,9 @@ impl Instance {
             self.credit_objective(conn, kind, target);
         }
         if had_events { self.sync_match_roster(false); }
+        if let Some(team) = holder {
+            for seat in self.members.iter_mut().filter(|seat| seat.member.team == Some(team)) { seat.member.badges.holds_every_point(); }
+        }
     }
 
     fn send_points(&mut self) {
@@ -3622,9 +3650,10 @@ impl Instance {
         for (healer, patient, amount, savior, status_action) in healed {
             if let Some(seat) = self.members.iter_mut().find(|seat| seat.member.conn() == healer) {
                 seat.member.stats.healing_done += amount.round() as i32;
-                if let Some(stat) = super::progression::healing_stat(status_action) {
-                    seat.member.count_stat(stat, amount.round() as u32);
-                }
+                let (stat, amount) = (super::progression::healing_stat(status_action), amount.round() as u32);
+                if let Some(stat) = stat { seat.member.count_stat(stat, amount); }
+                let faction = seat.member.gameplay.as_ref().and_then(|gameplay| gameplay.player.applied).map(|applied| applied.faction);
+                seat.member.badges.healed(seat.member.server_clock(), faction, patient, stat, amount);
             }
             self.credit_support(healer, score_feedback::Kind::Heal, patient, amount, savior);
         }
@@ -6552,6 +6581,7 @@ mod tests {
         instance.hijack(0, &targets, &hijack_data());
         assert_eq!(device(&instance, 1).taken_by(), Some((1, Some(Alpha))));
         assert_eq!(stat(&instance, 0, super::super::progression::challenge_stat::HIJACKED_DEVICES), 1);
+        assert_eq!(badge(&instance, 0, super::super::badges::stat::SHINY), 1);
         assert_eq!(hijack_reply(&mut queues[0]), (true, 1));
         // Its owner and the bystander are told the new team of the device in their own entity IDs.
         for (viewer, queue) in queues.iter_mut().enumerate().skip(1) {
@@ -8458,6 +8488,62 @@ mod tests {
         }
         assert_eq!(instance.members.iter().map(|seat| seat.member.gameplay.as_ref().unwrap().combat_statuses.len()).collect::<Vec<_>>(), [0, 1, 1, 0, 0]);
         assert_eq!(stat(&instance, 0, challenge_stat::CHERRY_BOMB_STATUSES), 2, "one per enemy, however long they stay in it");
+        assert_eq!(badge(&instance, 0, super::super::badges::stat::BLOW_OUT), 2);
+    }
+
+    fn badge(instance: &Instance, index: usize, stat: &str) -> u32 {
+        let badges = &instance.members[index].member.badges;
+        badges.bests().get(stat).or_else(|| badges.counts().get(stat)).copied().unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn kills_blocks_and_sweeps_reach_the_badges() {
+        use super::super::{badges::stat, progression::skill_item, team::Team::{Alpha, Bravo}};
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 4.), (3, Bravo, 6.), (4, Bravo, 8.), (5, Alpha, 2.)], 0);
+        instance.share();
+        let faction = |instance: &mut Instance, index: usize, faction: i32, guid: &str| {
+            grant_ability(instance, index, faction, guid);
+            let player = &mut instance.members[index].member.gameplay.as_mut().unwrap().player;
+            player.applied = Some(super::super::player::Applied { faction, ability: Id::from_guid(guid).unwrap(), character: None });
+        };
+        let hit = |amount, part| PlayerHit { origin: [0.; 3], impact: [4., 1.5, 0.], part, amount, rewind: 0, melee: false, hard_headed: false };
+
+        // The purifier's damage counts, then kills with the fitted and the bare loadout weapon.
+        faction(&mut instance, 0, 0, skill_item::DRONE_STRIKE);
+        let purifier = crate::content::get().faction(0).unwrap().ultimate;
+        instance.damage_player(0, 1, purifier, hit(30., TargetPart::Body));
+        assert_eq!(badge(&instance, 0, stat::CLEANING_HOUSE), 30);
+        let weapon = crate::content::get().loadouts[0].primary.clone();
+        let mut bare = crate::content::get().loadouts[0].clone();
+        bare.primary.modifiers.clear();
+        for (loadout, counted) in [(crate::content::get().loadouts[0].clone(), stat::LOADED_OUT), (bare, stat::ALL_NATURAL)] {
+            instance.members[0].member.gameplay.as_mut().unwrap().player.loadout_contents = Some(loadout);
+            let victim = if counted == stat::LOADED_OUT { 1 } else { 2 };
+            instance.damage_player(0, victim, weapon.item_type, hit(500., TargetPart::LowerLegs));
+            assert_eq!(badge(&instance, 0, counted), 1, "{counted}");
+        }
+        assert_eq!([stat::LEG_UP, stat::OWIE, stat::BONE_COLLECTOR[0]].map(|stat| badge(&instance, 0, stat)), [2, 2, 1]);
+
+        // Death names the killer: a round still in the air takes revenge with the same weapon, a teammate's does not.
+        instance.damage_player(3, 0, weapon.item_type, hit(500., TargetPart::Body));
+        instance.damage_player(0, 3, weapon.item_type, hit(500., TargetPart::Body));
+        assert_eq!([stat::SALTY, stat::MONKEY_SEE].map(|stat| (badge(&instance, 0, stat), badge(&instance, 4, stat))), [(1, 0); 2]);
+
+        faction(&mut instance, 4, 8, skill_item::BLITZ_SHIELD);
+        instance.blitz_shield_blocked(4, 120.4);
+        assert_eq!(badge(&instance, 4, stat::NOT_TODAY), 120);
+        instance.credit_objective(5, score_feedback::Kind::Captured, LOCAL_PLAYER);
+        instance.credit_objective(5, score_feedback::Kind::PayloadRetreatInitiated, LOCAL_PLAYER);
+        assert_eq!((badge(&instance, 4, stat::INSTRUMENTAL), badge(&instance, 4, stat::NO_TRAFFIC)), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_lockout_counts_the_enemies_it_reaches_for_the_badges() {
+        use super::super::{badges::stat, team::Team::{Alpha, Bravo}};
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 2.), (3, Bravo, 3.), (4, Bravo, 4.), (5, Alpha, 2.)], 1_500);
+        instance.share();
+        instance.lockout();
+        assert_eq!((badge(&instance, 0, stat::EMP_PHONE_HOME), badge(&instance, 0, stat::BLACKOUT)), (3, 1));
     }
 
     #[tokio::test]

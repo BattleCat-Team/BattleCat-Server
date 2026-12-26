@@ -1299,6 +1299,11 @@ impl Content {
         self.sockets.get(&weapon).map_or(&[], |entry| entry.default_modifiers.as_slice())
     }
 
+    /// How many of `modifiers` are attachments rather than parts the weapon always has.
+    pub fn fitted(&self, weapon: Id, modifiers: &[Id]) -> usize {
+        modifiers.iter().filter(|modifier| !self.default_modifiers(weapon).contains(modifier)).count()
+    }
+
     /// Whether a weapon fitted with `modifiers` fires suppressed, through an attachment or its own barrel.
     pub fn suppressed(&self, weapon: Id, mut modifiers: impl Iterator<Item = Id>) -> bool {
         self.sockets.get(&weapon).is_some_and(|entry| entry.name.contains("suppressor"))

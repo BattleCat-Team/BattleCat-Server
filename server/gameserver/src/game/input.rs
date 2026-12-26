@@ -66,6 +66,9 @@ impl Batch {
     pub fn sprinting(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
         newest_value(&self.movement_states, latest, newest).map(|state| state & (SPRINTING | CROUCHED) == SPRINTING)
     }
+    pub fn sliding(&self, latest: Option<Checkpoint>, newest: Checkpoint) -> Option<bool> {
+        newest_value(&self.movement_states, latest, newest).map(|state| state & (SPRINTING | CROUCHED) == SPRINTING | CROUCHED)
+    }
     pub fn world_position(&self, latest: Option<Checkpoint>, newest: Checkpoint, origin: [f32; 3]) -> Option<[f32; 3]> {
         self.positions.iter().filter(|(sequence, _)| *sequence <= newest.sequence
             && latest.is_none_or(|latest| *sequence > latest.sequence))

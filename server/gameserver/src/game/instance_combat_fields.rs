@@ -58,7 +58,7 @@ impl Instance {
                         frames.extend(status.activate(member.build, LOCAL_PLAYER, &mut member.ids));
                         player.abilities.show_status(Shown::Status(status));
                         gameplay.combat_statuses.push(status);
-                        affected.push((source, weapon));
+                        affected.push((source, weapon, victim));
                     }
                     self.members[victim].send(("combat-field-status", frames), &self.log);
                     if area.damage > 0. { hits.push((source, victim, weapon, origin, above(feet, BODY_HEIGHT), area.damage)); }
@@ -66,9 +66,12 @@ impl Instance {
             }
         }
         // One application per enemy: the area renews the status every tick while they stay inside.
-        for (source, weapon) in affected {
+        for (source, weapon, victim) in affected {
             if progression::is_skill(weapon, progression::skill_item::CHERRY_BOMB) {
-                self.members[source].member.count_stat(progression::challenge_stat::CHERRY_BOMB_STATUSES, 1);
+                let victim = self.members[victim].member.conn();
+                let member = &mut self.members[source].member;
+                member.count_stat(progression::challenge_stat::CHERRY_BOMB_STATUSES, 1);
+                member.badges.cherry_bombed(member.server_clock(), victim);
             }
         }
         for (source, victim, weapon, origin, impact, amount) in hits {

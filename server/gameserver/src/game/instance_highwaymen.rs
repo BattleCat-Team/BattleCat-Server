@@ -59,9 +59,19 @@ impl Instance {
         (hdg.sin() * to_source[0] + hdg.cos() * to_source[1]) / len > 0.15
     }
 
+    /// The Flash Shield of GSK is a shield too, but no badge counts what it stops.
+    pub(super) fn blitz_shield_blocked(&mut self, victim: usize, amount: f32) {
+        let member = &mut self.members[victim].member;
+        let held = member.gameplay.as_ref().and_then(|gameplay| gameplay.player.inventory.ability());
+        if held.is_some_and(|(_, ability)| super::super::progression::is_skill(ability, super::super::progression::skill_item::BLITZ_SHIELD)) {
+            member.badges.blocked(super::super::badges::stat::NOT_TODAY, amount);
+        }
+    }
+
     /// Credits Blocking support score when a raised handheld shield absorbs a hit.
     pub(super) fn credit_shield_block(&mut self, source: usize, victim: usize, amount: f32) {
         if amount <= 0. { return; }
+        self.blitz_shield_blocked(victim, amount);
         let source_conn = self.members[source].member.conn();
         let savior = self.saved_teammate(victim, source_conn);
         self.credit_support(self.members[victim].member.conn(), score_feedback::Kind::Blocking, source_conn, amount, savior);

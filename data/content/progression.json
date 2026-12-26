@@ -2022,6 +2022,33 @@
       "rewardStoreUid": "091EC9186717F8A60002C4186FEE1349"
     },
     {
+      "id": "badge_003_001",
+      "challengeUid": "7CDDB1A867190C7E0002C52622232377",
+      "groupUid": "7CDDB1A867190F080002C554E22B0467",
+      "name": "This is Fine",
+      "statUid": "61060A6966FF296E0002C4D9F4F1D47B",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C418BDDE34BE"
+    },
+    {
+      "id": "badge_003_002",
+      "challengeUid": "7CDDB1A867190F080002C54EB6C7385D",
+      "groupUid": "7CDDB1A867190F080002C554E22B0467",
+      "name": "This is Fine",
+      "statUid": "61060A69671C01D00002C538AC404830",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C41915FDEFFB"
+    },
+    {
+      "id": "badge_003_003",
+      "challengeUid": "7CDDB1A867190F080002C551BD0A27C3",
+      "groupUid": "7CDDB1A867190F080002C554E22B0467",
+      "name": "This is Fine",
+      "statUid": "61060A69671C01E90002C53B4D7F9F85",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C41AB338DDFD"
+    },
+    {
       "id": "badge_004_001",
       "challengeUid": "7CDDB1A86717FAF10002C5694B529CD9",
       "groupUid": "7CDDB1A86717FAF10002C5728015C3E5",
@@ -2398,6 +2425,33 @@
       "statUid": "61060A69671816EF0002C5317086C7F5",
       "threshold": 1,
       "rewardStoreUid": "071A892D671ABD180002B99E34F08173"
+    },
+    {
+      "id": "bc_Badge_022_000",
+      "challengeUid": "61060A69672E732A0002C571C09B8FB3",
+      "groupUid": "61060A69672E71E30002C56020C4A0A8",
+      "name": "Overloaded",
+      "statUid": "61060A69672E5A480002C564B4CA811D",
+      "threshold": 1,
+      "rewardStoreUid": "B3320D0C672EA8080002C44C2764E556"
+    },
+    {
+      "id": "bc_Badge_022_001",
+      "challengeUid": "61060A69672E732A0002C573D8EC57AD",
+      "groupUid": "61060A69672E71E30002C56020C4A0A8",
+      "name": "Overloaded",
+      "statUid": "61060A69672E5B1F0002C5683C58EC16",
+      "threshold": 1,
+      "rewardStoreUid": "B3320D0C672EA8080002C44D95E6FCD9"
+    },
+    {
+      "id": "bc_Badge_022_002",
+      "challengeUid": "61060A69672E732A0002C5757EA23A17",
+      "groupUid": "61060A69672E71E30002C56020C4A0A8",
+      "name": "Overloaded",
+      "statUid": "61060A69672E5B1F0002C569C3C6BEA0",
+      "threshold": 1,
+      "rewardStoreUid": "B3320D0C672EA8080002C44EFEC947B3"
     },
     {
       "id": "badge_023_001",
@@ -2902,6 +2956,33 @@
       "statUid": "61060A696705A6490002C505DA55E23B",
       "threshold": 50,
       "rewardStoreUid": "071DCD2A671966550002C42A3F95862F"
+    },
+    {
+      "id": "bc_Badge_056_001",
+      "challengeUid": "61060A6967182DBE0002C595E8530CC7",
+      "groupUid": "61060A6967182BB60002C56AD13A5C08",
+      "name": "Bone Collector",
+      "statUid": "61060A696705A7AA0002C50CF6A8EE32",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C42B5376CD52"
+    },
+    {
+      "id": "bc_Badge_056_002",
+      "challengeUid": "61060A6967182DBE0002C5975752CFB0",
+      "groupUid": "61060A6967182BB60002C56AD13A5C08",
+      "name": "Bone Collector",
+      "statUid": "61060A6967182D230002C580D9EB516B",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C42CFFB1D20D"
+    },
+    {
+      "id": "bc_Badge_056_003",
+      "challengeUid": "61060A6967182DBE0002C599E8FD4449",
+      "groupUid": "61060A6967182BB60002C56AD13A5C08",
+      "name": "Bone Collector",
+      "statUid": "61060A6967182D350002C5830B54F6E7",
+      "threshold": 1,
+      "rewardStoreUid": "071DCD2A671966550002C42D4C7BCD6F"
     },
     {
       "id": "Badge_058_001",

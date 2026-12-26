@@ -262,6 +262,8 @@ pub struct MatchCompleteRequest {
     pub faction_playtime: HashMap<String, u32>,
     pub weapon_xp: HashMap<String, u32>,
     pub stat_deltas: HashMap<String, u32>,
+    /// Statistics that keep the player's best match: the value this one reached.
+    pub stat_bests: HashMap<&'static str, u32>,
     pub character_xp: HashMap<String, u32>,
     pub last_match_result: SavedMatchResult,
 }
@@ -279,6 +281,7 @@ pub struct MatchLeftRequest {
     pub faction_playtime: HashMap<String, u32>,
     /// Challenge and badge statistics earned until then.
     pub stat_deltas: HashMap<String, u32>,
+    pub stat_bests: HashMap<&'static str, u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

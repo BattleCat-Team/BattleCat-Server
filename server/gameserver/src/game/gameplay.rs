@@ -842,6 +842,7 @@ impl Gameplay {
         }
         if let Some(crouched) = batch.crouched(player.input, checkpoint) { player.crouched = crouched; }
         if let Some(sprinting) = batch.sprinting(player.input, checkpoint) { player.sprinting = sprinting; }
+        if let Some(sliding) = batch.sliding(player.input, checkpoint) { player.sliding = sliding; }
         let Some(position) = batch.world_position(player.input, checkpoint, player.origin).filter(|_| moves) else { return Vec::new() };
         let movement = self.movement_budget.spend(player.position.position, position, server_clock);
         if movement == Movement::Implausible {

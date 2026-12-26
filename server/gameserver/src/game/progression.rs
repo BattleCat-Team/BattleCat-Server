@@ -251,9 +251,19 @@ pub const BADGE_STAT_YOURE_WELCOME: &str = "61060A696705AE100002C53544FF2FCA"; /
 pub const BADGE_STAT_BFFS: &str = "61060A6966FF33810002C4F1D58D5F97"; // Healing done (500/750/1000)
 pub const BADGE_STAT_CAKE_WALK: &str = "61060A696705AFD60002C54AB60C6ADC"; // Objective time seconds (300/1500/2700)
 
+/// The badge statistics counted here and, for wins and MVPs, by the backend; `badges` counts the others.
+#[cfg(test)]
+pub const COUNTED_BADGE_STATS: [&str; 9] = [BADGE_STAT_BIG_HEAD, BADGE_STAT_LONG_FLIGHT, BADGE_STAT_ON_THE_GO, BADGE_STAT_POST_MORTAL,
+    BADGE_STAT_YOURE_WELCOME, BADGE_STAT_BFFS, BADGE_STAT_CAKE_WALK, "61060A696705AEBF0002C53F1EE91C13", "61060A696705A6490002C505DA55E23B"];
+
+#[cfg(test)]
+pub fn badge_stats() -> impl Iterator<Item = Id> {
+    config().badges.iter().map(|badge| badge.stat_uid)
+}
+
 /// Collects per-match badge GameplayStatistic deltas from authoritative match stats and
 /// event-driven counters (longshot, hipfire, afterlife kills) for backend persistence.
-pub fn match_badge_deltas(stats: &Stats, event_counts: &HashMap<&'static str, u32>) -> HashMap<String, u32> {
+pub fn match_badge_deltas<'a>(stats: &Stats, event_counts: impl IntoIterator<Item = (&'a &'static str, &'a u32)>) -> HashMap<String, u32> {
     let mut deltas = HashMap::new();
     let mut add = |uid: &str, amount: i32| {
         if amount > 0 {

@@ -96,6 +96,8 @@ restart. `title`, `body` and `image` can be a single text or one per language
 costs and rewards on the panel's Rewards track page; see
 [docs/rewards-track.md](docs/rewards-track.md).
 
+**Badges** (Season 3): what each one counts is in [docs/badges.md](docs/badges.md).
+
 | Document | Contents |
 |---|---|
 | [docs/overview.md](docs/overview.md) | How the parts fit together; start here |

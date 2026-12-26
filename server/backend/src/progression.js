@@ -509,6 +509,8 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       if (match[metric]) bump(stat, 1);
     }
     for (const [uid, delta] of match.statDeltas) bump(uid, delta);
+    // These keep the best match rather than a total.
+    for (const [uid, value] of match.statBests) bump(uid, value - (statsMap.get(uid) ?? 0));
     const crossed = ({ statUid, threshold }) =>
       (before.get(statUid) ?? 0) < threshold && (statsMap.get(statUid) ?? 0) >= threshold;
     const newlyUnlocked = DATA.badges.filter(crossed).map(({ rewardStoreUid }) => rewardStoreUid);
@@ -679,7 +681,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       }
       auth.saveProgression(id, row);
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
-      evaluateBadges(id, statsMap, { won: false, mvp: false, statDeltas, characterXp: [] });
+      evaluateBadges(id, statsMap, { won: false, mvp: false, statDeltas, statBests: readStatDeltas(input.statBests ?? {}), characterXp: [] });
     },
 
     recordMatch(profileId, json) {
@@ -762,7 +764,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
 
       const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
       const unlockedBadges = evaluateBadges(id, statsMap, {
-        won, mvp, statDeltas, characterXp,
+        won, mvp, statDeltas, statBests: readStatDeltas(input.statBests ?? {}), characterXp,
       });
       newlyUnlocked.push(...unlockedBadges);
       const track = rewards?.earn(id, { playerXp: xpGained, dailyXp: challenges.xpReward, matches: 1, wins: won ? 1 : 0 });
