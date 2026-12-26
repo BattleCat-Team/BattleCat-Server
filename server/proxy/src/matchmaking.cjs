@@ -15,7 +15,7 @@ const unavailable = () => packet(1, varint(11));
 
 class Matchmaking {
   constructor({ limit, lobbyMs, playlists, votingMs = 25000, playerWaitMs = DEFAULT_PLAYER_WAIT_MS, bots = false, clock = Date.now, choose = randomInt,
-    readParty, playerParty, rating, isP2p = () => false, canQueue = () => true, findFollower, departure = { settleMs: 0, timeoutMs: 5000 } }) {
+    readParty, playerParty, rating, isP2p = () => false, canQueue = () => true, findFollower, extensions = null, departure = { settleMs: 0, timeoutMs: 5000 } }) {
     this.limit = limit;
     this.bots = bots;
     this.lobbyMs = lobbyMs;
@@ -37,6 +37,7 @@ class Matchmaking {
     this.isP2p = isP2p;
     this.canQueue = canQueue;
     this.findFollower = findFollower;
+    this.extensions = extensions;
     this.onLateJoin = null;
     this.locked = false;
   }
@@ -79,11 +80,13 @@ class Matchmaking {
     return { mode: mode.key, map: map.key, capacity };
   }
 
-  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null, p2p = false } = {}) {
+  create(build, mode, map, capacity, { automatic = false, playlist = null, choices = null, p2p = false, region = null } = {}) {
     const plan = this.plan(build, mode, map, capacity);
     this.prune();
     if (this.lobbies.size >= this.limit) throw Error("Lobby limit reached");
-    const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, p2p: Boolean(p2p), expires: this.clock() + this.lobbyMs, members: new Map() };
+    const now = this.clock();
+    const lobby = { id: randomUUID(), build, ...plan, automatic, playlist, p2p: Boolean(p2p),
+      ...(region ? { region } : {}), createdAt: now, expires: now + this.lobbyMs, members: new Map() };
     lobby.definition = playlist ? this.playlists.definition(build, playlist) : null;
     const own = this.pool(build, [map], [mode], true);
     lobby.ballot = new Ballot(choices ?? own, playlist ? this.pool(build, playlist.maps, playlist.modes) : own, this.choose);
@@ -169,6 +172,9 @@ class Matchmaking {
         throw Error("A party member is unavailable");
       return { channel, follower, search, build, gameSession: claims.gameSessionId, profile: claims.profileId,
         name: claims.nameOnPlatform, rating: this.rating?.(claims.profileId), p2p: Boolean(this.isP2p(claims)),
+        region: this.extensions ? this.extensions.effectiveRegion(claims) : null,
+        manualRegion: typeof claims.region === "string" ? claims.region : null,
+        pings: claims.pings && typeof claims.pings === "object" ? claims.pings : null,
         expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
@@ -177,11 +183,33 @@ class Matchmaking {
       throw Error("All party members must use the same hosting mode");
     const lateJoined = this.onLateJoin?.(members, selected, party);
     if (lateJoined) return lateJoined;
-    let lobby = [...this.lobbies.values()]
+    const preferredRegion = !poolP2p && this.extensions ? members[0].region : null;
+    const eligibleLobbies = [...this.lobbies.values()]
       .filter(lobby => lobby.build === build &&
         Boolean(lobby.p2p) === poolP2p &&
-        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
-      .sort((a, b) => b.members.size - a.members.size)[0];
+        accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity));
+    let lobby;
+    if (preferredRegion) {
+      const sameRegion = eligibleLobbies
+        .filter(item => !item.region || item.region.toLowerCase() === preferredRegion.toLowerCase())
+        .sort((a, b) => b.members.size - a.members.size)[0];
+      if (sameRegion) {
+        lobby = sameRegion;
+      } else {
+        const now = this.clock();
+        const spilloverMs = this.extensions.spilloverMs;
+        lobby = eligibleLobbies
+          .filter(item => item.ballot.state !== "waiting" || now - (item.gatheringSince ?? item.createdAt ?? now) >= spilloverMs)
+          .sort((a, b) => {
+            const pa = this.extensions.pingForRegion(members[0].pings, a.region);
+            const pb = this.extensions.pingForRegion(members[0].pings, b.region);
+            if (pa !== pb) return pa - pb;
+            return b.members.size - a.members.size;
+          })[0];
+      }
+    } else {
+      lobby = eligibleLobbies.sort((a, b) => b.members.size - a.members.size)[0];
+    }
     if (!lobby) {
       const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
       if (!eligible.length) throw Error("The party does not fit the selected playlists");
@@ -190,7 +218,7 @@ class Matchmaking {
       const choices = candidates(pool, this.choose);
       if (pool.length > 2) choices.push({ random: true, mapId: catalog.randomVoteId, modeId: "0".repeat(32), itemIndex: -1 });
       const { map, mode } = choices[0];
-      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices, p2p: poolP2p });
+      lobby = this.create(build, mode, map, playlist.maximumPlayers, { automatic: true, playlist, choices, p2p: poolP2p, region: preferredRegion });
     }
     if (!lobby.playlist) {
       lobby.playlist = selected.find(p => p.modes.includes(lobby.mode) && p.maps.includes(lobby.map));

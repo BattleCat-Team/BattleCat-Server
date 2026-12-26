@@ -11,6 +11,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const unlockValues = Object.create(null);
   const developerValues = Object.create(null);
   const federationValues = Object.create(null);
+  const extensionValues = Object.create(null);
   const discordValues = Object.create(null);
   const p2pValues = Object.create(null);
   let section = "";
@@ -26,6 +27,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       if (section === "unlocks") unlockValues[key] = setting;
       else if (section === "developer") developerValues[key.toLowerCase()] = setting;
       else if (section === "federation") federationValues[key.toLowerCase()] = setting;
+      else if (section === "extensions") extensionValues[key.toLowerCase()] = setting;
       else if (section === "discord") discordValues[key.toLowerCase()] = setting;
       else if (section === "peertopeer") p2pValues[key.toLowerCase()] = setting;
       else values[key.toLowerCase()] = setting;
@@ -184,6 +186,30 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       minMatchSeconds: fedWhole("MinMatchSeconds", "XD_MIN_MATCH_SECONDS", 30, 0, 3600),
     }),
   });
+  const extValue = (name, env, fallback) => environment[env] ?? extensionValues[name.toLowerCase()] ?? fallback;
+  const extFlag = (name, env, fallback) => {
+    const setting = String(extValue(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`[Extensions] ${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
+  const extWhole = (name, env, fallback, min, max) => {
+    const text = String(extValue(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`[Extensions] ${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const extensionsEnabled = extFlag("Enabled", "XD_EXTENSIONS_ENABLED", false);
+  const extensionsSecret = String(extValue("Secret", "XD_EXTENSIONS_SECRET", "")).trim();
+  if (extensionsEnabled && extensionsSecret.length < 16)
+    throw new Error("[Extensions] Secret must be at least 16 characters when Enabled=true");
+  const extensions = Object.freeze({
+    enabled: extensionsEnabled,
+    port: extWhole("Port", "XD_EXTENSIONS_PORT", 11009, 1, 65535),
+    region: String(extValue("Region", "XD_EXTENSIONS_LOCAL_REGION", "EU")).trim().slice(0, 32) || "EU",
+    label: String(extValue("Label", "XD_EXTENSIONS_LOCAL_LABEL", "EU (Main)")).trim().slice(0, 64) || "EU (Main)",
+    secret: extensionsSecret,
+    spilloverSeconds: extWhole("SpilloverSeconds", "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120),
+  });
   const name = value("Name", "SERVER_NAME", "BattleCat");
   const wsPort = port("WebSocketPort", "WS_PORT", 8443);
   const keyStorePort = port("KeyStorePort", "XD_KEY_STORE_PORT", 11000);
@@ -295,6 +321,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     consoleAddress: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
     useTls: true,
     federation,
+    extensions,
     discord,
     bots,
     botXpMultiplier,
@@ -309,7 +336,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, extensions, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -428,6 +455,14 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_MAX_WEAPON_XP_PER_MATCH: String(settings.federation.antiExploit.maxWeaponXpPerMatch),
     XD_MAX_HOURLY_XP: String(settings.federation.antiExploit.maxHourlyXp),
     XD_MIN_MATCH_SECONDS: String(settings.federation.antiExploit.minMatchSeconds),
+    XD_EXTENSIONS_ENABLED: String(settings.extensions.enabled),
+    ...(settings.extensions.enabled ? {
+      XD_EXTENSIONS_PORT: String(settings.extensions.port),
+      XD_EXTENSIONS_SECRET: settings.extensions.secret,
+    } : {}),
+    XD_EXTENSIONS_LOCAL_REGION: settings.extensions.region,
+    XD_EXTENSIONS_LOCAL_LABEL: settings.extensions.label,
+    XD_EXTENSIONS_SPILLOVER_SECONDS: String(settings.extensions.spilloverSeconds),
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),

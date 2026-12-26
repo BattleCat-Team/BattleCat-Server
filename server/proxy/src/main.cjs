@@ -9,6 +9,7 @@ const { proxyList } = require("./proxy-list.cjs");
 const { serveMain, servePing } = require("./multiplexer.cjs");
 const { createConsole, createCommands } = require("./console.cjs");
 const { Hub } = require("./p2p/hub.cjs");
+const { ExtensionHub } = require("./extensions.cjs");
 const { Matchmaking } = require("./matchmaking.cjs");
 const { MatchAllocations } = require("./match-allocation.cjs");
 const { Playlists } = require("./playlists.cjs");
@@ -31,9 +32,12 @@ state.hosting = {
   p2pAvailable: Boolean(settings.p2p),
 };
 const isP2pSession = claims => Boolean(state.hosting.p2p && (!state.hosting.dedicated || claims?.p2p));
+state.extensions = settings.extensions
+  ? new ExtensionHub({ settings, state, run: line => createCommands({ state, settings, log })(line), log })
+  : null;
 state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: settings.lobbyMs,
   votingMs: settings.votingMs, playerWaitMs: settings.playerWaitMs, departure: { settleMs: settings.groupTokenDelayMs, timeoutMs: 5000 }, bots: settings.bots, playlists: state.playlists, readParty: authority.party,
-  playerParty: authority.playerParty, rating: authority.rating, isP2p: isP2pSession,
+  playerParty: authority.playerParty, rating: authority.rating, isP2p: isP2pSession, extensions: state.extensions,
   findFollower: (profile, build) => playerHandoff(state.groupChannels, profile, build),
   canQueue(token, gameSession) {
     const login = state.issuedTokens.get(token);
@@ -41,6 +45,9 @@ state.matchmaking = new Matchmaking({ limit: settings.maxConnections, lobbyMs: s
       !(state.matches.get(gameSession)?.expires > Date.now());
   } });
 const dedicatedGameServer = settings.gameServer;
+const resolveDedicated = session => state.extensions
+  ? state.extensions.endpointForPlayer(session, dedicatedGameServer)
+  : dedicatedGameServer(session);
 if (settings.p2p) {
   // Pure P2P routes everyone to their local host; hybrid mode enforces the signed JWT p2p claim strictly.
   state.hub = new Hub({ settings, state, authority, log, run: line => createCommands({ state, settings, log })(line) });
@@ -50,11 +57,13 @@ if (settings.p2p) {
       if (isP2pSession(session.claims)) {
         return state.hub.menuServer(session);
       }
-      return dedicatedGameServer(session);
+      return resolveDedicated(session);
     },
   });
+} else if (state.extensions) {
+  settings = Object.freeze({ ...settings, gameServer: resolveDedicated });
 }
-state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
+state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, extensions: state.extensions, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => {
   try { state.matchmaking.prune(); state.allocations.tick(); }
@@ -115,6 +124,10 @@ state.hub?.listen().catch(error => {
   console.error(`The match service cannot start: ${error.message}`);
   process.exit(1);
 });
+state.extensions?.listen().catch(error => {
+  console.error(`The extension hub cannot start: ${error.message}`);
+  process.exit(1);
+});
 
 let stopping = false;
 async function stop() {
@@ -124,6 +137,7 @@ async function stop() {
   clearInterval(presenceTimer);
   for (const socket of connections) socket.destroy();
   await state.hub?.close();
+  await state.extensions?.close();
   await Promise.all([...servers, ...(proxyConsole ? [proxyConsole.server] : [])]
     .map((server) => new Promise((resolve) => server.close(resolve))));
   authority.close();

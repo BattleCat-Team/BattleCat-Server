@@ -10,19 +10,42 @@ export function bearer(headers) {
   return match[1];
 }
 
-function jsonBody(body, headers, fields, optionalBooleans = []) {
+function jsonBody(body, headers, fields, optionalBooleans = [], optionalExtra = []) {
   if (!/^application\/json(?:\s*;.*)?$/iu.test(headers["content-type"] ?? ""))
     throw new AuthError(415, "unsupported_media_type", "Send account requests as JSON.");
   let value;
   try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
   catch { throw new AuthError(400, "invalid_json", "The request is not valid JSON."); }
-  const allowed = new Set([...fields, ...optionalBooleans]);
+  const allowed = new Set([...fields, ...optionalBooleans, ...optionalExtra]);
   if (!value || Array.isArray(value) || typeof value !== "object" ||
       Object.keys(value).some(field => !allowed.has(field)) ||
       fields.some(field => typeof value[field] !== "string") ||
       optionalBooleans.some(field => value[field] !== undefined && typeof value[field] !== "boolean"))
     throw new AuthError(400, "invalid_request", "The request contains missing or unsupported fields.");
   return value;
+}
+
+function sanitizeRegionChoice(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw new AuthError(400, "invalid_request", "Invalid region selection.");
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || !/^[A-Za-z0-9._ -]+$/u.test(trimmed))
+    throw new AuthError(400, "invalid_request", "Invalid region selection.");
+  return trimmed;
+}
+
+function sanitizePings(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new AuthError(400, "invalid_request", "Invalid ping map.");
+  const entries = Object.entries(raw);
+  if (entries.length > 32) throw new AuthError(400, "invalid_request", "Too many ping entries.");
+  const out = {};
+  for (const [id, ms] of entries) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,31}$/iu.test(id) || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > 10_000)
+      throw new AuthError(400, "invalid_request", "Invalid ping measurement.");
+    out[id.toLowerCase()] = Math.round(ms);
+  }
+  return out;
 }
 
 export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null, hosting = null, federationStore = null }) {
@@ -80,23 +103,32 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     }
   }
   if (route === "/bootstrap-ticket") {
-    const payload = jsonBody(body, headers, [], ["p2p"]);
+    const payload = jsonBody(body, headers, [], ["p2p"], ["region", "pings"]);
+    const isLauncher = String(headers["user-agent"] ?? "").startsWith("BattleCatLauncher/");
     let wantsP2p;
     if (payload.p2p !== undefined) {
       wantsP2p = payload.p2p;
       auth.setSessionP2p?.(token, wantsP2p);
-    } else if (String(headers["user-agent"] ?? "").startsWith("BattleCatLauncher/")) {
+    } else if (isLauncher) {
       wantsP2p = false;
       auth.setSessionP2p?.(token, false);
     } else {
       // uplay_r264.dll refreshes bootstrap-ticket with {} on game start; inherit the launcher's chosen mode.
       wantsP2p = Boolean(auth.getSessionP2p?.(token));
     }
+    const region = sanitizeRegionChoice(payload.region);
+    const pings = sanitizePings(payload.pings);
+    if (region !== undefined || pings !== undefined) {
+      auth.setSessionRouting?.(token, { region, pings });
+    } else if (isLauncher) {
+      auth.setSessionRouting?.(token, null);
+    }
     if (wantsP2p && hosting && !hosting.p2p) {
       throw new AuthError(409, "p2p_disabled", "Peer-to-peer mode is currently disabled on this server.");
     }
     await enforceQueue(wantsP2p);
-    return { status: 200, body: auth.issueBootstrapTicket(token, { p2p: wantsP2p }) };
+    const routing = auth.getSessionRouting?.(token) ?? null;
+    return { status: 200, body: auth.issueBootstrapTicket(token, { p2p: wantsP2p, routing }) };
   }
   if (route === "/session") return { status: 200, body: auth.session(token) };
   if (route === "/federation-handoff") {

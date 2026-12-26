@@ -1,6 +1,7 @@
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { redactHeaders } from "./logger.js";
@@ -96,11 +97,42 @@ function certificateKey(file) {
   return createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
 }
 
+function readExtensionsState(config) {
+  if (!config.extensions?.enabled || !config.authDataDirectory) return undefined;
+  const file = path.join(config.authDataDirectory, "extensions.json");
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && Array.isArray(parsed.regions) && parsed.regions.length > 0) {
+        return {
+          localRegion: parsed.localRegion || config.extensions.region,
+          localLabel: parsed.localLabel || config.extensions.label,
+          regions: parsed.regions,
+        };
+      }
+    } catch { /* fall back to local region only */ }
+  }
+  return {
+    localRegion: config.extensions.region,
+    localLabel: config.extensions.label,
+    regions: [{
+      id: "local",
+      region: config.extensions.region,
+      label: config.extensions.label,
+      address: config.publicAddress || "127.0.0.1",
+      pingPort: config.port ?? 443,
+      online: true,
+      local: true,
+    }],
+  };
+}
+
 function discovery(config, auth, peerKey, queue, hostingState, federationClient) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   const p2p = Boolean(hostingState ? hostingState.p2p : config.p2p?.enabled);
   const dedicated = hostingState ? Boolean(hostingState.dedicated) : config.dedicated !== false;
   const capacity = queue && queue.limit >= 0 ? queue.stats() : undefined;
+  const extensions = readExtensionsState(config);
   const role = config.federation?.role ?? "standalone";
   const federation = role === "node" && federationClient
     ? federationClient.publicStatus()
@@ -118,6 +150,7 @@ function discovery(config, auth, peerKey, queue, hostingState, federationClient)
     protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
     hosting: { dedicated, p2p },
     ...(federation && { federation }),
+    ...(extensions && { extensions }),
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(capacity && { capacity }),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),

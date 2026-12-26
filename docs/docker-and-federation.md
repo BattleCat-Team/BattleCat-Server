@@ -117,3 +117,48 @@ docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.
 - **Playtime & rate ceilings**: Matches shorter than `MinMatchSeconds` award 0 XP; match XP and weapon XP are bounded by `MaxXpPerMinute`, `MaxMatchXp`, `MaxWeaponXpPerMatch`, and scaled down by bot ratio.
 - **Rolling hourly ceiling**: `MaxHourlyXp` in Redis caps per-player XP gain per rolling hour.
 - **Auto-quarantine**: Nodes that trigger 5+ anomalies within an hour are automatically quarantined until restored by the Central operator.
+
+## Official Extension VPS Workers (Regional Dedicated Servers)
+
+Official Extension VPS servers are community-provided VPS instances under the BattleCat team's SSH control. Unlike standalone featured servers, an extension VPS runs **only** `battlecat-gameserver worker` and connects back to Main's Extension Hub over pinned TLS (`11009/tcp`):
+
+- Players stay on **BattleCat Official** (`185.246.152.87`) with one shared account, party, friends list, chat, and matchmaking pool.
+- The launcher pings every online official extension region (via each worker's lightweight TCP ping port, default `20001/tcp`) and defaults to **Auto (closest)** with an optional manual region override.
+- Menus & Practice Zone run on the player's closest extension VPS.
+- Matchmaking prefers same-region lobbies and spills over to the lowest-ping cross-region lobby after `SpilloverSeconds` (default 20s); each match is hosted on the extension VPS with the lowest average/worst-case ping for its lobby.
+
+### 1. Enable the Extension Hub on Main
+In Main's `.env` (or `server.ini` `[Extensions]`):
+```env
+XD_EXTENSIONS_ENABLED=true
+XD_EXTENSIONS_PORT=11009
+XD_EXTENSIONS_LOCAL_REGION=EU
+XD_EXTENSIONS_LOCAL_LABEL=EU (Main)
+XD_EXTENSIONS_SECRET=<generate-a-long-random-secret>
+XD_EXTENSIONS_SPILLOVER_SECONDS=20
+```
+Print Main's 64-hex SPKI certificate pin (for `XD_EXTENSION_KEY`):
+```bash
+openssl x509 -in server/certs/probe-server.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -hex
+```
+
+### 2. Deploy a Community-Provided Extension VPS (via SSH)
+Clone `BattleCat-Server`, place the game data packs in `./data`, set `.env`:
+```env
+XD_EXTENSION_HUB=185.246.152.87:11009
+XD_EXTENSION_KEY=<64-hex-spki-pin-from-main>
+XD_EXTENSION_SECRET=<same-secret-as-main>
+XD_EXTENSION_ID=na-east-1
+XD_EXTENSION_REGION=NA-East
+XD_EXTENSION_LABEL=North America (East)
+XD_EXTENSION_PUBLIC_ADDRESS=<vps-public-ip>
+XD_EXTENSION_PING_PORT=20001
+```
+Start the worker:
+```bash
+docker compose -f docker-compose.extension.yml up -d --build
+```
+Check connected extension workers from Main's proxy console (`127.0.0.1:20097`):
+```bash
+docker exec battlecat-server node -e 'const n=require("net").connect(20097,"127.0.0.1",()=>n.write("extensions\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+```

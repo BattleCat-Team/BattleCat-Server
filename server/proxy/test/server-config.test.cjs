@@ -243,3 +243,17 @@ test("[Federation] node mode enforces HitChecks=Block, allows delegated Discord 
   assert.equal(cfg.antiCheat.hitChecks, "block");
   assert.throws(() => loadServerConfig(directory(t, nodeIni.replace("HitChecks=Block", "HitChecks=Log")), {}), /HitChecks must be Block/);
 });
+
+test("[Extensions] validates hub port, secret length, region labels and spillover window", t => {
+  const def = loadServerConfig(directory(t, ""), {}).extensions;
+  assert.equal(def.enabled, false);
+  assert.equal(def.port, 11009);
+  assert.equal(def.region, "EU");
+  assert.equal(def.spilloverSeconds, 20);
+  const okIni = "[Extensions]\nEnabled=true\nPort=11019\nRegion=EU\nLabel=EU (Main)\nSecret=0123456789abcdef\nSpilloverSeconds=15\n";
+  const cfg = loadServerConfig(directory(t, okIni), {}).extensions;
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.port, 11019);
+  assert.equal(cfg.spilloverSeconds, 15);
+  assert.throws(() => loadServerConfig(directory(t, "[Extensions]\nEnabled=true\nSecret=short\n"), {}), /at least 16 characters/);
+});

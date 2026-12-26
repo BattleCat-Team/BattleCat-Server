@@ -217,6 +217,10 @@ impl Instances {
         self
     }
 
+    pub fn count(&self) -> usize {
+        self.running.lock().expect("instances").len()
+    }
+
     pub fn headless(mut self) -> Self {
         self.headless = true;
         self

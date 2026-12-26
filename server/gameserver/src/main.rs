@@ -25,6 +25,7 @@ mod proxy;
 mod session;
 mod tickets;
 mod wire;
+mod worker;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -84,7 +85,7 @@ impl Server {
     }
 }
 
-const USAGE: &str = "usage: battlecat-gameserver <log-dir> <build>=<address> ... | battlecat-gameserver peer <options>";
+const USAGE: &str = "usage: battlecat-gameserver <log-dir> <build>=<address> ... | battlecat-gameserver peer <options> | battlecat-gameserver worker <options>";
 
 fn listener(arg: &str) -> anyhow::Result<(&'static build::Build, SocketAddr)> {
     let (name, address) = arg.split_once('=').with_context(|| format!("{arg}: {USAGE}"))?;
@@ -106,6 +107,7 @@ fn load_data(data: &Path) -> anyhow::Result<Vec<String>> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("peer") { return peer::run(std::env::args().skip(2)).await; }
+    if std::env::args().nth(1).as_deref() == Some("worker") { return worker::run(std::env::args().skip(2)).await; }
     // Map names in the settings refer to the game content, so it is read first.
     let missing_collision = load_data(&PathBuf::from(std::env::var_os("XD_DATA_DIR").context("XD_DATA_DIR is not set")?))?;
     if std::env::args().nth(1).as_deref() == Some("simulate") {

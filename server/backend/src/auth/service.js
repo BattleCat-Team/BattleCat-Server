@@ -63,6 +63,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   const attempts = new Map();
   const gamePresence = new Map();
   const sessionP2p = new Map();
+  const sessionRouting = new Map();
   const sessionBypass = new Map();
   const activeGame = (game, time) => game.until > time && store.findSession(game.sessionId, time);
   let hashing = 0, closed = false, drained, closePromise;
@@ -439,6 +440,15 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const { claims } = authenticated(token);
       return sessionP2p.get(claims.sid) === true;
     },
+    setSessionRouting(token, routing) {
+      const { claims } = authenticated(token);
+      if (routing && (routing.region || routing.pings)) sessionRouting.set(claims.sid, routing);
+      else sessionRouting.delete(claims.sid);
+    },
+    getSessionRouting(token) {
+      const { claims } = authenticated(token);
+      return sessionRouting.get(claims.sid) ?? null;
+    },
     async canBypassQueue(token) {
       if (mode !== "discord") return false;
       const { account, claims } = authenticated(token);
@@ -452,15 +462,18 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     queueBypassRoleIds() {
       return discordOAuth ? discordOAuth.queueBypassRoleIds : [];
     },
-    issueGameTicket(token, appBuildId, { p2p = false } = {}) {
+    issueGameTicket(token, appBuildId, { p2p = false, routing = null } = {}) {
       const { account, claims } = authenticated(token);
       if (appBuildId !== undefined) requireBuild(appBuildId);
       const time = now(), expiresAt = Math.min(time + 600, claims.exp);
+      const effectiveRouting = routing ?? sessionRouting.get(claims.sid) ?? null;
       const ticket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch,
         userId: account.id, profileId: account.id, idOnPlatform: account.id, nameOnPlatform: account.username,
         sessionId: claims.sid, appId: ubi.APP_ID, platformType: "uplay", env: "prod", appBuildId,
-        ...(p2p ? { p2p: true } : {}) }, "revival-upc");
+        ...(p2p ? { p2p: true } : {}),
+        ...(effectiveRouting?.region ? { region: effectiveRouting.region } : {}),
+        ...(effectiveRouting?.pings ? { pings: effectiveRouting.pings } : {}) }, "revival-upc");
       return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
     },
     verifyGameTicket(ticket) {
@@ -488,7 +501,9 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid, gameSessionId,
         appId: ubi.APP_ID, spaceId: ubi.SPACE_ID,
         platformType: "uplay", env: "prod", appBuildId: build,
-        ...(claims.p2p ? { p2p: true } : {}) }, "revival-game");
+        ...(claims.p2p ? { p2p: true } : {}),
+        ...(claims.region ? { region: claims.region } : {}),
+        ...(claims.pings ? { pings: claims.pings } : {}) }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
     /// PUT renews the game ticket and extends the existing session, as a game start does.
