@@ -31,6 +31,7 @@ const HELP = [
   "prestige-start <profile> <appBuildId>: starts the player's next Prestige track and locks non-starting gear",
   "prestige-unlock <profile> <item UID>: spends one Prestige Token to unlock a prestige-locked weapon or gadget",
   "grant-prestige-xp <profile> <amount>: grants PrestigeXP while on an active Prestige track",
+  "xp-events [<weapon> <player> <character>]: gets or sets live 2x XP event toggles (true/false)",
   "reset-progression <profile> <all|player|prestige|weapons|weapons:<UID>|badges|challenges|stats|last_match>: resets progression individually or all at once; all, badges and challenges relock unearned challenge rewards",
   "node-create <name>: (central) creates an interconnected node and prints its one-time NodeKey",
   "node-list: (central) lists registered interconnected nodes and their status",
@@ -65,8 +66,13 @@ export function createConsole({ address, auth, config, logger, partyService, que
   const [host, port] = [address.slice(0, address.lastIndexOf(":")), Number(address.slice(address.lastIndexOf(":") + 1))];
   if (!["127.0.0.1", "::1"].includes(host) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("XD_BACKEND_CONSOLE must be a loopback host:port");
+  const envBool = (name) => ["1", "true", "yes", "on"].includes(String(process.env[name] ?? "").trim().toLowerCase());
   const inventory = createInventory(auth, config);
-  const progression = createProgression(auth, inventory);
+  const progression = createProgression(auth, inventory, {
+    weapon: envBool("XD_DOUBLE_WEAPON_XP"),
+    player: envBool("XD_DOUBLE_PLAYER_XP"),
+    character: envBool("XD_DOUBLE_CHARACTER_XP"),
+  });
   const syncMongo = (profile) => federationStore?.syncPlayerProgression(auth, profile);
   const requireCentral = () => {
     if (!federationStore) throw new Error("node management commands require [Federation] Role=central");
@@ -108,6 +114,21 @@ export function createConsole({ address, auth, config, logger, partyService, que
       hostingState.dedicated = dedicated;
       hostingState.p2p = p2p;
       return { ...hostingState };
+    },
+    "xp-events": (weaponArg, playerArg, characterArg) => {
+      if (weaponArg === undefined && playerArg === undefined && characterArg === undefined) {
+        return progression.getXpEvents();
+      }
+      const parseBool = (v, label) => {
+        if (v === "true" || v === "1") return true;
+        if (v === "false" || v === "0") return false;
+        throw new Error(`${label} must be true or false`);
+      };
+      return progression.setXpEvents({
+        weapon: parseBool(weaponArg, "weapon"),
+        player: parseBool(playerArg, "player"),
+        character: parseBool(characterArg, "character"),
+      });
     },
     session: async (sessionId, profile, build) => {
       if (federationClient) {
@@ -204,7 +225,7 @@ export function createConsole({ address, auth, config, logger, partyService, que
     "node-audit": (nodeId) => requireCentral().auditAnomalies(nodeId === "all" ? null : nodeId),
   };
 
-  const optionalQuery = new Set(["max-players", "queue-bypass-roles", "hosting-modes", "unlocks"]);
+  const optionalQuery = new Set(["max-players", "queue-bypass-roles", "hosting-modes", "xp-events", "unlocks"]);
 
   function run(line) {
     const verb = /^\S*/u.exec(line.trim())[0];

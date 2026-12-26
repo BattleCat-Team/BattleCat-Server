@@ -163,7 +163,13 @@ function safeInt(value, min = 0, max = 1_000_000_000) {
   return value;
 }
 
-export function createProgression(auth, inventory = null) {
+export function createProgression(auth, inventory = null, initialXpEvents = null) {
+  let xpEvents = {
+    weapon: Boolean(initialXpEvents?.weapon),
+    player: Boolean(initialXpEvents?.player),
+    character: Boolean(initialXpEvents?.character),
+  };
+
   function account(profileId) {
     const found = auth.findAccount(profileId);
     if (!found) throw new Error(`no player ${profileId}`);
@@ -513,6 +519,19 @@ export function createProgression(auth, inventory = null) {
   }
 
   return Object.freeze({
+    getXpEvents() {
+      return { ...xpEvents };
+    },
+
+    setXpEvents({ weapon, player, character }) {
+      xpEvents = {
+        weapon: Boolean(weapon),
+        player: Boolean(player),
+        character: Boolean(character),
+      };
+      return { ...xpEvents };
+    },
+
     get(profileId, appBuildId) {
       const id = account(profileId).id;
       return snapshot(id, appBuildId);
@@ -652,7 +671,10 @@ export function createProgression(auth, inventory = null) {
       if (!record(input) || ![input.statDeltas, input.characterXp, input.factionPlaytime, input.weaponXp, input.lastMatchResult].every(record))
         throw new Error("invalid match payload");
 
-      const xpGained = safeInt(input.xpGained, 0, 1_000_000);
+      const playerMult = xpEvents.player ? 2 : 1;
+      const weaponMult = xpEvents.weapon ? 2 : 1;
+      const characterMult = xpEvents.character ? 2 : 1;
+      const xpGained = safeInt(input.xpGained, 0, 1_000_000) * playerMult;
       const won = Boolean(input.won);
       const lost = Boolean(input.lost);
       const mvp = Boolean(input.mvp);
@@ -661,7 +683,7 @@ export function createProgression(auth, inventory = null) {
         .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
       const characterXp = Object.entries(input.characterXp)
         .filter(([uid]) => Object.hasOwn(DATA.characterMastery, uid))
-        .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
+        .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000) * characterMult]);
 
       const row = loadRow(id);
       const xpBefore = row.xp;
@@ -705,7 +727,7 @@ export function createProgression(auth, inventory = null) {
       const toSave = [];
       for (const [weaponUid, delta] of Object.entries(input.weaponXp)) {
         if (!UID.test(weaponUid) || !TRACKABLE_WEAPONS.has(weaponUid)) continue;
-        const gained = safeInt(delta, 0, 1_000_000);
+        const gained = safeInt(delta, 0, 1_000_000) * weaponMult;
         if (gained === 0) continue;
         const prev = existingWeapons.get(weaponUid);
         const wXpBefore = prev?.xp ?? 0;
@@ -737,6 +759,7 @@ export function createProgression(auth, inventory = null) {
         prestigeDelta,
         matchSkillRating,
         dailyXp: challenges.xpReward,
+        xpEvents: { ...xpEvents },
         weaponUpdates,
         newlyUnlocked: [...new Set(newlyUnlocked)],
         progression: snapshot(id),

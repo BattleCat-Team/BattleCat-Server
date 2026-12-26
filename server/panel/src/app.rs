@@ -111,6 +111,10 @@ struct RemoteLive {
     p2p: bool,
     dedicated_available: bool,
     p2p_available: bool,
+    loaded_xp_events: bool,
+    double_weapon_xp: bool,
+    double_player_xp: bool,
+    double_character_xp: bool,
     loaded_unlocks: bool,
     unlock_categories: Vec<String>,
     unlocked: std::collections::BTreeSet<String>,
@@ -562,6 +566,16 @@ impl App {
                         self.remote_live.last_error = None;
                     }
                     Err(e) => self.remote_live.last_error = Some(format!("hosting-modes: {e}")),
+                },
+                Purpose::RemoteXpEvents => match answer.result {
+                    Ok(v) => {
+                        self.remote_live.double_weapon_xp = v["weapon"].as_bool().unwrap_or(false);
+                        self.remote_live.double_player_xp = v["player"].as_bool().unwrap_or(false);
+                        self.remote_live.double_character_xp = v["character"].as_bool().unwrap_or(false);
+                        self.remote_live.loaded_xp_events = true;
+                        self.remote_live.last_error = None;
+                    }
+                    Err(e) => self.remote_live.last_error = Some(format!("xp-events: {e}")),
                 },
                 Purpose::RemoteUnlocks => match answer.result {
                     Ok(v) => {
@@ -1019,6 +1033,7 @@ impl App {
         self.admin.send_backend(Purpose::RemoteMaxPlayers, "max-players");
         self.admin.send_backend(Purpose::RemoteBypassRoles, "queue-bypass-roles");
         self.admin.send_backend(Purpose::RemoteHostingModes, "hosting-modes");
+        self.admin.send_backend(Purpose::RemoteXpEvents, "xp-events");
         self.admin.send_backend(Purpose::RemoteUnlocks, "unlocks");
         self.admin.send_proxy(Purpose::RemoteMatchmaking, "matchmaking-settings");
     }
@@ -1158,6 +1173,28 @@ impl App {
                 }
                 if !valid {
                     ui.colored_label(RED, "At least one hosting mode must remain enabled.");
+                }
+            }
+        });
+
+        card(ui, |ui| {
+            ui.label(RichText::new("Double XP events (2x live)").strong());
+            if !self.remote_live.loaded_xp_events {
+                ui.label(RichText::new("Loading from remote backend...").weak());
+            } else {
+                ui.label(RichText::new("Takes effect immediately at the end of every match (dedicated & P2P).").weak());
+                ui.checkbox(&mut self.remote_live.double_weapon_xp, "2x Weapon XP");
+                ui.checkbox(&mut self.remote_live.double_player_xp, "2x Player & Prestige XP");
+                ui.checkbox(&mut self.remote_live.double_character_xp, "2x Character Mastery XP");
+                if ui.button("Apply").clicked() {
+                    let cmd = format!(
+                        "xp-events {} {} {}",
+                        self.remote_live.double_weapon_xp,
+                        self.remote_live.double_player_xp,
+                        self.remote_live.double_character_xp
+                    );
+                    self.admin.send_backend(Purpose::Action("Updated Double XP events".into()), &cmd);
+                    self.admin.send_backend(Purpose::RemoteXpEvents, "xp-events");
                 }
             }
         });

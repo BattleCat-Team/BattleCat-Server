@@ -35,6 +35,7 @@ pub enum Purpose {
     RemoteMaxPlayers,
     RemoteBypassRoles,
     RemoteHostingModes,
+    RemoteXpEvents,
     RemoteUnlocks,
     RemoteMatchmaking,
 }
