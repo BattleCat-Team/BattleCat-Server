@@ -3381,7 +3381,7 @@ impl Instance {
         let nearest = enemies.iter().map(|&(at, _)| distance(at, chosen.position)).fold(f32::INFINITY, f32::min);
         self.log.event("respawn-chosen", json!({"instance": self.id, "conn": conn, "position": chosen.position,
             "nearestEnemy": nearest.is_finite().then_some(nearest),
-            "inSight": collision.as_deref().is_some_and(|collision| enemies.iter().any(|&(at, _)| distance(at, chosen.position) <= 90.
+            "inSight": collision.as_ref().is_some_and(|collision| enemies.iter().any(|&(at, _)| distance(at, chosen.position) <= 90.
                 && in_sight(collision, at, chosen.position)))}));
         self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
     }

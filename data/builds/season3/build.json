@@ -415,13 +415,13 @@
     "menuSwitches": [
       "homeScreenTakeoverTexture",
       "playCasual",
-      "playCustomMatch",
       "playShootingGallery",
       "playHighlightedMode",
       "playScreenWithNewModeShortcut"
     ],
     "menuHiddenSwitches": [
       "battlePass",
+      "playCustomMatch",
       "playPvE"
     ],
     "gameDisabledSwitches": [

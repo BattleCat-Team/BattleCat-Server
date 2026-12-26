@@ -138,7 +138,7 @@ const SPACE_GROUPS = {
   "us-GlobalSpaceConfig": { friendsSpaceId: ubi.SPACE_ID, spaceId: ubi.SPACE_ID },
   // A missing playCasual switch disables casual playlists; debug and lock switches stay absent.
   "battlecat-baseFeatureSwitches": Object.fromEntries([
-    "playCasual", "playShootingGallery", "playCustomMatch", "playHighlightedMode",
+    "playCasual", "playShootingGallery", "playHighlightedMode",
     "profile", "loadoutsTab", "factionTab", "challengesProfileTab", "progressionProfileTab",
     "partyManagement", "quickParty", "followSystem", "textChat", "quickChat", "pingSystem",
     "killcamReplay", "killCounter", "careerStats", "careerStatsV2", "characterSkins", "weaponSkins",

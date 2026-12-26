@@ -19787,7 +19787,6 @@
   ],
   "features": [
     "playCasual",
-    "playCustomMatch",
     "playShootingGallery",
     "playHighlightedMode",
     "playScreenWithNewModeShortcut"

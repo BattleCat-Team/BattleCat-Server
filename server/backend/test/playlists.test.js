@@ -12,7 +12,7 @@ test("Play categories use the feature names actually present in each client buil
     assert.equal(s2[field],true); assert.equal(s3[field],true);
   }
   assert.equal(s2.playPvE,undefined); assert.equal(s2.playHighlightedMode,undefined);
-  assert.equal(s2.playCustomMatch,undefined); assert.equal(s3.playCustomMatch,true);
+  assert.equal(s2.playCustomMatch,undefined); assert.equal(s3.playCustomMatch,undefined);
   assert.equal(s3.playPvE,undefined); assert.equal(s3.playHighlightedMode,true);
   assert.equal(s2.playScreenWithNewModeShortcut,undefined); assert.equal(s3.playScreenWithNewModeShortcut,true);
   for (const build of policy.BUILDS) {
