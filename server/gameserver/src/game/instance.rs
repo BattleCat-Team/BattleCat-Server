@@ -969,9 +969,24 @@ impl Instance {
                     let profile = member.admission.player.profile.clone();
                     let conn = member.conn();
                     let log = log.clone();
+                    let anticheat = member.gameplay.as_ref().and_then(|gp| {
+                        let flagged = gp.rejected_shots > 0 || gp.implausible_moves > 0 || !gp.rejected_hits.is_empty();
+                        flagged.then(|| crate::backend::AntiCheatReport {
+                            match_id: plan.id.to_guid(),
+                            username: member.admission.player.name.clone(),
+                            shots_over_cadence: gp.rejected_shots,
+                            implausible_moves: gp.implausible_moves,
+                            rejected_hits: gp.rejected_hits.iter().map(|(&k, &v)| (k.to_owned(), v)).collect(),
+                        })
+                    });
                     tokio::spawn(async move {
                         if let Err(error) = backend.record_match(&profile, &request).await {
                             log.event("progression-save-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
+                        }
+                        if let Some(report) = anticheat
+                            && let Err(error) = backend.report_anticheat(&profile, &report).await
+                        {
+                            log.event("anticheat-report-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
                         }
                     });
                 }

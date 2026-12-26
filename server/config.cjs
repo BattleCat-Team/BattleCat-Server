@@ -137,6 +137,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   };
   const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
   const fedValue = (name, env, fallback) => environment[env] ?? federationValues[name.toLowerCase()] ?? fallback;
+  const fedFlag = (name, env, fallback) => {
+    const setting = String(fedValue(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`[Federation] ${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
   const fedWhole = (name, env, fallback, min, max) => {
     const text = String(fedValue(name, env, fallback));
     const number = Number(text);
@@ -155,6 +160,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const nodeKey = String(fedValue("NodeKey", "XD_NODE_KEY", "")).trim();
   if (federationRole === "node" && (!centralUrl || !nodeKey))
     throw new Error("[Federation] Role=node requires both CentralURL and NodeKey");
+  if (federationRole === "node" && antiCheat.hitChecks !== "block")
+    throw new Error("[AntiCheat] HitChecks must be Block when [Federation] Role=node");
   const federation = Object.freeze({
     role: federationRole,
     mongoUrl: String(fedValue("MongoURL", "XD_MONGO_URL", "")).trim(),
@@ -162,6 +169,13 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     redisUrl: String(fedValue("RedisURL", "XD_REDIS_URL", "")).trim(),
     centralUrl: centralUrl.replace(/\/+$/, ""),
     nodeKey,
+    enforceVersion: fedFlag("EnforceVersion", "XD_FEDERATION_ENFORCE_VERSION", true),
+    requiredVersion: String(fedValue("RequiredVersion", "XD_FEDERATION_REQUIRED_VERSION", "")).trim(),
+    sync: Object.freeze({
+      progression: fedFlag("SyncProgression", "XD_FEDERATION_SYNC_PROGRESSION", false),
+      playlists: fedFlag("SyncPlaylists", "XD_FEDERATION_SYNC_PLAYLISTS", false),
+      friends: fedFlag("SyncFriends", "XD_FEDERATION_SYNC_FRIENDS", false),
+    }),
     antiExploit: Object.freeze({
       maxXpPerMinute: fedWhole("MaxXpPerMinute", "XD_MAX_XP_PER_MINUTE", 1500, 100, 100_000),
       maxMatchXp: fedWhole("MaxMatchXp", "XD_MAX_MATCH_XP", 25000, 500, 1_000_000),
@@ -213,7 +227,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     redirectUri: discordRedirectUri,
     maxUsernameChanges: discordMaxUsernameChanges,
   });
-  if (mode === "discord") {
+  // Federated edge nodes delegate Discord OAuth to Central and do not hold Discord OAuth secrets.
+  if (mode === "discord" && federationRole !== "node") {
     if (!discord.clientId) throw new Error("[Discord] ClientID is required when Mode=discord");
     if (!discord.clientSecret) throw new Error("[Discord] ClientSecret is required when Mode=discord");
     if (!/^\d{17,22}$/u.test(discord.guildId)) throw new Error("[Discord] GuildID must be a Discord server ID (snowflake)");
@@ -281,7 +296,10 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     useTls: true,
     federation,
     discord,
+    bots,
     botXpMultiplier,
+    antiCheat,
+    serverIniPath: filename,
     collisionImprovements,
   });
   const logging = Object.freeze({
@@ -400,6 +418,11 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_REDIS_URL: settings.federation.redisUrl,
     XD_CENTRAL_URL: settings.federation.centralUrl,
     XD_NODE_KEY: settings.federation.nodeKey,
+    XD_FEDERATION_ENFORCE_VERSION: String(settings.federation.enforceVersion),
+    XD_FEDERATION_REQUIRED_VERSION: settings.federation.requiredVersion,
+    XD_FEDERATION_SYNC_PROGRESSION: String(settings.federation.sync.progression),
+    XD_FEDERATION_SYNC_PLAYLISTS: String(settings.federation.sync.playlists),
+    XD_FEDERATION_SYNC_FRIENDS: String(settings.federation.sync.friends),
     XD_MAX_XP_PER_MINUTE: String(settings.federation.antiExploit.maxXpPerMinute),
     XD_MAX_MATCH_XP: String(settings.federation.antiExploit.maxMatchXp),
     XD_MAX_WEAPON_XP_PER_MATCH: String(settings.federation.antiExploit.maxWeaponXpPerMatch),

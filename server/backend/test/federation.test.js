@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { createAuthService } from "../src/auth/service.js";
 import { createAntiExploit } from "../src/federation/anti-exploit.js";
+import { createFederationClient } from "../src/federation/client.js";
+import { createFederationRouter, extractPlaylistIni } from "../src/federation/routes.js";
 import { createFederationStore } from "../src/federation/store.js";
+import { createRequestHandler } from "../src/router.js";
 
 test("anti-exploit blocks replay attacks and clamps excessive or short-match XP", async () => {
   let clock = 1_000_000;
@@ -95,4 +100,178 @@ test("federation store creates, authenticates, revokes, restores, and auto-quara
   assert.equal(store.recordAnomaly(created.id, "p1", "xp_clamped").quarantined, true);
   assert.equal((await store.authenticateNode(created.key)).authorized, false);
   assert.equal(store.auditAnomalies(created.id).length, 5);
+});
+
+test("federation supports permissions, SSO handoff, central/local bans, friends, playlists, version soft-block, and anticheat", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-fed-e2e-"));
+  const centralDir = path.join(root, "central");
+  const nodeDir = path.join(root, "node");
+  const centralIni = path.join(root, "server.ini");
+  fs.writeFileSync(centralIni, `[Server]\nName=Central\n\n[Playlist season3.featured-tdm]\nid=11111111111111111111111111111111\nname=Featured TDM\nenabled=true\nmodes=tdm\nmaps=arena\nscreen=3\nminimumplayers=2\nmaximumplayers=12\n`, "utf8");
+
+  const centralStore = await createFederationStore({
+    directory: centralDir,
+    federation: { role: "central", mongoUrl: "", redisUrl: "", mongoDatabase: "battlecat" },
+  });
+  const centralAuth = createAuthService({ directory: centralDir, mode: "accounts", allowedBuilds: "all" });
+  const antiExploit = createAntiExploit();
+
+  const centralConfig = {
+    serverName: "BattleCat Official",
+    allowedBuilds: centralAuth.activeBuilds(),
+    unlocks: ["WeaponSkins"],
+    unreleasedStoreItems: false,
+    botXpMultiplier: 0.25,
+    bots: "random",
+    antiCheat: { hitChecks: "block" },
+    serverIniPath: centralIni,
+    maxBodyBytes: 1_048_576,
+    responseLatencyMs: 0,
+    discoveryMode: false,
+    federation: {
+      role: "central",
+      enforceVersion: true,
+      requiredVersion: "abc1234",
+      antiExploit: antiExploit.limits,
+    },
+  };
+  const logger = { info() {}, warn() {}, error() {} };
+  const centralHandler = createRequestHandler({
+    config: centralConfig,
+    logger,
+    auth: centralAuth,
+    federationStore: centralStore,
+    antiExploit,
+  });
+  const centralHttp = http.createServer(centralHandler);
+  await new Promise((resolve) => centralHttp.listen(0, "127.0.0.1", resolve));
+  const centralUrl = `http://127.0.0.1:${centralHttp.address().port}`;
+  let nodeAuth = null;
+  const clients = [];
+  t.after(async () => {
+    for (const c of clients) c.close();
+    centralHttp.closeAllConnections?.();
+    await new Promise((resolve) => centralHttp.close(resolve));
+    if (nodeAuth) await nodeAuth.close();
+    await centralAuth.close();
+    await centralStore.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  // Create two Central players + make them friends.
+  await centralAuth.register("Alice", "Password123!");
+  await centralAuth.register("Bob", "Password123!");
+  const aliceLogin = await centralAuth.login("Alice", "Password123!");
+  const bobLogin = await centralAuth.login("Bob", "Password123!");
+  assert.equal(centralAuth.changeFriendship(aliceLogin.user.id, bobLogin.user.id, "send"), null);
+  assert.equal(centralAuth.changeFriendship(bobLogin.user.id, aliceLogin.user.id, "accept"), null);
+
+  // Create a node key on Central with all sync permissions allowed.
+  const created = centralStore.createNode("EU-Community", {
+    allowProgression: true,
+    allowPlaylists: true,
+    allowFriends: true,
+  });
+
+  // 1) Outdated community node gets soft-blocked from progression sync while playlists/friends stay active.
+  const outdatedClient = createFederationClient({
+    centralUrl,
+    nodeKey: created.key,
+    version: "old0000",
+    hitChecks: "block",
+    requestedSync: { progression: true, playlists: true, friends: true },
+    logger,
+  });
+  clients.push(outdatedClient);
+  const hbOutdated = await outdatedClient.heartbeat(1);
+  assert.equal(hbOutdated.outdated, true);
+  assert.equal(hbOutdated.effectiveSync.progression, false);
+  assert.equal(hbOutdated.effectiveSync.playlists, true);
+  assert.equal(hbOutdated.effectiveSync.friends, true);
+  await assert.rejects(() => outdatedClient.fetchPlayerSnapshot(aliceLogin.user.id, centralAuth.activeBuilds()[0]), (err) => err.status === 409);
+
+  // 2) Up-to-date node gets full effectiveSync + canonical progressionPolicy.
+  const nodeClient = createFederationClient({
+    centralUrl,
+    nodeKey: created.key,
+    version: "abc1234",
+    hitChecks: "block",
+    requestedSync: { progression: true, playlists: true, friends: true },
+    logger,
+  });
+  clients.push(nodeClient);
+  const hbOk = await nodeClient.heartbeat(2);
+  assert.equal(hbOk.outdated, false);
+  assert.equal(hbOk.effectiveSync.progression, true);
+  assert.deepEqual(hbOk.progressionPolicy.unlocks, ["WeaponSkins"]);
+  assert.equal(hbOk.progressionPolicy.botXpMultiplier, 0.25);
+
+  // 3) Central permission update revokes progression without revoking key.
+  centralStore.updateNodePermissions(created.id, { allowProgression: false });
+  const hbRevokedProg = await nodeClient.heartbeat(2);
+  assert.equal(hbRevokedProg.effectiveSync.progression, false);
+  centralStore.updateNodePermissions(created.id, { allowProgression: true });
+  await nodeClient.heartbeat(2);
+
+  // 4) SSO handoff from Central -> community node (Mode=discord without local ClientSecret).
+  nodeAuth = createAuthService({
+    directory: nodeDir,
+    mode: "discord",
+    allowedBuilds: "all",
+    federationClient: nodeClient,
+  });
+  const handoffRes = await fetch(`${centralUrl}/revival/v1/auth/federation-handoff`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${aliceLogin.accessToken}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(handoffRes.status, 200);
+  const { handoffCode } = await handoffRes.json();
+  const ssoSession = await nodeAuth.discordSso(handoffCode);
+  assert.equal(ssoSession.user.id, aliceLogin.user.id);
+  assert.equal(ssoSession.user.username, "Alice");
+  // Single-use handoff cannot be replayed.
+  await assert.rejects(() => nodeAuth.discordSso(handoffCode));
+
+  // 5) Central bans follow Central and do not overwrite node-local bans.
+  centralAuth.setAccountBanned(aliceLogin.user.id, true);
+  const { banned } = await nodeClient.fetchBans();
+  assert.ok(banned.includes(aliceLogin.user.id));
+  nodeAuth.syncCentralBans(banned);
+  assert.throws(() => nodeAuth.session(ssoSession.accessToken));
+  // Unban on Central restores access unless locally banned.
+  centralAuth.setAccountBanned(aliceLogin.user.id, false);
+  nodeAuth.syncCentralBans((await nodeClient.fetchBans()).banned);
+  // Local community ban still blocks Alice on this node only.
+  nodeAuth.setAccountBanned(aliceLogin.user.id, true);
+  const handoff2 = await centralStore.createSsoHandoff(aliceLogin.user.id);
+  await assert.rejects(() => nodeAuth.discordSso(handoff2.handoffCode), /banned on this server/i);
+  // Central itself is unaffected by node's local ban (Alice can sign in on Central again).
+  const aliceRelogin = await centralAuth.login("Alice", "Password123!");
+  assert.equal(centralAuth.session(aliceRelogin.accessToken).user.username, "Alice");
+
+  // 6) Friends sync from Central.
+  const friends = await nodeClient.fetchFriends(aliceLogin.user.id);
+  assert.equal(friends.relationships.length, 1);
+  assert.equal(friends.relationships[0].username, "Bob");
+
+  // 7) Playlist extraction & sync.
+  const pl = await nodeClient.fetchPlaylists();
+  assert.ok(pl.text.includes("[Playlist season3.featured-tdm]"));
+  assert.equal(pl.revision, extractPlaylistIni(centralIni).revision);
+
+  // 8) Anti-cheat reporting to Central.
+  await nodeClient.reportAntiCheat({
+    profileId: bobLogin.user.id,
+    username: "Bob",
+    matchId: "m-99",
+    shotsOverCadence: 4,
+    implausibleMoves: 2,
+    rejectedHits: { wall: 3 },
+  });
+  const reports = centralStore.listAntiCheatReports(bobLogin.user.id);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].nodeName, "EU-Community");
+  assert.equal(reports[0].shotsOverCadence, 4);
+  assert.deepEqual(reports[0].rejectedHits, { wall: 3 });
 });

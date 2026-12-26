@@ -1,8 +1,8 @@
-# Docker Deployment & Interconnected Federation
+# Docker Deployment, Featured Servers & Interconnected Federation
 
-## Quick Start (New Users)
+## Quick Start
 
-1. Copy `.env.example` to `.env` and set `XD_PUBLIC_ADDRESS` to your server's LAN IP or domain.
+1. Copy `.env.example` to `.env` and set `XD_PUBLIC_ADDRESS` to your server's public IP or domain.
 2. Ensure `data/` contains your installed build data packs (and `server/certs/` contains your TLS certificates, or leave empty to auto-generate).
 3. Start the stack:
 
@@ -10,45 +10,104 @@
   ```bash
   docker compose up -d --build
   ```
-- **Central Hub mode** (MongoDB + Redis, canonical progression + revocable node keys):
+- **Central Hub mode** (canonical BattleCat server — Discord OAuth, bans, anti-cheat, progression, playlists, friends):
   Set in `.env`:
   ```env
+  AUTH_MODE=discord
   XD_FEDERATION_ROLE=central
   XD_MONGO_URL=mongodb://mongo:27017
   XD_REDIS_URL=redis://redis:6379
+  XD_FEDERATION_ENFORCE_VERSION=true
   ```
   Then start:
   ```bash
   docker compose --profile central up -d --build
   ```
-- **Interconnected Edge Node** (syncs progression & sessions with Central):
-  Set in `.env`:
+- **Trusted Community Node** (featured community server):
+  Set in `.env` (no Discord `ClientSecret` is required on community nodes — Discord auth is delegated through Central):
   ```env
+  AUTH_MODE=discord
+  XD_GAMESERVER_HIT_CHECKS=Block
   XD_FEDERATION_ROLE=node
-  XD_CENTRAL_URL=https://<central-host>
+  XD_CENTRAL_URL=https://185.246.152.87
   XD_NODE_KEY=bc_node_<key-from-central>
+  # Opt-in sync (Central also controls per-node permissions):
+  XD_FEDERATION_SYNC_PROGRESSION=false
+  XD_FEDERATION_SYNC_PLAYLISTS=false
+  XD_FEDERATION_SYNC_FRIENDS=false
   ```
   Then start:
   ```bash
   docker compose up -d --build
   ```
 
-## Managing Node Keys on Central
+## Always-On Rules for Trusted Community Nodes
+
+- **Central Discord Auth & SSO**: Players already signed in to BattleCat Official get automatic one-click SSO into featured community servers; players not yet signed in go through Discord OAuth proxied by Central. Community servers never hold Discord OAuth secrets.
+- **Central Bans + Local Server Bans**: Nodes continuously sync the Central ban list into a separate `central_banned` flag. Central bans immediately block sign-in and revoke sessions on every node, while community operators can still add/remove server-specific bans with `ban <profile>` / `unban <profile>` without affecting other servers.
+- **Anti-Cheat Enforcement & Reporting**: Nodes must run `[AntiCheat] HitChecks=Block` (startup fails if set to `Log`). Match anti-cheat telemetry (`shotsOverCadence`, `implausibleMoves`, `rejectedHits`) is reported automatically to Central.
+- **Version Enforcement (Soft Block)**: Nodes report their running build version on heartbeat. When a node falls behind Central's version, Central marks it `outdated` and pauses official progression sync until updated during maintenance, while still allowing players to connect.
+
+## Opt-In Sync Capabilities
+
+Each community node picks what to opt into in `server.ini` / `.env`, and Central authorizes each capability per node (`effective = nodeRequested && centralAllowed`):
+
+- **Progression (`SyncProgression=true`)**: Syncs player progression, inventory, cosmetics, loadouts, boosters, challenges, and prestige with Central. Central pushes its canonical progression policy (`Unlocks`, `UnreleasedStoreItems`, `BotXpMultiplier`, `Bots`, and anti-exploit limits) on heartbeat so synced nodes always mirror official progression rules.
+- **Playlists (`SyncPlaylists=true`)**: Mirrors Central's `[Playlist ...]` sections into `backend/data/synced-playlists.ini`, which the proxy serves automatically while locking local playlist edits.
+- **Friends List (`SyncFriends=true`)**: Proxies friend lists, searches, and friend requests through Central so players keep the same friends across BattleCat Official and opted-in community servers.
+
+## Publishing Featured Servers in the Launcher
+
+The launcher loads `featured-servers.json` from the `main` branch of `BattleCat-Team/BattleCat-Assets` (with a built-in fallback for `https://185.246.152.87` and local offline caching). See [featured-servers.example.json](featured-servers.example.json) for the schema:
+
+```json
+{
+  "version": 1,
+  "servers": [
+    {
+      "id": "battlecat-official",
+      "name": "BattleCat Official",
+      "address": "https://185.246.152.87",
+      "official": true,
+      "region": "EU",
+      "description": "Official BattleCat main server.",
+      "discordUrl": "https://discord.gg/battlecat"
+    },
+    {
+      "id": "community-na-1",
+      "name": "NA Community Hub",
+      "address": "https://na.community.example",
+      "region": "NA",
+      "description": "Custom high-tempo playlists hosted in North America.",
+      "discordUrl": "https://discord.gg/example",
+      "websiteUrl": "https://community.example"
+    }
+  ]
+}
+```
+
+## Managing Nodes & Audits on Central
 
 Run console commands against the Central backend console (`127.0.0.1:20098` inside the container):
 
 ```bash
-# Issue a new revocable node key (printed once)
-docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-create EU-1\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+# Issue a new revocable node key (printed once) with explicit permissions
+docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-create EU-Community {\"allowProgression\":true,\"allowPlaylists\":true,\"allowFriends\":true}\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 
-# List registered nodes and status
+# Update a node's sync permissions live without rotating its key
+docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-update <nodeId> {\"allowProgression\":false}\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+
+# List registered nodes, versions, outdated state, and effective sync flags
 docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-list\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 
-# Immediately revoke a compromised or misbehaving node
+# Immediately revoke or restore a node key
 docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-revoke <nodeId>\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 
 # Audit recent anti-XP-exploit anomalies
 docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-audit all\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+
+# Inspect anti-cheat reports submitted by community nodes and Central
+docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-anticheat all\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 ```
 
 ## Anti-XP-Exploit Protections (Central Mode)

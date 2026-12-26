@@ -25,7 +25,7 @@ function jsonBody(body, headers, fields, optionalBooleans = []) {
   return value;
 }
 
-export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null, hosting = null }) {
+export async function handleAuthRequest({ method, pathname, headers, body, address, auth, queue = null, hosting = null, federationStore = null }) {
   const route = pathname.slice("/revival/v1/auth".length);
   const user = /^\/users\/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})$/u.exec(route);
   if (user) {
@@ -35,7 +35,7 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   }
   const methods = { "/connect": "POST", "/register": "POST", "/login": "POST", "/session": "GET", "/logout": "POST",
     "/logout-all": "POST", "/password": "PUT", "/username": "PUT", "/ticket": "POST", "/bootstrap-ticket": "POST",
-    "/discord/start": "POST", "/discord/exchange": "POST" };
+    "/discord/start": "POST", "/discord/exchange": "POST", "/discord/sso": "POST", "/federation-handoff": "POST" };
   if (!Object.hasOwn(methods, route)) return { status: 404, body: { error: "route_not_found" } };
   if (methods[route] !== method) return { status: 405, headers: { allow: methods[route] }, body: { error: "method_not_allowed" } };
   if (!auth) return { status: 503, body: { error: "authentication_unavailable" } };
@@ -45,11 +45,15 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
   }
   if (route === "/discord/start") {
     jsonBody(body, headers, []);
-    return { status: 200, body: auth.discordStart(address) };
+    return { status: 200, body: await auth.discordStart(address) };
   }
   if (route === "/discord/exchange") {
     const { code, state } = jsonBody(body, headers, ["code", "state"]);
     return { status: 200, body: await auth.discordExchange(code, state, address) };
+  }
+  if (route === "/discord/sso") {
+    const { handoffCode } = jsonBody(body, headers, ["handoffCode"]);
+    return { status: 200, body: await auth.discordSso(handoffCode, address) };
   }
   if (route === "/register" || route === "/login") {
     const { username, password } = jsonBody(body, headers, ["username", "password"]);
@@ -95,6 +99,16 @@ export async function handleAuthRequest({ method, pathname, headers, body, addre
     return { status: 200, body: auth.issueBootstrapTicket(token, { p2p: wantsP2p }) };
   }
   if (route === "/session") return { status: 200, body: auth.session(token) };
+  if (route === "/federation-handoff") {
+    jsonBody(body, headers, []);
+    if (!federationStore) {
+      throw new AuthError(404, "federation_disabled", "This server is not a federation hub.");
+    }
+    const { user } = auth.session(token);
+    const queueBypass = Boolean(await auth.canBypassQueue?.(token));
+    const handoff = await federationStore.createSsoHandoff(user.id, { queueBypass });
+    return { status: 200, body: handoff };
+  }
   if (route === "/logout" || route === "/logout-all") {
     auth.logout(token, route === "/logout-all");
     return { status: 204, body: null };

@@ -23,7 +23,7 @@ const authority = createGameAuthority(settings.authDirectory);
 const state = { issuedTokens: new Map(), matches: new Map(), groupChannels: new Set(),
   profileChannels: new Set(), groupData: new Map() };
 state.chat = new Chat({ issuedTokens: state.issuedTokens, matches: state.matches });
-state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"));
+state.playlists = new Playlists(path.join(SERVER_DIRECTORY, "server.ini"), path.join(settings.authDirectory, "synced-playlists.ini"));
 state.hosting = {
   dedicated: settings.dedicated,
   p2p: Boolean(settings.p2p),

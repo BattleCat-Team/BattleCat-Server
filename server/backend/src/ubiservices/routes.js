@@ -65,31 +65,50 @@ function profiles(_, request, auth) {
   return ok({ profiles });
 }
 
-function onlineStatuses(_, request, auth) {
+async function relationshipsFor(userId, auth, federationClient) {
+  if (federationClient?.effectiveSync?.friends) {
+    try {
+      const remote = await federationClient.fetchFriends(userId);
+      if (Array.isArray(remote?.relationships)) return remote.relationships;
+    } catch { /* fall back to local relationships */ }
+  }
+  return auth.relationships(userId);
+}
+
+async function onlineStatuses(_, request, auth, federationClient) {
   const { userId } = player(request);
   const ids = requestedProfiles(request.url, "userIds");
   const visible = new Set([userId]);
-  for (const { id, accepted } of auth.relationships(userId)) if (accepted) visible.add(id);
+  const rels = await relationshipsFor(userId, auth, federationClient);
+  const centralOnline = new Set();
+  for (const { id, accepted, centralOnline: online } of rels) {
+    if (accepted) {
+      visible.add(id);
+      if (online) centralOnline.add(id);
+    }
+  }
   const onlineStatuses = [];
   for (const id of ids) if (visible.has(id)) {
     const connections = auth.gameConnections(id);
-    onlineStatuses.push({ userId: id, onlineStatus: connections.length ? "online" : "offline", manuallySet: false, connections });
+    const online = connections.length > 0 || centralOnline.has(id);
+    onlineStatuses.push({ userId: id, onlineStatus: online ? "online" : "offline", manuallySet: false, connections });
   }
   return ok({ onlineStatuses }, { "cache-control": "no-store" });
 }
 
-function friends([, profileId], request, auth) {
+async function friends([, profileId], request, auth, federationClient) {
   const { userId } = player(request);
   if (userId !== profileId.toLowerCase())
     throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
-  return ok({ friends: auth.relationships(userId).map(({ id, requesterId, accepted, lastModifiedAt }) => ({
+  const rels = await relationshipsFor(userId, auth, federationClient);
+  return ok({ friends: rels.map(({ id, requesterId, accepted, lastModifiedAt }) => ({
     pid: id,
     state: accepted ? "Friends" : requesterId === userId ? "PendingSentInvite" : "PendingReceivedInvite",
     lastModified: ubi.ubiTime(lastModifiedAt),
   })) }, { "cache-control": "no-store" });
 }
 
-function sendFriendInvites([, profileId], request, auth) {
+async function sendFriendInvites([, profileId], request, auth, federationClient) {
   const { userId } = player(request);
   if (userId !== profileId.toLowerCase())
     throw new AuthError(403, "wrong_profile", "This session belongs to a different profile.");
@@ -100,10 +119,16 @@ function sendFriendInvites([, profileId], request, auth) {
   if (!Array.isArray(list) || list.length > 50 || !list.every((id) => typeof id === "string" && PROFILE_ID.test(id)))
     throw new AuthError(400, "invalid_friends", "Expected a list of profile IDs.");
   const failures = [];
+  const useCentral = Boolean(federationClient?.effectiveSync?.friends);
   for (const raw of list) {
     const target = raw.toLowerCase();
-    const err = auth.changeFriendship(userId, target, "send");
-    if (err) failures.push({ pid: target, errorCode: 1000, message: err });
+    if (useCentral) {
+      try { await federationClient.friendAction(userId, target, "send"); }
+      catch (err) { failures.push({ pid: target, errorCode: 1000, message: err.code ?? err.message }); }
+    } else {
+      const err = auth.changeFriendship(userId, target, "send");
+      if (err) failures.push({ pid: target, errorCode: 1000, message: err });
+    }
   }
   return ok({ failures }, { "cache-control": "no-store" });
 }
@@ -203,11 +228,11 @@ const ROUTES = [
 ];
 
 /// The response for a known endpoint, or null. `request`: { method, url, headers, body, identity }.
-export function ubiservicesResponse(request, auth) {
+export function ubiservicesResponse(request, auth, federationClient = null) {
   for (const [method, pattern, handle] of ROUTES) {
     if (method !== request.method) continue;
     const match = pattern.exec(request.url.pathname);
-    if (match) return handle(match, request, auth);
+    if (match) return handle(match, request, auth, federationClient);
   }
   return null;
 }

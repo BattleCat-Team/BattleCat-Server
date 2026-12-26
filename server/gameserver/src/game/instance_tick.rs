@@ -23,7 +23,17 @@ fn save_left_match(member: &mut Member, backend: Backend, log: &EventLog) {
     let weapon_deltas: Vec<(Id, u32)> = member.match_weapon_xp.iter().filter(|&(_, &xp)| xp > 0).map(|(&id, &xp)| (id, xp)).collect();
     let character_deltas = std::mem::take(&mut member.match_character_xp);
     let (playtime_seconds, faction_playtime) = member.playtime();
-    if playtime_seconds == 0 && xp_delta == 0 && weapon_deltas.is_empty() && character_deltas.is_empty() { return; }
+    let anticheat = member.gameplay.as_ref().and_then(|gp| {
+        let flagged = gp.rejected_shots > 0 || gp.implausible_moves > 0 || !gp.rejected_hits.is_empty();
+        flagged.then(|| crate::backend::AntiCheatReport {
+            match_id: member.match_plan().map(|plan| plan.id.to_guid()).unwrap_or_default(),
+            username: member.admission.player.name.clone(),
+            shots_over_cadence: gp.rejected_shots,
+            implausible_moves: gp.implausible_moves,
+            rejected_hits: gp.rejected_hits.iter().map(|(&k, &v)| (k.to_owned(), v)).collect(),
+        })
+    });
+    if playtime_seconds == 0 && xp_delta == 0 && weapon_deltas.is_empty() && character_deltas.is_empty() && anticheat.is_none() { return; }
     let stats = &member.stats;
     let career = crate::backend::MatchLeftRequest {
         kills: stats.kills, deaths: stats.deaths, assists: stats.assists, score: stats.score, damage: stats.damage,
@@ -37,6 +47,11 @@ fn save_left_match(member: &mut Member, backend: Backend, log: &EventLog) {
         let _ = backend.grant_xp(&profile, xp_delta).await;
         for (weapon_uid, amount) in weapon_deltas { let _ = backend.grant_weapon_xp(&profile, weapon_uid, amount).await; }
         for (character, amount) in character_deltas { let _ = backend.grant_character_xp(&profile, character, amount).await; }
+        if let Some(report) = anticheat
+            && let Err(error) = backend.report_anticheat(&profile, &report).await
+        {
+            log.event("anticheat-report-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
+        }
     });
 }
 

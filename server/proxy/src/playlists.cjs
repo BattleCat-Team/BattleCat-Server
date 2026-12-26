@@ -9,11 +9,22 @@ const keyPattern = /^[a-z0-9-]{1,32}$/u;
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 
 class Playlists {
-  constructor(filename) {
+  constructor(filename, syncedFilename = null) {
     this.filename = filename;
-    this.text = fs.readFileSync(filename, "utf8");
+    this.syncedFilename = syncedFilename;
+    this.source = this.activeFile();
+    this.text = fs.readFileSync(this.source, "utf8");
     this.overrides = this.read(this.text);
     for (const catalog of CATALOGS) this.forBuild(catalog.build);
+  }
+
+  activeFile() {
+    if (this.syncedFilename && fs.existsSync(this.syncedFilename)) return this.syncedFilename;
+    return this.filename;
+  }
+
+  isSynced() {
+    return Boolean(this.syncedFilename && fs.existsSync(this.syncedFilename));
   }
 
   read(text) {
@@ -53,10 +64,12 @@ class Playlists {
   }
 
   reload() {
-    const text = fs.readFileSync(this.filename, "utf8");
-    if (text === this.text) return;
+    const nextSource = this.activeFile();
+    const text = fs.readFileSync(nextSource, "utf8");
+    if (nextSource === this.source && text === this.text) return;
     const overrides = this.read(text);
     for (const catalog of CATALOGS) this.forBuild(catalog.build, overrides);
+    this.source = nextSource;
     this.text = text;
     this.overrides = overrides;
   }
@@ -126,6 +139,7 @@ class Playlists {
   }
 
   save(build, input) {
+    if (this.isSynced()) throw Error("Playlists are synced from the central server; disable SyncPlaylists to edit locally");
     const catalog = this.catalog(build);
     if (!input || !keyPattern.test(input.key) || typeof input.enabled !== "boolean" ||
         typeof input.name !== "string" || !Array.isArray(input.modes) || !Array.isArray(input.maps)) throw Error("Invalid playlist edit");

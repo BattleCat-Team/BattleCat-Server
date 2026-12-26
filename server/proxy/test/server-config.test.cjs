@@ -221,3 +221,25 @@ test("group play-token delay holds BC_WaitForModeStage for frontend streaming in
   assert.throws(() => loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "20001" }));
   assert.throws(() => loadSettings({ ...key, XD_MENU_RETURN_DELAY_MS: "20001" }));
 });
+
+test("[Federation] node mode enforces HitChecks=Block, allows delegated Discord mode without secrets, and parses opt-in sync flags", t => {
+  const nodeIni = [
+    "[Server]",
+    "Mode=discord",
+    "[AntiCheat]",
+    "HitChecks=Block",
+    "[Federation]",
+    "Role=node",
+    "CentralURL=https://185.246.152.87",
+    "NodeKey=bc_node_testkey",
+    "SyncProgression=true",
+    "SyncPlaylists=true",
+    "SyncFriends=false",
+  ].join("\n");
+  const cfg = loadServerConfig(directory(t, nodeIni), {});
+  assert.equal(cfg.mode, "discord");
+  assert.equal(cfg.federation.role, "node");
+  assert.deepEqual(cfg.federation.sync, { progression: true, playlists: true, friends: false });
+  assert.equal(cfg.antiCheat.hitChecks, "block");
+  assert.throws(() => loadServerConfig(directory(t, nodeIni.replace("HitChecks=Block", "HitChecks=Log")), {}), /HitChecks must be Block/);
+});

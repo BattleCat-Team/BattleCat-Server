@@ -116,12 +116,14 @@ function validateLoadout(entry) {
 }
 
 export function createInventory(auth, config) {
-  const counts = (item) => config.unreleasedStoreItems || !item.unreleased;
-  const builds = new Map(Object.entries(storeItems.STORE_ITEMS).map(([build, items]) => [build, {
+  let unreleasedStoreItems = Boolean(config.unreleasedStoreItems);
+  const counts = (item) => unreleasedStoreItems || !item.unreleased;
+  const buildSets = () => new Map(Object.entries(storeItems.STORE_ITEMS).map(([build, items]) => [build, {
     items: items.filter(counts),
     byItem: new Map(items.map((item) => [item.item, item])),
     defaults: new Set(Object.values(buildPolicy.findBuild(build).customLoadouts.default)),
   }]));
+  let builds = buildSets();
   /// Every build's store UIDs of a category; grants cover the builds the player may use.
   const categoryStores = (category) => [...new Set(Object.values(storeItems.STORE_ITEMS).flat()
     .filter((item) => item.category === category).map((item) => item.store))];
@@ -186,8 +188,12 @@ export function createInventory(auth, config) {
       auth.useBoosters(account(profileId).id, participation, ...ms);
       return {};
     },
-    players: () => auth.listAccounts().map(({ id, username, kind, banned, attachments_unlocked }) => ({
-      id, name: username, kind, banned: banned === 1, attachmentsUnlocked: attachments_unlocked === 1,
+    players: () => auth.listAccounts().map(({ id, username, kind, banned, central_banned, attachments_unlocked }) => ({
+      id, name: username, kind,
+      banned: banned === 1 || central_banned === 1,
+      localBanned: banned === 1,
+      centralBanned: central_banned === 1,
+      attachmentsUnlocked: attachments_unlocked === 1,
     })),
     /// Per category: the player's own items and the category's items across all builds.
     summary(profileId) {
@@ -209,6 +215,16 @@ export function createInventory(auth, config) {
         unlockedCategories = new Set(storeItems.parseUnlocks(text));
       }
       return { unlocks: [...unlockedCategories], categories: [...storeItems.CATEGORIES] };
+    },
+    applyProgressionPolicy(policy) {
+      if (!policy || typeof policy !== "object") return;
+      if (Array.isArray(policy.unlocks)) {
+        unlockedCategories = new Set(policy.unlocks.filter((c) => storeItems.CATEGORIES.includes(c)));
+      }
+      if (typeof policy.unreleasedStoreItems === "boolean" && policy.unreleasedStoreItems !== unreleasedStoreItems) {
+        unreleasedStoreItems = policy.unreleasedStoreItems;
+        builds = buildSets();
+      }
     },
     grant: (profileId, name) => auth.grantItems(account(profileId).id, categoryStores(category(name))),
     reset: (profileId) => auth.resetPlayer(account(profileId).id),

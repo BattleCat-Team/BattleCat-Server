@@ -123,3 +123,21 @@ test("Season 3 VS Bots is hidden until implemented and cannot be saved as a PvE 
   const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
   assert.throws(() => store.save("main_1963", { ...tdm, key: "custom-pve", revision: null, screen: 6, maximumPlayers: 6 }), /Invalid playlist/);
 });
+
+test("synced-playlists.ini overrides local server.ini playlists and locks local edits until removed", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-synced-playlists-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const localIni = path.join(dir, "server.ini");
+  const syncedIni = path.join(dir, "synced-playlists.ini");
+  fs.writeFileSync(localIni, "[Server]\nName=Community\n", "utf8");
+  const store = new Playlists(localIni, syncedIni);
+  assert.equal(store.isSynced(), false);
+  const tdm = store.forBuild("main_1963").find(p => p.key === "tdm");
+  fs.writeFileSync(syncedIni, `[Playlist season3.tdm]\nid=${tdm.id}\nname=Official Synced TDM\nenabled=true\nmodes=tdm\nmaps=arena\nscreen=3\nminimumplayers=2\nmaximumplayers=12\n`, "utf8");
+  assert.equal(store.isSynced(), true);
+  assert.equal(store.forBuild("main_1963").find(p => p.key === "tdm").name, "Official Synced TDM");
+  assert.throws(() => store.save("main_1963", { ...tdm, name: "Local Edit" }), /synced from the central server/i);
+  fs.unlinkSync(syncedIni);
+  assert.equal(store.isSynced(), false);
+  assert.equal(store.forBuild("main_1963").find(p => p.key === "tdm").name, tdm.name);
+});
