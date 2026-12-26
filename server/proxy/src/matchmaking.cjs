@@ -172,16 +172,18 @@ class Matchmaking {
         expires, authentication: authenticationToken,
         ...(party ? { partyId: party.id, partyGroup: party.groupId, partyRevision: party.revision } : {}) };
     });
-    const poolP2p = members[0].p2p;
-    if (members.some(member => member.p2p !== poolP2p))
-      throw Error("All party members must use the same hosting mode");
+    // A party can run on P2P only when every member is P2P-capable; mixed parties play on Dedicated.
+    const poolP2p = members.every(member => member.p2p);
     const lateJoined = this.onLateJoin?.(members, selected, party);
     if (lateJoined) return lateJoined;
+    // Prioritize filling existing lobbies (Dedicated lobbies accept both Dedicated and P2P players;
+    // P2P lobbies only accept P2P-capable players). Break ties in favor of the requester's mode.
     let lobby = [...this.lobbies.values()]
       .filter(lobby => lobby.build === build &&
-        Boolean(lobby.p2p) === poolP2p &&
+        (!lobby.p2p || poolP2p) &&
         accepts(lobby) && placeTeams([...lobby.members.values(), ...members], lobby.capacity))
-      .sort((a, b) => b.members.size - a.members.size)[0];
+      .sort((a, b) => (b.members.size - a.members.size) ||
+        ((Boolean(b.p2p) === poolP2p ? 1 : 0) - (Boolean(a.p2p) === poolP2p ? 1 : 0)))[0];
     if (!lobby) {
       const eligible = selected.filter(p => placeTeams(members, p.maximumPlayers));
       if (!eligible.length) throw Error("The party does not fit the selected playlists");

@@ -2,6 +2,7 @@
 // Loopback menu console: replies are `ok <json>` or `error <message>`.
 const net = require("node:net");
 const { returnToMenu, recoverMenu } = require("./services/group.cjs");
+const { issueTicket, openTicket } = require("./tickets.cjs");
 
 const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
@@ -133,13 +134,45 @@ function createCommands({ state, settings, log }) {
       log("console-match-cancel", result);
       return result;
     }
+    if (verb === "nodes" && !args.length) {
+      return state.regionalNodes ? state.regionalNodes.snapshot() : [];
+    }
+    if (verb === "match-region" && args.length === 2) {
+      const lobby = state.matchmaking.lobbies.get(args[0]);
+      if (!lobby) throw Error("Unknown waiting lobby");
+      lobby.region = args[1] === "-" ? "" : args[1];
+      return { lobby: lobby.id, region: lobby.region };
+    }
+    if (verb === "matchmaking-token" && args.length === 1) {
+      for (const [authentication, session] of state.issuedTokens) {
+        if (session.expires > Date.now() && session.claims.gameSessionId === args[0]) {
+          return { matchmakingToken: issueTicket(settings.matchKey, "mm", session.claims.appBuildId, authentication) };
+        }
+      }
+      throw Error("Unknown game session");
+    }
     if (verb === "admit" && args.length === 3) {
       const session = state.issuedTokens.get(args[0]);
-      if (!session || session.expires <= Date.now() || session.claims.profileId !== args[1] ||
-          session.claims.appBuildId !== args[2]) throw Error("Invalid game-server session");
+      if (!session || session.expires <= Date.now() || session.claims.appBuildId !== args[2])
+        throw Error("Invalid game-server session");
       const assignment = state.matches?.get(session.claims.gameSessionId);
-      return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform,
-        match: assignment?.expires > Date.now() ? assignment.match ?? null : null };
+      const match = assignment?.expires > Date.now() ? assignment.match ?? null : null;
+      if (session.claims.profileId === args[1]) {
+        return { sessionId: session.claims.sid, gameSessionId: session.claims.gameSessionId, name: session.claims.nameOnPlatform, match };
+      }
+      // Remote regional gameservers without matchKey send the signed join ticket for Central verification.
+      const opened = args[1].includes(".") ? openTicket(settings.matchKey, args[1], args[2], args[0]) : null;
+      if (!opened || opened.profile !== session.claims.profileId || opened.name !== session.claims.nameOnPlatform)
+        throw Error("Invalid game-server session");
+      return {
+        sessionId: session.claims.sid,
+        gameSessionId: session.claims.gameSessionId,
+        name: session.claims.nameOnPlatform,
+        profile: session.claims.profileId,
+        purpose: opened.purpose,
+        match,
+        matchmakingToken: issueTicket(settings.matchKey, "mm", args[2], args[0]),
+      };
     }
     if (verb === "menu-recover" && args.length === 1) {
       const result = recoverMenu(args[0], { matchKey: settings.matchKey, matches: state.matches,

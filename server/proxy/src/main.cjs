@@ -11,6 +11,7 @@ const { createConsole, createCommands } = require("./console.cjs");
 const { Hub } = require("./p2p/hub.cjs");
 const { Matchmaking } = require("./matchmaking.cjs");
 const { MatchAllocations } = require("./match-allocation.cjs");
+const { RegionalNodes } = require("./regional-nodes.cjs");
 const { Playlists } = require("./playlists.cjs");
 const { Chat } = require("./services/chat.cjs");
 const { playerHandoff } = require("./services/group.cjs");
@@ -54,7 +55,11 @@ if (settings.p2p) {
     },
   });
 }
-state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
+if (String(process.env.XD_FEDERATION_ROLE ?? "").toLowerCase() === "central") {
+  state.regionalNodes = new RegionalNodes({ backendConsole: settings.backendConsole, log });
+  state.regionalNodes.start();
+}
+state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, regionalNodes: state.regionalNodes, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
   issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => {
   try { state.matchmaking.prune(); state.allocations.tick(); }

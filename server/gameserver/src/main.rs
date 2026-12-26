@@ -128,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
             .with_ansi(false)
             .init();
     }
-    let server = Server::new(config, Some(local.matchmaking_key), local.max_worlds, backend::Backend::new(local.backend),
+    let server = Server::new(config, local.matchmaking_key, local.max_worlds, backend::Backend::new(local.backend),
         proxy::Proxy::new(local.proxy), EventLog::open(&log_dir)?, listeners.clone());
     if !missing_collision.is_empty() {
         server.log.event("collision-missing", json!({"maps": missing_collision}));

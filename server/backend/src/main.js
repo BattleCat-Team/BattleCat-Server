@@ -49,6 +49,8 @@ const federationClient = federationRole === "node"
       centralUrl: config.federation.centralUrl,
       nodeKey: config.federation.nodeKey,
       publicAddress: config.publicAddress,
+      region: config.federation.region,
+      gamePorts: config.gamePorts ?? {},
       allowedBuilds: config.allowedBuilds,
       botXpMultiplier: config.botXpMultiplier,
       unlocks: config.unlocks,
@@ -56,8 +58,13 @@ const federationClient = federationRole === "node"
     })
   : null;
 if (federationClient) federationClient.startHeartbeats();
-const server = createBackendServer({ config, logger, auth, partyService, queueService, hostingState, federationStore, antiExploit });
-wsServer = config.useTls ? createWebSocketServer({ config, logger, auth }) : null;
+const proxyBridge = federationClient && config.proxyConsoleAddress
+  ? federationClient.createProxyBridge(config.proxyConsoleAddress)
+  : null;
+const server = federationRole === "node"
+  ? null
+  : createBackendServer({ config, logger, auth, partyService, queueService, hostingState, federationStore, antiExploit });
+wsServer = (federationRole !== "node" && config.useTls) ? createWebSocketServer({ config, logger, auth }) : null;
 const backendConsole = config.consoleAddress
   ? createConsole({ address: config.consoleAddress, auth, config, logger, partyService, queueService, hostingState, federationStore, federationClient })
   : null;
@@ -80,9 +87,10 @@ async function shutdown(signal) {
   logger.info("server.stopping", { signal });
   const forcedExit = setTimeout(() => process.exit(1), 10_000).unref();
   try {
-    await close(server);
+    if (server) await close(server);
     if (wsServer) await closeWebSocket(wsServer);
     if (backendConsole) await new Promise((resolve) => backendConsole.server.close(resolve));
+    if (proxyBridge) await new Promise((resolve) => proxyBridge.close(resolve));
     if (federationClient) federationClient.close();
     if (federationStore) await federationStore.close();
     await auth.close();
@@ -99,13 +107,21 @@ process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 try {
-  const address = await listen(server, config);
-  logger.info("server.started", {
-    host: address.address,
-    port: address.port,
-    protocol: config.useTls ? "https" : "http",
-    discoveryMode: config.discoveryMode,
-  });
+  if (server) {
+    const address = await listen(server, config);
+    logger.info("server.started", {
+      host: address.address,
+      port: address.port,
+      protocol: config.useTls ? "https" : "http",
+      discoveryMode: config.discoveryMode,
+    });
+  } else {
+    logger.info("federation.node_started", {
+      centralUrl: config.federation.centralUrl,
+      region: config.federation.region,
+      publicAddress: config.publicAddress,
+    });
+  }
   if (wsServer) {
     const wsAddress = await listenWebSocket(wsServer, { host: config.host, port: config.wsPort });
     logger.info("ws.started", { host: wsAddress.address, port: wsAddress.port });

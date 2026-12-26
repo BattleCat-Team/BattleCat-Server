@@ -21,10 +21,12 @@
   ```bash
   docker compose --profile central up -d --build
   ```
-- **Interconnected Edge Node** (syncs progression & sessions with Central):
+- **Regional Gameserver Node** (runs only `battlecat-gameserver` + lightweight HTTPS relay to Central; holds no accounts, no DB, no `matchKey`, needs only inbound UDP `20003` + outbound HTTPS `443` to Central):
   Set in `.env`:
   ```env
   XD_FEDERATION_ROLE=node
+  XD_FEDERATION_REGION=US-East
+  XD_PUBLIC_ADDRESS=<us-vps-public-ip>
   XD_CENTRAL_URL=https://<central-host>
   XD_NODE_KEY=bc_node_<key-from-central>
   ```
@@ -39,10 +41,11 @@ Run console commands against the Central backend console (`127.0.0.1:20098` insi
 
 ```bash
 # Issue a new revocable node key (printed once)
-docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-create EU-1\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-create US-East-1 US-East\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 
-# List registered nodes and status
+# List all registered nodes / active regional nodes
 docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-list\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
+docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-active\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 
 # Immediately revoke a compromised or misbehaving node
 docker exec battlecat-server node -e 'const n=require("net").connect(20098,"127.0.0.1",()=>n.write("node-revoke <nodeId>\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'

@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { createAntiExploit } from "../src/federation/anti-exploit.js";
 import { createFederationStore } from "../src/federation/store.js";
+import { createFederationRouter } from "../src/federation/routes.js";
 
 test("anti-exploit blocks replay attacks and clamps excessive or short-match XP", async () => {
   let clock = 1_000_000;
@@ -95,4 +96,71 @@ test("federation store creates, authenticates, revokes, restores, and auto-quara
   assert.equal(store.recordAnomaly(created.id, "p1", "xp_clamped").quarantined, true);
   assert.equal((await store.authenticateNode(created.key)).authorized, false);
   assert.equal(store.auditAnomalies(created.id).length, 5);
+});
+
+test("federation router tracks regional heartbeats, whitelists proxy verbs, and auto-issues match nonces on admit", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-fed-router-"));
+  const store = await createFederationStore({
+    directory: dir,
+    federation: { role: "central", mongoUrl: "", redisUrl: "", mongoDatabase: "battlecat" },
+  });
+  t.after(async () => {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  const guard = createAntiExploit();
+  const created = store.createNode("US-East-1", { region: "US-East" });
+  const asked = [];
+  const router = createFederationRouter({
+    config: { federation: { role: "central" } },
+    auth: null,
+    federationStore: store,
+    antiExploit: guard,
+    askProxy: async (line) => {
+      asked.push(line);
+      if (line.startsWith("admit ")) {
+        return { sessionId: "s1", gameSessionId: "g1", name: "Tester", profile: "p1", purpose: "match-m42", match: { id: "m42" }, matchmakingToken: "tok" };
+      }
+      return { ok: true };
+    },
+  });
+
+  const headers = { authorization: `NodeKey ${created.key}` };
+  const hb = await router({
+    method: "POST",
+    url: new URL("https://central/revival/v1/federation/heartbeat"),
+    headers,
+    body: Buffer.from(JSON.stringify({ publicAddress: "198.51.100.10", region: "US-East", gamePorts: { main_1963: 20003 }, players: 12 })),
+  });
+  assert.equal(hb.status, 200);
+
+  const nodes = await router({ method: "GET", url: new URL("https://central/revival/v1/federation/nodes"), headers, body: Buffer.alloc(0) });
+  assert.equal(nodes.status, 200);
+  assert.equal(nodes.body.nodes.length, 1);
+  assert.equal(nodes.body.nodes[0].region, "US-East");
+  assert.equal(nodes.body.nodes[0].gamePorts.main_1963, 20003);
+
+  // Forbidden admin verb is blocked.
+  const denied = await router({
+    method: "POST",
+    url: new URL("https://central/revival/v1/federation/proxy/ask"),
+    headers,
+    body: Buffer.from(JSON.stringify({ line: "matchmaking-lock true" })),
+  });
+  assert.equal(denied.status, 403);
+
+  // Allowed gameserver admit succeeds and automatically registers the match nonce.
+  const admitted = await router({
+    method: "POST",
+    url: new URL("https://central/revival/v1/federation/proxy/ask"),
+    headers,
+    body: Buffer.from(JSON.stringify({ line: "admit auth1 ticket1 main_1963" })),
+  });
+  assert.equal(admitted.status, 200);
+  assert.equal(admitted.body.result.purpose, "match-m42");
+  assert.equal(asked.length, 1);
+
+  const consumed = await guard.consumeMatchNonce({ nodeId: created.id, matchId: "m42", profileId: "p1" });
+  assert.equal(consumed.ok, true);
 });

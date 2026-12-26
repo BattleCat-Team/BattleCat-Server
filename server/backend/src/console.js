@@ -140,12 +140,18 @@ export function createConsole({ address, auth, config, logger, partyService, que
       }
       return inventory.player(profile, build);
     },
-    "activate-booster": (profile, build, store) => inventory.activateBooster(profile, build, store),
-    "use-boosters": (profile, participation, weaponMs, factionMs) => inventory.useBoosters(profile, participation, weaponMs, factionMs),
-    equip: (profile, build, slot, item) => (inventory.equip(profile, build, slot, item), {}),
-    loadout: (profile, build, index, mode, json) => inventory.saveLoadout(profile, build, index, mode, json),
-    "select-playlists": (profile, build, list) => (inventory.selectPlaylists(profile, build, list), {}),
-    "select-loadout": (profile, build, kind, value) => (inventory.selectLoadout(profile, build, kind, value), {}),
+    "activate-booster": (profile, build, store) =>
+      federationClient ? federationClient.playerAction(profile, "activate-booster", [build, store]) : inventory.activateBooster(profile, build, store),
+    "use-boosters": (profile, participation, weaponMs, factionMs) =>
+      federationClient ? federationClient.playerAction(profile, "use-boosters", [participation, weaponMs, factionMs]) : inventory.useBoosters(profile, participation, weaponMs, factionMs),
+    equip: (profile, build, slot, item) =>
+      federationClient ? federationClient.playerAction(profile, "equip", [build, slot, item]) : (inventory.equip(profile, build, slot, item), {}),
+    loadout: (profile, build, index, mode, json) =>
+      federationClient ? federationClient.playerAction(profile, "loadout", [build, index, mode, json]) : inventory.saveLoadout(profile, build, index, mode, json),
+    "select-playlists": (profile, build, list) =>
+      federationClient ? federationClient.playerAction(profile, "select-playlists", [build, list]) : (inventory.selectPlaylists(profile, build, list), {}),
+    "select-loadout": (profile, build, kind, value) =>
+      federationClient ? federationClient.playerAction(profile, "select-loadout", [build, kind, value]) : (inventory.selectLoadout(profile, build, kind, value), {}),
     progression: async (profile, build) => {
       if (federationClient) {
         const snap = await federationClient.fetchPlayerSnapshot(profile, build);
@@ -168,18 +174,31 @@ export function createConsole({ address, auth, config, logger, partyService, que
       syncMongo(profile);
       return delta;
     },
-    "match-left": (profile, json) => { progression.recordLeave(profile, json); syncMongo(profile); return {}; },
+    "match-left": (profile, json) => {
+      if (federationClient) return federationClient.playerAction(profile, "match-left", [json]);
+      progression.recordLeave(profile, json); syncMongo(profile); return {};
+    },
     "grant-xp": (profile, amount) => { const r = progression.grantXp(profile, amount); syncMongo(profile); return r; },
-    "legacy-opt-in": (profile, group) => { const r = progression.legacyOptIn(profile, group); syncMongo(profile); return r; },
+    "legacy-opt-in": (profile, group) => {
+      if (federationClient) return federationClient.playerAction(profile, "legacy-opt-in", [group]);
+      const r = progression.legacyOptIn(profile, group); syncMongo(profile); return r;
+    },
     "relock-challenges": (profile) => { const r = progression.relockChallenges(profile); syncMongo(profile); return r; },
     "grant-weapon-xp": (profile, weaponUid, amount) => { const r = progression.grantWeaponXp(profile, weaponUid, amount); syncMongo(profile); return r; },
     "grant-character-xp": (profile, character, amount) => { const r = progression.grantCharacterXp(profile, character, amount); syncMongo(profile); return r; },
-    "prestige-start": (profile, build) => { const r = progression.startPrestige(profile, build); syncMongo(profile); return r; },
-    "prestige-unlock": (profile, itemUid) => { const r = progression.unlockPrestigeGear(profile, itemUid); syncMongo(profile); return r; },
+    "prestige-start": (profile, build) => {
+      if (federationClient) return federationClient.playerAction(profile, "prestige-start", [build]);
+      const r = progression.startPrestige(profile, build); syncMongo(profile); return r;
+    },
+    "prestige-unlock": (profile, itemUid) => {
+      if (federationClient) return federationClient.playerAction(profile, "prestige-unlock", [itemUid]);
+      const r = progression.unlockPrestigeGear(profile, itemUid); syncMongo(profile); return r;
+    },
     "grant-prestige-xp": (profile, amount) => { const r = progression.grantPrestigeXp(profile, amount); syncMongo(profile); return r; },
     "reset-progression": (profile, spec) => { const r = progression.reset(profile, spec); syncMongo(profile); return r; },
-    "node-create": (name) => requireCentral().createNode(name),
+    "node-create": (name, region = "") => requireCentral().createNode(name, { region }),
     "node-list": () => requireCentral().listNodes(),
+    "node-active": () => requireCentral().activeNodes(),
     "node-revoke": (nodeId) => requireCentral().revokeNode(nodeId),
     "node-restore": (nodeId) => requireCentral().restoreNode(nodeId),
     "node-audit": (nodeId) => requireCentral().auditAnomalies(nodeId === "all" ? null : nodeId),

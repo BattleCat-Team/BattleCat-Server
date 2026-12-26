@@ -19,6 +19,7 @@ class MatchAllocations {
   /// `hosts` chooses the player whose PC runs each match (p2p/hosts.cjs); without it every match runs on `gameServer`.
   /// `hosting` lets hybrid servers toggle dedicated/p2p routing live without restarting.
   constructor({ matchmaking, matches, issuedTokens, key, gameServer, groupChannels, hosts = null,
+    regionalNodes = null,
     hosting = { dedicated: !hosts, p2p: Boolean(hosts) }, winnerShownMs = WINNER_SHOWN_MS, clock = Date.now }) {
     this.matchmaking = matchmaking;
     this.matches = matches;
@@ -30,6 +31,7 @@ class MatchAllocations {
     this.clock = clock;
     this.running = new Map();
     this.hosts = hosts;
+    this.regionalNodes = regionalNodes;
     this.hosting = hosting;
     if (hosts) hosts.allocations = this;
     if (this.matchmaking) {
@@ -81,6 +83,9 @@ class MatchAllocations {
     const hosting = p2p ? this.hosts.chosen(lobby) : null;
     if (p2p && !hosting) throw Error("No match host is ready");
     if (!p2p && !this.canUseDedicated()) throw Error("No match host is ready");
+    const regional = !p2p && lobby.region && this.regionalNodes
+      ? this.regionalNodes.endpointFor(lobby.region, lobby.build)
+      : null;
     const rosterTeamSizes = [0, 0];
     for (const { team } of placements) rosterTeamSizes[team]++;
     // Complete every credential and placement before publishing any assignment.
@@ -90,7 +95,8 @@ class MatchAllocations {
           session.claims.profileId !== member.profile || session.claims.appBuildId !== lobby.build)
         throw Error("A queued player's login expired");
       if (this.matches.has(member.gameSession)) throw Error("A player already has a gameplay assignment");
-      const endpoint = hosting ? this.hosts.endpoint(hosting.host, member.profile) : resolveGameServer(this.gameServer, session);
+      const endpoint = hosting ? this.hosts.endpoint(hosting.host, member.profile)
+        : (regional ? { host: regional.host, port: regional.port } : resolveGameServer(this.gameServer, session));
       const ticket = issueTicket(this.key, `match-${matchId}`, lobby.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(matchId), endpoint, instance);
       const placement = { id: matchId, map: lobby.map, mode: lobby.mode, capacity: lobby.capacity,
@@ -129,6 +135,7 @@ class MatchAllocations {
       throw Error("Party roster changed before allocation");
     const record = { id: matchId, lobby: lobby.id, build: lobby.build, map: lobby.map, mode: lobby.mode,
       capacity: lobby.capacity, playlist: lobby.playlist.name, playlistId: lobby.playlist?.id || null, p2p: Boolean(hosting), startedAt: now, inGameAt: null, joinable: true,
+      ...(regional ? { endpoint: { host: regional.host, port: regional.port }, region: regional.region, nodeId: regional.nodeId } : {}),
       players: pending.map(({ member, value }) => ({
         gameSession: member.gameSession, profile: member.profile, name: member.name, rating: member.rating,
         partyId: member.partyId,
@@ -235,10 +242,10 @@ class MatchAllocations {
     const build = members[0].build;
     const now = this.clock();
     const profiles = new Set(members.map(m => m.profile));
-    const memberP2p = this.lobbyUsesP2p({ p2p: members[0].p2p });
+    const allCanP2p = members.every(m => this.lobbyUsesP2p({ p2p: m.p2p }));
     let chosen = null;
     for (const record of this.running.values()) {
-      if (record.build !== build || Boolean(record.p2p) !== memberP2p || !this.canLateJoin(record, now)) continue;
+      if (record.build !== build || (record.p2p && !allCanP2p) || !this.canLateJoin(record, now)) continue;
       if (record.p2p && this.hosts && !this.hosts.canJoin(record, [...profiles])) continue;
       if (!selected.some(p => p.screen !== 6 && p.modes.includes(record.mode) && p.maps.includes(record.map))) continue;
       const active = record.players.filter(p => !["left", "failed"].includes(p.state));
@@ -273,7 +280,8 @@ class MatchAllocations {
           session.claims.profileId !== member.profile || session.claims.appBuildId !== record.build)
         return null;
       if (this.matches.has(member.gameSession)) return null;
-      const endpoint = record.p2p ? this.hosts.endpointIn(record, member.profile) : resolveGameServer(this.gameServer, session);
+      const endpoint = record.p2p ? this.hosts.endpointIn(record, member.profile)
+        : (record.endpoint ?? resolveGameServer(this.gameServer, session));
       const ticket = issueTicket(this.key, `match-${record.id}`, record.build, member.authentication, ticketPlayer(session.claims), Math.floor(now / 1000));
       const gameInfo = localGameInfo(nativeUuid(record.id), endpoint, instance);
       const placement = { id: record.id, map: record.map, mode: record.mode, capacity: record.capacity,
@@ -433,6 +441,7 @@ class MatchAllocations {
   view(record) {
     return { id: record.id, lobby: record.lobby, build: record.build, map: record.map, mode: record.mode,
       ...(record.host ? { host: record.host } : {}),
+      ...(record.region ? { region: record.region, nodeId: record.nodeId } : {}),
       capacity: record.capacity, playlist: record.playlist, joinable: this.canLateJoin(record, this.clock()),
       state: record.players.some(p => p.state === "loading") ? "loading" :
         record.players.some(p => p.state === "playing") ? "playing" : record.players.some(p => p.state === "ready") ? "ready" : "failed",

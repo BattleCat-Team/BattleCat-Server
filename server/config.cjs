@@ -157,6 +157,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     throw new Error("[Federation] Role=node requires both CentralURL and NodeKey");
   const federation = Object.freeze({
     role: federationRole,
+    region: String(fedValue("Region", "XD_FEDERATION_REGION", "")).trim(),
     mongoUrl: String(fedValue("MongoURL", "XD_MONGO_URL", "")).trim(),
     mongoDatabase: String(fedValue("MongoDatabase", "XD_MONGO_DATABASE", "battlecat")).trim() || "battlecat",
     redisUrl: String(fedValue("RedisURL", "XD_REDIS_URL", "")).trim(),
@@ -278,6 +279,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     logRequestBodies: flag("RequestBodies", "LOG_REQUEST_BODIES", false),
     logResponseBodies: flag("ResponseBodies", "LOG_RESPONSE_BODIES", false),
     consoleAddress: environment.XD_BACKEND_CONSOLE ?? "127.0.0.1:20098",
+    proxyConsoleAddress: environment.XD_PROXY_CONSOLE ?? "127.0.0.1:20097",
+    gamePorts: Object.freeze(Object.fromEntries(BUILDS.filter(b => allowedBuilds.includes(b.appBuildId)).map(b => [b.appBuildId, gamePorts[b.name]]))),
     useTls: true,
     federation,
     discord,
@@ -395,6 +398,7 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_COMPACT_FORMAT: String(settings.network.compactFormat),
     XD_POSITION_ROUNDING: String(settings.network.positionRounding),
     XD_FEDERATION_ROLE: settings.federation.role,
+    XD_FEDERATION_REGION: settings.federation.region,
     XD_MONGO_URL: settings.federation.mongoUrl,
     XD_MONGO_DATABASE: settings.federation.mongoDatabase,
     XD_REDIS_URL: settings.federation.redisUrl,

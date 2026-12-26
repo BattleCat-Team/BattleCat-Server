@@ -67,6 +67,9 @@ export async function createFederationStore({ directory, federation, logger }) {
       revoked_at INTEGER,
       last_seen_at INTEGER,
       public_address TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT '',
+      game_ports TEXT NOT NULL DEFAULT '{}',
+      players INTEGER NOT NULL DEFAULT 0,
       total_matches INTEGER NOT NULL DEFAULT 0,
       total_xp_awarded INTEGER NOT NULL DEFAULT 0,
       anomaly_count INTEGER NOT NULL DEFAULT 0
@@ -81,6 +84,11 @@ export async function createFederationStore({ directory, federation, logger }) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS federation_anomalies_node ON federation_anomalies(node_id, created_at);
   `);
+
+  const nodeCols = new Set(db.prepare("PRAGMA table_info(federation_nodes)").all().map((c) => c.name));
+  if (!nodeCols.has("region")) db.exec("ALTER TABLE federation_nodes ADD COLUMN region TEXT NOT NULL DEFAULT ''");
+  if (!nodeCols.has("game_ports")) db.exec("ALTER TABLE federation_nodes ADD COLUMN game_ports TEXT NOT NULL DEFAULT '{}'");
+  if (!nodeCols.has("players")) db.exec("ALTER TABLE federation_nodes ADD COLUMN players INTEGER NOT NULL DEFAULT 0");
 
   const redis = federation.role === "central" ? await connectRedis(federation.redisUrl, logger) : null;
   const mongo = federation.role === "central" ? await connectMongo(federation.mongoUrl, federation.mongoDatabase, logger) : null;
@@ -117,6 +125,15 @@ export async function createFederationStore({ directory, federation, logger }) {
     });
   }
 
+  function parsePorts(raw) {
+    try {
+      const parsed = JSON.parse(raw || "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
   function formatNode(row) {
     if (!row) return null;
     return {
@@ -129,6 +146,9 @@ export async function createFederationStore({ directory, federation, logger }) {
       revokedAt: row.revoked_at,
       lastSeenAt: row.last_seen_at,
       publicAddress: row.public_address,
+      region: row.region ?? "",
+      gamePorts: parsePorts(row.game_ports),
+      players: Number(row.players) || 0,
       totalMatches: row.total_matches,
       totalXpAwarded: row.total_xp_awarded,
       anomalyCount: row.anomaly_count,
@@ -165,9 +185,10 @@ export async function createFederationStore({ directory, federation, logger }) {
   const byId = db.prepare("SELECT * FROM federation_nodes WHERE id = ?");
   const byHash = db.prepare("SELECT * FROM federation_nodes WHERE key_hash = ?");
 
-  function createNode(name, { allowRanked = true, maxXpMultiplier = 1.0 } = {}) {
+  function createNode(name, { region = "", allowRanked = true, maxXpMultiplier = 1.0 } = {}) {
     const cleanName = String(name ?? "").trim();
     if (!cleanName || cleanName.length > 64) throw new Error("node name must be 1–64 characters");
+    const cleanRegion = String(region ?? "").trim().slice(0, 32);
     const mult = Number(maxXpMultiplier);
     if (!Number.isFinite(mult) || mult < 0 || mult > 1) throw new Error("maxXpMultiplier must be 0.0–1.0");
     const id = randomUUID();
@@ -175,9 +196,9 @@ export async function createFederationStore({ directory, federation, logger }) {
     const keyHash = hashKey(key);
     const now = Date.now();
     db.prepare(`
-      INSERT INTO federation_nodes (id, name, key_hash, status, allow_ranked, max_xp_multiplier, created_at)
-      VALUES (?, ?, ?, 'active', ?, ?, ?)
-    `).run(id, cleanName, keyHash, allowRanked ? 1 : 0, mult, now);
+      INSERT INTO federation_nodes (id, name, key_hash, status, allow_ranked, max_xp_multiplier, created_at, region)
+      VALUES (?, ?, ?, 'active', ?, ?, ?, ?)
+    `).run(id, cleanName, keyHash, allowRanked ? 1 : 0, mult, now, cleanRegion);
     const row = byId.get(id);
     syncNodeToMongo(row);
     return { ...formatNode(row), key };
@@ -219,12 +240,33 @@ export async function createFederationStore({ directory, federation, logger }) {
     return db.prepare("SELECT * FROM federation_nodes ORDER BY created_at DESC").all().map(formatNode);
   }
 
+  function activeNodes(maxAgeMs = HEARTBEAT_TTL_SECONDS * 1000) {
+    const cutoff = Date.now() - maxAgeMs;
+    return db.prepare(`
+      SELECT * FROM federation_nodes
+      WHERE status = 'active' AND last_seen_at IS NOT NULL AND last_seen_at >= ? AND public_address != ''
+      ORDER BY players ASC, created_at ASC
+    `).all(cutoff).map(formatNode);
+  }
+
   async function recordHeartbeat(nodeId, info = {}) {
     const now = Date.now();
     const publicAddress = String(info.publicAddress ?? "").slice(0, 256);
-    db.prepare("UPDATE federation_nodes SET last_seen_at = ?, public_address = ? WHERE id = ?").run(now, publicAddress, nodeId);
+    const existing = byId.get(nodeId);
+    const region = String(info.region ?? existing?.region ?? "").trim().slice(0, 32);
+    const rawPorts = info.gamePorts && typeof info.gamePorts === "object" && !Array.isArray(info.gamePorts)
+      ? info.gamePorts
+      : parsePorts(existing?.game_ports);
+    const gamePorts = {};
+    for (const [k, v] of Object.entries(rawPorts)) {
+      const port = Number(v);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) gamePorts[String(k)] = port;
+    }
+    const players = Math.max(0, Math.trunc(Number(info.players) || 0));
+    db.prepare("UPDATE federation_nodes SET last_seen_at = ?, public_address = ?, region = ?, game_ports = ?, players = ? WHERE id = ?")
+      .run(now, publicAddress, region, JSON.stringify(gamePorts), players, nodeId);
     if (redis) {
-      await redis.set(`bc:node:heartbeat:${nodeId}`, JSON.stringify({ ...info, seenAt: now }), { EX: HEARTBEAT_TTL_SECONDS });
+      await redis.set(`bc:node:heartbeat:${nodeId}`, JSON.stringify({ ...info, region, gamePorts, players, seenAt: now }), { EX: HEARTBEAT_TTL_SECONDS });
     }
     syncNodeToMongo(byId.get(nodeId));
   }
@@ -337,6 +379,7 @@ export async function createFederationStore({ directory, federation, logger }) {
     revokeNode,
     restoreNode,
     listNodes,
+    activeNodes,
     recordHeartbeat,
     recordMatchStats,
     recordAnomaly,

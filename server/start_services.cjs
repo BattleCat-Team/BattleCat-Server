@@ -97,6 +97,7 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
 (async () => {
   const dedicated = settings.dedicated;
   const p2p = settings.p2p.enabled;
+  const isNode = settings.federation.role === "node";
   if (dedicated) {
     if (!fs.existsSync(gameServerBinary))
       throw new Error(
@@ -107,22 +108,24 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
     if (!gameServerBuilds.length)
       throw new Error("No season can be served. Install a data pack on the panel's Data packs page.");
   }
-  const ports = [settings.backendPort, settings.wsPort, settings.keyStorePort,
-    settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1,
-    ...(p2p ? [settings.p2p.port] : [])];
-  for (const port of ports)
-    await portAvailable(port);
+  if (!isNode) {
+    const ports = [settings.backendPort, settings.wsPort, settings.keyStorePort,
+      settings.proxyListPort, settings.proxyPort, settings.proxyPort + 1,
+      ...(p2p ? [settings.p2p.port] : [])];
+    for (const port of ports)
+      await portAvailable(port);
+  }
   pruneOldSessions(settings.logDirectory);
   fs.mkdirSync(logs, { recursive: true });
   const env = sessionEnvironment(logs);
-  env.XD_MATCHMAKING_KEY = randomBytes(32).toString("hex");
+  if (!isNode) env.XD_MATCHMAKING_KEY = randomBytes(32).toString("hex");
   const backend = launch(
     "backend",
     ["src/main.js"],
     path.join(serverDirectory, "backend"),
     env,
   );
-  const proxy = launch(
+  const proxy = isNode ? null : launch(
     "proxy",
     [
       path.join(serverDirectory, "proxy/src/main.cjs"),
@@ -142,10 +145,16 @@ const gameServerBinary = fs.existsSync(packagedBinary) ? packagedBinary : path.j
       env,
       gameServerBinary,
     );
-    const modeLabel = p2p ? " (dedicated + peer-to-peer hybrid mode)" : "";
-    console.log(
-      `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}${modeLabel}.`,
-    );
+    if (isNode) {
+      console.log(
+        `Starting regional gameserver node (${settings.federation.region || "default"}) -> ${settings.federation.centralUrl}: relay PID ${backend.pid}, game server PID ${gameserver.pid}.`,
+      );
+    } else {
+      const modeLabel = p2p ? " (dedicated + peer-to-peer hybrid mode)" : "";
+      console.log(
+        `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid}, game server PID ${gameserver.pid}${modeLabel}.`,
+      );
+    }
   } else {
     console.log(
       `Starting backend PID ${backend.pid}, proxy PID ${proxy.pid} (peer-to-peer mode).`,

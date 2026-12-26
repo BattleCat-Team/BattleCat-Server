@@ -36,7 +36,7 @@ pub struct Config {
 
 /// What only a game server next to the backend and the proxy has.
 pub struct Local {
-    pub matchmaking_key: [u8; 32],
+    pub matchmaking_key: Option<[u8; 32]>,
     pub backend: String,
     pub proxy: SocketAddr,
     /// Running worlds (menus, Practice ranges and matches) this process hosts at once.
@@ -50,8 +50,15 @@ pub fn environment(name: &str) -> Option<String> {
 impl Local {
     pub fn from_env() -> anyhow::Result<Self> {
         let text = environment;
+        let is_node = text("XD_FEDERATION_ROLE").as_deref().is_some_and(|r| r.eq_ignore_ascii_case("node"));
+        let raw_key = text("XD_MATCHMAKING_KEY");
+        let matchmaking_key = match raw_key.as_deref() {
+            Some(value) if !value.trim().is_empty() => Some(matchmaking_key(Some(value))?),
+            _ if is_node => None,
+            _ => Some(matchmaking_key(None)?),
+        };
         Ok(Self {
-            matchmaking_key: matchmaking_key(text("XD_MATCHMAKING_KEY").as_deref())?,
+            matchmaking_key,
             backend: text("XD_BACKEND_CONSOLE").context("XD_BACKEND_CONSOLE is not set; start the server with Start-Server.bat")?,
             proxy: proxy_address(text("XD_PROXY_CONSOLE").as_deref())?,
             max_worlds: whole(text("XD_GAMESERVER_MAX_WORLDS").as_deref(), "XD_GAMESERVER_MAX_WORLDS", 1, 100_000)? as usize,

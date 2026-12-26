@@ -1,9 +1,46 @@
 // HTTP routes on the central hub for interconnected edge nodes (/revival/v1/federation/*).
+import net from "node:net";
 import { createProgression } from "../progression.js";
 import { createInventory } from "../inventory.js";
 
 const FEDERATION_PREFIX = "/revival/v1/federation/";
 const PLAYER_SNAPSHOT_PATH = /^\/revival\/v1\/federation\/players\/([^/]+)\/snapshot$/u;
+const PLAYER_ACTION_PATH = /^\/revival\/v1\/federation\/players\/([^/]+)\/action$/u;
+const PROXY_ALLOWED_VERBS = new Set([
+  "admit", "menu", "menu-departed", "menu-recover", "menu-party",
+  "match-report", "match-joinable", "booster-queue", "matchmaking-token",
+  "lobby-vote", "playlist-menu",
+]);
+
+function askProxyConsole(address, line) {
+  const sep = address.lastIndexOf(":");
+  const host = address.slice(0, sep).replace(/^\[(::1)\]$/u, "$1");
+  const port = Number(address.slice(sep + 1));
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, host, () => socket.write(`${line}\n`));
+    const chunks = [];
+    let bytes = 0;
+    const fail = (message) => { socket.destroy(); reject(new Error(message)); };
+    socket.setTimeout(5000, () => fail("Central proxy console timed out"));
+    socket.on("error", () => fail("Central proxy console is unavailable"));
+    socket.on("close", () => reject(new Error("Central proxy console closed")));
+    socket.on("data", (chunk) => {
+      chunks.push(chunk);
+      bytes += chunk.length;
+      if (bytes > 524_288) return fail("Central proxy console reply too large");
+      if (chunk.at(-1) !== 10) return;
+      const raw = Buffer.concat(chunks).toString("utf8").trimEnd();
+      const space = raw.indexOf(" ");
+      socket.destroy();
+      if (raw.slice(0, space) === "ok") {
+        try { resolve(JSON.parse(raw.slice(space + 1))); }
+        catch { reject(new Error("Invalid JSON from Central proxy console")); }
+      } else {
+        reject(new Error(raw.slice(space + 1) || "Proxy console error"));
+      }
+    });
+  });
+}
 
 export function isFederationPath(pathname) {
   return pathname.startsWith(FEDERATION_PREFIX);
@@ -25,9 +62,10 @@ function parseJson(body) {
   }
 }
 
-export function createFederationRouter({ config, auth, federationStore, antiExploit, logger }) {
+export function createFederationRouter({ config, auth, partyService = null, federationStore, antiExploit, logger, askProxy = null }) {
   const inventory = auth ? createInventory(auth, config) : null;
   const progression = auth ? createProgression(auth, inventory) : null;
+  const proxyAsk = askProxy ?? ((line) => askProxyConsole(config.proxyConsoleAddress ?? "127.0.0.1:20097", line));
 
   return async function handleFederationRequest({ method, url, headers, body }) {
     if (config.federation?.role !== "central" || !federationStore) {
@@ -50,6 +88,8 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
       if (!payload) return { status: 400, body: { error: "invalid_json" } };
       await federationStore.recordHeartbeat(node.id, {
         publicAddress: payload.publicAddress ?? "",
+        region: payload.region ?? "",
+        gamePorts: payload.gamePorts ?? {},
         players: Number(payload.players) || 0,
         builds: Array.isArray(payload.builds) ? payload.builds : [],
         botXpMultiplier: payload.botXpMultiplier ?? null,
@@ -93,6 +133,63 @@ export function createFederationRouter({ config, auth, federationStore, antiExpl
         return { status: 200, body: { player, progression: prog } };
       } catch (error) {
         return { status: 404, body: { error: "player_not_found", message: error.message } };
+      }
+    }
+
+    if (method === "GET" && pathname === "/revival/v1/federation/nodes") {
+      return { status: 200, body: { nodes: federationStore.activeNodes() } };
+    }
+
+    // POST /revival/v1/federation/players/:profileId/action
+    const actionMatch = PLAYER_ACTION_PATH.exec(pathname);
+    if (method === "POST" && actionMatch) {
+      const profileId = decodeURIComponent(actionMatch[1]);
+      const payload = parseJson(body);
+      if (!payload || typeof payload.action !== "string" || !Array.isArray(payload.args)) {
+        return { status: 400, body: { error: "invalid_player_action" } };
+      }
+      const { action, args } = payload;
+      try {
+        let result;
+        if (action === "equip" && args.length === 3) { inventory.equip(profileId, args[0], args[1], args[2]); result = {}; }
+        else if (action === "loadout" && args.length === 4) { result = inventory.saveLoadout(profileId, args[0], args[1], args[2], args[3]); }
+        else if (action === "select-playlists" && args.length === 2) { inventory.selectPlaylists(profileId, args[0], args[1]); result = {}; }
+        else if (action === "select-loadout" && args.length === 3) { inventory.selectLoadout(profileId, args[0], args[1], args[2]); result = {}; }
+        else if (action === "activate-booster" && args.length === 2) { result = inventory.activateBooster(profileId, args[0], args[1]); }
+        else if (action === "use-boosters" && args.length === 3) { result = inventory.useBoosters(profileId, args[0], args[1], args[2]); }
+        else if (action === "match-left" && args.length === 1) { progression.recordLeave(profileId, args[0]); result = {}; }
+        else if (action === "legacy-opt-in" && args.length === 1) { result = progression.legacyOptIn(profileId, args[0]); }
+        else if (action === "prestige-start" && args.length === 1) { result = progression.startPrestige(profileId, args[0]); }
+        else if (action === "prestige-unlock" && args.length === 1) { result = progression.unlockPrestigeGear(profileId, args[0]); }
+        else return { status: 400, body: { error: "unsupported_player_action", action } };
+        federationStore.syncPlayerProgression(auth, profileId);
+        return { status: 200, body: { ok: true, result } };
+      } catch (error) {
+        return { status: 400, body: { error: "player_action_failed", message: error.message } };
+      }
+    }
+
+    // POST /revival/v1/federation/proxy/ask
+    if (method === "POST" && pathname === "/revival/v1/federation/proxy/ask") {
+      const payload = parseJson(body);
+      const line = typeof payload?.line === "string" ? payload.line.trim() : "";
+      if (!line || /[\r\n]/u.test(line)) return { status: 400, body: { error: "invalid_proxy_line" } };
+      const verb = line.split(/\s+/u)[0];
+      if (!PROXY_ALLOWED_VERBS.has(verb)) {
+        return { status: 403, body: { error: "forbidden_proxy_verb", verb } };
+      }
+      try {
+        const result = await proxyAsk(line);
+        // Automatically register a server-issued match nonce when a regional node admits a player into a match.
+        if (verb === "admit") {
+          const matchId = result?.match?.id ?? (/^match-(.+)$/u.exec(String(result?.purpose ?? ""))?.[1] ?? "");
+          if (matchId) {
+            await antiExploit.ensureMatchNonce({ nodeId: node.id, matchId });
+          }
+        }
+        return { status: 200, body: { ok: true, result } };
+      } catch (error) {
+        return { status: 400, body: { error: "proxy_ask_failed", message: error.message } };
       }
     }
 
