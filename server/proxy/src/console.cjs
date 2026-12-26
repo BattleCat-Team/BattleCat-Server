@@ -8,6 +8,7 @@ const HTTP_REQUEST = /^[A-Z]+ \S+ HTTP\/\d/u;
 
 const HELP = [
   "help",
+  "extensions: lists connected official extension VPS workers and their live load",
   "debug-match <build> <mode> <map> <profile,...>: authenticated direct debug match",
   "matches: lists match catalogs and waiting lobbies",
   "playlist-menu <appBuildId>: returns enabled native menu definitions",
@@ -46,6 +47,9 @@ function createCommands({ state, settings, log }) {
       return {};
     }
     if (verb === "help" && !args.length) return HELP;
+    if (verb === "extensions" && !args.length) {
+      return state.extensions ? state.extensions.snapshot() : { enabled: false, workers: [] };
+    }
     if (verb === "hosting-modes" && (args.length === 0 || args.length === 2)) {
       if (!state.hosting) throw Error("Hosting mode control not available");
       if (!args.length) return { ...state.hosting };

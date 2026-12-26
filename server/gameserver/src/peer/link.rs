@@ -92,6 +92,31 @@ impl Link {
         Ok((link, welcome))
     }
 
+    /// Connects an Official Extension VPS worker to Main's Extension Hub over pinned TLS.
+    pub async fn connect_worker(
+        server: SocketAddr,
+        pin: &str,
+        hello: Value,
+        stats: Arc<dyn Fn() -> (usize, usize) + Send + Sync>,
+        log: EventLog,
+    ) -> anyhow::Result<(Arc<Self>, Welcome)> {
+        let (outbox, messages) = mpsc::unbounded_channel();
+        let link = Arc::new(Self {
+            outbox,
+            connected: watch::Sender::new(false),
+            waiting: Default::default(),
+            watchers: Default::default(),
+            ids: AtomicU64::new(1),
+            closing: AtomicBool::new(false),
+            connectivity: Mutex::new(Connectivity { nat: super::stun::Nat::Open, addresses: Vec::new(), local: Vec::new() }),
+        });
+        let tls = tls(pin)?;
+        let mut connection = WorkerConnection { link: link.clone(), server, tls, hello, stats, log, messages };
+        let (stream, welcome) = connection.open().await?;
+        tokio::spawn(connection.keep(stream));
+        Ok((link, welcome))
+    }
+
     pub fn is_connected(&self) -> bool { *self.connected.borrow() }
 
     pub async fn until_connected(&self) {
@@ -301,6 +326,111 @@ impl Connection {
             other => bail!("unknown message {other:?}"),
         }
         Ok(())
+    }
+}
+
+struct WorkerConnection {
+    link: Arc<Link>,
+    server: SocketAddr,
+    tls: tokio_rustls::TlsConnector,
+    hello: Value,
+    stats: Arc<dyn Fn() -> (usize, usize) + Send + Sync>,
+    log: EventLog,
+    messages: mpsc::UnboundedReceiver<String>,
+}
+
+impl WorkerConnection {
+    async fn open(&mut self) -> anyhow::Result<(BufReader<Stream>, Welcome)> {
+        let opening = async {
+            let stream = TcpStream::connect(self.server).await.context("the extension hub cannot be reached")?;
+            stream.set_nodelay(true)?;
+            let mut stream = self.tls.connect(ServerName::from(self.server.ip()), stream).await.context("the extension hub is not trusted")?;
+            stream.write_all(format!("{}\n", self.hello).as_bytes()).await?;
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            (&mut stream).take(MAX_LINE).read_line(&mut line).await?;
+            let answer: Value = serde_json::from_str(&line).context("the extension hub closed the connection")?;
+            match answer["t"].as_str() {
+                Some("welcome") => Ok((stream, serde_json::from_value::<Welcome>(answer)?)),
+                Some("refused") => Err(anyhow::Error::new(Refused(answer["reason"].as_str().unwrap_or("The extension hub refused this worker").to_owned()))),
+                _ => bail!("unexpected answer from the extension hub"),
+            }
+        };
+        let (stream, welcome) = tokio::time::timeout(CONNECT_TIMEOUT, opening).await.context("the extension hub did not answer")??;
+        while self.messages.try_recv().is_ok() {}
+        self.link.connected.send_replace(true);
+        Ok((stream, welcome))
+    }
+
+    async fn keep(mut self, stream: BufReader<Stream>) {
+        let mut open = Some(stream);
+        let mut failures = 0;
+        loop {
+            if let Some(stream) = open.take() {
+                let error = self.serve(stream).await.err();
+                self.link.broke();
+                if self.link.closing.load(Ordering::Relaxed) { return; }
+                self.log.event("extension-link-lost", json!({"error": error.map(|error| format!("{error:#}"))}));
+            }
+            tokio::time::sleep(RETRY[failures.min(RETRY.len() - 1)]).await;
+            match self.open().await {
+                Ok((stream, welcome)) => {
+                    self.log.event("extension-link-restored", json!({"resumed": welcome.resumed}));
+                    (open, failures) = (Some(stream), 0);
+                }
+                Err(error) => {
+                    if failures == 0 || error.is::<Refused>() {
+                        self.log.event("extension-link-failed", json!({"error": format!("{error:#}")}));
+                    }
+                    failures += 1;
+                }
+            }
+        }
+    }
+
+    async fn serve(&mut self, stream: BufReader<Stream>) -> anyhow::Result<()> {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read);
+        let mut pings = tokio::time::interval(Duration::from_secs(4));
+        let (started, mut heard) = (Instant::now(), Instant::now());
+        let mut line = Vec::new();
+        loop {
+            tokio::select! {
+                read = lines.read_until(b'\n', &mut line) => {
+                    ensure!(read? != 0 && line.ends_with(b"\n"), "the extension hub closed the connection");
+                    ensure!(line.len() as u64 <= MAX_LINE, "oversized message from the extension hub");
+                    heard = Instant::now();
+                    let mut message: Value = serde_json::from_slice(&line).context("invalid message from the extension hub")?;
+                    line.clear();
+                    let id = message["id"].as_u64().unwrap_or(0);
+                    match message["t"].as_str().unwrap_or("") {
+                        "pong" => {}
+                        "answer" => if let Some(waiting) = self.link.waiting.lock().expect("requests").remove(&id) {
+                            let reply = match message["error"].as_str() {
+                                Some(error) => Err(error.to_owned()),
+                                None => Ok(message["ok"].take().to_string()),
+                            };
+                            let _ = waiting.send(reply);
+                        },
+                        "event" => if let Some(watcher) = self.link.watchers.lock().expect("watchers").get(&id) {
+                            let reply = match message["error"].as_str() {
+                                Some(error) => Err(anyhow::Error::msg(error.to_owned())),
+                                None => Ok(message["value"].take().to_string()),
+                            };
+                            let _ = watcher.send(reply);
+                        },
+                        other => self.log.event("extension-link-message-ignored", json!({"type": other})),
+                    }
+                }
+                Some(message) = self.messages.recv() => write.write_all(format!("{message}\n").as_bytes()).await?,
+                _ = pings.tick() => {
+                    ensure!(heard.elapsed() < Duration::from_secs(16), "the extension hub went silent");
+                    let (worlds, players) = (self.stats)();
+                    let ping = json!({"t": "ping", "at": started.elapsed().as_secs_f64() * 1000.0, "worlds": worlds, "players": players});
+                    write.write_all(format!("{ping}\n").as_bytes()).await?;
+                }
+            }
+        }
     }
 }
 

@@ -1,0 +1,38 @@
+# Official Extension VPS Worker — run on a community-provided VPS under BattleCat team SSH control.
+# Connects to Main's Extension Hub over pinned TLS so players stay on BattleCat Official while
+# menus, Practice, and matches run on the VPS closest to them.
+#
+# Usage:
+#   docker compose -f docker-compose.extension.yml up -d --build
+services:
+  battlecat-extension:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: battlecat-extension
+    restart: unless-stopped
+    entrypoint: ["/app/server/bin/battlecat-gameserver", "worker"]
+    ports:
+      - "${XD_EXTENSION_PING_PORT:-20001}:${XD_EXTENSION_PING_PORT:-20001}/tcp"
+      - "${SEASON2_PORT:-20002}:20002/udp"
+      - "${SEASON3_PORT:-20003}:20003/udp"
+    environment:
+      XD_DATA_DIR: "/app/data"
+      XD_LOG_DIR: "/app/logs"
+      XD_EXTENSION_HUB: "${XD_EXTENSION_HUB:?Set XD_EXTENSION_HUB=host:11009}"
+      XD_EXTENSION_KEY: "${XD_EXTENSION_KEY:?Set XD_EXTENSION_KEY=<64-hex-spki-sha256>}"
+      XD_EXTENSION_SECRET: "${XD_EXTENSION_SECRET:?Set XD_EXTENSION_SECRET}"
+      XD_EXTENSION_ID: "${XD_EXTENSION_ID:?Set XD_EXTENSION_ID e.g. na-east-1}"
+      XD_EXTENSION_REGION: "${XD_EXTENSION_REGION:?Set XD_EXTENSION_REGION e.g. NA-East}"
+      XD_EXTENSION_LABEL: "${XD_EXTENSION_LABEL:-${XD_EXTENSION_REGION}}"
+      XD_EXTENSION_PUBLIC_ADDRESS: "${XD_EXTENSION_PUBLIC_ADDRESS:?Set XD_EXTENSION_PUBLIC_ADDRESS}"
+      XD_EXTENSION_PING_PORT: "${XD_EXTENSION_PING_PORT:-20001}"
+      XD_GAMESERVER_MAX_WORLDS: "${XD_GAMESERVER_MAX_WORLDS:-256}"
+      XD_SEASON2_PORT: "${SEASON2_PORT:-20002}"
+      XD_SEASON3_PORT: "${SEASON3_PORT:-20003}"
+    volumes:
+      - ./data:/app/data:ro
+      - battlecat_extension_logs:/app/logs
+
+volumes:
+  battlecat_extension_logs:

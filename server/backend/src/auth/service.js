@@ -38,14 +38,16 @@ function userInfo(account) {
 }
 
 export function createAuthService({ directory, mode = "accounts", allowedBuilds = "all", registrationEnabled = true, ipRateLimit = true, sessionSeconds = 86400,
-  discord = null, discordFetch = globalThis.fetch,
+  discord = null, discordFetch = globalThis.fetch, federationClient = null,
   now = () => Math.floor(Date.now() / 1000), presenceChanged = () => {} }) {
   if (!["open", "accounts", "discord"].includes(mode)) throw new Error("Server mode must be 'open', 'accounts' or 'discord'");
   if (!Number.isSafeInteger(sessionSeconds) || sessionSeconds < 60 || sessionSeconds > 604800)
     throw new Error("Session lifetime must be between 60 seconds and seven days");
-  const discordOAuth = mode === "discord"
+  const delegatedDiscord = mode === "discord" && Boolean(federationClient);
+  const discordOAuth = mode === "discord" && !delegatedDiscord
     ? createDiscordOAuth({ config: discord ?? {}, AuthError, now, fetchImpl: discordFetch })
     : null;
+  const maxUsernameChanges = discordOAuth ? discordOAuth.maxUsernameChanges : Number(discord?.maxUsernameChanges ?? 2);
   const builds = buildPolicy.parseAllowedBuilds(allowedBuilds);
   const store = openAccountStore(directory);
   let issuer;
@@ -61,6 +63,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   const attempts = new Map();
   const gamePresence = new Map();
   const sessionP2p = new Map();
+  const sessionRouting = new Map();
+  const sessionBypass = new Map();
   const activeGame = (game, time) => game.until > time && store.findSession(game.sessionId, time);
   let hashing = 0, closed = false, drained, closePromise;
 
@@ -126,20 +130,49 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
   }
 
   function usernameChangeInfo(account) {
-    const max = discordOAuth.maxUsernameChanges;
+    const max = maxUsernameChanges;
     const used = account.username_changes ?? 0;
     return { used, max, remaining: Math.max(0, max - used) };
   }
 
-  function startSession(account, discordAccessToken = null) {
+  function startSession(account, discordAccessToken = null, { queueBypass = false, usernameChangesOverride = null } = {}) {
     const time = now();
     const session = store.createSession(account.id, account.password_hash, time, time + sessionSeconds, mode, state.epoch, discordAccessToken);
     if (!session) throw new AuthError(401, "invalid_session", "The server settings changed. Please reconnect.");
+    if (queueBypass) sessionBypass.set(session.id, true);
     const accessToken = issuer.issue({ sub: account.id, sid: session.id, iat: time, nbf: time,
       exp: session.expiresAt, serverId: state.serverId, mode, epoch: state.epoch }, "revival-api");
     return { accessToken, tokenType: "Bearer", expiresAt: new Date(session.expiresAt * 1000).toISOString(),
       sessionId: session.id, serverId: state.serverId, mode, user: userInfo(account),
-      ...(mode === "discord" ? { usernameChanges: usernameChangeInfo(account) } : {}) };
+      ...(mode === "discord" ? { usernameChanges: usernameChangesOverride ?? usernameChangeInfo(account) } : {}) };
+  }
+
+  function finishFederatedSignIn(identity) {
+    if (closed) throw new Error("Account service is closed");
+    if (store.currentEpoch() !== state.epoch)
+      throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
+    const user = identity?.user;
+    if (!user?.id || !user?.username) {
+      throw new AuthError(502, "federation_unavailable", "The main BattleCat server returned an invalid profile.");
+    }
+    const account = store.upsertFederatedAccount({
+      id: user.id.toLowerCase(),
+      discordId: identity.discordId ?? null,
+      username: user.username,
+      avatarUrl: user.avatarUrl ?? null,
+      usernameChanges: identity.usernameChanges?.used ?? 0,
+      centralBanned: Boolean(identity.banned),
+    }, now());
+    if (!account || account.central_banned) {
+      throw new AuthError(403, "account_unavailable", "This account is banned on the main BattleCat network.");
+    }
+    if (account.banned) {
+      throw new AuthError(403, "account_unavailable", "This account is banned on this server.");
+    }
+    return startSession(account, null, {
+      queueBypass: Boolean(identity.queueBypass),
+      usernameChangesOverride: identity.usernameChanges ?? undefined,
+    });
   }
 
   function openProfile(username, address) {
@@ -168,24 +201,102 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         registrationEnabled: mode === "accounts" && registrationEnabled } };
     },
     connect(username, address) { return startSession(openProfile(username, address)); },
-    discordStart(address) {
+    async discordStart(address) {
       if (closed) throw new Error("Account service is closed");
       requireDiscord();
       if (address !== undefined) throttle(address);
+      if (delegatedDiscord) {
+        try { return await federationClient.discordStart(); }
+        catch (error) { throw new AuthError(error.status ?? 502, error.code ?? "federation_unavailable", error.message); }
+      }
       return discordOAuth.startFlow();
     },
     async discordExchange(code, oauthState, address) {
       if (closed) throw new Error("Account service is closed");
       requireDiscord();
       if (address !== undefined) throttle(address);
+      if (delegatedDiscord) {
+        let identity;
+        try { identity = await federationClient.discordExchange(code, oauthState); }
+        catch (error) { throw new AuthError(error.status ?? 401, error.code ?? "discord_auth_failed", error.message); }
+        return finishFederatedSignIn(identity);
+      }
       const { discordId, username, avatarUrl, accessToken } = await discordOAuth.exchangeCode(code, oauthState);
       if (closed) throw new Error("Account service is closed");
       if (store.currentEpoch() !== state.epoch)
         throw new AuthError(409, "server_mode_changed", "The server settings changed. Please reconnect.");
       const account = store.upsertDiscordAccount(discordId, username, avatarUrl, now());
-      if (!account || account.banned)
+      if (!account || account.banned || account.central_banned)
         throw new AuthError(403, "account_unavailable", "This account is unavailable.");
       return startSession(account, accessToken);
+    },
+    async discordSso(handoffCode, address) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      if (!delegatedDiscord) {
+        throw new AuthError(404, "sso_not_supported", "This server does not accept BattleCat SSO handoffs.");
+      }
+      if (address !== undefined) throttle(address);
+      let identity;
+      try { identity = await federationClient.ssoExchange(handoffCode); }
+      catch (error) { throw new AuthError(error.status ?? 401, error.code ?? "invalid_sso_code", error.message); }
+      return finishFederatedSignIn(identity);
+    },
+    /// Central hub helper: completes Discord OAuth on behalf of an authenticated community node.
+    async discordExchangeForNode(code, oauthState) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      if (!discordOAuth) throw new AuthError(503, "discord_unavailable", "Central Discord OAuth is not configured.");
+      const { discordId, username, avatarUrl, accessToken } = await discordOAuth.exchangeCode(code, oauthState);
+      if (closed) throw new Error("Account service is closed");
+      const account = store.upsertDiscordAccount(discordId, username, avatarUrl, now());
+      if (!account || account.banned || account.central_banned) {
+        throw new AuthError(403, "account_unavailable", "This account is banned on the main BattleCat network.");
+      }
+      const queueBypass = await discordOAuth.hasQueueBypass(accessToken);
+      return {
+        user: userInfo(account),
+        discordId,
+        banned: false,
+        queueBypass,
+        usernameChanges: usernameChangeInfo(account),
+      };
+    },
+    /// Central hub helper: resolves an existing canonical profile for a verified SSO handoff.
+    federatedIdentity(profileId, { queueBypass = false } = {}) {
+      if (closed) throw new Error("Account service is closed");
+      const account = store.findById(String(profileId).toLowerCase());
+      if (!account || account.banned || account.central_banned) {
+        throw new AuthError(403, "account_unavailable", "This account is banned on the main BattleCat network.");
+      }
+      return {
+        user: userInfo(account),
+        discordId: store.getDiscordId(account.id),
+        banned: false,
+        queueBypass: Boolean(queueBypass),
+        usernameChanges: usernameChangeInfo(account),
+      };
+    },
+    /// Central hub helper: updates a Discord player's username on behalf of a community node.
+    changeUsernameForNode(profileId, newUsername) {
+      if (closed) throw new Error("Account service is closed");
+      requireDiscord();
+      const account = store.findById(String(profileId).toLowerCase());
+      if (!account || account.banned || account.central_banned) {
+        throw new AuthError(403, "account_unavailable", "This account is unavailable.");
+      }
+      if (typeof newUsername !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(newUsername)) {
+        throw new AuthError(400, "invalid_username", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
+      }
+      if (maxUsernameChanges === 0) {
+        throw new AuthError(403, "username_change_limit", "Username changes are disabled on this server.");
+      }
+      const result = store.changeUsername(account.id, newUsername, maxUsernameChanges);
+      if (result.error === "username_unchanged") throw new AuthError(400, "username_unchanged", "That is already your current username.");
+      if (result.error === "username_change_limit") throw new AuthError(403, "username_change_limit", "You have reached the maximum number of username changes.");
+      if (result.error === "username_unavailable") throw new AuthError(409, "username_unavailable", "That username is unavailable.");
+      if (result.error || !result.account) throw new AuthError(403, "account_unavailable", "This account is unavailable.");
+      return { user: userInfo(result.account), usernameChanges: usernameChangeInfo(result.account) };
     },
     // Loopback debug setup creates no login session and consumes no public login budget.
     debugProfile(username) { return userInfo(openProfile(username)); },
@@ -239,6 +350,21 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (closed) throw new Error("Account service is closed");
       requireDiscord();
       const { account, claims } = authenticated(token);
+      if (delegatedDiscord) {
+        if (address !== undefined) throttle(address, account.id);
+        let updated;
+        try { updated = await federationClient.changeUsername(account.id, newUsername); }
+        catch (error) { throw new AuthError(error.status ?? 400, error.code ?? "username_change_failed", error.message); }
+        store.upsertFederatedAccount({
+          id: account.id,
+          discordId: store.getDiscordId(account.id),
+          username: updated.user.username,
+          avatarUrl: updated.user.avatarUrl ?? account.avatar_url ?? null,
+          usernameChanges: updated.usernameChanges?.used ?? (account.username_changes + 1),
+          centralBanned: false,
+        }, now());
+        return updated;
+      }
       if (!store.hasDiscordLink(account.id)) {
         throw new AuthError(403, "discord_role_required", "You don't have access to change your username.");
       }
@@ -314,9 +440,20 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       const { claims } = authenticated(token);
       return sessionP2p.get(claims.sid) === true;
     },
+    setSessionRouting(token, routing) {
+      const { claims } = authenticated(token);
+      if (routing && (routing.region || routing.pings)) sessionRouting.set(claims.sid, routing);
+      else sessionRouting.delete(claims.sid);
+    },
+    getSessionRouting(token) {
+      const { claims } = authenticated(token);
+      return sessionRouting.get(claims.sid) ?? null;
+    },
     async canBypassQueue(token) {
-      if (mode !== "discord" || !discordOAuth) return false;
-      const { account } = authenticated(token);
+      if (mode !== "discord") return false;
+      const { account, claims } = authenticated(token);
+      if (delegatedDiscord) return sessionBypass.get(claims.sid) === true;
+      if (!discordOAuth) return false;
       return discordOAuth.hasQueueBypass(account.session_discord_access_token);
     },
     setQueueBypassRoleIds(raw) {
@@ -325,15 +462,18 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     queueBypassRoleIds() {
       return discordOAuth ? discordOAuth.queueBypassRoleIds : [];
     },
-    issueGameTicket(token, appBuildId, { p2p = false } = {}) {
+    issueGameTicket(token, appBuildId, { p2p = false, routing = null } = {}) {
       const { account, claims } = authenticated(token);
       if (appBuildId !== undefined) requireBuild(appBuildId);
       const time = now(), expiresAt = Math.min(time + 600, claims.exp);
+      const effectiveRouting = routing ?? sessionRouting.get(claims.sid) ?? null;
       const ticket = issuer.issue({ sub: account.id, sid: claims.sid, iat: time, nbf: time, exp: expiresAt,
         serverId: state.serverId, mode, epoch: state.epoch,
         userId: account.id, profileId: account.id, idOnPlatform: account.id, nameOnPlatform: account.username,
         sessionId: claims.sid, appId: ubi.APP_ID, platformType: "uplay", env: "prod", appBuildId,
-        ...(p2p ? { p2p: true } : {}) }, "revival-upc");
+        ...(p2p ? { p2p: true } : {}),
+        ...(effectiveRouting?.region ? { region: effectiveRouting.region } : {}),
+        ...(effectiveRouting?.pings ? { pings: effectiveRouting.pings } : {}) }, "revival-upc");
       return { ticket, expiresAt: new Date(expiresAt * 1000).toISOString() };
     },
     verifyGameTicket(ticket) {
@@ -361,7 +501,9 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         idOnPlatform: account.id, nameOnPlatform: account.username, sessionId: claims.sid, gameSessionId,
         appId: ubi.APP_ID, spaceId: ubi.SPACE_ID,
         platformType: "uplay", env: "prod", appBuildId: build,
-        ...(claims.p2p ? { p2p: true } : {}) }, "revival-game");
+        ...(claims.p2p ? { p2p: true } : {}),
+        ...(claims.region ? { region: claims.region } : {}),
+        ...(claims.pings ? { pings: claims.pings } : {}) }, "revival-game");
       return { ticket: gameTicket, user: userInfo(account), sessionId: claims.sid, expiresAt };
     },
     /// PUT renews the game ticket and extends the existing session, as a game start does.
@@ -470,6 +612,8 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (typeof banned !== "boolean") throw new TypeError("The ban value must be a boolean");
       return store.setBanned(accountId, banned, now());
     },
+    listBannedProfiles: () => store.listBannedProfiles(),
+    syncCentralBans: (bannedProfileIds) => store.syncCentralBans(bannedProfileIds, now()),
     hasAttachmentsUnlocked: (accountId) => store.findById(accountId)?.attachments_unlocked === 1,
     setAttachmentsUnlocked(accountId, unlocked) {
       if (typeof unlocked !== "boolean") throw new TypeError("The attachments unlock value must be a boolean");

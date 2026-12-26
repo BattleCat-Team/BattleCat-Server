@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "id": "battlecat-official",
+      "name": "BattleCat Official",
+      "address": "https://185.246.152.87",
+      "official": true,
+      "region": "EU",
+      "description": "Official BattleCat EU server. Hosts your account, friends list, and progression, with automatic sync to all linked featured servers",
+      "discordUrl": "https://discord.gg/battlecat"
+    }
+  ]
+}

@@ -38,11 +38,23 @@ export function connectUserId(profile) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function socialSnapshot(auth, parties, profile, build) {
+export async function socialSnapshot(auth, parties, profile, build, federationClient = null) {
   const { party, invites } = parties.snapshot(profile, ubi.SPACE_ID, build);
   const friends = [], requests = [];
-  for (const { id, username, requesterId, accepted } of auth.relationships(profile)) {
-    if (accepted) friends.push({ id, userId: connectUserId(id), username, online: auth.activeBuilds().some(b => auth.isPlaying(id, b)),
+  let rels;
+  if (federationClient?.effectiveSync?.friends) {
+    try {
+      const remote = await federationClient.fetchFriends(profile);
+      rels = Array.isArray(remote?.relationships) ? remote.relationships : [];
+    } catch {
+      rels = auth.relationships(profile);
+    }
+  } else {
+    rels = auth.relationships(profile);
+  }
+  for (const { id, username, requesterId, accepted, centralOnline } of rels) {
+    if (accepted) friends.push({ id, userId: connectUserId(id), username,
+      online: Boolean(centralOnline) || auth.activeBuilds().some(b => auth.isPlaying(id, b)),
       sameBuild: auth.isPlaying(id, build) });
     else requests.push({ id, username, direction: requesterId === profile ? "outgoing" : "incoming" });
   }
@@ -56,20 +68,25 @@ export function socialSnapshot(auth, parties, profile, build) {
   return { revision, ...snapshot };
 }
 
-export function handleSocialRequest({ auth, parties, method, url, headers, body }) {
+export async function handleSocialRequest({ auth, parties, method, url, headers, body, federationClient = null }) {
   if (!auth) return error(503, "authentication_unavailable");
   const { user } = auth.session(bearer(headers));
   const route = url.pathname.slice(PREFIX.length);
+  const useCentralFriends = Boolean(federationClient?.effectiveSync?.friends);
   if (method === "GET" && route === "/search") {
     const query = url.searchParams.get("q")?.trim() ?? "";
     if (!query || Buffer.byteLength(query) > 64 || /\p{Cc}/u.test(query)) return error(400, "invalid_search");
+    if (useCentralFriends) {
+      const remote = await federationClient.searchFriends(user.id, query);
+      return { status: 200, body: { players: remote.players ?? [] } };
+    }
     return { status: 200, body: { players: auth.searchPlayers(user.id, query) } };
   }
   // The in-game client does not name its build; it is the one the player has a game session on.
   const build = url.searchParams.get("build") ?? auth.activeBuilds().find(b => auth.isPlaying(user.id, b)) ?? null;
   if (build !== null && !auth.activeBuilds().includes(build)) return error(400, "unsupported_build");
   if (method === "GET" && route === "/snapshot") {
-    const snapshot = socialSnapshot(auth, parties, user.id, build);
+    const snapshot = await socialSnapshot(auth, parties, user.id, build, federationClient);
     const etag = `"${snapshot.revision}"`;
     return headers["if-none-match"] === etag ? { status: 304, body: null, headers: { etag } }
       : { status: 200, body: snapshot, headers: { etag } };
@@ -93,6 +110,18 @@ export function handleSocialRequest({ auth, parties, method, url, headers, body 
     if (!build) return error(400, "build_required");
     const result = parties.action(user.id, ubi.SPACE_ID, build, operation, id);
     return result.body?.error ? error(result.status, result.body.error) : result;
+  }
+  if (useCentralFriends) {
+    const remote = await federationClient.fetchFriends(user.id);
+    const rels = Array.isArray(remote?.relationships) ? remote.relationships : [];
+    const target = rels.find(other => connectUserId(other.id) === id)?.id ?? id;
+    try {
+      await federationClient.friendAction(user.id, target, operation);
+      return { status: 204, body: null };
+    } catch (err) {
+      const code = err.code ?? "player_not_found";
+      return error(err.status ?? (code.endsWith("_not_found") ? 404 : 409), code);
+    }
   }
   // UPC_FriendRemove names the friend by the user ID it was listed under.
   const target = auth.relationships(user.id).find(other => connectUserId(other.id) === id)?.id ?? id;

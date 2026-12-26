@@ -28,7 +28,7 @@ ENV XD_LISTEN_ADDRESS=0.0.0.0 \
     XD_DATA_DIR=/app/data \
     NODE_ENV=production
 
-EXPOSE 443/tcp 8443/tcp 11000/tcp 11001/tcp 11005/tcp 11006/udp 20002/udp 20003/udp
+EXPOSE 443/tcp 8443/tcp 11000/tcp 11001/tcp 11005/tcp 11006/udp 11009/tcp 20002/udp 20003/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -sk https://127.0.0.1:${PORT:-443}/healthz | grep -q '"status":"ok"' || exit 1

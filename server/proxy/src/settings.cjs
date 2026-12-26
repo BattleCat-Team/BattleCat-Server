@@ -46,6 +46,25 @@ function peerSettings(env, port) {
   });
 }
 
+function extensionSettings(env, port) {
+  if (env.XD_EXTENSIONS_ENABLED !== "true" && env.XD_EXTENSIONS_ENABLED !== "1") return null;
+  const secret = String(env.XD_EXTENSIONS_SECRET ?? "").trim();
+  if (secret.length < 16) throw Error("XD_EXTENSIONS_SECRET must be at least 16 characters when XD_EXTENSIONS_ENABLED=true");
+  return Object.freeze({
+    port: port("XD_EXTENSIONS_PORT", 11009),
+    secret,
+    localRegion: String(env.XD_EXTENSIONS_LOCAL_REGION || "EU").trim().slice(0, 32) || "EU",
+    localLabel: String(env.XD_EXTENSIONS_LOCAL_LABEL || "EU (Main)").trim().slice(0, 64) || "EU (Main)",
+    localPingPort: port("PORT", 443),
+    spilloverMs: integer(env, "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120) * 1000,
+    enforceVersion: env.XD_EXTENSIONS_ENFORCE_VERSION !== "false",
+    requiredVersion: String(env.XD_EXTENSIONS_REQUIRED_VERSION || "").trim() || null,
+    tlsCert: env.TLS_CERT,
+    tlsKey: env.TLS_KEY,
+    rules: Object.fromEntries(RULES.filter(name => env[name]).map(name => [name, env[name]])),
+  });
+}
+
 function loadSettings(env = process.env) {
   const port = (name, fallback) => integer(env, name, fallback, 1, 65535);
   const proxyPort = port("XD_PROXY_PORT", 11005);
@@ -94,6 +113,7 @@ function loadSettings(env = process.env) {
     backendConsole: env.XD_BACKEND_CONSOLE || null,
     dedicated: env.XD_DEDICATED_ENABLED !== "false",
     p2p: peerSettings(env, port),
+    extensions: extensionSettings(env, port),
   });
 }
 

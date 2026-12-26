@@ -221,3 +221,39 @@ test("group play-token delay holds BC_WaitForModeStage for frontend streaming in
   assert.throws(() => loadSettings({ ...key, XD_GROUP_TOKEN_RESPONSE_DELAY_MS: "20001" }));
   assert.throws(() => loadSettings({ ...key, XD_MENU_RETURN_DELAY_MS: "20001" }));
 });
+
+test("[Federation] node mode enforces HitChecks=Block, allows delegated Discord mode without secrets, and parses opt-in sync flags", t => {
+  const nodeIni = [
+    "[Server]",
+    "Mode=discord",
+    "[AntiCheat]",
+    "HitChecks=Block",
+    "[Federation]",
+    "Role=node",
+    "CentralURL=https://185.246.152.87",
+    "NodeKey=bc_node_testkey",
+    "SyncProgression=true",
+    "SyncPlaylists=true",
+    "SyncFriends=false",
+  ].join("\n");
+  const cfg = loadServerConfig(directory(t, nodeIni), {});
+  assert.equal(cfg.mode, "discord");
+  assert.equal(cfg.federation.role, "node");
+  assert.deepEqual(cfg.federation.sync, { progression: true, playlists: true, friends: false });
+  assert.equal(cfg.antiCheat.hitChecks, "block");
+  assert.throws(() => loadServerConfig(directory(t, nodeIni.replace("HitChecks=Block", "HitChecks=Log")), {}), /HitChecks must be Block/);
+});
+
+test("[Extensions] validates hub port, secret length, region labels and spillover window", t => {
+  const def = loadServerConfig(directory(t, ""), {}).extensions;
+  assert.equal(def.enabled, false);
+  assert.equal(def.port, 11009);
+  assert.equal(def.region, "EU");
+  assert.equal(def.spilloverSeconds, 20);
+  const okIni = "[Extensions]\nEnabled=true\nPort=11019\nRegion=EU\nLabel=EU (Main)\nSecret=0123456789abcdef\nSpilloverSeconds=15\n";
+  const cfg = loadServerConfig(directory(t, okIni), {}).extensions;
+  assert.equal(cfg.enabled, true);
+  assert.equal(cfg.port, 11019);
+  assert.equal(cfg.spilloverSeconds, 15);
+  assert.throws(() => loadServerConfig(directory(t, "[Extensions]\nEnabled=true\nSecret=short\n"), {}), /at least 16 characters/);
+});

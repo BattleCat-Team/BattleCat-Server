@@ -28,12 +28,28 @@ const RED: Color32 = Color32::from_rgb(220, 90, 80);
 enum Page {
     Overview,
     Matches,
+    Workers,
     Sessions,
     Players,
     Settings,
     DataPacks,
     Developer,
     Advanced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionFilter {
+    All,
+    Match,
+    Practice,
+    Menu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayerFilter {
+    All,
+    Online,
+    Banned,
 }
 
 /// A season's data pack as the Data packs page shows it.
@@ -169,6 +185,15 @@ pub struct App {
     player: Option<String>,
     summary: Vec<Value>,
     players_polled: Option<Instant>,
+    player_search: String,
+    player_filter: PlayerFilter,
+    /// Session list search, category filter, and match-instance grouping.
+    session_search: String,
+    session_filter: SessionFilter,
+    session_grouped: bool,
+    /// Proxy ExtensionHub snapshot for regional VPS workers.
+    extensions: Option<Result<Value, String>>,
+    extensions_polled: Option<Instant>,
     /// "reset" or "delete" of the shown player, awaiting confirmation.
     confirm_player: Option<&'static str>,
     /// Categories waiting for the host to confirm unlocking them for every player.
@@ -241,6 +266,13 @@ impl App {
             player: None,
             summary: Vec::new(),
             players_polled: None,
+            player_search: String::new(),
+            player_filter: PlayerFilter::All,
+            session_search: String::new(),
+            session_filter: SessionFilter::All,
+            session_grouped: true,
+            extensions: None,
+            extensions_polled: None,
             confirm_player: None,
             confirm_everyone: Vec::new(),
             settings: Err(String::new()),
@@ -439,6 +471,10 @@ impl App {
 
     fn poll(&mut self) {
         if self.page == Page::Matches { self.matches.poll(&self.admin); }
+        if matches!(self.page, Page::Workers | Page::Overview) && self.extensions_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
+            self.extensions_polled = Some(Instant::now());
+            self.admin.send_proxy(Purpose::Extensions, "extensions");
+        }
         if self.page == Page::Players && self.players_polled.is_none_or(|polled| polled.elapsed() >= POLL) {
             self.players_polled = Some(Instant::now());
             self.admin.send_backend(Purpose::Players, "players");
@@ -601,6 +637,9 @@ impl App {
                     }
                     Err(e) => self.remote_live.last_error = Some(format!("matchmaking-settings: {e}")),
                 },
+                Purpose::Extensions => {
+                    self.extensions = Some(answer.result);
+                }
             }
         }
         let records: Vec<_> = self.admin.records().collect();
@@ -689,9 +728,14 @@ impl App {
             ui.label(text);
         });
         ui.add_space(16.0);
-        for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
+        let worker_count = self.extensions.as_ref()
+            .and_then(|res| res.as_ref().ok())
+            .and_then(|v| v["workers"].as_array())
+            .map_or(0, Vec::len);
+        for (page, label) in [(Page::Overview, "Overview"), (Page::Matches, "Matches"), (Page::Workers, "Workers"), (Page::Sessions, "Sessions"), (Page::Players, "Players"),
                               (Page::Settings, "Settings"), (Page::DataPacks, "Data packs"), (Page::Developer, "Developer"), (Page::Advanced, "Advanced")] {
             let text = if page == Page::Sessions && !self.sessions.is_empty() { format!("{label} ({})", self.sessions.len()) }
+                       else if page == Page::Workers && worker_count > 0 { format!("{label} ({worker_count})") }
                        else { label.to_owned() };
             if ui.add_sized([ui.available_width(), 30.0], egui::Button::selectable(self.page == page, RichText::new(text).size(15.0))).clicked() {
                 self.page = page;
@@ -811,36 +855,325 @@ impl App {
         if form.public_address == "127.0.0.1" { format!("{address} (this computer only)") } else { address }
     }
 
-    fn sessions_page(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Sessions");
-        ui.label(RichText::new("Each player is in a session: the main menu, Practice or a match.").weak());
+    fn workers_page(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Workers");
+            if ui.button("Refresh").clicked() {
+                self.extensions_polled = None;
+            }
+        });
+        ui.label(RichText::new("Regional Extension VPS workers connected to this server's Extension Hub.").weak());
         ui.add_space(8.0);
+        let data = match &self.extensions {
+            None => {
+                card(ui, |ui| { ui.label("Loading extension worker status from proxy..."); });
+                return;
+            }
+            Some(Err(error)) => {
+                card(ui, |ui| {
+                    ui.colored_label(RED, format!("Could not query proxy extensions: {error}"));
+                });
+                return;
+            }
+            Some(Ok(v)) => v.clone(),
+        };
+        let enabled = data["enabled"].as_bool().unwrap_or(false);
+        if !enabled {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    dot(ui, Color32::GRAY);
+                    ui.label(RichText::new("Extension Hub is disabled").strong());
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Set XD_EXTENSIONS_ENABLED=true and XD_EXTENSIONS_SECRET on Main to accept regional Extension VPS workers.").weak());
+            });
+            return;
+        }
+        let workers = data["workers"].as_array().cloned().unwrap_or_default();
+        let worker_players: u64 = workers.iter().filter_map(|w| w["players"].as_u64()).sum();
+        let worker_worlds: u64 = workers.iter().filter_map(|w| w["worlds"].as_u64()).sum();
+        let main_players = self.sessions.len() as u64;
+        let local_region = data["localRegion"].as_str().unwrap_or("EU");
+        let local_label = data["localLabel"].as_str().unwrap_or("EU (Main)");
+        let hub_port = data["port"].as_u64().unwrap_or(11009);
+        let spillover = data["spilloverSeconds"].as_u64().unwrap_or(20);
+        let enforce_version = data["enforceVersion"].as_bool().unwrap_or(true);
+        let required_version = data["requiredVersion"].as_str().filter(|s| !s.is_empty());
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                dot(ui, GREEN);
+                ui.label(RichText::new(format!("Extension Hub active  ·  {local_label} ({local_region})")).size(16.0).strong());
+            });
+            ui.add_space(6.0);
+            egui::Grid::new("workers_summary").num_columns(4).spacing([24.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Connected workers").weak());
+                ui.label(RichText::new(workers.len().to_string()).strong());
+                ui.label(RichText::new("Hub port").weak());
+                ui.label(RichText::new(format!("{hub_port}/tcp")).monospace());
+                ui.end_row();
+
+                ui.label(RichText::new("Players (Main / Workers)").weak());
+                ui.label(RichText::new(format!("{main_players} / {worker_players}  (total {})", main_players + worker_players)).strong());
+                ui.label(RichText::new("Spillover timeout").weak());
+                ui.label(format!("{spillover}s"));
+                ui.end_row();
+
+                ui.label(RichText::new("Worker worlds").weak());
+                ui.label(RichText::new(worker_worlds.to_string()).strong());
+                ui.label(RichText::new("Version check").weak());
+                let ver_text = match (enforce_version, required_version) {
+                    (true, Some(req)) => format!("Enforced ({req})"),
+                    (true, None) => "Ready (set XD_EXTENSIONS_REQUIRED_VERSION)".into(),
+                    (false, _) => "Disabled".into(),
+                };
+                ui.label(ver_text);
+                ui.end_row();
+            });
+        });
+
+        ui.add_space(6.0);
+        if workers.is_empty() {
+            card(ui, |ui| {
+                ui.label(RichText::new("No Extension VPS workers connected yet.").weak());
+                ui.label(RichText::new("Start a worker with docker-compose.extension.yml pointing XD_EXTENSION_HUB to this server's port 11009.").weak());
+            });
+            return;
+        }
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        egui::ScrollArea::vertical().id_salt("workers_list").auto_shrink([false, false]).show(ui, |ui| {
+            for worker in &workers {
+                let id = worker["id"].as_str().unwrap_or("-");
+                let region = worker["region"].as_str().unwrap_or("-");
+                let label = worker["label"].as_str().unwrap_or(region);
+                let addr = worker["publicAddress"].as_str().unwrap_or("-");
+                let ping_port = worker["pingPort"].as_u64().unwrap_or(20001);
+                let version = worker["version"].as_str().unwrap_or("-");
+                let players = worker["players"].as_u64().unwrap_or(0);
+                let worlds_now = worker["worlds"].as_u64().unwrap_or(0);
+                let max_worlds = worker["maxWorlds"].as_u64().unwrap_or(256).max(1);
+                let connected_at = worker["connectedAt"].as_u64().unwrap_or(0);
+                let heard_at = worker["heardAt"].as_u64().unwrap_or(0);
+                let uptime_s = now_ms.saturating_sub(connected_at) / 1000;
+                let heard_s = now_ms.saturating_sub(heard_at) / 1000;
+                let builds: Vec<&str> = worker["builds"].as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                let load = (worlds_now as f32 / max_worlds as f32).clamp(0.0, 1.0);
+                let health_color = if heard_s > 15 { RED } else if load > 0.85 { YELLOW } else { GREEN };
+
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        dot(ui, health_color);
+                        ui.label(RichText::new(format!("{label}  ({region})")).size(15.0).strong());
+                        ui.label(RichText::new(format!("id: {id}")).weak().monospace());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("v{version}")).monospace().color(
+                                if required_version.is_some_and(|req| req != version) { YELLOW } else { GREEN }
+                            ));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    egui::Grid::new(format!("worker_{id}")).num_columns(4).spacing([20.0, 4.0]).show(ui, |ui| {
+                        ui.label(RichText::new("Endpoint").weak());
+                        ui.label(RichText::new(format!("{addr}  (ping :{ping_port})")).monospace());
+                        ui.label(RichText::new("Players").weak());
+                        ui.label(RichText::new(players.to_string()).strong());
+                        ui.end_row();
+
+                        ui.label(RichText::new("Worlds").weak());
+                        ui.horizontal(|ui| {
+                            ui.add(egui::ProgressBar::new(load).desired_width(110.0).text(format!("{worlds_now} / {max_worlds}")));
+                        });
+                        ui.label(RichText::new("Uptime / Heartbeat").weak());
+                        ui.label(format!("{}  ·  {}s ago", duration(uptime_s), heard_s));
+                        ui.end_row();
+
+                        ui.label(RichText::new("Builds").weak());
+                        ui.label(if builds.is_empty() { "-".into() } else { builds.join(", ") });
+                        ui.label("");
+                        ui.label("");
+                        ui.end_row();
+                    });
+                });
+            }
+        });
+    }
+
+    fn sessions_page(&mut self, ui: &mut egui::Ui) {
+        let total = self.sessions.len();
+        let match_count = self.sessions.iter().filter(|s| s.world == "match").count();
+        let practice_count = self.sessions.iter().filter(|s| s.world == "practice").count();
+        let menu_count = self.sessions.iter().filter(|s| s.world == "menu").count();
+
+        ui.horizontal(|ui| {
+            ui.heading("Sessions");
+            if total > 0 {
+                ui.label(RichText::new(format!("{total} online")).weak());
+            }
+        });
+        ui.add_space(4.0);
         if self.sessions.is_empty() {
             card(ui, |ui| {
                 ui.label(if self.running() { "No players are connected." } else { "The server is not running." });
             });
             return;
         }
+
+        // Compact filter + search toolbar
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.session_filter, SessionFilter::All, format!("All ({total})"));
+            ui.selectable_value(&mut self.session_filter, SessionFilter::Match, format!("Matches ({match_count})"));
+            ui.selectable_value(&mut self.session_filter, SessionFilter::Practice, format!("Practice ({practice_count})"));
+            ui.selectable_value(&mut self.session_filter, SessionFilter::Menu, format!("Menu ({menu_count})"));
+            ui.separator();
+            ui.checkbox(&mut self.session_grouped, "Group by match");
+            ui.separator();
+            ui.add(egui::TextEdit::singleline(&mut self.session_search)
+                .desired_width(210.0)
+                .hint_text("Search player, profile or #id..."));
+            if !self.session_search.is_empty() && ui.button("×").on_hover_text("Clear search").clicked() {
+                self.session_search.clear();
+            }
+        });
+        ui.add_space(6.0);
+
+        let query = self.session_search.trim().to_lowercase();
+        let filtered: Vec<usize> = self.sessions.iter().enumerate().filter(|(_, s)| {
+            let cat_ok = match self.session_filter {
+                SessionFilter::All => true,
+                SessionFilter::Match => s.world == "match",
+                SessionFilter::Practice => s.world == "practice",
+                SessionFilter::Menu => s.world == "menu",
+            };
+            if !cat_ok { return false; }
+            if query.is_empty() { return true; }
+            let name = self.player_name(s.id).to_lowercase();
+            name.contains(&query)
+                || s.profile.to_lowercase().contains(&query)
+                || s.world.to_lowercase().contains(&query)
+                || s.id.to_string().contains(&query)
+                || s.instance.to_string().contains(&query)
+        }).map(|(i, _)| i).collect();
+
         let mut chosen = None;
+        let render_row = |ui: &mut egui::Ui, session: &Session, name: &str, season: &str, selected: bool| -> bool {
+            let dot_color = match session.world.as_str() {
+                "match" => GREEN,
+                "practice" => YELLOW,
+                _ => Color32::from_rgb(130, 160, 210),
+            };
+            let world_tag = match session.world.as_str() {
+                "match" => format!("Match #{}", session.instance),
+                "practice" => "Practice".into(),
+                "menu" => "Menu".into(),
+                other => world_name(other).to_owned(),
+            };
+            let text = format!("{name}  ·  {world_tag}  ·  {season}  ·  {}", duration(session.connected));
+            ui.horizontal(|ui| {
+                dot(ui, dot_color);
+                ui.add_sized([ui.available_width(), 24.0],
+                    egui::Button::selectable(selected, RichText::new(text).size(13.0))).clicked()
+            }).inner
+        };
+
         ui.columns(2, |columns| {
+            columns[0].label(RichText::new(format!("Showing {} of {total} sessions", filtered.len())).small().weak());
+            columns[0].add_space(4.0);
             egui::ScrollArea::vertical().id_salt("session list").auto_shrink([false, false]).show(&mut columns[0], |ui| {
-                for session in &self.sessions {
-                    let title = format!("{} - {}", world_name(&session.world), self.season(&session.build));
-                    let subtitle = format!("{}  ·  {}", self.player_name(session.id), duration(session.connected));
-                    let selected = self.selected == Some(session.id);
-                    let response = ui.add_sized([ui.available_width(), 44.0],
-                        egui::Button::selectable(selected, format!("{title}\n{subtitle}")));
-                    if response.clicked() {
-                        chosen = Some(session.id);
+                if filtered.is_empty() {
+                    ui.label(RichText::new("No sessions match the current filter.").weak());
+                    return;
+                }
+                if self.session_grouped {
+                    // Group active match sessions by world instance so 60+ sessions stay super readable.
+                    let mut matches_by_instance: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+                    let mut practice_rows: Vec<usize> = Vec::new();
+                    let mut menu_rows: Vec<usize> = Vec::new();
+                    for idx in &filtered {
+                        let s = &self.sessions[*idx];
+                        if s.world == "match" {
+                            matches_by_instance.entry(s.instance).or_default().push(*idx);
+                        } else if s.world == "practice" {
+                            practice_rows.push(*idx);
+                        } else {
+                            menu_rows.push(*idx);
+                        }
+                    }
+                    if !matches_by_instance.is_empty() {
+                        for (instance, indices) in matches_by_instance {
+                            let season = self.season(&self.sessions[indices[0]].build);
+                            let header = format!("Match #{instance}  ·  {} players  ·  {season}", indices.len());
+                            egui::CollapsingHeader::new(RichText::new(header).strong().color(GREEN))
+                                .id_salt(("match_group", instance))
+                                .default_open(indices.iter().any(|i| self.selected == Some(self.sessions[*i].id)) || matches_by_instance_default_open(filtered.len()))
+                                .show(ui, |ui| {
+                                    for idx in indices {
+                                        let s = &self.sessions[idx];
+                                        let name = self.player_name(s.id);
+                                        let season = self.season(&s.build);
+                                        if render_row(ui, s, &name, &season, self.selected == Some(s.id)) {
+                                            chosen = Some(s.id);
+                                        }
+                                    }
+                                });
+                        }
+                    }
+                    if !practice_rows.is_empty() {
+                        egui::CollapsingHeader::new(RichText::new(format!("Practice  ·  {} players", practice_rows.len())).strong().color(YELLOW))
+                            .id_salt("practice_group")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for idx in practice_rows {
+                                    let s = &self.sessions[idx];
+                                    let name = self.player_name(s.id);
+                                    let season = self.season(&s.build);
+                                    if render_row(ui, s, &name, &season, self.selected == Some(s.id)) {
+                                        chosen = Some(s.id);
+                                    }
+                                }
+                            });
+                    }
+                    if !menu_rows.is_empty() {
+                        egui::CollapsingHeader::new(RichText::new(format!("Main Menu  ·  {} players", menu_rows.len())).strong())
+                            .id_salt("menu_group")
+                            .default_open(menu_rows.len() <= 20 || !query.is_empty())
+                            .show(ui, |ui| {
+                                for idx in menu_rows {
+                                    let s = &self.sessions[idx];
+                                    let name = self.player_name(s.id);
+                                    let season = self.season(&s.build);
+                                    if render_row(ui, s, &name, &season, self.selected == Some(s.id)) {
+                                        chosen = Some(s.id);
+                                    }
+                                }
+                            });
+                    }
+                } else {
+                    for idx in &filtered {
+                        let s = &self.sessions[*idx];
+                        let name = self.player_name(s.id);
+                        let season = self.season(&s.build);
+                        if render_row(ui, s, &name, &season, self.selected == Some(s.id)) {
+                            chosen = Some(s.id);
+                        }
                     }
                 }
             });
-            match self.selected.and_then(|id| self.sessions.iter().position(|session| session.id == id)) {
-                Some(index) => self.session_details(&mut columns[1], index),
-                None => {
-                    columns[1].label("Select a session.");
+            egui::ScrollArea::vertical().id_salt("session details").auto_shrink([false, false]).show(&mut columns[1], |ui| {
+                match self.selected.and_then(|id| self.sessions.iter().position(|session| session.id == id)) {
+                    Some(index) => self.session_details(ui, index),
+                    None => {
+                        card(ui, |ui| {
+                            ui.label(RichText::new("Select a session on the left to inspect or manage it.").weak());
+                        });
+                    }
                 }
-            }
+            });
         });
         if let Some(id) = chosen.filter(|id| self.selected != Some(*id)) {
             self.selected = Some(id);
@@ -1322,11 +1655,11 @@ impl App {
 
     fn players_page(&mut self, ui: &mut egui::Ui) {
         ui.heading("Players");
-        ui.label(RichText::new("Manage connected players' teams and their owned store items.").weak());
+        ui.label(RichText::new("Search accounts, manage teams, bans, and owned store items.").weak());
         if let Some((ok, text)) = &self.feedback {
             ui.colored_label(if *ok { GREEN } else { RED }, text);
         }
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         let players = match &self.players {
             Ok(players) => players.clone(),
             Err(error) => {
@@ -1338,18 +1671,88 @@ impl App {
             ui.label("No players yet. A player appears here after signing in for the first time.");
             return;
         }
+
+        // Map profileId -> active world label for instant online status badges and sorting.
+        let mut online_world: HashMap<String, String> = HashMap::new();
+        for s in &self.sessions {
+            let entry = online_world.entry(s.profile.clone()).or_insert_with(|| s.world.clone());
+            if entry == "menu" && s.world != "menu" {
+                *entry = s.world.clone();
+            }
+        }
+        let total_players = players.len();
+        let online_count = players.iter().filter(|p| p["id"].as_str().is_some_and(|id| online_world.contains_key(id))).count();
+        let banned_count = players.iter().filter(|p| p["banned"].as_bool() == Some(true)).count();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.player_search)
+                .desired_width(240.0)
+                .hint_text("Search username or profile ID..."));
+            if !self.player_search.is_empty() && ui.button("×").on_hover_text("Clear search").clicked() {
+                self.player_search.clear();
+            }
+            ui.separator();
+            ui.selectable_value(&mut self.player_filter, PlayerFilter::All, format!("All ({total_players})"));
+            ui.selectable_value(&mut self.player_filter, PlayerFilter::Online, format!("Online ({online_count})"));
+            ui.selectable_value(&mut self.player_filter, PlayerFilter::Banned, format!("Banned ({banned_count})"));
+        });
+        ui.add_space(6.0);
+
+        let query = self.player_search.trim().to_lowercase();
+        let mut filtered: Vec<(&str, &str, bool, Option<&str>)> = players.iter().filter_map(|p| {
+            let id = p["id"].as_str()?;
+            let name = p["name"].as_str()?;
+            let banned = p["banned"].as_bool() == Some(true);
+            let world = online_world.get(id).map(String::as_str);
+            let filter_ok = match self.player_filter {
+                PlayerFilter::All => true,
+                PlayerFilter::Online => world.is_some(),
+                PlayerFilter::Banned => banned,
+            };
+            if !filter_ok { return None; }
+            if !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) {
+                return None;
+            }
+            Some((id, name, banned, world))
+        }).collect();
+        // Sort online players first, then alphabetically by name.
+        filtered.sort_by(|a, b| {
+            b.3.is_some().cmp(&a.3.is_some())
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
+
         let mut commands = Vec::new();
         let mut game_commands = Vec::new();
         let mut deleted = false;
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                ui.set_width(200.0);
-                egui::ScrollArea::vertical().id_salt("players").show(ui, |ui| {
-                    for player in &players {
-                        let (Some(id), Some(name)) = (player["id"].as_str(), player["name"].as_str()) else { continue };
-                        let label = if player["banned"].as_bool() == Some(true) { format!("{name} (banned)") } else { name.to_owned() };
-                        if ui.selectable_label(self.player.as_deref() == Some(id), label).clicked() {
-                            self.player = Some(id.to_owned());
+                ui.set_width(260.0);
+                ui.label(RichText::new(format!("Showing {} of {total_players}", filtered.len())).small().weak());
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("players").auto_shrink([false, false]).show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(RichText::new("No players match your search.").weak());
+                        return;
+                    }
+                    for (id, name, banned, world) in &filtered {
+                        let selected = self.player.as_deref() == Some(*id);
+                        let clicked = ui.horizontal(|ui| {
+                            let color = if *banned { RED } else if world.is_some() { GREEN } else { Color32::from_gray(95) };
+                            dot(ui, color);
+                            let mut label = (*name).to_owned();
+                            if let Some(w) = world {
+                                label.push_str(match *w {
+                                    "match" => "  ·  Match",
+                                    "practice" => "  ·  Practice",
+                                    _ => "  ·  Menu",
+                                });
+                            }
+                            if *banned { label.push_str("  [banned]"); }
+                            ui.add_sized([ui.available_width(), 24.0],
+                                egui::Button::selectable(selected, RichText::new(label).size(13.0))).clicked()
+                        }).inner;
+                        if clicked {
+                            self.player = Some((*id).to_owned());
                             self.summary.clear();
                             self.players_polled = None;
                             self.confirm_player = None;
@@ -1359,7 +1762,9 @@ impl App {
             });
             ui.separator();
             let Some(id) = self.player.clone() else {
-                ui.label("Choose a player.");
+                card(ui, |ui| {
+                    ui.label(RichText::new("Select a player from the list to view or edit their account.").weak());
+                });
                 return;
             };
             let name = players.iter().find(|player| player["id"].as_str() == Some(id.as_str()))
@@ -1367,7 +1772,8 @@ impl App {
             let banned = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["banned"].as_bool() == Some(true));
             let attachments_unlocked = players.iter().any(|player| player["id"].as_str() == Some(id.as_str()) && player["attachmentsUnlocked"].as_bool() == Some(true));
             let active: Vec<u64> = self.sessions.iter().filter(|session| session.profile == id).map(|session| session.id).collect();
-            ui.vertical(|ui| {
+            let current_world = online_world.get(id.as_str()).map(String::as_str);
+            egui::ScrollArea::vertical().id_salt("player_details").auto_shrink([false, false]).show(ui, |ui| {
                 for session in self.sessions.iter().filter(|session| session.profile == id && session.world != "menu") {
                     card(ui, |ui| {
                         ui.label(RichText::new(format!("{} — {}", world_name(&session.world), self.season(&session.build))).strong());
@@ -1375,7 +1781,25 @@ impl App {
                     });
                 }
                 card(ui, |ui| {
-                    ui.label(RichText::new(&name).strong());
+                    ui.horizontal(|ui| {
+                        dot(ui, if banned { RED } else if current_world.is_some() { GREEN } else { Color32::GRAY });
+                        ui.label(RichText::new(&name).size(17.0).strong());
+                        if let Some(w) = current_world {
+                            ui.colored_label(GREEN, format!("Online ({})", world_name(w)));
+                        } else {
+                            ui.label(RichText::new("Offline").weak());
+                        }
+                        if banned {
+                            ui.colored_label(RED, "BANNED");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&id).small().weak().monospace());
+                        if ui.small_button("Copy ID").clicked() {
+                            ui.ctx().copy_text(id.clone());
+                        }
+                    });
+                    ui.add_space(4.0);
                     ui.label(RichText::new("Checked categories are in this player's inventory. Changes apply at the next join.").weak());
                     ui.horizontal(|ui| {
                         for (label, verb, attach_verb, done) in [
@@ -1848,6 +2272,7 @@ impl eframe::App for App {
                     .map(|session| (session.profile.clone(), session.id)).collect();
                 self.matches.show(ui, &self.admin, &players)
             }
+            Page::Workers => self.workers_page(ui),
             Page::Sessions => self.sessions_page(ui),
             Page::Players => self.players_page(ui),
             Page::Settings => self.settings_page(ui),
@@ -2184,6 +2609,10 @@ fn advanced_settings(ui: &mut egui::Ui, form: &mut Form) {
             ui.end_row();
         });
     });
+}
+
+fn matches_by_instance_default_open(filtered_count: usize) -> bool {
+    filtered_count <= 24
 }
 
 fn world_name(world: &str) -> &str {

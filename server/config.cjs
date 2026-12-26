@@ -11,6 +11,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const unlockValues = Object.create(null);
   const developerValues = Object.create(null);
   const federationValues = Object.create(null);
+  const extensionValues = Object.create(null);
   const discordValues = Object.create(null);
   const p2pValues = Object.create(null);
   let section = "";
@@ -26,6 +27,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       if (section === "unlocks") unlockValues[key] = setting;
       else if (section === "developer") developerValues[key.toLowerCase()] = setting;
       else if (section === "federation") federationValues[key.toLowerCase()] = setting;
+      else if (section === "extensions") extensionValues[key.toLowerCase()] = setting;
       else if (section === "discord") discordValues[key.toLowerCase()] = setting;
       else if (section === "peertopeer") p2pValues[key.toLowerCase()] = setting;
       else values[key.toLowerCase()] = setting;
@@ -137,6 +139,11 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   };
   const developer = Object.freeze({ unreleasedStoreItems: developerSwitch("unreleasedstoreitems") });
   const fedValue = (name, env, fallback) => environment[env] ?? federationValues[name.toLowerCase()] ?? fallback;
+  const fedFlag = (name, env, fallback) => {
+    const setting = String(fedValue(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`[Federation] ${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
   const fedWhole = (name, env, fallback, min, max) => {
     const text = String(fedValue(name, env, fallback));
     const number = Number(text);
@@ -155,6 +162,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   const nodeKey = String(fedValue("NodeKey", "XD_NODE_KEY", "")).trim();
   if (federationRole === "node" && (!centralUrl || !nodeKey))
     throw new Error("[Federation] Role=node requires both CentralURL and NodeKey");
+  if (federationRole === "node" && antiCheat.hitChecks !== "block")
+    throw new Error("[AntiCheat] HitChecks must be Block when [Federation] Role=node");
   const federation = Object.freeze({
     role: federationRole,
     region: String(fedValue("Region", "XD_FEDERATION_REGION", "")).trim(),
@@ -163,6 +172,13 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     redisUrl: String(fedValue("RedisURL", "XD_REDIS_URL", "")).trim(),
     centralUrl: centralUrl.replace(/\/+$/, ""),
     nodeKey,
+    enforceVersion: fedFlag("EnforceVersion", "XD_FEDERATION_ENFORCE_VERSION", true),
+    requiredVersion: String(fedValue("RequiredVersion", "XD_FEDERATION_REQUIRED_VERSION", "")).trim(),
+    sync: Object.freeze({
+      progression: fedFlag("SyncProgression", "XD_FEDERATION_SYNC_PROGRESSION", false),
+      playlists: fedFlag("SyncPlaylists", "XD_FEDERATION_SYNC_PLAYLISTS", false),
+      friends: fedFlag("SyncFriends", "XD_FEDERATION_SYNC_FRIENDS", false),
+    }),
     antiExploit: Object.freeze({
       maxXpPerMinute: fedWhole("MaxXpPerMinute", "XD_MAX_XP_PER_MINUTE", 1500, 100, 100_000),
       maxMatchXp: fedWhole("MaxMatchXp", "XD_MAX_MATCH_XP", 25000, 500, 1_000_000),
@@ -170,6 +186,30 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
       maxHourlyXp: fedWhole("MaxHourlyXp", "XD_MAX_HOURLY_XP", 60000, 1000, 5_000_000),
       minMatchSeconds: fedWhole("MinMatchSeconds", "XD_MIN_MATCH_SECONDS", 30, 0, 3600),
     }),
+  });
+  const extValue = (name, env, fallback) => environment[env] ?? extensionValues[name.toLowerCase()] ?? fallback;
+  const extFlag = (name, env, fallback) => {
+    const setting = String(extValue(name, env, fallback)).toLowerCase();
+    if (!["true", "false", "1", "0"].includes(setting)) throw new Error(`[Extensions] ${name} must be true or false`);
+    return setting === "true" || setting === "1";
+  };
+  const extWhole = (name, env, fallback, min, max) => {
+    const text = String(extValue(name, env, fallback));
+    const number = Number(text);
+    if (!/^\d+$/.test(text) || number < min || number > max) throw new Error(`[Extensions] ${name} must be a whole number from ${min} to ${max}`);
+    return number;
+  };
+  const extensionsEnabled = extFlag("Enabled", "XD_EXTENSIONS_ENABLED", false);
+  const extensionsSecret = String(extValue("Secret", "XD_EXTENSIONS_SECRET", "")).trim();
+  if (extensionsEnabled && extensionsSecret.length < 16)
+    throw new Error("[Extensions] Secret must be at least 16 characters when Enabled=true");
+  const extensions = Object.freeze({
+    enabled: extensionsEnabled,
+    port: extWhole("Port", "XD_EXTENSIONS_PORT", 11009, 1, 65535),
+    region: String(extValue("Region", "XD_EXTENSIONS_LOCAL_REGION", "EU")).trim().slice(0, 32) || "EU",
+    label: String(extValue("Label", "XD_EXTENSIONS_LOCAL_LABEL", "EU (Main)")).trim().slice(0, 64) || "EU (Main)",
+    secret: extensionsSecret,
+    spilloverSeconds: extWhole("SpilloverSeconds", "XD_EXTENSIONS_SPILLOVER_SECONDS", 20, 0, 120),
   });
   const name = value("Name", "SERVER_NAME", "BattleCat");
   const wsPort = port("WebSocketPort", "WS_PORT", 8443);
@@ -214,7 +254,8 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     redirectUri: discordRedirectUri,
     maxUsernameChanges: discordMaxUsernameChanges,
   });
-  if (mode === "discord") {
+  // Federated edge nodes delegate Discord OAuth to Central and do not hold Discord OAuth secrets.
+  if (mode === "discord" && federationRole !== "node") {
     if (!discord.clientId) throw new Error("[Discord] ClientID is required when Mode=discord");
     if (!discord.clientSecret) throw new Error("[Discord] ClientSecret is required when Mode=discord");
     if (!/^\d{17,22}$/u.test(discord.guildId)) throw new Error("[Discord] GuildID must be a Discord server ID (snowflake)");
@@ -283,8 +324,12 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
     gamePorts: Object.freeze(Object.fromEntries(BUILDS.filter(b => allowedBuilds.includes(b.appBuildId)).map(b => [b.appBuildId, gamePorts[b.name]]))),
     useTls: true,
     federation,
+    extensions,
     discord,
+    bots,
     botXpMultiplier,
+    antiCheat,
+    serverIniPath: filename,
     collisionImprovements,
   });
   const logging = Object.freeze({
@@ -294,7 +339,7 @@ function loadServerConfig(directory = __dirname, environment = process.env) {
   });
   return Object.freeze({ name, mode, allowedBuilds, listenAddress, publicAddress, maxConnections, maxPlayers, dedicated, unlocks, developer,
     publicBackendUrl, publicWebSocketUrl, backendPort, wsPort, keyStorePort, proxyListPort,
-    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, discord, certDirectory, logDirectory, backend, logging });
+    proxyPort, gamePorts, p2p, practice, worlds, antiCheat, lobbyMinutes, votingSeconds, playerWaitSeconds, bots, botXpMultiplier, collisionImprovements, lagCompensation, network, federation, extensions, discord, certDirectory, logDirectory, backend, logging });
 }
 
 const configured = loadServerConfig();
@@ -404,11 +449,24 @@ function sessionEnvironment(logs, environment = process.env, config = settings) 
     XD_REDIS_URL: settings.federation.redisUrl,
     XD_CENTRAL_URL: settings.federation.centralUrl,
     XD_NODE_KEY: settings.federation.nodeKey,
+    XD_FEDERATION_ENFORCE_VERSION: String(settings.federation.enforceVersion),
+    XD_FEDERATION_REQUIRED_VERSION: settings.federation.requiredVersion,
+    XD_FEDERATION_SYNC_PROGRESSION: String(settings.federation.sync.progression),
+    XD_FEDERATION_SYNC_PLAYLISTS: String(settings.federation.sync.playlists),
+    XD_FEDERATION_SYNC_FRIENDS: String(settings.federation.sync.friends),
     XD_MAX_XP_PER_MINUTE: String(settings.federation.antiExploit.maxXpPerMinute),
     XD_MAX_MATCH_XP: String(settings.federation.antiExploit.maxMatchXp),
     XD_MAX_WEAPON_XP_PER_MATCH: String(settings.federation.antiExploit.maxWeaponXpPerMatch),
     XD_MAX_HOURLY_XP: String(settings.federation.antiExploit.maxHourlyXp),
     XD_MIN_MATCH_SECONDS: String(settings.federation.antiExploit.minMatchSeconds),
+    XD_EXTENSIONS_ENABLED: String(settings.extensions.enabled),
+    ...(settings.extensions.enabled ? {
+      XD_EXTENSIONS_PORT: String(settings.extensions.port),
+      XD_EXTENSIONS_SECRET: settings.extensions.secret,
+    } : {}),
+    XD_EXTENSIONS_LOCAL_REGION: settings.extensions.region,
+    XD_EXTENSIONS_LOCAL_LABEL: settings.extensions.label,
+    XD_EXTENSIONS_SPILLOVER_SECONDS: String(settings.extensions.spilloverSeconds),
     XD_GAMESERVER_PRACTICE_SESSION_MINUTES: String(settings.practice.sessionMinutes),
     XD_GAMESERVER_PRACTICE_LOADOUT_CHANGE: settings.practice.loadoutChange,
     XD_GAMESERVER_PRACTICE_PLAYERS_PER_WORLD: String(settings.practice.playersPerWorld),

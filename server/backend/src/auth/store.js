@@ -16,7 +16,7 @@ export function openAccountStore(directory) {
     db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("BEGIN IMMEDIATE");
     const version = db.prepare("PRAGMA user_version").get().user_version;
-    if (version > 13) throw new Error("The account database was created by a newer server version");
+    if (version > 14) throw new Error("The account database was created by a newer server version");
     db.exec(`CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
@@ -212,6 +212,13 @@ export function openAccountStore(directory) {
       }
       db.exec("PRAGMA user_version = 13;");
     }
+    if (version < 14) {
+      const cols = db.prepare("PRAGMA table_info(accounts)").all().map(c => c.name);
+      if (!cols.includes("central_banned")) {
+        db.exec("ALTER TABLE accounts ADD COLUMN central_banned INTEGER NOT NULL DEFAULT 0 CHECK (central_banned IN (0, 1));");
+      }
+      db.exec("PRAGMA user_version = 14;");
+    }
     db.exec("COMMIT");
     let signingKey = db.prepare("SELECT value FROM settings WHERE name = 'signing_key'").get()?.value;
     if (!signingKey) {
@@ -225,7 +232,7 @@ export function openAccountStore(directory) {
     const activeSession = db.prepare(`SELECT s.id AS session_id, s.created_at AS session_created_at,
       s.expires_at AS session_expires_at, s.discord_access_token AS session_discord_access_token, a.*
       FROM sessions s JOIN accounts a ON a.id = s.user_id
-      WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0
+      WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND a.banned = 0 AND a.central_banned = 0
         AND s.epoch = CAST((SELECT value FROM settings WHERE name = 'auth_epoch') AS INTEGER)`);
 
     function transaction(action) {
@@ -246,7 +253,7 @@ export function openAccountStore(directory) {
       findById: id => byId.get(id),
       searchPlayers(profileId, kind, query) {
         const prefix = `${kind}/${query.toLowerCase()}`;
-        return db.prepare(`SELECT id, username FROM accounts WHERE kind = ? AND banned = 0 AND id != ?
+        return db.prepare(`SELECT id, username FROM accounts WHERE kind = ? AND banned = 0 AND central_banned = 0 AND id != ?
             AND username_key >= ? AND username_key < ? ORDER BY username_key LIMIT 20`)
           .all(kind, profileId, prefix, prefix + "\u{10ffff}");
       },
@@ -254,14 +261,14 @@ export function openAccountStore(directory) {
         return db.prepare(`SELECT a.id, a.username, f.requester_id AS requesterId, f.accepted,
             f.last_modified_at AS lastModifiedAt FROM friendships f
           JOIN accounts a ON a.id = CASE WHEN f.first_id = ? THEN f.second_id ELSE f.first_id END
-          WHERE (f.first_id = ? OR f.second_id = ?) AND a.banned = 0 ORDER BY a.username_key`)
+          WHERE (f.first_id = ? OR f.second_id = ?) AND a.banned = 0 AND a.central_banned = 0 ORDER BY a.username_key`)
           .all(profileId, profileId, profileId);
       },
       changeFriendship(profileId, peerId, action, time) {
         return transaction(() => {
           const self = byId.get(profileId);
           const peer = byId.get(peerId);
-          if (!self || !peer || peer.banned || peer.kind !== self.kind || profileId === peerId) return "player_not_found";
+          if (!self || !peer || peer.banned || peer.central_banned || peer.kind !== self.kind || profileId === peerId) return "player_not_found";
           const pair = [profileId, peerId].sort();
           const row = db.prepare("SELECT requester_id, accepted FROM friendships WHERE first_id = ? AND second_id = ?").get(...pair);
           if (action === "send") {
@@ -340,10 +347,61 @@ export function openAccountStore(directory) {
         });
       },
       hasDiscordLink: accountId => Boolean(db.prepare("SELECT 1 FROM discord_links WHERE account_id = ?").get(accountId)),
+      getDiscordId: accountId => db.prepare("SELECT discord_id FROM discord_links WHERE account_id = ?").get(accountId)?.discord_id ?? null,
+      upsertFederatedAccount({ id, discordId, username, avatarUrl = null, usernameChanges = 0, centralBanned = false }, now) {
+        return transaction(() => {
+          const desiredKey = `account/${username.toLowerCase()}`;
+          const existing = byId.get(id);
+          const conflict = byName.get(desiredKey);
+          if (conflict && conflict.id !== id) {
+            const fallback = `${conflict.username.slice(0, 18)}_${conflict.id.slice(0, 4)}`;
+            db.prepare("UPDATE accounts SET username = ?, username_key = ? WHERE id = ?")
+              .run(fallback, `account/${fallback.toLowerCase()}`, conflict.id);
+          }
+          if (existing) {
+            db.prepare(`UPDATE accounts SET username = ?, username_key = ?, avatar_url = ?, username_changes = ?, central_banned = ?
+              WHERE id = ?`).run(username, desiredKey, avatarUrl ?? existing.avatar_url ?? null,
+              Math.max(0, Math.trunc(Number(usernameChanges) || 0)), centralBanned ? 1 : 0, id);
+          } else {
+            db.prepare(`INSERT INTO accounts
+              (id, username, username_key, password_hash, created_at, kind, avatar_url, username_changes, central_banned)
+              VALUES (?, ?, ?, '', ?, 'account', ?, ?, ?)`)
+              .run(id, username, desiredKey, now, avatarUrl ?? null,
+                Math.max(0, Math.trunc(Number(usernameChanges) || 0)), centralBanned ? 1 : 0);
+          }
+          if (discordId) {
+            db.prepare("DELETE FROM discord_links WHERE discord_id = ? AND account_id != ?").run(discordId, id);
+            db.prepare("INSERT OR REPLACE INTO discord_links (discord_id, account_id) VALUES (?, ?)").run(discordId, id);
+          }
+          if (centralBanned) {
+            db.prepare("UPDATE sessions SET revoked_at = ?, discord_access_token = NULL WHERE user_id = ?").run(now, id);
+          }
+          return byId.get(id);
+        });
+      },
+      syncCentralBans(bannedProfileIds, now) {
+        const bannedSet = new Set((bannedProfileIds ?? []).map(id => String(id).toLowerCase()));
+        return transaction(() => {
+          const rows = db.prepare("SELECT id, central_banned FROM accounts").all();
+          let updated = 0;
+          const setFlag = db.prepare("UPDATE accounts SET central_banned = ? WHERE id = ?");
+          const revoke = db.prepare("UPDATE sessions SET revoked_at = ?, discord_access_token = NULL WHERE user_id = ? AND revoked_at IS NULL");
+          for (const row of rows) {
+            const shouldBan = bannedSet.has(row.id.toLowerCase()) ? 1 : 0;
+            if (row.central_banned !== shouldBan) {
+              setFlag.run(shouldBan, row.id);
+              if (shouldBan) revoke.run(now, row.id);
+              updated += 1;
+            }
+          }
+          return { totalCentralBans: bannedSet.size, updated };
+        });
+      },
+      listBannedProfiles: () => db.prepare("SELECT id FROM accounts WHERE banned = 1 OR central_banned = 1").all().map(r => r.id),
       changeUsername(accountId, newUsername, maxChanges) {
         return transaction(() => {
           const account = byId.get(accountId);
-          if (!account || account.banned) return { error: "account_unavailable" };
+          if (!account || account.banned || account.central_banned) return { error: "account_unavailable" };
           if (account.username === newUsername) return { error: "username_unchanged" };
           if (account.username_changes >= maxChanges) return { error: "username_change_limit" };
           const key = `${account.kind}/${newUsername.toLowerCase()}`;
@@ -379,7 +437,7 @@ export function openAccountStore(directory) {
           const account = byId.get(accountId);
           // Recheck after password hashing, which yields to password changes and bans.
           const currentEpoch = Number(db.prepare("SELECT value FROM settings WHERE name = 'auth_epoch'").get()?.value);
-          if (!account || account.banned || account.password_hash !== passwordHash || currentEpoch !== epoch ||
+          if (!account || account.banned || account.central_banned || account.password_hash !== passwordHash || currentEpoch !== epoch ||
               account.kind !== (mode === "open" ? "open" : "account")) return null;
           db.prepare("DELETE FROM sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL").run(now);
           const existing = db.prepare(`SELECT id FROM sessions WHERE user_id = ?
@@ -436,7 +494,7 @@ export function openAccountStore(directory) {
         .run(id, profileId).changes !== 0,
       setAttachmentsUnlocked: (accountId, unlocked) =>
         db.prepare("UPDATE accounts SET attachments_unlocked = ? WHERE id = ?").run(unlocked ? 1 : 0, accountId).changes !== 0,
-      listAccounts: () => db.prepare("SELECT id, username, kind, banned, attachments_unlocked FROM accounts ORDER BY username_key").all(),
+      listAccounts: () => db.prepare("SELECT id, username, kind, banned, central_banned, attachments_unlocked FROM accounts ORDER BY username_key").all(),
       inventory: profileId => db.prepare("SELECT store_uid, quantity FROM inventory WHERE profile_id = ?").all(profileId),
       boosters(profileId) {
         const remaining = [0, 0];

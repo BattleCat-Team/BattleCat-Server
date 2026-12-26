@@ -266,6 +266,17 @@ pub struct MatchCompleteRequest {
     pub last_match_result: SavedMatchResult,
 }
 
+/// Anti-cheat telemetry summary reported to the backend (and forwarded to Central when federated).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntiCheatReport {
+    pub match_id: String,
+    pub username: String,
+    pub shots_over_cadence: u64,
+    pub implausible_moves: u64,
+    pub rejected_hits: std::collections::BTreeMap<String, u64>,
+}
+
 /// The career totals of a match the player left before its end.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -445,6 +456,11 @@ impl Backend {
     pub async fn record_leave(&self, profile: &str, request: &MatchLeftRequest) -> anyhow::Result<()> {
         let json = serde_json::to_string(request).expect("match left JSON");
         self.ask(&format!("match-left {profile} {json}")).await.map(drop)
+    }
+
+    pub async fn report_anticheat(&self, profile: &str, report: &AntiCheatReport) -> anyhow::Result<()> {
+        let json = serde_json::to_string(report).expect("anticheat report JSON");
+        self.ask(&format!("anticheat-report {profile} {json}")).await.map(drop)
     }
 
     pub async fn grant_xp(&self, profile: &str, amount: i32) -> anyhow::Result<()> {

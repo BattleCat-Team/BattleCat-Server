@@ -38,6 +38,7 @@ pub enum Purpose {
     RemoteXpEvents,
     RemoteUnlocks,
     RemoteMatchmaking,
+    Extensions,
 }
 
 pub struct Answer {

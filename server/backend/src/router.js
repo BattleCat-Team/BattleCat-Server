@@ -1,6 +1,7 @@
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { redactHeaders } from "./logger.js";
@@ -36,7 +37,7 @@ function resolveVersion() {
     return createRequire(import.meta.url)("../package.json").version;
   } catch { return ""; }
 }
-const backendVersion = resolveVersion();
+export const backendVersion = resolveVersion();
 
 class RequestTooLargeError extends Error {
   constructor(limit) {
@@ -96,15 +97,60 @@ function certificateKey(file) {
   return createHash("sha256").update(publicKey.export({ type: "spki", format: "der" })).digest("hex");
 }
 
-function discovery(config, auth, peerKey, queue, hostingState) {
+function readExtensionsState(config) {
+  if (!config.extensions?.enabled || !config.authDataDirectory) return undefined;
+  const file = path.join(config.authDataDirectory, "extensions.json");
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && Array.isArray(parsed.regions) && parsed.regions.length > 0) {
+        return {
+          localRegion: parsed.localRegion || config.extensions.region,
+          localLabel: parsed.localLabel || config.extensions.label,
+          regions: parsed.regions,
+        };
+      }
+    } catch { /* fall back to local region only */ }
+  }
+  return {
+    localRegion: config.extensions.region,
+    localLabel: config.extensions.label,
+    regions: [{
+      id: "local",
+      region: config.extensions.region,
+      label: config.extensions.label,
+      address: config.publicAddress || "127.0.0.1",
+      pingPort: config.port ?? 443,
+      online: true,
+      local: true,
+    }],
+  };
+}
+
+function discovery(config, auth, peerKey, queue, hostingState, federationClient) {
   if (!auth) return { status: 503, body: { error: "server_unavailable" } };
   const p2p = Boolean(hostingState ? hostingState.p2p : config.p2p?.enabled);
   const dedicated = hostingState ? Boolean(hostingState.dedicated) : config.dedicated !== false;
   const capacity = queue && queue.limit >= 0 ? queue.stats() : undefined;
+  const extensions = readExtensionsState(config);
+  const role = config.federation?.role ?? "standalone";
+  const federation = role === "node" && federationClient
+    ? federationClient.publicStatus()
+    : role === "central"
+      ? {
+          role: "central",
+          outdated: false,
+          sync: { progression: true, playlists: true, friends: true },
+          antiCheat: (config.antiCheat?.hitChecks ?? "block") === "block",
+          centralBans: true,
+        }
+      : undefined;
   return { status: 200, headers: { "cache-control": "no-store" }, body: {
     // Version 2: players' PCs run the matches (or hybrid). Version 1: dedicated game server.
     protocol: "xdefiant-revival", protocolVersion: p2p ? 2 : 1, ...(backendVersion && { version: backendVersion }),
     hosting: { dedicated, p2p },
+    ...(federation && { federation }),
+    ...(extensions && { extensions }),
     collisionImprovements: config.collisionImprovements, name: config.serverName ?? "BattleCat", ...auth.info(),
     ...(capacity && { capacity }),
     ...(config.discordUrl && { discordUrl: config.discordUrl }), ...(config.githubUrl && { githubUrl: config.githubUrl }),
@@ -117,15 +163,16 @@ function discovery(config, auth, peerKey, queue, hostingState) {
   } };
 }
 
-export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null }) {
+export function createRequestHandler({ config, logger, auth, partyService = createPartyService({ auth }), queueService = createQueueService({ maxPlayers: config.maxPlayers ?? -1, activeProfiles: () => auth?.activeGameProfiles?.() ?? new Set() }), hostingState = { dedicated: config.dedicated !== false, p2p: Boolean(config.p2p?.enabled), dedicatedAvailable: config.dedicated !== false, p2pAvailable: Boolean(config.p2p?.enabled) }, federationStore = null, antiExploit = null, federationClient = null, inventory = null }) {
   const startedAt = Date.now();
   const peerKey = hostingState.p2pAvailable && config.tlsCert ? certificateKey(config.tlsCert) : undefined;
   const newsService = createNewsService(config, logger);
   const avatar = createAvatars({ avatarUrl: profile => auth?.avatarUrl(profile), logger });
   const entityService = createEntityService(auth);
-  const storeService = createStoreService(config, auth && createInventory(auth, config));
+  const sharedInventory = inventory ?? (auth ? createInventory(auth, config) : null);
+  const storeService = createStoreService(config, sharedInventory);
   const handleFederation = federationStore && antiExploit
-    ? createFederationRouter({ config, auth, federationStore, antiExploit, logger })
+    ? createFederationRouter({ config, auth, federationStore, antiExploit, logger, centralVersion: backendVersion, inventory: sharedInventory })
     : null;
 
   async function ubiservices(context) {
@@ -138,7 +185,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
       partyService(method, url, identity?.userId, body, identity?.appBuildId) ??
       entityService(method, url, identity, body) ??
       storeService(method, url, identity) ??
-      ubiservicesResponse(context, auth);
+      await ubiservicesResponse(context, auth, federationClient);
     if (result) return advertisedResponse(result, config.endpoints);
     if (config.discoveryMode) return { status: config.discoveryStatus, body: {} };
     return { status: 404, body: { error: "route_not_found", path: url.pathname } };
@@ -148,7 +195,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     const headers = request.headers;
     if (url.pathname === "/revival/v1/server") {
       await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      return method === "GET" ? discovery(config, auth, peerKey, queueService, hostingState)
+      return method === "GET" ? discovery(config, auth, peerKey, queueService, hostingState, federationClient)
         : { status: 405, headers: { allow: "GET" }, body: { error: "method_not_allowed" } };
     }
     if (url.pathname.startsWith("/revival/v1/queue/")) {
@@ -168,7 +215,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     if (isAuthPath(url.pathname)) {
       const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
       const result = await handleAuthRequest({ method, pathname: url.pathname, headers, body,
-        address: request.socket.remoteAddress, auth, queue: queueService, hosting: hostingState });
+        address: request.socket.remoteAddress, auth, queue: queueService, hosting: hostingState, federationStore });
       logger.info("account.request_completed", { requestId, method, path: url.pathname, status: result.status });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }
@@ -180,7 +227,7 @@ export function createRequestHandler({ config, logger, auth, partyService = crea
     }
     if (isSocialPath(url.pathname)) {
       const body = await readBody(request, Math.min(config.maxBodyBytes, AUTH_BODY_LIMIT));
-      const result = handleSocialRequest({ method, url, headers, body, auth, parties: partyService });
+      const result = await handleSocialRequest({ method, url, headers, body, auth, parties: partyService, federationClient });
       return { ...result, headers: { ...result.headers, "cache-control": "no-store" } };
     }
     const gamePath = GAME_PATH.test(url.pathname);
