@@ -42,7 +42,10 @@ const HANDLERS = Object.freeze({
   auth(opcode, body, channel, { settings, authority, state, address }) {
     if (opcode !== 0) return undefined;
     const login = parseLogin(body, authority.verify);
-    const response = authResponse(login, state.issuedTokens, settings.matchKey, settings.maxConnections * 4, authority.verify, address);
+    // Tokens stay cached until the backend session expires (up to 24h), so allow far more unique
+    // daily logins than concurrent TCP connections while keeping authResponse's upper bound (40000).
+    const tokenLimit = Math.min(40000, Math.max(settings.maxConnections * 16, 16384));
+    const response = authResponse(login, state.issuedTokens, settings.matchKey, tokenLimit, authority.verify, address);
     return { event: "local-auth-replied", fields: { authenticationMode: settings.authMode, bytes: response.length }, response };
   },
   profile_client: (opcode, body, channel, { state }) => handleProfile(opcode, body, channel, channel.tokens),
