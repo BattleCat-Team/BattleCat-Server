@@ -727,22 +727,24 @@ impl Instance {
     }
 
     fn sync_match_roster(&mut self, resend: bool) {
-        let roster = self.members.iter().map(|seat| {
+        let now = crate::game::time::now();
+        let roster = self.members.iter_mut().map(|seat| {
+            let ping = seat.member.reported_ping(now);
             let gameplay = seat.member.gameplay.as_ref();
             // One-life players are out after death or while waiting to join the next round.
             let respawn_restricted = seat.member.match_plan().filter(|plan| plan.rules.one_life())
                 .map(|_| gameplay.is_some_and(|gameplay| gameplay.dead() || gameplay.waiting_for_round()));
             (seat.member.conn(), seat.slot, seat.member.admission.player.clone(), seat.member.team, seat.member.stats,
-                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted)
+                gameplay.is_some_and(|gameplay| gameplay.equipment_needs_respawn()), respawn_restricted, ping)
         }).collect::<Vec<_>>();
         for seat in &mut self.members {
             let member = &mut seat.member;
             if !member.ready || member.gameplay.is_none() { continue; }
             let entries = roster.iter()
-                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted)| super::match_roster::Entry {
+                .map(|(conn, slot, player, team, stats, equipment_needs_respawn, respawn_restricted, ping)| super::match_roster::Entry {
                     entity: if *conn == member.conn() { LOCAL_PLAYER } else { Id { low: FIRST_REMOTE + slot, ..LOCAL_PLAYER } },
                     profile: player.profile.clone(), name: player.name.clone(), team: *team, stats: *stats,
-                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted,
+                    equipment_needs_respawn: *equipment_needs_respawn, respawn_restricted: *respawn_restricted, ping: *ping,
                 }).collect();
             let frames = super::match_roster::sync(member.build, entries, &mut member.match_roster, resend, &mut member.ids);
             if !frames.is_empty() { seat.send(("match-roster", frames), &self.log); }
@@ -885,8 +887,10 @@ impl Instance {
             let mut frames = super::match_info::player_presentation_transforms(member.build, &plan.loading.player_presentation_transforms);
             if member.brain.is_none() {
                 let draw = winners.is_empty() || winners.len() > 1;
-                let best_on_team = member.team.is_some_and(|own| players.iter()
-                    .filter(|(_, _, _, team, ..)| *team == own).all(|(_, _, _, _, stats, ..)| stats.score <= member.stats.score));
+                let best_on_team = member.stats.score > 0 && member.team.is_some_and(|own| players.iter()
+                    .filter(|(_, _, _, team, ..)| *team == own)
+                    .min_by_key(|(_, _, _, _, stats, ..)| super::match_info::rank(stats))
+                    .is_some_and(|(conn, ..)| *conn == member.conn()));
                 let medals = super::progression::match_medals(plan.mode.base(), won, draw, best_on_team, plan.party);
                 frames.extend(super::progression::match_medal_completions(member.build, &mut member.ids, &medals));
             }
@@ -4657,11 +4661,21 @@ impl Instance {
         let log = &self.log;
         for seat in &mut self.members {
             if let Some(Some(remote)) = seat.member.remotes.remove(&conn) {
-                let Member { sensor, build, ids, .. } = &mut seat.member;
+                let Member { sensor, build, ids, gameplay, .. } = &mut seat.member;
                 sensor.targets.remove(&remote.entity);
                 let mut frames = if sensor.hear(remote.entity, false) {
                     super::events::enemy_audible(build, remote.entity, false, ids)
                 } else { Vec::new() };
+                if let Some(gameplay) = gameplay.as_mut() {
+                    let mut cleared = Vec::new();
+                    gameplay.player.revealed_by.retain(|&(group, revealer)| {
+                        if revealer == conn { cleared.push(group); false } else { true }
+                    });
+                    for group in cleared {
+                        frames.extend(super::events::announce(build, ids, &[group]));
+                        frames.extend(super::skills::pulse_state(build, LOCAL_PLAYER, group, remote.entity, None, 1, ids));
+                    }
+                }
                 frames.extend(remote.remove(build, ids));
                 seat.send_about("remote-player-left", frames, Note::Resets, remote.entity, log);
             }
@@ -8409,6 +8423,40 @@ mod tests {
         let assist_stats = &instance.members[1].member.match_badge_stats;
         assert_eq!(assist_stats.get(challenge_stat::INTEL_SUIT_ASSISTS), Some(&1));
         assert_eq!(assist_stats.get(challenge_stat::SHOCK_WIRE_KILLS_OR_ASSISTS), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn sonar_goggles_renotifies_enemy_after_respawn() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 0);
+        instance.share();
+        for q in &mut queues { opcodes(q); }
+
+        let pulse_opcode = crate::build::season3().events.pulse_state.unwrap();
+        let group = Id { high: 1, low: 0x350 };
+        let detection = crate::content::Detection { pulse_node: 42959, pulse_type: 1, radius: 500, interval_ms: 500 };
+
+        // First Sonar pulse notifies the living enemy.
+        instance.reveal(0, group, detection, Some(9_500));
+        assert!(opcodes(&mut queues[1]).contains(&pulse_opcode), "enemy must receive initial Sonar pulse_state");
+
+        // Second pulse while still alive is deduplicated.
+        instance.reveal(0, group, detection, Some(9_000));
+        assert!(!opcodes(&mut queues[1]).contains(&pulse_opcode), "living enemy should not be spammed");
+
+        // Enemy dies and respawns while Sonar Goggles is still active: respawn clears revealed_by.
+        let spawn = crate::content::Spawn { position: [12., 0., 0.], angle: 0. };
+        let member = &mut instance.members[1].member;
+        let clock = member.server_clock();
+        let preset = Id::from_guid("EC556D615F737E2800030008DA78AECE").unwrap();
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.loadout = Some(super::super::loadout::LoadoutId::Preset(preset));
+        player.respawn(member.build, spawn, &mut member.ids, clock).unwrap();
+        assert!(member.gameplay.as_ref().unwrap().player.revealed_by.is_empty(), "respawn must clear revealed_by");
+
+        // Next Sonar pulse re-notifies the respawned enemy.
+        instance.reveal(0, group, detection, Some(6_000));
+        assert!(opcodes(&mut queues[1]).contains(&pulse_opcode), "respawned enemy must be re-notified by Sonar Goggles");
     }
 
     #[tokio::test]

@@ -526,6 +526,7 @@ impl Player {
         self.trail.clear();
         self.streak = 0;
         self.revved_kills = 0;
+        self.revealed_by.clear();
         self.attackers.clear();
         self.incarnation += 1;
         Ok(frames)

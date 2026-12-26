@@ -174,6 +174,9 @@ pub struct Member {
     started: Instant,
     /// The connection's round trip, measured by the session.
     latency: Arc<plausibility::Latency>,
+    /// Last ping (ms) published to the match scoreboard, throttled so 1 ms RTT jitter does not flood roster diffs.
+    reported_ping: u32,
+    ping_reported_at: Option<Instant>,
     /// Set once the client signals reliable-stream input mode (via BCZ4), suppressing redundant `inputReceipt` frames.
     no_receipts: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the client takes other players' movement in packets (`netcode`).
@@ -308,7 +311,7 @@ impl Member {
         let match_start_xp = player.progression.xp.max(0);
         let match_start_level = player.progression.level.max(1);
         Self { build, playlists, lobby: lobby::Frontend::default(), world, team: None, ready: false, ids, admission, gameplay, started: crate::game::time::now(),
-            latency: Arc::default(), no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
+            latency: Arc::default(), reported_ping: 0, ping_reported_at: None, no_receipts: Arc::default(), packets: false, late_actions: Vec::new(), netcode: plausibility::NetcodeStats::default(), in_game_since: None, overtime_active: false, join_selection: None, joined_in_progress: false,
             escort_spline_pending: false, native_spawn_confirmed: false,
             session_ends_at: None, bots: 0, mirror: None, relayed: None,
             relayed_health: None, relayed_health_seq: None, laid_down: None, remotes: HashMap::new(), match_roster: Vec::new(), stats: match_roster::Stats::default(), match_weapon_xp: HashMap::new(), match_start_xp, match_start_level, match_persisted: false, faction_playtime_ms: HashMap::new(), death_record: None, mvp_emoji: None, sensor: Sensor::default(), remote_npcs: npc::Handles::default(), mvp_stand_in: None, state: AgentState::default(), state_incarnation: 0,
@@ -542,6 +545,19 @@ impl Member {
     pub fn with_latency(mut self, latency: Arc<plausibility::Latency>) -> Self {
         self.latency = latency;
         self
+    }
+
+    /// The player's scoreboard ping in milliseconds, refreshed every 2 seconds (or on the first non-zero sample).
+    pub(super) fn reported_ping(&mut self, now: Instant) -> u32 {
+        if self.brain.is_some() { return 0; }
+        let rtt = self.latency.rtt().min(u32::MAX as u64) as u32;
+        let due = self.ping_reported_at.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(2))
+            || (self.reported_ping == 0 && rtt > 0);
+        if due {
+            self.reported_ping = rtt;
+            self.ping_reported_at = Some(now);
+        }
+        self.reported_ping
     }
 
     pub fn with_match(mut self, plan: match_world::Plan) -> Self {

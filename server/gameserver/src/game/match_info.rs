@@ -493,10 +493,13 @@ struct Highlight {
 }
 
 /// Each player's highlight as the original rules pick it: among the variants the player earns, the one with the
-/// highest priority; `Participated` otherwise.
+/// highest priority; `Participated` otherwise. `OverallBest` and `TeamBest` for a given stat are awarded to at
+/// most one player (broken by `rows`' ranked order) so tied players do not duplicate 1st-place highlights.
 fn highlights(rows: &[&ResultRow<'_>]) -> Vec<Highlight> {
+    let mut claimed_overall = std::collections::HashSet::new();
+    let mut claimed_team = std::collections::HashSet::new();
     rows.iter().map(|row| {
-        HIGHLIGHT_RULES.iter().flat_map(|rule| {
+        let picked = HIGHLIGHT_RULES.iter().flat_map(|rule| {
             let value = (rule.value)(&row.stats);
             let better = |other: &&&ResultRow<'_>| {
                 let theirs = (rule.value)(&other.stats);
@@ -505,15 +508,23 @@ fn highlights(rows: &[&ResultRow<'_>]) -> Vec<Highlight> {
             let qualifies = if rule.lower_is_better { true } else { value > 0. && rule.threshold.is_none_or(|least| value >= least) };
             let ahead = rows.iter().filter(better).count();
             let team_ahead = rows.iter().filter(|other| other.team == row.team).filter(better).count();
+            let overall_free = !claimed_overall.contains(&rule.kind);
+            let team_free = !claimed_team.contains(&(rule.kind, row.team as usize));
             rule.variants.iter().filter(move |&&(variant, _)| qualifies && match variant {
-                Variant::OverallBest => ahead == 0,
-                Variant::OverallSecond => ahead == 1,
+                Variant::OverallBest => ahead == 0 && overall_free,
+                Variant::OverallSecond => ahead == 1 || (ahead == 0 && !overall_free),
                 Variant::OverallThird => ahead == 2,
-                Variant::TeamBest => team_ahead == 0,
+                Variant::TeamBest => team_ahead == 0 && team_free,
                 Variant::Fallback => true,
             }).map(move |&(variant, priority)| (priority, Highlight { kind: rule.kind, variant, value, name: rule.name }))
         }).max_by_key(|&(priority, _)| priority).map(|(_, highlight)| highlight)
-            .unwrap_or(Highlight { kind: PARTICIPATED, variant: Variant::Fallback, value: 0., name: LocText::EMPTY })
+            .unwrap_or(Highlight { kind: PARTICIPATED, variant: Variant::Fallback, value: 0., name: LocText::EMPTY });
+        match picked.variant {
+            Variant::OverallBest => { claimed_overall.insert(picked.kind); }
+            Variant::TeamBest => { claimed_team.insert((picked.kind, row.team as usize)); }
+            _ => {}
+        }
+        picked
     }).collect()
 }
 
@@ -721,6 +732,20 @@ mod tests {
         // Kill/Death Ratio's best (560) beats Kills (550) and Killstreak (545); damage over its threshold is the
         // second player's best (515 beats Kills second 350); the third took no damage, as everyone (Least Damage Taken).
         assert_eq!(picked, [(40, Variant::OverallBest), (1, Variant::OverallBest), (3, Variant::OverallBest)]);
+    }
+
+    #[test]
+    fn tied_players_do_not_duplicate_overall_best_highlight() {
+        use crate::game::match_roster::Stats;
+        use crate::game::team::Team;
+        let row = |team, stats| ResultRow { entity: LOCAL_PLAYER, profile: "", name: "", team, faction: 0, stats, level: 1, prestige_level: 0, is_prestiging: false, outfit: None, weapon: None };
+        let rows = [
+            row(Team::Alpha, Stats { kills: 12, deaths: 12, score: 1500, ..Stats::default() }),
+            row(Team::Alpha, Stats { kills: 12, deaths: 12, score: 1400, ..Stats::default() }),
+        ];
+        let picked: Vec<_> = highlights(&rows.iter().collect::<Vec<_>>()).iter().map(|h| (h.kind, h.variant)).collect();
+        assert_eq!(picked[0], (40, Variant::OverallBest));
+        assert_ne!(picked[1], (40, Variant::OverallBest), "a tied player must not duplicate 1st place for the same stat");
     }
 
     #[test]

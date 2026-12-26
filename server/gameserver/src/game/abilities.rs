@@ -1645,7 +1645,7 @@ impl Abilities {
             if let Some(detection) = skill.take_detection(server_clock) {
                 self.pulses += 1;
                 frames.extend(skill.pulse_created(LOCAL_PLAYER, self.pulses, ids, build));
-                self.shown.push(Shown::Detected { group: skill.instance, detection, duration_ms: skill.duration_ms(), pulse: self.pulses });
+                self.shown.push(Shown::Detected { group: skill.instance, detection, duration_ms: skill.remaining_ms(server_clock), pulse: self.pulses });
             }
             if let Some(charge) = skill.update(server_clock) {
                 frames.extend(events::ultimate_snapshot(build, LOCAL_PLAYER, charge, ids));

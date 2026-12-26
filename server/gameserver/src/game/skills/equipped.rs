@@ -445,7 +445,9 @@ impl EquippedSkill {
     pub fn ability_cooldown(self) -> Option<u64> { self.projectile.and_then(|p| p.cooldown_ms) }
 
     pub fn detection(self) -> Option<content::Detection> { self.timed.detection }
-    pub fn duration_ms(self) -> u64 { self.timed.duration_ms }
+    pub fn remaining_ms(self, now: u64) -> u64 {
+        self.started_at.map_or(self.timed.duration_ms, |start| self.timed.duration_ms.saturating_sub(now.saturating_sub(start)).max(1))
+    }
 
     /// Sonar's vision graph is the equipment graph's first child.
     fn detection_instance(self) -> Id {
