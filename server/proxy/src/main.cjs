@@ -60,7 +60,7 @@ if (String(process.env.XD_FEDERATION_ROLE ?? "").toLowerCase() === "central") {
   state.regionalNodes.start();
 }
 state.allocations = new MatchAllocations({ hosts: state.hub?.hosts, regionalNodes: state.regionalNodes, hosting: state.hosting, matchmaking: state.matchmaking, matches: state.matches,
-  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: settings.gameServer, groupChannels: state.groupChannels });
+  issuedTokens: state.issuedTokens, key: settings.matchKey, gameServer: dedicatedGameServer, groupChannels: state.groupChannels });
 const lobbyTimer = setInterval(() => {
   try { state.matchmaking.prune(); state.allocations.tick(); }
   catch (error) { log("lobby-tick-error", { message: error?.message }); }
