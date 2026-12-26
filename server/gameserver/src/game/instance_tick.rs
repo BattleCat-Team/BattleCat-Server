@@ -33,15 +33,16 @@ fn save_left_match(member: &mut Member, backend: Backend, log: &EventLog) {
             rejected_hits: gp.rejected_hits.iter().map(|(&k, &v)| (k.to_owned(), v)).collect(),
         })
     });
-    if playtime_seconds == 0 && xp_delta == 0 && weapon_deltas.is_empty() && character_deltas.is_empty() && anticheat.is_none() { return; }
+    let stat_deltas = super::super::progression::match_badge_deltas(&member.stats, &member.match_badge_stats);
+    if playtime_seconds == 0 && stat_deltas.is_empty() && xp_delta == 0 && weapon_deltas.is_empty() && character_deltas.is_empty() && anticheat.is_none() { return; }
     let stats = &member.stats;
     let career = crate::backend::MatchLeftRequest {
         kills: stats.kills, deaths: stats.deaths, assists: stats.assists, score: stats.score, damage: stats.damage,
-        playtime_seconds, faction_playtime,
+        playtime_seconds, faction_playtime, stat_deltas,
     };
     let (log, conn) = (log.clone(), member.conn());
     tokio::spawn(async move {
-        if playtime_seconds > 0 && let Err(error) = backend.record_leave(&profile, &career).await {
+        if (playtime_seconds > 0 || !career.stat_deltas.is_empty()) && let Err(error) = backend.record_leave(&profile, &career).await {
             log.event("progression-save-failed", json!({"conn": conn, "profile": profile, "error": format!("{error:#}")}));
         }
         let _ = backend.grant_xp(&profile, xp_delta).await;

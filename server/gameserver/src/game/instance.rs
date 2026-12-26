@@ -375,10 +375,14 @@ const CAMO_GRACE_MS: u64 = 3_000;
 /// A firearm kill this soon after swapping between primary and sidearm is a quick-kill.
 const QUICK_SWITCH_MS: u64 = 1_500;
 
-/// Whether the ability `guid` runs on the player: its status or its equipped use.
+/// Whether the granted ability is `guid` and runs on the player: its status, its equipped use or its field.
+/// A status and an equipped use name the granted item's instance, a field names its type.
 fn skill_active(player: &super::player::Player, guid: &str, now: u64) -> bool {
-    player.abilities.status.is_some_and(|status| now < status.until && super::progression::is_skill(status.item, guid))
-        || player.abilities.equipped.is_some_and(|equipped| super::progression::is_skill(equipped.item, guid))
+    let Some((instance, item_type)) = player.inventory.ability() else { return false };
+    super::progression::is_skill(item_type, guid)
+        && (player.abilities.status.is_some_and(|status| now < status.until && status.item == instance)
+            || player.abilities.equipped.is_some_and(|equipped| equipped.item == instance)
+            || player.abilities.ability_field.is_some_and(|field| !field.expired(now) && field.item_type() == item_type))
 }
 
 /// Whether a status the challenge statistics name (Burn, Blind, Disrupt, Shock, Lockout, a stun) is on the player.
@@ -843,12 +847,8 @@ impl Instance {
             seat.member.admission.player.clone(),
             seat.member.team?,
             seat.member.stats,
-            seat.member.player.progression.level.max(1),
-            if seat.member.player.progression.prestige.is_prestiging || seat.member.player.progression.prestige_level > 1 {
-                seat.member.player.progression.prestige_level.max(1)
-            } else {
-                0
-            },
+            seat.member.levels().player,
+            seat.member.levels().prestige,
             seat.member.player.progression.prestige.is_prestiging,
             seat.member.appearance(),
         ))).collect::<Vec<_>>();
@@ -3217,10 +3217,10 @@ impl Instance {
             let player = &member.gameplay.as_ref().expect("playing member").player;
             shared.push(Shared { conn: member.conn(), slot: seat.slot, appearance, sequence, spawn: player.position, incarnation: player.incarnation, deployed,
                 selected_weapon: player.inventory.selected_weapon, team: member.team, state: member.state, ongoing: member.ongoing(),
-                profile: member.admission.player.profile.clone(), name: member.admission.player.name.clone(),
+                profile: member.admission.player.profile.clone(), human: member.brain.is_none(), name: member.admission.player.name.clone(),
                 pose: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::Pose),
                 card: super::equipped_cosmetic(member.build, &member.player.cosmetics, super::Slot::PlayerCard),
-                score: member.stats.score });
+                score: member.stats.score, xp: member.player.progression.xp, levels: member.levels() });
         }
         let mut changed = false;
         let log = &self.log;
@@ -3228,12 +3228,26 @@ impl Instance {
             if !seat.member.playing() {
                 continue;
             }
+            let (human, clock) = (seat.member.brain.is_none(), seat.member.server_clock());
+            let mut party_records = Vec::new();
             for other in &shared {
                 if other.conn == seat.member.conn() {
                     continue;
                 }
-                if let Some(Some(remote)) = seat.member.remotes.get_mut(&other.conn) {
+                let Member { remotes, build, ids, .. } = &mut seat.member;
+                if let Some(Some(remote)) = remotes.get_mut(&other.conn) {
                     remote.inventory.selected_weapon = other.selected_weapon;
+                    if human && other.human && (remote.level != other.levels.player
+                        || remote.party_record_at.is_none_or(|sent| clock.saturating_sub(sent) >= PARTY_RECORD_INTERVAL_MS)) {
+                        remote.party_record_at = Some(clock);
+                        party_records.extend(super::match_roster::party_member(build, remote.entity, &other.profile, other.levels.player, ids));
+                    }
+                    if remote.level != other.levels.player {
+                        remote.level = other.levels.player;
+                        let frames = super::progression::xp_update(build, ids, remote.entity, 0, 0, other.xp, remote.level,
+                            super::progression::config().player_xp.xp_type_index as i32);
+                        seat.send(("remote-level", frames), log);
+                    }
                 }
                 match seat.member.remotes.get(&other.conn) {
                     None => {}
@@ -3270,6 +3284,7 @@ impl Instance {
                         let mut remote = Remote::new(entity, inventory, other.appearance.clone(), other.sequence);
                         remote.incarnation = other.incarnation;
                         remote.deployed = other.deployed;
+                        remote.level = other.levels.player;
                         seat.member.remotes.insert(other.conn, Some(remote));
                         for ongoing in &other.ongoing {
                             match seat.member.render_shown(other.conn, ongoing) {
@@ -3288,6 +3303,7 @@ impl Instance {
                     }
                 }
             }
+            if !party_records.is_empty() { seat.send(("party-member", party_records), log); }
         }
         if changed {
             self.sync_teams();
@@ -3312,6 +3328,7 @@ impl Instance {
     /// enemy LOS (`-500`), enemy forward view cone (`-100..0`), enemy distance (`-150..-100..0`),
     /// Domination flag ownership (`-80` enemy / `+80` ally / `+40` neutral), ally proximity (`+50..0`,
     /// `-25` if `< 3 m`), and recent ally deaths (`-10` within `10 m` and `2.5 s`).
+    /// `CLOSE_ENEMY_PENALTY` adds to the enemy distance.
     fn choose_respawn(&mut self, index: usize) {
         let opened = self.opened_checkpoints();
         let member = &self.members[index].member;
@@ -3361,6 +3378,11 @@ impl Instance {
             collision.as_ref(),
             random_index,
         );
+        let nearest = enemies.iter().map(|&(at, _)| distance(at, chosen.position)).fold(f32::INFINITY, f32::min);
+        self.log.event("respawn-chosen", json!({"instance": self.id, "conn": conn, "position": chosen.position,
+            "nearestEnemy": nearest.is_finite().then_some(nearest),
+            "inSight": collision.as_deref().is_some_and(|collision| enemies.iter().any(|&(at, _)| distance(at, chosen.position) <= 90.
+                && in_sight(collision, at, chosen.position)))}));
         self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
     }
 
@@ -4740,6 +4762,14 @@ fn eval_curve(x: f32, knots: &[(f32, f32)]) -> f32 {
     knots[knots.len() - 1].1
 }
 
+/// How often clients are sent the other players' party records: a party can form during the match, and the client
+/// builds a new record whenever its party changes.
+const PARTY_RECORD_INTERVAL_MS: u64 = 3_000;
+
+/// Extra cost of a respawn point near a living enemy, by distance (a server rule, not in the client data):
+/// within 20 m it outweighs one enemy's line of sight.
+const CLOSE_ENEMY_PENALTY: &[(f32, f32)] = &[(0., -2000.), (10., -1200.), (20., -600.), (30., 0.)];
+
 /// Weighted respawn point selection following `pvpspawnsettings.juice` (`Medium_DOM` profile).
 #[allow(clippy::too_many_arguments)]
 fn scored_respawn_point(
@@ -4761,6 +4791,9 @@ fn scored_respawn_point(
                 let d = distance(spawn.position, enemy_pos);
                 // `myDistanceToEnemy`: 0m -> -150, 28m -> -100, 70m -> 0
                 score += eval_curve(d, &[(0., -150.), (28., -100.), (70., 0.)]);
+                // Sight costs 500 at any range, so without this a hidden point beside an enemy beats a distant
+                // one with a thin sightline. Such points stay available when a sector has nothing better.
+                score += eval_curve(d, CLOSE_ENEMY_PENALTY);
                 // `myEnemyHasLOS`: raycast up to 90 m -> -500; forward 90° cone up to 28 m -> -100..0
                 if d <= 90.0 && collision.is_some_and(|c| in_sight(c, enemy_pos, spawn.position)) {
                     score -= 500.0;
@@ -6476,6 +6509,7 @@ mod tests {
         assert!(disruption(&instance, 1).is_none() && disruption(&instance, 3).is_none(), "far enemies are not");
         assert!(device_stands(&instance, 1) && device_stands(&instance, 3), "far enemy devices stand");
         assert!(!device_stands(&instance, 2), "an enemy device in the area is destroyed");
+        assert_eq!(stat(&instance, 0, super::super::progression::challenge_stat::SPIDERBOT_EFFECTS), 1);
         let first = disruption(&instance, 2).unwrap().instance;
         instance.lockout();
         assert_eq!(disruption(&instance, 2).unwrap().instance, first, "a player staying inside keeps one status");
@@ -6558,6 +6592,7 @@ mod tests {
         let targets = hijack_targets(&instance, 0, 1);
         instance.hijack(0, &targets, &hijack_data());
         assert_eq!(device(&instance, 1).taken_by(), Some((1, Some(Alpha))));
+        assert_eq!(stat(&instance, 0, super::super::progression::challenge_stat::HIJACKED_DEVICES), 1);
         assert_eq!(hijack_reply(&mut queues[0]), (true, 1));
         // Its owner and the bystander are told the new team of the device in their own entity IDs.
         for (viewer, queue) in queues.iter_mut().enumerate().skip(1) {
@@ -7087,7 +7122,7 @@ mod tests {
             assert!(opcodes(queue).contains(&events.create_player.unwrap()), "each member is shown the other");
         }
         instance.share();
-        assert!(opcodes(&mut second_queue).is_empty(), "a member is shown once");
+        assert_eq!(opcodes(&mut second_queue), [events.party_member.unwrap()], "a member is shown once, then linked to their soldier");
         // The first member's input reaches the second as their soldier's input.
         let frame = crate::wire::hex::decode(
             "60020001ff830e0092ae0600000000000000e80700000000bb012cbe94f61c3e00000000000000000000000000007f0008").unwrap();
@@ -8418,6 +8453,131 @@ mod tests {
         assert_eq!(stats.get(challenge_stat::GADGET_KILLS), Some(&1));
         assert!(!stats.contains_key(BADGE_STAT_ON_THE_GO));
         assert!(!stats.contains_key(BADGE_STAT_LONG_FLIGHT));
+    }
+
+    fn stat(instance: &Instance, index: usize, stat: &str) -> u32 {
+        instance.members[index].member.match_badge_stats.get(stat).copied().unwrap_or(0)
+    }
+
+    /// Grants the ability `guid`; returns its item instance and type.
+    fn grant_ability(instance: &mut Instance, index: usize, faction: i32, guid: &str) -> (Id, Id) {
+        let ability = Id::from_guid(guid).unwrap();
+        let member = &mut instance.members[index].member;
+        let player = &mut member.gameplay.as_mut().unwrap().player;
+        player.inventory.grant_skills(member.build, LOCAL_PLAYER, ability, crate::content::get().faction(faction).unwrap().ultimate, &mut member.ids);
+        player.inventory.ability().unwrap()
+    }
+
+    #[tokio::test]
+    async fn cherry_bomb_counts_each_enemy_it_affects_once() {
+        use super::super::{progression::{challenge_stat, skill_item}, team::Team::{Alpha, Bravo}};
+        let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 3.), (3, Bravo, 5.), (4, Alpha, 2.), (5, Bravo, 40.)], 0);
+        instance.members[0].member.gameplay.as_mut().unwrap().player.abilities.field = None;
+        instance.share();
+        let request = input::decode(crate::build::season3(), &crate::wire::Message::parse(&fixture!("season3-cherry-bomb-throw-input")).unwrap().body,
+            LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        {
+            let member = &mut instance.members[0].member;
+            let now = member.server_clock();
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.inventory = Inventory::starting_at(request.item.low);
+            let ultimate = crate::content::get().faction(9).unwrap().ultimate;
+            player.inventory.grant_skills(member.build, LOCAL_PLAYER, Id::from_guid(skill_item::CHERRY_BOMB).unwrap(), ultimate, &mut member.ids);
+            let mut request = request.clone();
+            (request.origin, request.end.position) = ([0.; 3], [0.; 3]);
+            let frames = player.abilities.on_throws(member.build, &mut player.inventory, std::slice::from_ref(&request), &mut member.ids,
+                now, request.input_clock as u64, request.origin);
+            assert!(!frames.is_empty());
+        }
+        for _ in 0..12 {
+            for seat in &mut instance.members { seat.member.started -= Duration::from_millis(100); }
+            let member = &mut instance.members[0].member;
+            let now = member.server_clock();
+            let player = &mut member.gameplay.as_mut().unwrap().player;
+            player.abilities.tick(member.build, &mut player.inventory, &mut member.ids, now, now);
+            instance.combat_fields();
+        }
+        assert_eq!(instance.members.iter().map(|seat| seat.member.gameplay.as_ref().unwrap().combat_statuses.len()).collect::<Vec<_>>(), [0, 1, 1, 0, 0]);
+        assert_eq!(stat(&instance, 0, challenge_stat::CHERRY_BOMB_STATUSES), 2, "one per enemy, however long they stay in it");
+    }
+
+    #[tokio::test]
+    async fn kills_count_for_the_running_ghillie_suit_and_eagle_vision() {
+        use super::super::{progression::{challenge_stat, skill_item}, skills::{Field, UserStatus}, team::Team::{Alpha, Bravo}};
+        let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
+        let kill = |instance: &mut Instance| instance.damage_player(0, 1, m4a1, PlayerHit {
+            origin: [0.; 3], impact: [10., 1.5, 0.], part: TargetPart::Body, amount: 150., rewind: 0, melee: false, hard_headed: false });
+        for (faction, guid, counted, active) in [(4, skill_item::ACTIVE_CAMO, challenge_stat::CAMO_KILLS, true),
+            (4, skill_item::ACTIVE_CAMO, challenge_stat::CAMO_KILLS, false),
+            (9, skill_item::EAGLE_VISION, challenge_stat::EAGLE_VISION_KILLS, true),
+            (9, skill_item::EAGLE_VISION, challenge_stat::EAGLE_VISION_KILLS, false)] {
+            let (mut instance, _queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 0);
+            instance.share();
+            let (item, item_type) = grant_ability(&mut instance, 0, faction, guid);
+            let now = instance.members[0].member.server_clock();
+            let player = &mut instance.members[0].member.gameplay.as_mut().unwrap().player;
+            let started = if active { now } else { now - 50_000 };
+            match crate::content::get().ability(item_type).unwrap().mechanic {
+                Some(crate::content::Mechanic::ThrownScript(thrown)) => player.abilities.status = Some(UserStatus { kind: thrown.self_status.unwrap(),
+                    rule: player.inventory.instance(), item, refill_ms: 0, graph: None, remaining_ms: 5_000, until: started + 5_000 }),
+                Some(crate::content::Mechanic::DeployedField(field)) => player.abilities.ability_field =
+                    Some(Field::accepted(item_type, field, Id { low: 0x400, ..LOCAL_PLAYER }, [0.; 3], started)),
+                mechanic => panic!("{mechanic:?}"),
+            }
+            kill(&mut instance);
+            assert_eq!(stat(&instance, 0, challenge_stat::KILLS), 1);
+            assert_eq!(stat(&instance, 0, counted), u32::from(active), "{guid} active {active}");
+        }
+    }
+
+    #[test]
+    fn a_respawn_avoids_points_beside_a_hidden_enemy() {
+        use super::super::team::Team::Alpha;
+        let at = |x| crate::content::Spawn { position: [x, 0., 0.], angle: 0. };
+        // Several teammates near the close point used to outweigh the enemy beside it.
+        let allies = [[5., 0., 0.], [8., 0., 0.], [-5., 0., 0.]];
+        let choose = |points: &[f32], enemies: &[([f32; 3], f32)]| scored_respawn_point(&[points.iter().map(|&x| at(x)).collect()],
+            enemies, &allies, &[], &[], Alpha, None, |_| 0).position[0];
+        let enemy = ([3., 0., 0.], std::f32::consts::FRAC_PI_2);
+        assert_eq!(choose(&[0., 90.], &[enemy]), 90.);
+        // Two distant enemies are better than one within 10 m, and a sector with only close points still gives the farthest.
+        assert_eq!(choose(&[0., 90.], &[enemy, ([130., 0., 0.], 0.), ([130., 0., 5.], 0.)]), 90.);
+        assert_eq!(choose(&[0., 12., 21.], &[enemy]), 21.);
+    }
+
+    #[tokio::test]
+    async fn party_records_link_the_other_players_soldiers_and_repeat() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let opcode = crate::build::season3().events.party_member.unwrap();
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 0);
+        instance.share();
+        for queue in &mut queues { opcodes(queue); }
+        instance.share();
+        for queue in &mut queues { assert!(opcodes(queue).contains(&opcode), "both players, whatever their team"); }
+        instance.share();
+        for queue in &mut queues { assert!(!opcodes(queue).contains(&opcode), "not every tick"); }
+        for seat in &mut instance.members { seat.member.started -= Duration::from_millis(PARTY_RECORD_INTERVAL_MS); }
+        instance.share();
+        for queue in &mut queues { assert!(opcodes(queue).contains(&opcode), "a party formed later gets its records too"); }
+        instance.members[1].member.player.progression.level = 9;
+        instance.share();
+        assert!(opcodes(&mut queues[0]).contains(&opcode), "a new level is sent at once");
+    }
+
+    #[tokio::test]
+    async fn a_remote_players_level_up_reaches_the_other_clients() {
+        use super::super::team::Team::{Alpha, Bravo};
+        let xp_update = crate::build::season3().events.xp_update.unwrap();
+        let (mut instance, mut queues) = lockout_world(&[(1, Alpha, 0.), (2, Bravo, 10.)], 0);
+        instance.members[1].member.player.progression.level = 41;
+        instance.share();
+        assert_eq!(instance.members[0].member.remotes[&2].as_ref().unwrap().level, 41);
+        assert!(!opcodes(&mut queues[0]).contains(&xp_update), "creation carries the level");
+        instance.members[1].member.player.progression.level = 42;
+        instance.share();
+        assert!(opcodes(&mut queues[0]).contains(&xp_update));
+        instance.share();
+        assert!(!opcodes(&mut queues[0]).contains(&xp_update), "sent once");
     }
 
     #[tokio::test]

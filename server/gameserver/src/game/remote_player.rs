@@ -125,6 +125,10 @@ pub struct Remote {
     pub incarnation: u64,
     /// Whether this client saw the owner's first spawn complete.
     pub deployed: bool,
+    /// The player level this client was last sent.
+    pub level: i32,
+    /// When this client was last sent the player's party record, on its server clock.
+    pub party_record_at: Option<u64>,
     /// Its deployed abilities by the owner's graph instance, under this client's IDs.
     deployments: HashMap<Id, Deployment>,
     /// The remote script (El Remedio's mist and ring) the server started on a device here, by the owner's graph instance.
@@ -215,7 +219,7 @@ impl Remote {
     }
     /// A soldier whose creation seeded its input playback with `sequence`.
     pub fn new(entity: Id, inventory: Inventory, appearance: Appearance, sequence: i32) -> Self {
-        Self { entity, inventory, appearance, incarnation: 0, deployed: false, deployments: HashMap::new(), device_scripts: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), flashes: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
+        Self { entity, inventory, appearance, incarnation: 0, deployed: false, level: 0, party_record_at: None, deployments: HashMap::new(), device_scripts: HashMap::new(), skills: HashMap::new(), fields: HashMap::new(), grenades: HashMap::new(), flashes: HashMap::new(), pulses: HashMap::new(), statuses: HashMap::new(), shock_wires: HashMap::new(), playback: Playback::after(sequence),
             pending: Vec::new() }
     }
 
@@ -627,13 +631,14 @@ pub struct RemotePlayer {
     pub card: Id,
     /// The scoreboard's match score (PvPScore); creation replaces the client's value.
     pub score: i32,
+    pub levels: npc::Levels,
 }
 
 impl RemotePlayer {
     /// Field comments are S3 event offsets.
     pub fn create(&self, build: &Build, delimiter: u16, ids: &IdTable) -> Vec<u8> {
         let mut w = Writer::with_ids(ids);
-        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(&self.name), Some(self.health), self.input_sequence);
+        npc::write_base(&mut w, build, self.spawn, self.entity, self.role, Some(&self.name), Some(self.health), self.input_sequence, self.levels);
         w.boolean(false); // +3564
         w.boolean(false); // +3565
         w.int(0); // +3560
@@ -692,7 +697,7 @@ pub fn bot(build: &Build, index: u64, role: i32, spawn: Spawn, input_sequence: i
     let mut profile = [0xb0; 16];
     profile[15] = index as u8;
     let player = RemotePlayer { entity, role, spawn, health: appearance.health, input_sequence, profile, name: format!("Bot {index}"), team: None,
-        pose: Id::NULL, card: Id::NULL, score: 0 };
+        pose: Id::NULL, card: Id::NULL, score: 0, levels: npc::Levels::default() };
     let (frames, inventory) = show(build, &player, &appearance, ids, server_clock)?;
     Ok((entity, frames, inventory))
 }
@@ -1262,7 +1267,7 @@ mod tests {
         // Native encoder, decoder and validator: health at creation.
         let mut player = RemotePlayer { entity: Id { low: 0x2_0001, high: 0x1_0000_0000 }, role: 1,
             spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100, input_sequence: -1,
-            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL, score: 0 };
+            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL, score: 0, levels: npc::Levels::default() };
         let mut ids = IdTable::default();
         ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity, super::super::match_roster::LITERAL_NAME]);
         for (build, none, alpha, bravo) in [
@@ -1274,6 +1279,31 @@ mod tests {
                 assert_eq!(event.opcode, build.events.create_player.unwrap());
                 assert_eq!(event.body, expected);
             }
+        }
+    }
+
+    #[test]
+    fn player_creation_carries_the_players_levels() {
+        let mut player = RemotePlayer { entity: Id { low: 0x2_0001, high: 0x1_0000_0000 }, role: 1,
+            spawn: Spawn { position: [-760.0, 25.0, 287.0], angle: 0.5 }, health: 100, input_sequence: -1,
+            profile: [0xb1; 16], name: "Bot 1".into(), team: None, pose: Id::NULL, card: Id::NULL, score: 0, levels: npc::Levels::default() };
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER, player.entity, super::super::match_roster::LITERAL_NAME]);
+        for build in [crate::build::season2(), season3()] {
+            let mut levels = |levels| {
+                player.levels = levels;
+                let event = Message::parse(&player.create(build, build.events.create_player.unwrap(), &ids)).unwrap();
+                let mut r = crate::wire::Reader::new(&event.body);
+                for _ in 0..4 { r.f32().unwrap(); }
+                for _ in 0..2 { r.uint().unwrap(); r.string(64).unwrap(); r.int().unwrap(); }
+                r.boolean().unwrap();
+                (0..build.layout.agent_levels).map(|_| r.int().unwrap()).collect::<Vec<_>>()
+            };
+            let mut expected = vec![0; build.layout.agent_levels];
+            assert_eq!(levels(npc::Levels::default()), expected);
+            // The first entry is XP type 8 (the player level), so the prestige level's type 11 is the fourth.
+            (expected[0], expected[3]) = (57, 12);
+            assert_eq!(levels(npc::Levels { player: 57, prestige: 12 }), expected);
         }
     }
 

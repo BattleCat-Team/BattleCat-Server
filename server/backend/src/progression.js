@@ -480,6 +480,13 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
     return unlocked;
   }
 
+  /// The valid statistic counts of a match as [UID, amount]; character mastery XP has its own field.
+  function readStatDeltas(deltas) {
+    return Object.entries(deltas)
+      .filter(([uid]) => UID.test(uid) && !Object.hasOwn(DATA.characterMastery, uid))
+      .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
+  }
+
   function characterMasteryRewards(character, beforeXp, afterXp) {
     const before = Math.min(Math.floor(beforeXp / CHARACTER_XP.perLevel), CHARACTER_XP.maxLevel);
     const after = Math.min(Math.floor(afterXp / CHARACTER_XP.perLevel), CHARACTER_XP.maxLevel);
@@ -654,13 +661,22 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       return { character, xpBefore: before, xpAfter: after, unlocked };
     },
 
-    /// A match the player left before its end: its totals count, the match itself does not.
+    /// A match the player left before its end: its totals and challenge statistics count, the match itself does not.
     recordLeave(profileId, json) {
       const id = account(profileId).id;
       const input = JSON.parse(json);
+      const statDeltas = readStatDeltas(input.statDeltas ?? {});
       const row = loadRow(id);
       addCareerTotals(row, input);
+      const { xpReward } = advanceChallenges(id, 0, new Map(statDeltas));
+      if (xpReward > 0) {
+        row.xp += xpReward;
+        row.level = playerLevelFromXp(row.xp);
+        advancePrestige(id, row, xpReward);
+      }
       auth.saveProgression(id, row);
+      const statsMap = new Map(auth.playerStats(id).map(({ stat_uid, value }) => [stat_uid, value]));
+      evaluateBadges(id, statsMap, { won: false, mvp: false, statDeltas, characterXp: [] });
     },
 
     recordMatch(profileId, json) {
@@ -678,9 +694,7 @@ export function createProgression(auth, inventory = null, initialXpEvents = null
       const won = Boolean(input.won);
       const lost = Boolean(input.lost);
       const mvp = Boolean(input.mvp);
-      const statDeltas = Object.entries(input.statDeltas)
-        .filter(([uid]) => UID.test(uid) && !Object.hasOwn(DATA.characterMastery, uid))
-        .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000)]);
+      const statDeltas = readStatDeltas(input.statDeltas);
       const characterXp = Object.entries(input.characterXp)
         .filter(([uid]) => Object.hasOwn(DATA.characterMastery, uid))
         .map(([uid, delta]) => [uid, safeInt(delta, 0, 1_000_000) * characterMult]);

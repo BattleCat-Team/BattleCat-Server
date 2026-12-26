@@ -145,10 +145,14 @@ pub struct Shared {
     /// Their ability uses still running.
     ongoing: Vec<Shown>,
     profile: String,
+    /// A connected player rather than a bot.
+    human: bool,
     name: String,
     pose: Id,
     card: Id,
     score: i32,
+    xp: i32,
+    levels: npc::Levels,
 }
 
 /// What a session's connection task handles, in arrival order.
@@ -736,7 +740,7 @@ impl Member {
     fn show_remote(&mut self, other: &Shared, entity: Id) -> anyhow::Result<(Vec<u8>, Inventory)> {
         let player = remote_player::RemotePlayer { entity, role: npc::PLAYER_ROLE, spawn: other.spawn,
             health: other.appearance.health, input_sequence: other.sequence, profile: remote_player::profile_key(&other.profile)?,
-            name: other.name.clone(), team: other.team, pose: other.pose, card: other.card, score: other.score };
+            name: other.name.clone(), team: other.team, pose: other.pose, card: other.card, score: other.score, levels: other.levels };
         let server_clock = self.server_clock();
         let (mut frames, mut inventory) = remote_player::show(self.build, &player, &other.appearance, &mut self.ids, server_clock)?;
         if other.selected_weapon != inventory.selected_weapon {
@@ -744,6 +748,13 @@ impl Member {
             frames.extend(inventory.draw_weapons(self.build, entity, &self.ids));
         }
         Ok((frames, inventory))
+    }
+
+    /// The player and prestige level other players see.
+    fn levels(&self) -> npc::Levels {
+        let progression = &self.player.progression;
+        let prestige = if progression.prestige.is_prestiging || progression.prestige_level > 1 { progression.prestige_level.max(1) } else { 0 };
+        npc::Levels { player: progression.level.max(1), prestige }
     }
 
     /// The player's input replayed on their mirror, if they have one.

@@ -1,11 +1,13 @@
 use super::*;
 use super::super::events::{self, TalentRuleState};
+use super::super::progression;
 use super::super::remote_player::Shown;
 use super::super::skills::UserStatus;
 
 impl Instance {
     pub(super) fn combat_fields(&mut self) {
         let mut hits = Vec::new();
+        let mut affected = Vec::new();
         for seat in &mut self.members {
             let member = &mut seat.member;
             let now = member.server_clock();
@@ -56,10 +58,17 @@ impl Instance {
                         frames.extend(status.activate(member.build, LOCAL_PLAYER, &mut member.ids));
                         player.abilities.show_status(Shown::Status(status));
                         gameplay.combat_statuses.push(status);
+                        affected.push((source, weapon));
                     }
                     self.members[victim].send(("combat-field-status", frames), &self.log);
                     if area.damage > 0. { hits.push((source, victim, weapon, origin, above(feet, BODY_HEIGHT), area.damage)); }
                 }
+            }
+        }
+        // One application per enemy: the area renews the status every tick while they stay inside.
+        for (source, weapon) in affected {
+            if progression::is_skill(weapon, progression::skill_item::CHERRY_BOMB) {
+                self.members[source].member.count_stat(progression::challenge_stat::CHERRY_BOMB_STATUSES, 1);
             }
         }
         for (source, victim, weapon, origin, impact, amount) in hits {

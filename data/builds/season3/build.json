@@ -19,6 +19,7 @@
     "characterLevelUp": 505,
     "weaponLevelUp": 506,
     "xpUpdate": 440,
+    "partyMember": 29,
     "characterXpSync": 572,
     "playerRecord": 477,
     "challengeStatus": 19,

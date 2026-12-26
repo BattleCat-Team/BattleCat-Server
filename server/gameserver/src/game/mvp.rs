@@ -27,7 +27,7 @@ pub fn stand_in(build: &Build, stage: Spawn, appearance: &Appearance, entity: Id
     let [x, y, z] = stage.position;
     let spawn = Spawn { position: [x, y + STAGE_CLEARANCE, z], ..stage };
     let soldier = RemotePlayer { entity, role: PLAYER_ROLE, spawn, health: appearance.health, team: None, input_sequence: -1,
-        profile: STAND_IN_PROFILE, name: "MVP".to_owned(), pose: Id::NULL, card: Id::NULL, score: 0 };
+        profile: STAND_IN_PROFILE, name: "MVP".to_owned(), pose: Id::NULL, card: Id::NULL, score: 0, levels: super::npc::Levels::default() };
     let (mut frames, mut inventory) = remote_player::show(build, &soldier, appearance, ids, clock)?;
     frames.extend(inventory.drop_items(build, entity, ids));
     frames.extend(remote_player::standing(build, entity, spawn, appearance.health, clock, ids)?);

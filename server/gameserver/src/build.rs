@@ -148,6 +148,9 @@ pub struct Events {
     /// Player XP and level update (S3 440, S2 439).
     #[serde(default)]
     pub xp_update: Option<u16>,
+    /// A party member's record in the match (S3 29, serializer `25cac80`, handler `17ffde0`).
+    #[serde(default)]
+    pub party_member: Option<u16>,
     /// Challenge catalog and achievement completion (S3 19, S2 16).
     #[serde(default)]
     pub challenge_status: Option<u16>,
@@ -304,8 +307,9 @@ pub struct Actions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layout {
-    /// Agent state counters in an NPC creation event; they are not hit points.
-    pub npc_state_counters: usize,
+    /// Levels in an agent creation event, one per XP type from type 8 on.
+    #[serde(rename = "npcStateCounters")]
+    pub agent_levels: usize,
     /// The native faction enum's "none" value; requests above it are invalid.
     pub faction_none: i32,
     /// A talent-rule record's int after the optional byte (S3 record +172); S2 records (176 bytes) have none.

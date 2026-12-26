@@ -309,7 +309,7 @@ pub mod challenge_stat {
     pub const INTEL_SUIT_ASSISTS: &str = "51BA9EBC638A4F1D0002BE1752CB71A8";
     pub const SHOCK_WIRE_KILLS_OR_ASSISTS: &str = "02F480B9646E18510002D56FEDA27745";
     pub const ADS_INTERCEPTIONS: &str = "02F480B9646B82780002D570503BC3D0";
-    /// Spiderbot damage and statuses, and Cherry Bomb statuses applied or refreshed.
+    /// Spiderbot damage and statuses, and enemies Cherry Bomb put its status on.
     pub const SPIDERBOT_EFFECTS: &str = "7CDDB1A866F5746F0002C462B6C90C29";
     pub const CHERRY_BOMB_STATUSES: &str = "EB2E170E669093240002C40223287DE7";
     pub const MAG_BARRIER_BLOCKED: &str = "51BA9EBC631FA422000994EFA2AEAC54";
@@ -502,8 +502,7 @@ pub fn damage_challenge_stats(weapon: Id, melee: bool, victim_affected: bool, he
         DamageSource::Firearm(group) => stats.extend(class_stats(group).damage.map(|stat| (stat, health_lost))),
         DamageSource::Ability => {
             stats.push((challenge_stat::ABILITY_DAMAGE, health_lost));
-            // These count each damage event: Cherry Bomb's ticks refresh its status, the Spiderbot's shock hurts.
-            if is_skill(weapon, skill_item::CHERRY_BOMB) { stats.push((challenge_stat::CHERRY_BOMB_STATUSES, 1)); }
+            // Each tick of the Spiderbot's shock counts. Cherry Bomb deals no damage: its status counts (`combat_fields`).
             if is_skill(weapon, skill_item::SPIDERBOT) { stats.push((challenge_stat::SPIDERBOT_EFFECTS, 1)); }
         }
         DamageSource::Gadget => stats.push((challenge_stat::GADGET_DAMAGE, health_lost)),
@@ -1576,8 +1575,8 @@ mod tests {
         let m4a1 = Id::from_guid("6ACD23B05EDFC6A500033109DC46488C").unwrap();
         assert_eq!(damage_challenge_stats(m4a1, false, true, 40),
             [(challenge_stat::STATUS_AFFECTED_DAMAGE, 40), ("AAC2F696634D9A2B0004900DC4B7BF09", 40)]);
-        let cherry = damage_challenge_stats(Id::from_guid(skill_item::CHERRY_BOMB).unwrap(), false, false, 12);
-        assert_eq!(cherry, [(challenge_stat::ABILITY_DAMAGE, 12), (challenge_stat::CHERRY_BOMB_STATUSES, 1)]);
+        let spiderbot = damage_challenge_stats(Id::from_guid(skill_item::SPIDERBOT).unwrap(), false, false, 12);
+        assert_eq!(spiderbot, [(challenge_stat::ABILITY_DAMAGE, 12), (challenge_stat::SPIDERBOT_EFFECTS, 1)]);
         assert_eq!(device_damage_stats(m4a1, 30), [(challenge_stat::DEVICE_DAMAGE, 30)]);
         let turret_kill = kill_challenge_stats(&Kill { weapon: Id::from_guid(skill_item::TURRET).unwrap(), faction: Some(2), ..Kill::default() });
         assert_eq!(turret_kill, [challenge_stat::KILLS, challenge_stat::LMB_KILLS, "51BA9EBC62FE93D201EB1F14E4132DAE"]);

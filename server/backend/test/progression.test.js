@@ -111,6 +111,18 @@ test("recordMatch persists XP, weapon mastery skin unlocks, skill rating, badges
     assert.equal(loaded.lastMatchResult.mapKey, "arena");
     assert.ok(store.inventory(user.id).length >= 1);
 
+    // Challenge statistics of a match left early count too, and finish an unlock.
+    const cherryBomb = "EB2E170E669093240002C40223287DE7";
+    const cherryReward = "B3284115670431A60002C3BBBF31D705";
+    const leave = (statDeltas) => prog.recordLeave(user.id, JSON.stringify({ kills: 0, deaths: 0, assists: 0, score: 0, damage: 0,
+      playtimeSeconds: 0, factionPlaytime: {}, statDeltas }));
+    leave({ [cherryBomb]: 49 });
+    assert.equal(prog.get(user.id).stats[cherryBomb], 49);
+    assert.ok(!store.inventory(user.id).some((entry) => entry.store_uid === cherryReward));
+    leave({ [cherryBomb]: 1 });
+    assert.ok(store.inventory(user.id).some((entry) => entry.store_uid === cherryReward));
+    assert.equal(prog.get(user.id).matchesPlayed, 1, "the match itself does not count");
+
     // Character mastery XP unlocks Bronze outfit at level 100 (150,000 XP, 1500 * L)
     const cleaner = "75CD3A246160DE670002FE2E1349B63B";
     const beforeBronze = prog.grantCharacterXp(user.id, cleaner, 1500 * 100 - 1);

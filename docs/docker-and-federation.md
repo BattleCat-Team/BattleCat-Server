@@ -162,3 +162,37 @@ Check connected extension workers from Main's proxy console (`127.0.0.1:20097`):
 ```bash
 docker exec battlecat-server node -e 'const n=require("net").connect(20097,"127.0.0.1",()=>n.write("extensions\n"));n.on("data",d=>{process.stdout.write(d);n.end();});'
 ```
+
+## Backups
+
+`tools/backup/` backs up what cannot be recreated, on the Docker host, while the server keeps running: the account
+database (accounts, progression, friends, parties, loadouts), the federation database, the shared MongoDB progression
+and the configuration (`.env`, `docker-compose.yml`, `server.ini`, `config.cjs`, certificates). Redis only holds a cache.
+
+```bash
+sudo sh tools/backup/install.sh                    # install or update; also makes a backup
+sudo systemctl start battlecat-backup.service      # make a backup now
+systemctl list-timers battlecat-backup.timer       # next run
+journalctl -u battlecat-backup.service -n 5        # last results
+```
+
+It runs every six hours and writes `/var/backups/battlecat/battlecat-<UTC time>.tar.gz`. Every archive is kept for 7
+days, then the newest of each day for 60 days. Paths and retention are environment variables at the top of
+`battlecat-backup.py`; set them with `systemctl edit battlecat-backup.service`. **Archives contain password hashes,
+node keys and TLS keys**: copy them only to a place you trust.
+
+### Restore
+
+This replaces the current data and disconnects everyone. Run it as root in the server's directory.
+
+```bash
+mkdir /root/restore && tar -xzf /var/backups/battlecat/battlecat-<UTC time>.tar.gz -C /root/restore --strip-components=1
+docker compose stop battlecat
+DATA=$(docker volume inspect battlecat_battlecat_data --format '{{.Mountpoint}}')
+mkdir /root/before-restore && cp -a "$DATA"/*.sqlite* /root/before-restore/
+rm -f "$DATA"/accounts.sqlite-* "$DATA"/federation.sqlite-*      # write-ahead logs of the replaced databases
+cat /root/restore/accounts.sqlite > "$DATA/accounts.sqlite"      # keeps the file's owner
+cat /root/restore/federation.sqlite > "$DATA/federation.sqlite"
+docker exec -i battlecat-mongo mongorestore --archive --drop < /root/restore/mongo.archive
+docker compose start battlecat
+```
