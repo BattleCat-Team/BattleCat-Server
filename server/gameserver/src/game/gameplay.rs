@@ -381,15 +381,10 @@ impl Gameplay {
     pub(super) fn take_spawn_wait(&mut self) -> Option<Duration> { self.placing_since.take().map(|since| since.elapsed()) }
 
     /// Records the finished initial spawn and ends the client's loading mode so mesh streaming resumes.
-    /// A client whose placement was still loading as the PvP spawn arrived (a late join at a low ping) ended loading
-    /// by itself. Ending it once more would leave its load progress at 0.9, which caps it at 60 FPS until the next
-    /// respawn, so the spawn area is named first: that turns loading on in either case.
     pub fn on_spawn_completed(&mut self, build: &Build, ids: &IdTable) -> Vec<u8> {
         if !matches!(self.initial_spawn, InitialSpawn::Placing | InitialSpawn::Placed | InitialSpawn::Requested) { return Vec::new(); }
         self.initial_spawn = InitialSpawn::Completed;
-        let mut frames = events::prestream_spawn(build, events::NEWEST_SPAWN, self.player.position.position);
-        frames.extend(events::finish_spawn_loading(build, LOCAL_PLAYER, ids));
-        frames
+        events::finish_spawn_loading(build, LOCAL_PLAYER, ids)
     }
 
     /// A loadout changed during play is granted at once or waits for the next respawn,
@@ -466,6 +461,17 @@ impl Gameplay {
         -> anyhow::Result<Vec<u8>> {
         let mut frames = self.player.respawn(build, spawn, ids, server_clock)?;
         self.initial_spawn = InitialSpawn::Completed;
+        // Rebase the client's movement origin in the same packet as ExitAfterlife so a deferred
+        // InputAck correction (apply_correction + replace_history) cannot arrive mid-jump/slide
+        // on the player's first movement input after respawn.
+        if let Some(checkpoint) = self.player.input
+            && let Some(correction) = self.player.position_correction.take()
+        {
+            self.player.origin = correction.position;
+            self.movement_budget.place();
+            let clock = self.player.clock.now(server_clock);
+            frames.extend(input::ack(build, LOCAL_PLAYER, checkpoint, clock, Some(correction), ids));
+        }
         // Every local death (`KillSync` -> `RClient_Agent::OnKillerChanged` `1184250`) calls `18ab1c0`
         // (focus slot 2) and turns global loading mode on without clearing the streaming gate (`+0xC48`).
         // `ExitAfterlife` does not clear it either, so clear the gate here once `InitialSpawnState == 2`.
@@ -2333,7 +2339,7 @@ mod tests {
     }
 
     #[test]
-    fn respawns_correct_movement_once_at_the_next_fresh_valid_checkpoint() {
+    fn respawns_correct_movement_immediately_when_input_exists_and_otherwise_at_next_checkpoint() {
         for build in all() {
             let receipts: Vec<_> = build.events.input_receipt.into_iter().collect();
             let mut practice = Gameplay::default();
@@ -2344,22 +2350,34 @@ mod tests {
                 Codec::Season2 => vec![0, 1, 0, sequence * 2, 0, 0, 0, 0],
                 Codec::Season3 => vec![0, 1, 0, sequence * 2 + 1, 0, 0, 0],
             };
-            step(&mut practice, build, &batch(1), &mut table, 0).unwrap().unwrap();
+            // Before any input checkpoint exists, respawn defers the correction until the first fresh valid checkpoint.
+            let initial_spawn = content::get().practice_zone.spawn;
+            let pre_input_respawn = practice.respawn(build, initial_spawn, &mut table, 0).unwrap();
+            assert!(!messages(&pre_input_respawn).iter().any(|m| m.opcode == build.events.input_ack));
+            let before = practice.clone();
+            assert!(practice.on_input(build, &[0], &mut table, 0).is_err());
+            assert_eq!(practice, before, "malformed input cannot discard the pending correction");
+            let reply = step(&mut practice, build, &batch(1), &mut table, 0).unwrap().unwrap();
+            assert_eq!(messages(&reply).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(),
+                Message::parse(&input::ack(build, LOCAL_PLAYER, Checkpoint { sequence: 1, clock: 0 }, 0, Some(initial_spawn), &table)).unwrap());
+            assert_eq!(practice.player.position_correction, None);
+
+            // Once an input checkpoint exists, respawn rebases immediately in the same packet as ExitAfterlife so the
+            // player's first post-respawn jump/slide input receives a clean ack without a history-wiping correction.
             for (sequence, spawn) in [(2, content::get().practice_zone.spawn),
-                                     (4, content::Spawn { position: [1.0, 2.0, 3.0], angle: 1.25 })] {
-                practice.respawn(build, spawn, &mut table, 0).unwrap();
-                let before = practice.clone();
-                assert!(step(&mut practice, build, &[0], &mut table, 0).is_err());
-                assert_eq!(practice, before, "malformed input cannot discard the pending correction");
-                assert_eq!(opcodes(&step(&mut practice, build, &batch(sequence - 1), &mut table, 0).unwrap().unwrap_or_default()), receipts);
-                assert_eq!(practice.player.position_correction, Some(spawn), "retransmitted input cannot consume it");
-                let reply = step(&mut practice, build, &batch(sequence), &mut table, 0).unwrap().unwrap();
-                assert_eq!(messages(&reply).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(), Message::parse(&input::ack(build, LOCAL_PLAYER,
-                    Checkpoint { sequence: sequence.into(), clock: 0 }, 0, Some(spawn), &table)).unwrap());
+                                      (4, content::Spawn { position: [1.0, 2.0, 3.0], angle: 1.25 })] {
+                let respawn_frames = practice.respawn(build, spawn, &mut table, 0).unwrap();
                 assert_eq!(practice.player.position_correction, None);
+                assert_eq!(practice.player.origin, spawn.position);
+                assert_eq!(messages(&respawn_frames).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(),
+                    Message::parse(&input::ack(build, LOCAL_PLAYER, Checkpoint { sequence: (sequence - 1).into(), clock: 0 }, 0, Some(spawn), &table)).unwrap());
+                assert_eq!(opcodes(&step(&mut practice, build, &batch(sequence - 1), &mut table, 0).unwrap().unwrap_or_default()), receipts);
+                let reply = step(&mut practice, build, &batch(sequence), &mut table, 0).unwrap().unwrap();
+                assert_eq!(messages(&reply).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(),
+                    Message::parse(&input::ack(build, LOCAL_PLAYER, Checkpoint { sequence: sequence.into(), clock: 0 }, 0, None, &table)).unwrap());
                 let reply = step(&mut practice, build, &batch(sequence + 1), &mut table, 0).unwrap().unwrap();
-                assert_eq!(messages(&reply).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(), Message::parse(&input::ack(build, LOCAL_PLAYER,
-                    Checkpoint { sequence: (sequence + 1).into(), clock: 0 }, 0, None, &table)).unwrap());
+                assert_eq!(messages(&reply).into_iter().find(|m| m.opcode == build.events.input_ack).unwrap(),
+                    Message::parse(&input::ack(build, LOCAL_PLAYER, Checkpoint { sequence: (sequence + 1).into(), clock: 0 }, 0, None, &table)).unwrap());
             }
         }
     }
@@ -2784,13 +2802,10 @@ mod tests {
             assert_eq!(game.initial_spawn, InitialSpawn::Requested);
             let finished = messages(&game.on_spawn_completed(build, &table));
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), ends_loading(build),
+            let expected: Vec<_> = build.events.release_control.into_iter().collect();
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), expected,
                 "a prestreamed PvP spawn leaves the client in loading mode, where its mesh streamer is off");
-            if let [area, release] = &finished[..] {
-                let mut r = Reader::new(&area.body);
-                assert_eq!(r.uint().unwrap(), events::NEWEST_SPAWN, "the client drops one older than its spawn");
-                assert_eq!(r.finite_vec3().unwrap(), game.player.position.position);
-                r.finish().unwrap();
+            if let [release] = &finished[..] {
                 let mut r = Reader::new(&release.body);
                 assert_eq!(r.uint().unwrap(), table.index(LOCAL_PLAYER).unwrap());
                 r.finish().unwrap();
@@ -2825,12 +2840,8 @@ mod tests {
             assert_eq!(game.initial_spawn, InitialSpawn::Placed);
             let finished = messages(&game.on_spawn_completed(build, &table));
             assert_eq!(game.initial_spawn, InitialSpawn::Completed);
-            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), ends_loading(build));
+            let expected: Vec<_> = build.events.release_control.into_iter().collect();
+            assert_eq!(finished.iter().map(|m| m.opcode).collect::<Vec<_>>(), expected);
         }
-    }
-
-    /// Ending a loading mode that is already over caps the client at 60 FPS, so it is turned on first.
-    fn ends_loading(build: &Build) -> Vec<u16> {
-        build.events.prestream_spawn.into_iter().chain(build.events.release_control).collect()
     }
 }

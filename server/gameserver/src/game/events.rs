@@ -194,9 +194,6 @@ pub fn prestream_spawn(build: &Build, timestamp: u32, position: [f32; 3]) -> Vec
     w.into_message(opcode)
 }
 
-/// The newest timestamp for `prestream_spawn`, whether the client compares it signed or not.
-pub const NEWEST_SPAWN: u32 = i32::MAX as u32;
-
 /// Ends the client's loading mode after the PvP spawn (S3 300). That transition turns loading on (`sub_7FF72C8FB1C0`)
 /// but, with focus slot 0 prestreamed, does not restart the wait that turns it off; while it is on, the mesh streamer
 /// loads nothing and the map keeps its lowest LODs until the next respawn. Naming the player's own agent only restarts
