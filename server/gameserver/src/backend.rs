@@ -277,6 +277,8 @@ pub struct MatchLeftRequest {
     pub damage: i32,
     pub playtime_seconds: u32,
     pub faction_playtime: HashMap<String, u32>,
+    /// Challenge and badge statistics earned until then.
+    pub stat_deltas: HashMap<String, u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

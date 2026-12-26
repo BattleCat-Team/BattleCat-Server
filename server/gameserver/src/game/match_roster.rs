@@ -101,6 +101,20 @@ pub fn message(build: &Build, entry: &Entry, departed: bool, ids: &IdTable) -> V
     w.into_message(build.events.match_player)
 }
 
+/// Links a party member to their soldier. The client looks its party entry up before the match roster (source 0 of
+/// `74fed10`), and only this record gives that entry an agent; without it the scoreboard shows "Waiting for" and level 1
+/// for the whole match. The client applies it to its party members only, so every player can be sent.
+pub fn party_member(build: &Build, entity: Id, profile: &str, level: i32, ids: &IdTable) -> Vec<u8> {
+    let Some(opcode) = build.events.party_member else { return Vec::new() };
+    let mut w = Writer::with_ids(ids);
+    w.u64(0x2010); // Player level and agent.
+    w.byte(2); // Account identity as text, as in the roster.
+    w.string(profile);
+    w.int(level);
+    w.id(entity);
+    w.into_message(opcode)
+}
+
 /// The scoreboard's score for one player; the client assigns it.
 pub fn score(build: &Build, entity: Id, score: i32, ids: &IdTable) -> Vec<u8> {
     let mut w = Writer::with_ids(ids);
@@ -199,6 +213,15 @@ mod tests {
                 assert_eq!(packet.body, expected);
             }
         }
+    }
+
+    #[test]
+    fn a_party_record_carries_the_level_and_the_agent() {
+        let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        let packet = Message::parse(&party_member(season3(), LOCAL_PLAYER, "ab", 16, &ids)).unwrap();
+        assert_eq!(packet.opcode, 29);
+        assert_eq!(packet.body, [0x90, 0x40, 2, 2, b'a', b'b', 32, ids.index(LOCAL_PLAYER).unwrap() as u8]);
+        assert!(party_member(season2(), LOCAL_PLAYER, "ab", 16, &ids).is_empty(), "the Season 2 event is not known");
     }
 
     #[test]
