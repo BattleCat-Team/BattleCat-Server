@@ -626,6 +626,11 @@ impl Instance {
         // Keep processing admissions while it builds. The match tick starts once collision is available.
         let host = &self.members[0].member;
         let mut collision_load = host.match_plan().and_then(|plan| collision::warm(host.build, plan.map));
+        let mut _collision_hold = if collision_load.is_none() {
+            host.match_plan().and_then(|plan| collision::for_map(host.build, plan.map, 0))
+        } else {
+            None
+        };
         let tick = if host.world.kind == WorldKind::Menu { Duration::from_secs(1) } else { self.tick };
         let mut ticks = tokio::time::interval(tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -641,10 +646,13 @@ impl Instance {
                 }
                 result = async { collision_load.as_mut().expect("pending collision load").await }, if collision_load.is_some() => {
                     collision_load = None;
-                    if let Err(error) = result {
-                        self.log.event("match-collision-load-failed", json!({"instance": self.id, "error": error.to_string()}));
-                        self.instances.running.lock().expect("instances").remove(&self.id);
-                        break;
+                    match result {
+                        Ok(held) => _collision_hold = held,
+                        Err(error) => {
+                            self.log.event("match-collision-load-failed", json!({"instance": self.id, "error": error.to_string()}));
+                            self.instances.running.lock().expect("instances").remove(&self.id);
+                            break;
+                        }
                     }
                 }
                 _ = ticks.tick(), if collision_load.is_none() => {
@@ -790,6 +798,7 @@ impl Instance {
                 member.sensor.targets.clear();
             }
             let collision = collision::for_map(member.build, plan.map, opened);
+            let collision = collision.as_ref();
             let (observer, observer_alive) = (gameplay.player.position.position, gameplay.player.alive());
             let mut heard = Vec::new();
             let seen: Vec<_> = soldiers.iter().filter_map(|&(conn, team, soldier)| {
@@ -1054,6 +1063,7 @@ impl Instance {
         let user = &self.members[index].member;
         let (conn, team, now) = (user.conn(), user.team, user.server_clock());
         let collision = user.match_plan().and_then(|plan| collision::for_map(user.build, plan.map, opened));
+        let collision = collision.as_ref();
         let player = &user.gameplay.as_ref().expect("a teleporter plays").player;
         let eye = above(player.position.position, EYE_HEIGHT);
         let able = team.is_some() && player.alive() && !player.abilities.locked(now);
@@ -1148,6 +1158,7 @@ impl Instance {
         let hijacker = &self.members[index].member;
         let (conn, team, now) = (hijacker.conn(), hijacker.team, hijacker.server_clock());
         let collision = hijacker.match_plan().and_then(|plan| collision::for_map(hijacker.build, plan.map, opened));
+        let collision = collision.as_ref();
         let player = &hijacker.gameplay.as_ref().expect("a hijacker plays").player;
         let able = team.is_some() && player.alive() && !player.abilities.locked(now) && player.abilities.hijack_ready(now);
         let taken: Vec<(usize, HijackTarget, (Id, [f32; 3]))> = if !able { Vec::new() } else {
@@ -1593,6 +1604,7 @@ impl Instance {
         } else { melee.damage };
         let origin = player.position.position;
         let collision = sender.match_plan().and_then(|plan| collision::for_map(sender.build, plan.map, opened));
+        let collision = collision.as_ref();
         enum MeleeTarget {
             Soldier(usize, [f32; 3]),
             Deployment(usize, [f32; 3]),
@@ -3346,7 +3358,7 @@ impl Instance {
             &ally_deaths,
             &capture_points,
             team,
-            collision.as_deref(),
+            collision.as_ref(),
             random_index,
         );
         self.members[index].member.gameplay.as_mut().expect("a match member plays").respawn_at = Some(chosen);
@@ -3635,6 +3647,7 @@ impl Instance {
             let now = member.server_clock();
             let (conn, build) = (member.conn(), member.build);
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
+            let collision = collision.as_ref();
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let frames = gameplay.player.abilities.fly_turret(build, now, collision, &member.ids);
             if !frames.is_empty() { self.members[owner].send(("stolas-flight", frames), &self.log); }
@@ -3744,6 +3757,7 @@ impl Instance {
             let is_bot = member.brain.is_some();
             let team = member.team;
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3791,6 +3805,7 @@ impl Instance {
             let Some((_, weapon)) = gameplay.player.inventory.skill_items().map(|items| items[0]) else { continue; };
             let (team, conn) = (member.team, member.conn());
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let victims: Vec<_> = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if index == source || team.is_none() || seat.member.team.is_none() || seat.member.team == team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -3827,6 +3842,7 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let firebombs = gameplay.player.abilities.take_firebombs(now);
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             for (grenade, blast) in firebombs {
                 let fire = grenade.firebomb.expect("a Firebomb");
                 let explosion = build.blasts[&grenade.weapon()];
@@ -3935,6 +3951,7 @@ impl Instance {
         let Some(gameplay) = member.gameplay.as_mut() else { return; };
         if !gameplay.player.abilities.has_pending_shock_wire_raycasts() { return; }
         let collision = map.and_then(|map| collision::for_map(member.build, map, opened));
+        let collision = collision.as_ref();
         let floor = match map {
             Some(map) => super::navigation::for_map(member.build, map),
             None => super::navigation::for_practice(member.build),
@@ -3997,6 +4014,7 @@ impl Instance {
             let member = &mut seat.member;
             let (team, now, build) = (member.team, member.server_clock(), member.build);
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
+            let collision = collision.as_ref();
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let player = &mut gameplay.player;
             let pos = player.position.position;
@@ -4200,6 +4218,7 @@ impl Instance {
                 let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
                 (member.team, now, prev_now, collision, member.build)
             };
+            let collision = collision.as_ref();
             let Some(target_team) = target_team else { continue; };
 
             let grenade_count = self.members[target_owner].member.gameplay.as_ref().map_or(0, |g| g.player.abilities.grenades.len());
@@ -4338,6 +4357,7 @@ impl Instance {
             // The v1 bot hunts the nearest hostile soldier it can see; otherwise it stays with its controller.
             let prey = deployment.hunter().and_then(|hunter| {
                 let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
                 let eye = above(deployment.position(), 0.3);
                 self.members.iter().filter(|seat| team.is_some() && seat.member.team.is_some() && seat.member.team != team)
                     .filter_map(|seat| seat.member.gameplay.as_ref().map(|gameplay| (seat.member.conn(), &gameplay.player)))
@@ -4369,6 +4389,7 @@ impl Instance {
             let member = &mut self.members[index].member;
             let (build, now) = (member.build, member.server_clock());
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
+            let collision = collision.as_ref();
             let navigation = member.match_plan().and_then(|plan| super::navigation::for_map(build, plan.map));
             let practice = member.gameplay.as_mut().expect("device owner");
             let frames = practice.player.abilities.steer_deployment(build, target, collision, navigation, now, &member.ids);
@@ -4559,6 +4580,7 @@ impl Instance {
             barriers.iter().filter(|&&(dt, _)| dt.is_some() && dt != Some(team::Team::Bravo)).map(|&(_, d)| d).collect(),
         ];
         let match_collision = self.members.first().and_then(|s| s.member.match_plan().and_then(|plan| collision::for_map(s.member.build, plan.map, opened)));
+        let match_collision = match_collision.as_ref();
         for index in 0..self.members.len() {
             let Some(seat) = self.members.get_mut(index) else { break };
             if seat.member.brain.is_none() { continue; }

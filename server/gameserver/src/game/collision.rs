@@ -1,15 +1,87 @@
 //! Static map collision: a triangle bounding-volume hierarchy for line-of-sight and shot segment queries.
 
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, OnceLock}};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
+};
 
 use crate::build::{Build, CheckpointDoor, MatchMap};
 
 type Vec3 = [f32; 3];
+type MapKey = (&'static str, &'static str);
 
-/// Baked collision files by build and match map, each read when a match first needs it: every map's tree together
-/// would hold several gigabytes. The service launcher verifies the files' digests before the server starts.
-/// A map holds one view per `Openings`, all sharing its tree.
-static MAPS: OnceLock<HashMap<(&'static str, &'static str), (PathBuf, OnceLock<Vec<Collision>>)>> = OnceLock::new();
+/// Number of idle map collision trees kept hot in RAM after their matches end.
+/// Active matches always keep their own `Arc<Shape>` alive regardless of this limit.
+const DEFAULT_MAX_CACHED_MAPS: usize = 4;
+
+fn max_cached_maps() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("XD_COLLISION_CACHE_MAPS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1, 64))
+            .unwrap_or(DEFAULT_MAX_CACHED_MAPS)
+    })
+}
+
+#[derive(Default)]
+struct Cache {
+    /// Weak refs to every currently resident map tree so active matches share one `Shape`
+    /// even when evicted from the idle LRU.
+    active: HashMap<MapKey, Weak<Shape>>,
+    /// Bounded LRU of recently used map trees; oldest entries drop when idle.
+    lru: VecDeque<(MapKey, Arc<Shape>)>,
+    /// Per-map build lock so concurrent cold loads of the same map build only once
+    /// without blocking warm lookups on other maps.
+    building: HashMap<MapKey, Arc<Mutex<()>>>,
+}
+
+impl Cache {
+    fn touch(&mut self, key: MapKey, shape: &Arc<Shape>) {
+        self.touch_with_limit(key, shape, max_cached_maps());
+    }
+
+    fn touch_with_limit(&mut self, key: MapKey, shape: &Arc<Shape>, limit: usize) {
+        if let Some(pos) = self.lru.iter().position(|(k, _)| *k == key) {
+            self.lru.remove(pos);
+        }
+        self.lru.push_back((key, Arc::clone(shape)));
+        while self.lru.len() > limit {
+            self.lru.pop_front();
+        }
+        self.active.insert(key, Arc::downgrade(shape));
+        self.active.retain(|_, w| w.strong_count() > 0);
+    }
+
+    fn get(&mut self, key: MapKey) -> Option<Arc<Shape>> {
+        if let Some(pos) = self.lru.iter().position(|(k, _)| *k == key) {
+            let (k, shape) = self.lru.remove(pos).expect("lru entry");
+            self.lru.push_back((k, Arc::clone(&shape)));
+            return Some(shape);
+        }
+        if let Some(shape) = self.active.get(&key).and_then(Weak::upgrade) {
+            self.touch(key, &shape);
+            return Some(shape);
+        }
+        None
+    }
+
+    fn is_loaded(&self, key: MapKey) -> bool {
+        self.lru.iter().any(|(k, _)| *k == key)
+            || self.active.get(&key).is_some_and(|w| w.strong_count() > 0)
+    }
+
+    fn build_lock(&mut self, key: MapKey) -> Arc<Mutex<()>> {
+        Arc::clone(self.building.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+    }
+}
+
+/// Baked collision file paths by build and match map; trees are loaded on demand and bounded by `CACHE`
+/// so all ~20 maps do not accumulate permanently in RAM.
+static MAPS: OnceLock<HashMap<MapKey, PathBuf>> = OnceLock::new();
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::default()));
 
 /// Finds `<data>/collision/<build>/<map>.bccol` for every match map with loading data; the server calls this once
 /// at startup. Returns the maps without a baked file: their matches see no enemies and test no walls.
@@ -19,7 +91,7 @@ pub fn load(data: &Path) -> anyhow::Result<Vec<String>> {
         for map in build.matchmaking.maps.iter().filter(|map| map.loading.is_some()) {
             let path = data.join("collision").join(&build.name).join(format!("{}.bccol", map.key));
             if path.is_file() {
-                maps.insert((build.name.as_str(), map.key.as_str()), (path, OnceLock::new()));
+                maps.insert((build.name.as_str(), map.key.as_str()), path);
             } else {
                 missing.push(format!("{}/{}", build.name, map.key));
             }
@@ -44,32 +116,52 @@ impl From<usize> for Openings {
 }
 
 /// Starts a cold map's collision build off the async runtime's worker threads.
-pub fn warm(build: &'static Build, map: &'static MatchMap) -> Option<tokio::task::JoinHandle<()>> {
-    let (_, views) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
-    views.get().is_none().then(|| tokio::task::spawn_blocking(move || {
-        for_map(build, map, Openings::default());
-    }))
+pub fn warm(build: &'static Build, map: &'static MatchMap) -> Option<tokio::task::JoinHandle<Option<Collision>>> {
+    let key = (build.name.as_str(), map.key.as_str());
+    MAPS.get()?.get(&key)?;
+    let loaded = CACHE.lock().expect("collision cache").is_loaded(key);
+    (!loaded).then(|| tokio::task::spawn_blocking(move || for_map(build, map, Openings::default())))
 }
 
 /// The map's collision with the doors `opened` names open. The bake keeps every checkpoint and spawn door closed,
 /// while clients open them.
-pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<Openings>) -> Option<&'static Collision> {
+pub fn for_map(build: &'static Build, map: &'static MatchMap, opened: impl Into<Openings>) -> Option<Collision> {
     let opened = opened.into();
-    let (path, views) = MAPS.get()?.get(&(build.name.as_str(), map.key.as_str()))?;
-    let views = views.get_or_init(|| {
-        let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        let mut triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
-        let checkpoints = escort_checkpoints(map);
-        // Breakable walls close some doorways without any baked collision, so every door also stands as a wall.
-        triangles.extend(checkpoints.iter().flat_map(|checkpoint| &checkpoint.doors).flat_map(door_wall));
-        let stages = spawn_doorways(map);
-        let mut collision = Collision::with_doorways(triangles, &stages);
-        collision.mark_doors(checkpoints.iter().map(|checkpoint| &checkpoint.doors[..]));
-        (0..=checkpoints.len()).flat_map(|opened| (0..=stages.len()).map(move |spawns| (opened as u8, spawns as u8)))
-            .map(|(opened, spawns)| Collision { shape: collision.shape.clone(), opened, spawns }).collect()
-    });
+    let key = (build.name.as_str(), map.key.as_str());
+    let path = MAPS.get()?.get(&key)?;
+    let shape = {
+        let mut cache = CACHE.lock().expect("collision cache");
+        if let Some(shape) = cache.get(key) {
+            shape
+        } else {
+            let lock = cache.build_lock(key);
+            drop(cache);
+            let _guard = lock.lock().expect("collision build lock");
+            let mut cache = CACHE.lock().expect("collision cache");
+            if let Some(shape) = cache.get(key) {
+                shape
+            } else {
+                drop(cache);
+                let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+                let mut triangles = read_triangles(&bytes).unwrap_or_else(|error| panic!("invalid {}: {error:#}", path.display()));
+                let checkpoints = escort_checkpoints(map);
+                // Breakable walls close some doorways without any baked collision, so every door also stands as a wall.
+                triangles.extend(checkpoints.iter().flat_map(|checkpoint| &checkpoint.doors).flat_map(door_wall));
+                let stages = spawn_doorways(map);
+                let mut built = Collision::with_doorways(triangles, &stages);
+                built.mark_doors(checkpoints.iter().map(|checkpoint| &checkpoint.doors[..]));
+                let shape = built.shape;
+                CACHE.lock().expect("collision cache").touch(key, &shape);
+                shape
+            }
+        }
+    };
     let (checkpoints, stages) = (escort_checkpoints(map).len(), stage_count(map));
-    views.get(opened.checkpoints.min(checkpoints) * (stages + 1) + opened.spawns.min(stages))
+    Some(Collision {
+        shape,
+        opened: opened.checkpoints.min(checkpoints) as u8,
+        spawns: opened.spawns.min(stages) as u8,
+    })
 }
 
 fn escort_checkpoints(map: &MatchMap) -> &[crate::build::EscortCheckpoint] {
@@ -288,6 +380,7 @@ pub enum Query {
     Shot,
 }
 
+#[derive(Clone)]
 pub struct Collision {
     shape: Arc<Shape>,
     /// Checkpoints whose door triangles stop nothing.
@@ -1057,6 +1150,27 @@ mod tests {
         assert!(door.blocked_beyond_panes(from, to, Query::Shot), "a spawn door's slab blocks shots");
         let shell = Collision::new(slab(0., 0.06).into_iter().take(2));
         assert!(shell.blocked_beyond_panes(from, to, Query::Sight), "a lone face is no pane");
+    }
+
+    #[test]
+    fn cache_evicts_idle_maps_while_retaining_active_ones() {
+        let mut cache = Cache::default();
+        let make = || Collision::new([([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], SOLID)]).shape;
+        let (a, b, c) = (make(), make(), make());
+        let (ka, kb, kc) = (("s3", "a"), ("s3", "b"), ("s3", "c"));
+        cache.touch_with_limit(ka, &a, 2);
+        cache.touch_with_limit(kb, &b, 2);
+        let weak_b = Arc::downgrade(&b);
+        drop(b);
+        cache.touch_with_limit(ka, &a, 2);
+        cache.touch_with_limit(kc, &c, 2);
+        assert_eq!(weak_b.strong_count(), 0, "idle map beyond LRU limit should be freed");
+        assert!(!cache.is_loaded(kb));
+        let kd = ("s3", "d");
+        let d = make();
+        cache.touch_with_limit(kd, &d, 2);
+        assert!(cache.is_loaded(ka), "active map must stay discoverable while held by a match");
+        assert!(Arc::ptr_eq(&cache.get(ka).unwrap(), &a));
     }
 
 }

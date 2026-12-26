@@ -11,6 +11,7 @@ impl Instance {
             let (controller, side) = device.taken_by().unwrap_or((member.conn(), member.team));
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == controller) else { continue; };
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let navigation = member.match_plan().and_then(|plan| super::super::navigation::for_map(member.build, plan.map));
             // If the locked-on prey died or left, drop the lock so Legion can pursue another living enemy.
             if let Some(prey_conn) = device.prey() {

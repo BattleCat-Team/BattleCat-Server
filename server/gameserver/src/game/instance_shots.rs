@@ -19,7 +19,7 @@ struct ShotCheck<'a> {
     sender: &'a Member,
     shot: &'a AcceptedShot,
     weapon: &'a crate::build::WeaponCombat,
-    collision: Option<&'static Collision>,
+    collision: Option<Collision>,
     /// Where the shooter was while the shot can have been fired.
     trail: Vec<[f32; 3]>,
     /// Living enemies: the shooter's ID for them, their seat and whether they ignore the headshot multiplier.
@@ -220,7 +220,7 @@ impl<'a> ShotCheck<'a> {
             return None;
         };
         if self.muzzle_offset(origin) > MUZZLE_TOLERANCE { return None; }
-        if at_barrier && shot_violation(self.collision, &self.trail, origin, ray.end, contact).is_some() { return None; }
+        if at_barrier && shot_violation(self.collision.as_ref(), &self.trail, origin, ray.end, contact).is_some() { return None; }
         let dir = direction(origin, ray.end).or_else(|| direction(origin, contact))?;
         let (range, victim, hard_headed, height, age, pose) =
             self.first_soldier(origin, dir, distance(origin, contact), self.free_range(origin, dir))?;
@@ -247,7 +247,7 @@ impl<'a> ShotCheck<'a> {
     /// How far a ray flies before the map, a hostile barrier or an Aegis dome stops it.
     fn free_range(&self, origin: [f32; 3], dir: [f32; 3]) -> f32 {
         let far = along(origin, dir, PASSTHROUGH_RANGE);
-        let wall = self.collision.and_then(|collision| collision.impact(origin, far, Query::Shot)).map_or(PASSTHROUGH_RANGE, |at| distance(origin, at));
+        let wall = self.collision.as_ref().and_then(|collision| collision.impact(origin, far, Query::Shot)).map_or(PASSTHROUGH_RANGE, |at| distance(origin, at));
         let barriers = self.hostile_barriers.iter().filter_map(|barrier| Some(barrier.hit_segment(origin, far)?.1));
         let domes = self.victims.iter().map(|&(_, victim, _)| self.player(victim))
             .filter(|player| player.abilities.equipped.and_then(|equipped| equipped.object()).is_some())
@@ -323,7 +323,7 @@ impl<'a> ShotCheck<'a> {
         } else if muzzle_offset > MUZZLE_TOLERANCE {
             Some("muzzle-offset")
         } else {
-            matched.err().or_else(|| shot_violation(self.collision, &self.trail, origin, ray.end, hit.impact))
+            matched.err().or_else(|| shot_violation(self.collision.as_ref(), &self.trail, origin, ray.end, hit.impact))
         };
         // Log mode lets refused hits count, to tune the checks against real matches.
         let blocked = rejected.is_some_and(|reason| reason == "part" || self.instance.instances.hit_checks == HitChecks::Block);

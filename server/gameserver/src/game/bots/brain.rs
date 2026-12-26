@@ -5179,7 +5179,7 @@ mod arena_tests {
     use super::super::super::{collision, navigation};
 
     /// Arena's navigation and collision from the installed data packs.
-    fn arena() -> (&'static crate::build::MatchMap, &'static Navigation, &'static Collision) {
+    fn arena() -> (&'static crate::build::MatchMap, &'static Navigation, Collision) {
         static LOADED: std::sync::Once = std::sync::Once::new();
         LOADED.call_once(|| {
             let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");

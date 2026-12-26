@@ -396,11 +396,11 @@ fn bot_loadout(build: &Build, bots: &content::Bots, difficulty: Difficulty, plan
 pub fn roam(build: &'static Build, plan: &Plan) -> Roam {
     let Some(navigation) = super::navigation::for_map(build, plan.map) else { return Roam::new(Vec::new(), Ledges::default()) };
     let collision = super::collision::for_map(build, plan.map, 0);
-    let ledges = navigation.ledges(|from, to| collision.is_none_or(|collision| collision.obstacle(from, to).is_none()));
+    let ledges = navigation.ledges(|from, to| collision.as_ref().is_none_or(|collision| collision.obstacle(from, to).is_none()));
     let sectors = if plan.rules.one_life() { &plan.loading.spawns[plan.mode.base()][..] } else { plan.respawns };
     let seeds: Vec<[f32; 3]> = sectors.iter().flatten().map(|spawn| spawn.position).collect();
     let open = super::collision::for_map(build, plan.map, super::collision::Openings { checkpoints: usize::MAX, spawns: usize::MAX });
-    let solid = |from, to| open.is_some_and(|open| open.obstacle(from, to).is_some());
+    let solid = |from, to| open.as_ref().is_some_and(|open| open.obstacle(from, to).is_some());
     Roam::new(navigation.ground_spread(&seeds, brain::ROAM_SPACING, &ledges, &solid), ledges)
 }
 

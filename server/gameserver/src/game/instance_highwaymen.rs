@@ -129,6 +129,7 @@ impl Instance {
             let Some(source) = self.members.iter().position(|seat| seat.member.conn() == conn) else { continue; };
             let member = &self.members[owner].member;
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let target = self.members.iter().enumerate().filter_map(|(index, seat)| {
                 if team.is_none() || seat.member.team.is_none() || team == seat.member.team { return None; }
                 let player = &seat.member.gameplay.as_ref()?.player;
@@ -202,6 +203,7 @@ impl Instance {
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             let flights = std::mem::take(&mut gameplay.player.abilities.projectiles);
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let build = member.build;
             let mut active = Vec::new();
             for mut flight in flights {
@@ -307,6 +309,7 @@ impl Instance {
                 let member = &self.members[thrower].member;
                 let direct = grenade.direct_damage();
                 let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
                 if let Some(direct) = direct {
                     let range = distance(grenade.origin, stuck.position);
                     let position_at = |time| super::super::skills::ballistic::throw_position(grenade.origin, grenade.direction, direct.speed, direct.mass, time);
@@ -377,6 +380,7 @@ impl Instance {
             let member = &mut self.members[source].member;
             let build = member.build;
             let collision = member.match_plan().and_then(|plan| collision::for_map(build, plan.map, opened));
+            let collision = collision.as_ref();
             let Some(gameplay) = member.gameplay.as_mut() else { continue; };
             for grenade in gameplay.player.abilities.take_detonated() {
                 let weapon = grenade.weapon();
@@ -421,6 +425,7 @@ impl Instance {
             let mines = gameplay.player.abilities.armed_mines(now);
             if mines.is_empty() || team.is_none() { continue; }
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let triggered: Vec<Id> = mines.into_iter().filter(|&(_, position, radius)| {
                 let origin = above(position, 0.1);
                 self.members.iter().any(|seat| {
@@ -496,6 +501,7 @@ impl Instance {
             self.show(source);
             let member = &self.members[source].member;
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let position = grenade.position();
             let origin = above(position, 0.5);
             let (thrower, team) = (member.conn(), member.team);
@@ -558,6 +564,7 @@ impl Instance {
             let member = &self.members[source].member;
             let Some(gameplay) = member.gameplay.as_ref() else { continue };
             let collision = member.match_plan().and_then(|plan| collision::for_map(member.build, plan.map, opened));
+            let collision = collision.as_ref();
             let pos = gameplay.player.position.position;
             let heading = gameplay.player.position.angle;
             let origin = above(pos, BODY_HEIGHT);
