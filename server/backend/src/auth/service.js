@@ -3,6 +3,7 @@ import { PASSWORD_LENGTH, hashPassword, validPassword, verifyPassword } from "./
 import { createDiscordOAuth } from "./discord.js";
 import { openAccountStore } from "./store.js";
 import tickets from "./tickets.cjs";
+import { USERNAME_PATTERN, isBlockedUsername } from "./usernames.js";
 import buildPolicy from "../build-policy.cjs";
 import ubi from "../ubi.cjs";
 
@@ -18,10 +19,24 @@ export class AuthError extends Error {
 }
 
 function credentials(username, password, registration = false) {
-  if (typeof username !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(username) ||
+  if (typeof username !== "string" || !USERNAME_PATTERN.test(username) ||
       typeof password !== "string" || !password.isWellFormed() || password.length > 512 || password.includes("\0"))
     throw new AuthError(400, "invalid_credentials_format", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
-  if (registration) requireValidPassword(password);
+  if (registration) {
+    requireAllowedUsername(username);
+    requireValidPassword(password);
+  }
+}
+
+function requireAllowedUsername(username) {
+  if (isBlockedUsername(username))
+    throw new AuthError(400, "invalid_username", "This name is not allowed. Please choose another one.");
+}
+
+function requireNewUsername(username) {
+  if (typeof username !== "string" || !USERNAME_PATTERN.test(username))
+    throw new AuthError(400, "invalid_username", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
+  requireAllowedUsername(username);
 }
 
 function requireValidPassword(password) {
@@ -185,6 +200,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
     const name = username.normalize("NFC").trim();
     if (!name || /\p{Cc}/u.test(name) || Buffer.byteLength(name, "utf8") > 64)
       throw new AuthError(400, "invalid_username", "Choose a player name of up to 64 UTF-8 bytes without control characters.");
+    requireAllowedUsername(name);
     const account = store.openProfile(name, now());
     if (account.banned) throw new AuthError(403, "profile_unavailable", "This profile is unavailable.");
     return account;
@@ -285,9 +301,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
       if (!account || account.banned || account.central_banned) {
         throw new AuthError(403, "account_unavailable", "This account is unavailable.");
       }
-      if (typeof newUsername !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(newUsername)) {
-        throw new AuthError(400, "invalid_username", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
-      }
+      requireNewUsername(newUsername);
       if (maxUsernameChanges === 0) {
         throw new AuthError(403, "username_change_limit", "Username changes are disabled on this server.");
       }
@@ -369,9 +383,7 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         throw new AuthError(403, "discord_role_required", "You don't have access to change your username.");
       }
       if (address !== undefined) throttle(address, account.id);
-      if (typeof newUsername !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u.test(newUsername)) {
-        throw new AuthError(400, "invalid_username", "Use a username of 3–24 letters, numbers, dots, hyphens or underscores.");
-      }
+      requireNewUsername(newUsername);
       if (account.username === newUsername) {
         throw new AuthError(400, "username_unchanged", "That is already your current username.");
       }

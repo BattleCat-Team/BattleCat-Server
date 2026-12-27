@@ -327,6 +327,15 @@ test("discord accounts keep avatar URLs, enforce max username changes, and block
   assert.equal(badFormat.status, 400);
   assert.equal(badFormat.body.error, "invalid_username");
 
+  // A blocked name does not consume a change
+  const slur = await request("/revival/v1/auth/username", {
+    method: "PUT",
+    token: user1.body.accessToken,
+    body: { username: "xX_N1gg3r_Xx" },
+  });
+  assert.equal(slur.status, 400);
+  assert.equal(slur.body.error, "invalid_username");
+
   const unchanged = await request("/revival/v1/auth/username", {
     method: "PUT",
     token: user1.body.accessToken,
@@ -415,6 +424,8 @@ test("discord display names are sanitized to BattleCat username rules", () => {
   assert.equal(sanitizeDisplayName("✨ Café  Player!!", id), "Cafe_Player");
   assert.equal(sanitizeDisplayName(["🔥🔥🔥", "  ", "cyber.dev"], id), "cyber.dev");
   assert.equal(sanitizeDisplayName(["🔥🔥🔥", "ab"], id), "Discord_999123");
+  assert.equal(sanitizeDisplayName(["N1gga", "cyber.dev"], id), "cyber.dev");
+  assert.equal(sanitizeDisplayName(["N1gga"], id), "Discord_999123");
   const longName = sanitizeDisplayName("VeryLongDiscordDisplayNameWithExtraCharacters", id);
   assert.equal(longName.length, 24);
   assert.match(longName, valid);

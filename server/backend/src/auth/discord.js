@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { USERNAME_PATTERN, isBlockedUsername } from "./usernames.js";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
 const DISCORD_API_BASE = "https://discord.com/api/v10";
@@ -73,8 +74,6 @@ function base64url(buffer) {
   return buffer.toString("base64url");
 }
 
-const VALID_USERNAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{2,23}$/u;
-
 export function sanitizeDisplayName(candidates, discordId) {
   const list = Array.isArray(candidates) ? candidates : [candidates];
   for (const raw of list) {
@@ -89,7 +88,7 @@ export function sanitizeDisplayName(candidates, discordId) {
       .replace(/^[^A-Za-z0-9]+/u, "")
       .slice(0, 24)
       .replace(/[_.-]+$/u, "");
-    if (VALID_USERNAME.test(cleaned)) return cleaned;
+    if (USERNAME_PATTERN.test(cleaned) && !isBlockedUsername(cleaned)) return cleaned;
   }
   return `Discord_${discordId.slice(-6)}`;
 }
