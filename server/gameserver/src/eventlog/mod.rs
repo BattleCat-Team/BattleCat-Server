@@ -19,6 +19,8 @@ const WATCH_BACKLOG: usize = 4096;
 const MAX_LOG_BYTES: u64 = 50 * 1024 * 1024;
 /// Number of rotated segments kept alongside the active file (5 * 50 MiB = 250 MiB cap).
 const MAX_ROTATED_FILES: usize = 4;
+/// Rotated segments a dedicated server keeps: about 48 hours of full matches (110 MiB an hour), 5.4 GiB.
+pub const DEDICATED_ROTATED_FILES: usize = 110;
 
 struct RotatingFile {
     path: PathBuf,
@@ -83,9 +85,12 @@ pub struct EventLog {
 }
 
 impl EventLog {
-    pub fn open(dir: &Path) -> anyhow::Result<Self> {
+    pub fn open(dir: &Path) -> anyhow::Result<Self> { Self::open_keeping(dir, MAX_ROTATED_FILES) }
+
+    /// Opens the log with room for `rotated` full segments besides the active file.
+    pub fn open_keeping(dir: &Path, rotated: usize) -> anyhow::Result<Self> {
         fs::create_dir_all(dir)?;
-        let file = RotatingFile::open(dir.join("gameserver.ndjson"), MAX_LOG_BYTES, MAX_ROTATED_FILES)?;
+        let file = RotatingFile::open(dir.join("gameserver.ndjson"), MAX_LOG_BYTES, rotated)?;
         Ok(Self { writer: BackgroundLog::new(file, "game-event-log")?, watchers: broadcast::channel(WATCH_BACKLOG).0, unwritten: &[] })
     }
 

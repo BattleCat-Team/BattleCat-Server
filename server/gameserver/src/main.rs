@@ -36,7 +36,7 @@ use anyhow::Context;
 use serde_json::json;
 
 use crate::config::{Config, Local};
-use crate::eventlog::{BackgroundLog, EventLog};
+use crate::eventlog::{BackgroundLog, DEDICATED_ROTATED_FILES, EventLog};
 
 pub struct Server {
     pub config: Config,
@@ -131,7 +131,7 @@ async fn main() -> anyhow::Result<()> {
             .init();
     }
     let server = Server::new(config, local.matchmaking_key, local.max_worlds, backend::Backend::new(local.backend),
-        proxy::Proxy::new(local.proxy), EventLog::open(&log_dir)?, listeners.clone());
+        proxy::Proxy::new(local.proxy), EventLog::open_keeping(&log_dir, DEDICATED_ROTATED_FILES)?, listeners.clone());
     if !missing_collision.is_empty() {
         server.log.event("collision-missing", json!({"maps": missing_collision}));
     }
