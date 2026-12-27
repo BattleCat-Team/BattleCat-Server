@@ -665,6 +665,12 @@ impl Instance {
                 }
                 _ = ticks.tick(), if collision_load.is_none() => {
                     let started = Instant::now();
+                    // A tick that overran is followed by the next at once, which let about one input through per tick.
+                    // Clients leave with DELTA-42 when a second of everyone's movement then reaches them together.
+                    for _ in 0..inputs.len() {
+                        let Ok(input) = inputs.try_recv() else { break };
+                        self.handle(input);
+                    }
                     self.on_tick();
                     let elapsed = started.elapsed();
                     busy += elapsed;
