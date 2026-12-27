@@ -564,13 +564,13 @@ export function createAuthService({ directory, mode = "accounts", allowedBuilds 
         }
       }
     },
+    /// Every launcher's status request counts the players, so this reads no sessions from the database;
+    /// pruneGamePresence drops the ended ones.
     activeGameProfiles() {
       const time = now();
       const active = new Set();
       for (const [profileId, games] of gamePresence) {
-        for (const game of games.values()) {
-          if (activeGame(game, time)) { active.add(profileId); break; }
-        }
+        if ([...games.values()].some(game => game.until > time)) active.add(profileId);
       }
       return active;
     },

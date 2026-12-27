@@ -150,3 +150,25 @@ test("Maintenance Mode (0) blocks players with prior active sessions or reservat
   assert.equal(q.admit("staff-user", { bypass: true }).allowed, true);
   assert.equal(q.admit("staff-user").allowed, true);
 });
+
+test("a player holds a slot until their game goes quiet or their session ends", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "battlecat-count-"));
+  let time = 1_800_000_000;
+  const auth = createAuthService({ directory: dir, mode: "open", now: () => time });
+  const q = createQueueService({ maxPlayers: 10, activeProfiles: () => auth.activeGameProfiles() });
+  try {
+    const [first, second] = ["First", "Second"].map(name => auth.connect(name, "test"));
+    for (const login of [first, second]) auth.checkGameSession(login.sessionId, login.user.id, "main_1963");
+    assert.equal(q.stats().active, 2);
+
+    auth.logout(first.accessToken);
+    auth.pruneGamePresence();
+    assert.deepEqual([...auth.activeGameProfiles()], [second.user.id]);
+
+    time += 90;
+    assert.equal(q.stats().active, 0);
+  } finally {
+    await auth.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
