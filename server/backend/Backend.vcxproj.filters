@@ -24,6 +24,9 @@
     <None Include="config\news.json">
       <Filter>config</Filter>
     </None>
+    <None Include="config\rewards-track.json">
+      <Filter>config</Filter>
+    </None>
     <None Include="package-lock.json" />
     <None Include="package.json" />
     <None Include="src\auth\discord.js">
@@ -104,6 +107,9 @@
     <None Include="src\queue.js">
       <Filter>src</Filter>
     </None>
+    <None Include="src\rewards-track.js">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\router.js">
       <Filter>src</Filter>
     </None>
@@ -121,6 +127,9 @@
     </None>
     <None Include="src\ubi.cjs">
       <Filter>src</Filter>
+    </None>
+    <None Include="src\ubiservices\battlepass.js">
+      <Filter>src\ubiservices</Filter>
     </None>
     <None Include="src\ubiservices\config.js">
       <Filter>src\ubiservices</Filter>
@@ -186,6 +195,9 @@
       <Filter>test</Filter>
     </None>
     <None Include="test\queue.test.js">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\rewards-track.test.js">
       <Filter>test</Filter>
     </None>
     <None Include="test\server.test.js">

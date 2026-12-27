@@ -29,6 +29,9 @@
     <None Include="src\playlists.rs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\rewards.rs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\scoreboard.rs">
       <Filter>src</Filter>
     </None>

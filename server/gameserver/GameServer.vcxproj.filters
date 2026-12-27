@@ -254,6 +254,9 @@
     <None Include="src\game\agent_state.rs">
       <Filter>src\game</Filter>
     </None>
+    <None Include="src\game\badges.rs">
+      <Filter>src\game</Filter>
+    </None>
     <None Include="src\game\bomb.rs">
       <Filter>src\game</Filter>
     </None>
@@ -291,6 +294,9 @@
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\connection.rs">
+      <Filter>src\game</Filter>
+    </None>
+    <None Include="src\game\cutscene.rs">
       <Filter>src\game</Filter>
     </None>
     <None Include="src\game\damage_feedback.rs">
@@ -1182,6 +1188,9 @@
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-leave-match.hex">
+      <Filter>test\fixtures</Filter>
+    </None>
+    <None Include="test\fixtures\season3-legion-recall.hex">
       <Filter>test\fixtures</Filter>
     </None>
     <None Include="test\fixtures\season3-legion-throw-input.hex">
