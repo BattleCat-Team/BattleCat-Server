@@ -168,6 +168,17 @@ test("a match runs on the chosen player's PC and ends when that game closes", { 
   assert.equal(admitted.match.id, match.id);
   assert.equal(admitted.profile, ben.profile);
   await anna.client.ask("proxy", `match-report ${admitted.gameSessionId} ${match.id} playing`);
+
+  // Each stay that ends early saves its statistics once.
+  const leave = `match-left ${ben.profile} ${JSON.stringify({ kills: 2, playtimeSeconds: 10, statDeltas: { S: 2 } })}`;
+  backend.length = 0;
+  await anna.client.ask("backend", leave);
+  await assert.rejects(anna.client.ask("backend", leave), /already recorded/);
+  await anna.client.ask("proxy", line);
+  await anna.client.ask("backend", leave);
+  assert.deepEqual(backend, [leave, leave]);
+  await assert.rejects(ben.client.ask("backend", leave), /not in a world/);
+
   backend.length = 0;
   await anna.client.ask("backend", `player ${ben.profile} ${BUILD}`);
   await assert.rejects(anna.client.ask("backend", `prestige-start ${ben.profile} ${BUILD}`));

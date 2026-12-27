@@ -148,6 +148,10 @@ test("hosts cannot report more experience than play can earn", () => {
   assert.deepEqual(result.weaponXp, { X: 15000 });
   assert.deepEqual(result.characterXp, { Y: 50 });
   assert.equal(result.kills, 3);
+  const statDeltas = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`S${i}`, 2]));
+  assert.deepEqual(guard.result(account, "a", { statDeltas }).statDeltas, statDeltas, "every statistic of a match is kept");
+  const left = guard.leave(account, { playtimeSeconds: 9999, kills: 999, statDeltas: { ...statDeltas, S0: 1e6 }, statBests: { B: 7 } });
+  assert.deepEqual(left, { playtimeSeconds: 615, kills: 250, statDeltas: { ...statDeltas, S0: 50_000 }, statBests: { B: 7 } });
   // The hourly ceiling spans matches.
   for (const until of [1, 2, 3]) { const next = guard.account(now); now += 1_200_000; guard.player(next, "a", 25000); assert.ok(until); }
   assert.ok(guard.hour("a").used <= 60_000);

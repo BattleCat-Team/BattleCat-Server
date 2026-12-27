@@ -26,6 +26,7 @@ const BACKEND = Object.freeze({
   "activate-booster": { build: true, own: true },
   "use-boosters": { match: true },
   "match-complete": { match: true, limited: "result" },
+  "match-left": { match: true, limited: "leave" },
   "grant-xp": { match: true, limited: "player" },
   "grant-weapon-xp": { match: true, limited: "weapons" },
   "grant-character-xp": { match: true, limited: "characters" },
@@ -85,7 +86,7 @@ class Gateway {
       // Each stay in a match earns its experience anew.
       hosted.finished.delete(claims.profileId);
       hosted.progress.delete(claims.profileId);
-      this.hosts.account(hosted, claims.profileId);
+      this.hosts.account(hosted, claims.profileId).left = false;
     } else if (!["menu", "practice"].includes(opened.purpose) || claims.profileId !== peer.profile)
       throw Error("This world belongs to another player");
     for (const [handle, admission] of peer.admissions)
@@ -160,20 +161,20 @@ class Gateway {
 
   async earn(hosted, verb, kind, [profile, ...rest]) {
     const { guard } = this.hosts, account = this.hosts.account(hosted, profile);
-    if (account.recorded) throw Error("The match is already recorded");
+    if (account.recorded || (kind === "leave" && account.left)) throw Error("The match is already recorded");
     let line;
-    if (kind === "result") {
-      account.recorded = true;
+    if (kind === "result" || kind === "leave") {
       const payload = JSON.parse(rest.join(" "));
-      line = `${verb} ${profile} ${JSON.stringify(guard.result(account, profile, payload))}`;
+      account[kind === "result" ? "recorded" : "left"] = true;
+      line = `${verb} ${profile} ${JSON.stringify(kind === "result" ? guard.result(account, profile, payload) : guard.leave(account, payload))}`;
     } else {
       const amount = kind === "player" ? guard.player(account, profile, rest[0])
         : /^[0-9A-F]{32}$/u.test(rest[0]) ? guard.item(account, kind, rest[0], rest[1]) : 0;
       if (!amount) return {};
       line = `${verb} ${profile} ${kind === "player" ? "" : `${rest[0]} `}${amount}`;
     }
-    // Recorded now, so the host's last progress report no longer counts.
-    hosted.finished.add(profile);
+    // Recorded now, so the host's last progress report no longer counts. A leave carries no experience.
+    if (kind !== "leave") hosted.finished.add(profile);
     return this.backend(line);
   }
 
