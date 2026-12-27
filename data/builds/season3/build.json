@@ -423,7 +423,8 @@
     "menuHiddenSwitches": [
       "battlePass",
       "playCustomMatch",
-      "playPvE"
+      "playPvE",
+      "store"
     ],
     "rewardsTrackSwitches": [
       "battlePass",
