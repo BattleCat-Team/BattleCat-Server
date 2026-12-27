@@ -185,7 +185,10 @@ impl Instance {
                 self.sync_match_roster(true);
             }
             // The stage streams in with the presentation state, so the cutscene follows it.
-            if entered && snapshot.state == GameModeState::PostGamePlayerPresentation { self.show_mvp(); }
+            if entered && snapshot.state == GameModeState::PostGamePlayerPresentation {
+                self.send_escort("escort-arrival-end", |escort, member| escort.stop_arrival(member.build, &member.ids));
+                self.show_mvp();
+            }
         }
     }
 
@@ -213,7 +216,14 @@ impl Instance {
         if let Some(flow) = self.match_flow.as_ref().filter(|flow| flow.elimination()) { self.send_scores(flow.scores()); }
         if let Some(escort) = &mut self.escort {
             escort.stop();
-            self.send_escort("escort-round-end", |escort, member| escort.spline_speed(member.build, &member.ids));
+            let flow = self.match_flow.as_ref().expect("a match world");
+            escort.finish(flow.round(), flow.scores());
+            self.send_escort("escort-round-end", |escort, member| {
+                let mut frames = escort.spline_speed(member.build, &member.ids);
+                frames.extend(escort.play_finish(member.build, &member.ids));
+                frames.extend(escort.play_arrival(member.build, &member.ids));
+                frames
+            });
         }
         self.end_bomb_round();
         self.send_round_info();
@@ -262,6 +272,7 @@ impl Instance {
         self.run_bots();
         self.force_respawns();
         self.kill_volumes();
+        self.damage_volumes();
         self.teleport_strikes();
         self.lockout();
         self.device_views();

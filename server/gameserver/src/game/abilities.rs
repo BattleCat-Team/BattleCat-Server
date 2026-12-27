@@ -531,12 +531,24 @@ impl Abilities {
     /// normal cooldown (`Skill017_Cooldown`). Only the original server sees the owner change, so the server ends the
     /// deploy graph, removes the device and starts the owner's cooldown itself.
     pub(super) fn cancel_hijacked_ads(&mut self, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64) -> Option<Vec<u8>> {
-        let mut deployment = self.deployment.filter(|d| d.kill_on_hijack())?;
+        let deployment = self.deployment.filter(|d| d.kill_on_hijack())?;
+        Some(self.cancel_deployment(deployment, deployment.refill_delay(self.refill), build, inventory, ids, now))
+    }
+
+    /// Holding the ability button takes the device back: the owner's graph finishes its `CancelSkill` node and then
+    /// waits for the server to remove the device and start the cooldown.
+    pub(super) fn recall_deployment(&mut self, build: &Build, inventory: &mut Inventory, request: skills::NodeFinished, ids: &IdTable, now: u64)
+        -> Option<Vec<u8>> {
+        let deployment = self.deployment.filter(|d| d.recalled(request))?;
+        Some(self.cancel_deployment(deployment, deployment.recall_delay(self.refill), build, inventory, ids, now))
+    }
+
+    fn cancel_deployment(&mut self, mut deployment: Deployment, cooldown: u64, build: &Build, inventory: &mut Inventory, ids: &IdTable, now: u64)
+        -> Vec<u8> {
         self.deployment = None;
         deployment.cancel(now);
         let mut frames = skills::stop(build, LOCAL_PLAYER, deployment.instance, ids);
         frames.extend(deployment.remove(build, LOCAL_PLAYER, ids));
-        let cooldown = deployment.refill_delay(self.refill);
         if let Some((item, _)) = inventory.ability() {
             self.deployment_refill = Some((item, now + cooldown));
         }
@@ -544,7 +556,7 @@ impl Abilities {
             frames.extend(SkillCooldownAction::start(build, LOCAL_PLAYER, inventory.sequence(), script, cooldown as f32 / 1000., ids).unwrap_or_default());
         }
         self.shown.push(Shown::DeploymentRemoved(deployment));
-        Some(frames)
+        frames
     }
 
     pub fn take_shown(&mut self) -> Vec<Shown> {
@@ -2164,6 +2176,40 @@ mod tests {
         assert!(!abilities.detonate_legion(build, &mut inventory, &mut ids, 18_751).is_empty());
         assert!(abilities.detonate_legion(build, &mut inventory, &mut ids, 18_751).is_empty());
         assert_eq!(abilities.deployment_refill.unwrap().1, 48_751);
+    }
+
+    #[test]
+    fn holding_the_ability_button_recalls_legion_with_the_cooldown_its_hunt_earned() {
+        let build = season3();
+        let frame = Message::parse(&fixture!("season3-legion-throw-input")).unwrap();
+        let request = crate::game::input::decode(build, &frame.body, LOCAL_PLAYER, None).unwrap().throws.remove(0);
+        let faction = content::get().faction(2).unwrap();
+        for (hunts, cooldown) in [(false, 10_000), (true, 30_000)] {
+            let mut inventory = Inventory::starting_at(request.item.low);
+            let mut ids = IdTable::default(); ids.add(&[Id::NULL, LOCAL_PLAYER]);
+            inventory.grant_skills(build, LOCAL_PLAYER, faction.abilities[1], faction.ultimate, &mut ids);
+            let mut abilities = Abilities::new(None);
+            abilities.on_throws(build, &mut inventory, std::slice::from_ref(&request), &mut ids, 0, request.input_clock as u64, request.origin);
+            abilities.tick(build, &mut inventory, &mut ids, 10_000, 10_000);
+            abilities.tick(build, &mut inventory, &mut ids, 10_001, 10_001);
+            let device = abilities.deployment.unwrap();
+            if hunts {
+                let at = device.position();
+                for now in (11_251..12_000).step_by(100) { abilities.fly_legion(build, 42, [at[0] + 10., at[1], at[2]], now, None, &ids); }
+            }
+            let captured = Message::parse(&fixture!("season3-legion-recall")).unwrap();
+            assert_eq!(captured.opcode, build.events.skill_cancelled.unwrap());
+            let recall = skills::NodeFinished { instance: device.instance, ..skills::NodeFinished::parse_cancel(&captured.body, LOCAL_PLAYER).unwrap() };
+            assert_eq!(recall.node, 32133);
+            assert!(abilities.recall_deployment(build, &mut inventory, skills::NodeFinished { node: 1, ..recall }, &ids, 12_000).is_none());
+            assert!(!abilities.recall_deployment(build, &mut inventory, recall, &ids, 12_000).unwrap().is_empty());
+            assert!(abilities.deployment.is_none());
+            assert_eq!(abilities.deployment_refill.unwrap().1, 12_000 + cooldown);
+            assert!(matches!(abilities.shown.last(), Some(Shown::DeploymentRemoved(_))));
+            assert!(abilities.recall_deployment(build, &mut inventory, recall, &ids, 12_001).is_none());
+            abilities.tick(build, &mut inventory, &mut ids, 12_000 + cooldown, 12_000);
+            assert!(abilities.ability_ready(build, &inventory, 12_000 + cooldown).is_some());
+        }
     }
 
     #[test]

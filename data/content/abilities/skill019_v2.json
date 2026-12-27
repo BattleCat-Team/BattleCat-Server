@@ -15,6 +15,7 @@
     "spawnDelayMs": 1000,
     "lifetimeMs": null,
     "cooldownMs": 30000,
+    "recall": { "node": 32133, "idleCooldownMs": 10000 },
     "maxFlightMs": 10000,
     "spawnHeight": 0,
     "maxHealth": 5,

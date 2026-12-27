@@ -164,6 +164,11 @@ impl NodeFinished {
         r.finish()?;
         Ok(result)
     }
+
+    /// A finished `CancelSkill` node has its own event (S3 379), which ends with the flag.
+    pub fn parse_cancel(body: &[u8], actor: Id) -> anyhow::Result<Self> {
+        Self::parse(&[body, &[0]].concat(), actor)
+    }
 }
 
 /// An `InteractionNode` of an owned graph reports an agent's interaction (S3 352, S2 349; payload `2781a20`).

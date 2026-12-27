@@ -15,6 +15,7 @@
     "trajectoryGraph": true,
     "lifetimeMs": 30000,
     "cooldownMs": 20000,
+    "recall": { "node": 47711 },
     "maxFlightMs": 10000,
     "spawnDelayMs": 350,
     "alignLandingToSurface": true,

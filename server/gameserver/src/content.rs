@@ -586,6 +586,17 @@ pub struct DeployedNpc {
     /// Server waits in the spawning graph, answered in order once the NPC links. Spiderbot's client passes its
     /// `SpawnNPC` node only after the first and starts the HUD's time-left bar (`SetSkillUIDuration`) after the second.
     pub link_waits: Option<[i32; 2]>,
+    pub recall: Option<Recall>,
+}
+
+/// The owner takes the device back by holding the ability button.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Recall {
+    /// The deployment graph's `CancelSkill` node.
+    pub node: i32,
+    /// The shorter cooldown of a Legion that has not found a target yet (`Skill019_CooldownRecall`).
+    pub idle_cooldown_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]

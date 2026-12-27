@@ -86,6 +86,19 @@ pub struct Escort {
     defending: Vec<(usize, f32)>,
     /// Attackers who escorted since the last checkpoint: those away from the payload when it arrives earn the assist.
     assisting: Vec<usize>,
+    /// The end-of-round animation the payload plays.
+    finish: Option<Finish>,
+}
+
+/// `scr_pvp_ESC_BigDogFinish`'s `Animation` argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    /// The payload stopped short of the destination in the first or the second round.
+    FirstRoundStopped = 0,
+    SecondRoundStopped = 1,
+    Delivered = 2,
+    /// The second attackers got further than the first.
+    BeatFirstRound = 3,
 }
 
 impl Escort {
@@ -96,7 +109,7 @@ impl Escort {
             reached: 0, opened: Vec::new(), hold_until: None, last_escort: None, speed: 0.,
             last_tick: None, last_sync: None, attackers: Vec::new(),
             defenders: Vec::new(), defenders_out: false, attackers_out: false, reported_score: 0, created: false,
-            escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new() }
+            escorting: Vec::new(), defending: Vec::new(), assisting: Vec::new(), finish: None }
     }
 
     pub fn attacker(&self) -> Team {
@@ -170,6 +183,44 @@ impl Escort {
 
     pub fn stop(&mut self) {
         self.speed = 0.;
+    }
+
+    /// Picks the end-of-round animation as `scr_pvp_esc`'s "Set Custom Info" does.
+    pub fn finish(&mut self, round: i32, scores: [i32; 2]) {
+        self.finish = Some(if round > 0 && scores[self.attacker as usize] > scores[self.defender() as usize] { Finish::BeatFirstRound }
+            else if self.delivered() { Finish::Delivered }
+            else if round > 0 { Finish::SecondRoundStopped }
+            else { Finish::FirstRoundStopped });
+    }
+
+    fn finish_graph(&self) -> Id { Id { low: PAYLOAD.low + 1 + self.attacker as u64, ..PAYLOAD } }
+
+    /// Plays the end-of-round animation, a loop, on the payload.
+    pub fn play_finish(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(finish) = self.finish else { return Vec::new() };
+        super::skills::StartRequest { actor: PAYLOAD, scripts: [self.rules.finish_script, Id::NULL, Id::NULL], instance: self.finish_graph(),
+            arguments: vec![super::skills::Argument { type_name: "integer".to_owned(), text: (finish as i32).to_string() }],
+            flags: 0, reused_instance: false }.message(ids, build)
+    }
+
+    pub fn stop_finish(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        if self.finish.is_none() { return Vec::new(); }
+        super::skills::stop(build, PAYLOAD, self.finish_graph(), ids)
+    }
+
+    /// The map's cutscene of the payload's arrival, while the payload is there.
+    fn arrival(&self) -> Option<&crate::build::ArrivalCutscene> {
+        self.data.arrival.as_ref().filter(|_| self.delivered())
+    }
+
+    pub fn play_arrival(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        let Some(arrival) = self.arrival() else { return Vec::new() };
+        let agents: &[Id] = if arrival.payload { &[PAYLOAD] } else { &[] };
+        super::cutscene::play(build, arrival.cutscene, &arrival.props, agents, ids)
+    }
+
+    pub fn stop_arrival(&self, build: &Build, ids: &IdTable) -> Vec<u8> {
+        self.arrival().map_or_else(Vec::new, |arrival| super::cutscene::stop(build, arrival.cutscene, ids))
     }
 
     /// The solid body of the payload, independent of its larger scoring cylinder.
@@ -261,10 +312,9 @@ impl Escort {
     fn at_payload(&self, feet: [f32; 3], was_inside: bool) -> bool {
         let at = self.position();
         let radius = self.rules.radius + if was_inside { OCCUPANT_EXIT_MARGIN } else { 0. };
-        // Signal's spline rises up to ~1.6 m above the walkable floor in places; allow half the cylinder's
-        // height below the spline point while keeping lower stories separated.
-        let below = (self.rules.height * 0.5).max(2.0);
-        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= radius && (at[1] - below..=at[1] + self.rules.height).contains(&feet[1])
+        // Centred on the payload, so the storeys above and below do not count; Signal's spline runs up to 1.6 m above
+        // its floor.
+        (feet[0] - at[0]).hypot(feet[2] - at[2]) <= radius && (feet[1] - at[1]).abs() <= self.rules.height / 2.
     }
 
     fn escort_speed(&self, attackers: usize) -> f32 {
@@ -381,7 +431,11 @@ impl Escort {
 
     /// Every native ID the messages name, for the recipient's ID table.
     pub fn ids(&self) -> Vec<Id> {
-        let mut ids = vec![Id::NULL, PAYLOAD, self.data.spline, self.data.template];
+        let mut ids = vec![Id::NULL, PAYLOAD, self.data.spline, self.data.template, self.rules.finish_script, self.finish_graph()];
+        if let Some(arrival) = &self.data.arrival {
+            ids.push(arrival.cutscene);
+            ids.extend(&arrival.props);
+        }
         ids.extend(self.data.attacker_doors.iter().chain(&self.data.defender_doors)
             .chain(&self.data.attacker_barriers).chain(&self.data.defender_barriers));
         for checkpoint in &self.data.checkpoints {
@@ -655,9 +709,11 @@ mod tests {
     use super::*;
     use crate::build::season3;
 
-    fn esperanza() -> Escort {
+    fn esperanza() -> Escort { on_map("esperanza") }
+
+    fn on_map(key: &str) -> Escort {
         let build = season3();
-        let map = build.matchmaking.maps.iter().find(|map| map.key == "esperanza").unwrap();
+        let map = build.matchmaking.maps.iter().find(|map| map.key == key).unwrap();
         let rules = build.matchmaking.modes.iter().find(|mode| mode.key == "escort").unwrap().rules.as_ref().unwrap();
         Escort::new(map.loading.as_ref().unwrap().escort.as_ref().unwrap(), rules.escort.as_ref().unwrap())
     }
@@ -882,6 +938,73 @@ mod tests {
         let progress = Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
         assert_eq!(progress.opcode, build.events.npc_spline_progress.unwrap());
         assert!(frames.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn only_soldiers_on_the_payloads_storey_are_at_it() {
+        let escort = esperanza();
+        let [x, y, z] = escort.position();
+        for (height, at) in [(0., true), (-1.6, true), (2.5, true), (3., false), (5., false), (-3., false)] {
+            assert_eq!(escort.at_payload([x + 5., y + height, z], false), at, "{height} m above the payload");
+        }
+        assert!(!escort.at_payload([x + 6.1, y, z], false));
+    }
+
+    #[test]
+    fn a_delivered_payload_plays_the_maps_arrival_cutscene() {
+        let build = season3();
+        for (map, props, agents) in [("signal", 2, 1), ("midway", 2, 0), ("daytona", 0, 0), ("esperanza", 0, 0)] {
+            let mut escort = on_map(map);
+            let mut ids = IdTable::default();
+            ids.add(&escort.ids());
+            assert!(escort.play_arrival(build, &ids).is_empty(), "{map}: not there yet");
+            escort.distance = escort.length;
+            let Some(arrival) = &escort.data.arrival else {
+                assert!(map == "esperanza" && escort.play_arrival(build, &ids).is_empty());
+                continue;
+            };
+            let mut frames = crate::wire::FrameReader::default();
+            frames.push(&escort.play_arrival(build, &ids));
+            frames.next_frame().unwrap().expect("the cutscene becomes available");
+            let play = crate::wire::Message::parse(&frames.next_frame().unwrap().unwrap()).unwrap();
+            assert_eq!(play.opcode, build.events.cutscene_change.unwrap());
+            let mut r = crate::wire::Reader::new(&play.body);
+            assert_eq!((r.uint().unwrap(), r.byte().unwrap(), r.boolean().unwrap()), (ids.index(arrival.cutscene).unwrap(), 4, true));
+            assert_eq!(r.uint().unwrap(), props, "{map}");
+            for prop in &arrival.props { assert_eq!(r.uint().unwrap(), ids.index(*prop).unwrap()); }
+            assert_eq!(r.uint().unwrap(), agents, "{map}");
+            if agents == 1 { assert_eq!(r.uint().unwrap(), ids.index(PAYLOAD).unwrap()); }
+            r.finish().unwrap();
+            assert!(!escort.stop_arrival(build, &ids).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_payload_plays_the_rounds_outcome_until_the_next_round() {
+        let build = season3();
+        let mut escort = esperanza();
+        let mut ids = IdTable::default();
+        ids.add(&[Id::NULL, LOCAL_PLAYER]);
+        ids.add(&escort.ids());
+        assert!(escort.play_finish(build, &ids).is_empty() && escort.stop_finish(build, &ids).is_empty());
+        let mut outcome = |round, scores, distance| {
+            escort.start_round(if round == 0 { Team::Alpha } else { Team::Bravo });
+            escort.distance = distance;
+            escort.finish(round, scores);
+            escort.finish.unwrap()
+        };
+        let length = esperanza().length;
+        assert_eq!(outcome(0, [400, 0], 40.), Finish::FirstRoundStopped);
+        assert_eq!(outcome(0, [1000, 0], length), Finish::Delivered);
+        assert_eq!(outcome(1, [400, 300], 30.), Finish::SecondRoundStopped);
+        assert_eq!(outcome(1, [400, 410], 41.), Finish::BeatFirstRound);
+        assert_eq!(outcome(1, [1000, 1000], length), Finish::Delivered);
+        ids.add(&escort.ids());
+        let start = crate::wire::Message::parse(&escort.play_finish(build, &ids)).unwrap();
+        assert_eq!(start.opcode, build.events.skill_start);
+        assert!(!escort.stop_finish(build, &ids).is_empty());
+        escort.start_round(Team::Alpha);
+        assert!(escort.stop_finish(build, &ids).is_empty());
     }
 
     #[test]
