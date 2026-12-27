@@ -172,6 +172,21 @@ test("social actions can load the standard player preferences of the signed-in p
   assert.equal((await fetch(url.replace(game.user.id, other), { headers: signedIn })).status, 403);
 });
 
+test("the game can save the standard player preferences of the signed-in profile", async () => {
+  const url = `${baseUrl}/v1/profiles/${game.user.id}/playerPreferences/standard?spaceId=local-space`;
+  const save = (target, headers) => fetch(target, {
+    method: "PATCH", headers: { ...headers, "content-type": "application/json" }, body: '{"crossPlayEnabled":true}',
+  });
+  const response = await save(url, signedIn);
+  assert.equal(response.status, 200);
+  const preferences = await response.json();
+  assert.equal(preferences.crossPlayEnabled, true);
+  assert.match(preferences.lastModifiedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/u);
+  assert.equal((await save(url)).status, 401);
+  const other = "244fefdf-9ea5-4399-b632-5ba9edacd810";
+  assert.equal((await save(url.replace(game.user.id, other), signedIn)).status, 403);
+});
+
 test("chat recipients can resolve communication consent for the sender's local profile", async () => {
   const scope = `${baseUrl}/v2/spaces/local-space/parameters?parameterGroups=us-sdkClientUrls`;
   const { parameters } = await (await fetch(scope)).json();

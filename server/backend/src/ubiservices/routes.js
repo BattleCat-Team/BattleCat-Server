@@ -165,6 +165,7 @@ const ROUTES = [
   // Social actions stay disabled in the client until the standard preferences request completes.
   ["GET", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
   ["PUT", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
+  ["PATCH", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
   ["DELETE", new RegExp(`^/v\\d+/profiles/(${UUID})/(?:playerPreferences|preferences)/standard$`, "u"), preferences],
   ["GET", /^\/v2\/consents\/acceptances$/u, (_, request, auth) => {
     player(request);
