@@ -58,6 +58,8 @@ pub struct Events {
     pub pulse_state: Option<u16>,
     pub metadata_sync: Option<u16>,
     pub skill_node_finished: Option<u16>,
+    /// The owner held the ability button until an owned graph's `CancelSkill` node finished.
+    pub skill_cancelled: Option<u16>,
     /// An owned graph's `InteractionNode` reports an agent's interaction.
     pub skill_interaction: u16,
     pub id_table: u16,
@@ -903,6 +905,8 @@ pub struct EscortRules {
     pub height: f32,
     /// `Escort_MoveBackDelay`: the payload rolls back after this long without an attacker at it.
     pub move_back_delay_ms: u64,
+    /// `scr_pvp_ESC_BigDogFinish`: the payload's animation at the end of a round.
+    pub finish_script: Id,
 }
 
 /// `pvp_gamemodes_dictionnary` attributes `TeamElimination_TrophyTimer` and `TeamElimination_TrophyRadius`;
@@ -970,6 +974,18 @@ pub struct MapLoading {
     /// Volumes with `VolumeModifier_ApplyStatusEffect` of a healing status, confined to the volume.
     #[serde(default)]
     pub healing_volumes: Vec<HealingVolume>,
+    /// Volumes with `VolumeModifier_ApplyStatusEffect` of a damaging status, confined to the volume.
+    pub damage_volumes: Option<DamageVolumes>,
+}
+
+/// Map volumes that keep a damaging status on every living player inside them (Esperanza's red gas applies `Poison`).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DamageVolumes {
+    pub status: crate::content::SelfStatus,
+    pub tick_damage: f32,
+    pub tick_ms: u64,
+    pub volumes: Vec<SpawnZone>,
 }
 
 /// A map volume that keeps an ability's healing status on every living player inside it (Razia's Realm's
@@ -994,6 +1010,18 @@ pub struct SpawnZone {
     pub polygon: Vec<[f32; 2]>,
 }
 
+/// A `.mcutscene` baked at the path's end and what the script binds to its slots.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArrivalCutscene {
+    pub cutscene: Id,
+    #[serde(default)]
+    pub props: Vec<Id>,
+    /// The payload plays the cutscene's agent slot.
+    #[serde(default)]
+    pub payload: bool,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Escort {
@@ -1001,6 +1029,8 @@ pub struct Escort {
     pub spline: Id,
     /// The payload NPC template (pin 220, `npc_payload` by default).
     pub template: Id,
+    /// The cutscene the map's script plays when the payload is delivered; not every map has one.
+    pub arrival: Option<ArrivalCutscene>,
     /// Doors of the opening spawn areas (pins 222 and 223).
     pub attacker_doors: Vec<Id>,
     pub defender_doors: Vec<Id>,
@@ -1563,6 +1593,10 @@ fn read(data: &Path) -> anyhow::Result<Vec<Build>> {
                 anyhow::ensure!(loading.healing_volumes.iter().all(|volume| (3..=64).contains(&volume.polygon.len()) && volume.height > 0.
                     && volume.polygon.iter().flatten().chain([&volume.floor, &volume.height]).all(|n| n.is_finite() && n.abs() < 100000.)),
                     "invalid healing volumes for {} in {}", map.key, path.display());
+                anyhow::ensure!(loading.damage_volumes.as_ref().is_none_or(|damage| damage.tick_damage > 0. && damage.tick_ms > 0
+                    && damage.volumes.iter().all(|volume| (3..=64).contains(&volume.polygon.len()) && volume.height > 0.
+                        && volume.polygon.iter().flatten().chain([&volume.floor, &volume.height]).all(|n| n.is_finite() && n.abs() < 100000.))),
+                    "invalid damage volumes for {} in {}", map.key, path.display());
                 if let Some(occupy) = &loading.occupy {
                     let sector_count = loading.respawns.get("occupy").map_or(0, Vec::len);
                     anyhow::ensure!(map.modes.iter().any(|m| m == "occupy") && loading.spawns.contains_key("occupy")

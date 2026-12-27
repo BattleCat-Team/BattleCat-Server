@@ -82,18 +82,18 @@ const DROP_COST: f32 = 1.;
 pub fn load(data: &Path) -> anyhow::Result<()> {
     let mut maps = HashMap::new();
     for build in crate::build::all() {
-        let mut entries: Vec<(&str, &[[[f32; 4]; 3]])> = build.matchmaking.maps.iter()
-            .filter_map(|map| map.loading.as_ref().map(|loading| (map.key.as_str(), loading.kill_volumes.as_slice())))
+        let mut entries: Vec<_> = build.matchmaking.maps.iter()
+            .filter_map(|map| map.loading.as_ref().map(|loading| (map.key.as_str(), Some(loading))))
             .collect();
-        entries.push((PRACTICE, &[]));
-        for (key, kill_volumes) in entries {
+        entries.push((PRACTICE, None));
+        for (key, loading) in entries {
             let path = data.join("navigation").join(&build.name).join(format!("{key}.bcnav"));
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
             };
-            maps.insert((build.name.as_str(), key), Navigation::read_filtered(&bytes, kill_volumes).with_context(|| format!("invalid {}", path.display()))?);
+            maps.insert((build.name.as_str(), key), Navigation::read_filtered(&bytes, loading).with_context(|| format!("invalid {}", path.display()))?);
         }
     }
     MAPS.set(maps).map_err(|_| anyhow::anyhow!("navigation is already loaded"))
@@ -265,12 +265,13 @@ impl Navigation {
 
     #[cfg(test)]
     fn read(bytes: &[u8]) -> anyhow::Result<Self> {
-        Self::read_filtered(bytes, &[])
+        Self::read_filtered(bytes, None)
     }
 
     /// `BCNAV2\0\0`, u32 vertex count, Y-up vertices as three f32, u32 triangle count, triangles as three u32
     /// vertex indices, u32 link count, links as foot and top edges of two Y-up points each; all little-endian.
-    fn read_filtered(bytes: &[u8], kill_volumes: &[[[f32; 4]; 3]]) -> anyhow::Result<Self> {
+    /// Leaves out the floor in the map's kill and damage volumes.
+    fn read_filtered(bytes: &[u8], loading: Option<&crate::build::MapLoading>) -> anyhow::Result<Self> {
         let mut r = crate::wire::Reader::new(bytes);
         ensure!(r.bytes(8)? == b"BCNAV2\0\0", "not a BattleCat navigation file");
         let point = |r: &mut crate::wire::Reader| -> anyhow::Result<Point> {
@@ -291,10 +292,12 @@ impl Navigation {
                 *index = u32::from_le_bytes(r.bytes(4)?.try_into()?) as usize;
             }
             ensure!(triangle.iter().all(|&index| index < vertices.len()), "navigation vertex index out of range");
-            if !kill_volumes.is_empty() {
+            if let Some(loading) = loading {
                 let pts = triangle.map(|v| vertices[v]);
                 let centre = std::array::from_fn(|axis| (pts[0][axis] + pts[1][axis] + pts[2][axis]) / 3.);
-                let lethal = |p: Point| kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, p));
+                let lethal = |p: Point| loading.kill_volumes.iter().any(|rows| super::zone_control::inside_box(rows, p))
+                    || loading.damage_volumes.iter().flat_map(|damage| &damage.volumes)
+                        .any(|v| super::zone_control::inside_volume(&v.polygon, v.floor, v.height, p));
                 if lethal(centre) || pts.iter().any(|&p| lethal(p)) {
                     continue;
                 }

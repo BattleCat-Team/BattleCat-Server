@@ -502,7 +502,20 @@ impl Deployment {
         self.npc.catcher.is_some_and(|c| c.kill_on_hijack)
     }
 
-    /// Cancels a flying or hijacked deployment immediately.
+    /// Whether the owner's graph reports at `request` that they recalled the device. A hijacked one is not theirs.
+    pub fn recalled(&self, request: super::NodeFinished) -> bool {
+        self.instance == request.instance && self.taken_by.is_none()
+            && self.npc.recall.is_some_and(|recall| recall.node == request.node)
+    }
+
+    /// The cooldown after a recall: the normal one, or the shorter one while Legion has not found a target.
+    pub fn recall_delay(&self, refill: Option<crate::game::abilities::Refill>) -> u64 {
+        // Legion moves only once it has locked on.
+        let idle = self.npc.recall.and_then(|recall| recall.idle_cooldown_ms).filter(|_| self.pos == self.end.position);
+        idle.filter(|_| refill.is_none()).unwrap_or_else(|| self.refill_delay(refill))
+    }
+
+    /// Cancels a flying, hijacked or recalled deployment immediately.
     pub fn cancel(&mut self, now: u64) {
         self.health = 0.;
         self.expires_at = now;

@@ -2081,6 +2081,11 @@ impl Instance {
         let (scores, zone_control) = (flow.scores(), self.zone_control.is_some());
         let attacker = flow.attacker();
         if let Some(zones) = self.zone_control.as_mut() { zones.start_round(attacker); }
+        self.send_escort("escort-finish-end", |escort, member| {
+            let mut frames = escort.stop_finish(member.build, &member.ids);
+            frames.extend(escort.stop_arrival(member.build, &member.ids));
+            frames
+        });
         if let Some(escort) = self.escort.as_mut() { escort.start_round(attacker); }
         self.start_bomb_round(attacker);
         let piles = self.weapon_drops.clear();
@@ -3442,6 +3447,40 @@ impl Instance {
             self.log.event("kill-volume", json!({"instance": self.id, "conn": member.conn(), "position": feet}));
             self.damage_player(index, index, Id::NULL, PlayerHit { origin: feet, impact: feet, part: TargetPart::Body,
                 amount: f32::INFINITY, rewind: 0, melee: false, hard_headed: false });
+        }
+    }
+
+    /// Keeps a map volume's damaging status on the living players inside it. `combat_fields` starts its graph and ends it.
+    fn damage_volumes(&mut self) {
+        /// Status graphs read their duration once, when they start; leaving the volume ends the status.
+        const STATUS_MS: u64 = 3_600_000;
+        for index in 0..self.members.len() {
+            let seat = &mut self.members[index];
+            let member = &mut seat.member;
+            let Some(damage) = member.match_plan().and_then(|plan| plan.loading.damage_volumes.as_ref()) else { return };
+            let now = member.server_clock();
+            let gameplay = member.gameplay.as_mut().expect("a match member plays");
+            let player = &mut gameplay.player;
+            let feet = player.position.position;
+            let inside = player.alive() && damage.volumes.iter().any(|v| super::zone_control::inside_volume(&v.polygon, v.floor, v.height, feet));
+            let status = gameplay.combat_statuses.iter_mut().find(|status| status.kind == damage.status);
+            if !inside {
+                if let Some(status) = status { status.until = now; }
+                continue;
+            }
+            let hurts = now >= gameplay.volume_damage_at;
+            if hurts { gameplay.volume_damage_at = now + damage.tick_ms; }
+            if status.is_none() {
+                let status = super::skills::UserStatus { kind: damage.status, rule: player.inventory.instance(), item: Id::NULL, refill_ms: 0,
+                    graph: None, remaining_ms: STATUS_MS, until: now + STATUS_MS };
+                let frames = status.activate(member.build, LOCAL_PLAYER, &mut member.ids);
+                player.abilities.show_status(remote_player::Shown::Status(status));
+                gameplay.combat_statuses.push(status);
+                seat.send(("damage-volume", frames), &self.log);
+            }
+            if !hurts { continue; }
+            self.damage_player(index, index, Id::NULL, PlayerHit { origin: feet, impact: feet, part: TargetPart::Body,
+                amount: damage.tick_damage, rewind: 0, melee: false, hard_headed: false });
         }
     }
 
@@ -5901,6 +5940,51 @@ mod tests {
         instance.area_heal();
         assert!(health(&instance, 0) <= 34. + 2. * 4., "the status runs out within its renewal window after leaving");
         assert!(instance.members[0].member.gameplay.as_ref().unwrap().area_healing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn map_damage_volumes_hurt_everyone_inside_until_they_leave() {
+        use crate::game::match_world::{Placement, Plan};
+        let build = crate::build::season3();
+        let log = log("map-damage-volume");
+        let (outgoing, _queue) = channel(256);
+        let mut member = playing(1, &log);
+        member.team = Some(team::Team::Alpha);
+        member.started -= Duration::from_secs(10);
+        member.gameplay.as_mut().unwrap().plan = Some(Plan::admit(build, Id { low: 0, high: 7 }, Placement { party: false, searched: true, rating: None,
+            id: "00000000-0000-0000-0000-000000000007".into(), map: "esperanza".into(), mode: "escort".into(), playlist: None,
+            capacity: 2, roster_size: 1, roster_team_sizes: None, team: 0, slot: 0 }).unwrap());
+        let mut instance = instance(WorldKind::Match, None, vec![Seat { member, outgoing, slot: 0 }], &log);
+        instance.share();
+        let place = |instance: &mut Instance, position| instance.members[0].member.gameplay.as_mut().unwrap().player.position.position = position;
+        let state = |instance: &Instance| {
+            let gameplay = instance.members[0].member.gameplay.as_ref().unwrap();
+            (gameplay.player.health, gameplay.combat_statuses.iter().filter(|status| status.graph.is_some()).count(), gameplay.combat_statuses.len())
+        };
+        let step = |instance: &mut Instance, ms| {
+            instance.members[0].member.started -= Duration::from_millis(ms);
+            instance.damage_volumes();
+            instance.combat_fields();
+        };
+        let (gas, beside) = ([-1791.4, 0., 1187.], [-1791.4, 0., 1170.]);
+        place(&mut instance, beside);
+        step(&mut instance, 0);
+        let (full, ..) = state(&instance);
+        assert_eq!(state(&instance), (full, 0, 0));
+        place(&mut instance, gas);
+        step(&mut instance, 0);
+        assert_eq!(state(&instance), (full - 10., 1, 1), "the status, its graph and the first tick");
+        step(&mut instance, 100);
+        assert_eq!(state(&instance).0, full - 10., "one tick per half second");
+        step(&mut instance, 500);
+        assert_eq!(state(&instance), (full - 20., 1, 1));
+        place(&mut instance, beside);
+        step(&mut instance, 500);
+        assert_eq!(state(&instance), (full - 20., 0, 0), "leaving ends it");
+        place(&mut instance, gas);
+        for _ in 0..20 { step(&mut instance, 500); }
+        assert_eq!(state(&instance), (0., 0, 0), "it kills, once");
+        assert_eq!((instance.members[0].member.stats.deaths, instance.members[0].member.stats.kills), (1, 0));
     }
 
     #[tokio::test]

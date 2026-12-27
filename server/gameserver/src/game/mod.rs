@@ -6,6 +6,7 @@ pub mod bots;
 mod agent_state;
 pub mod admin;
 mod clock;
+mod cutscene;
 pub mod collision;
 pub mod connection;
 mod data_storage;
@@ -1065,6 +1066,16 @@ impl Member {
                     player.abilities.track_pending_field_position(player.position.position);
                     let frames = player.abilities.on_node_finished(self.build, request, &self.ids, server_clock, player.aiming);
                     (!frames.is_empty()).then_some(("skill-node-finished", frames))
+                }
+                Err(error) => self.rejected(event, error),
+            }
+        } else if Some(opcode) == events.skill_cancelled && self.gameplay.is_some() {
+            match skills::NodeFinished::parse_cancel(&event.message.body, world::LOCAL_PLAYER) {
+                Ok(request) => {
+                    // It counts even when its owner has just died: their graph has already let go of the device.
+                    let player = &mut self.gameplay.as_mut()?.player;
+                    player.abilities.recall_deployment(self.build, &mut player.inventory, request, &self.ids, server_clock)
+                        .map(|frames| ("deployment-recalled", frames))
                 }
                 Err(error) => self.rejected(event, error),
             }

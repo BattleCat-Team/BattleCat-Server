@@ -3,14 +3,7 @@
 //! a soldier builds its character from the equipped outfit.
 
 use crate::{build::Build, content::Spawn, wire::{Id, IdTable, Reader, Writer}};
-use super::{events, npc::PLAYER_ROLE, player::Appearance, remote_player::{self, RemotePlayer}};
-
-/// Cutscene commands (Xbox `142148ed0`, S3 `142e2c0`); other values set the cutscene's state. The component starts
-/// every registered cutscene at state 0 and plays one only from states 1 and 2.
-const AVAILABLE: u8 = 1;
-const STOP: u8 = 3;
-/// Queues the cutscene: the client plays the nearest sequence entity using it once its timeline is loaded.
-const PLAY: u8 = 4;
+use super::{cutscene, events, npc::PLAYER_ROLE, player::Appearance, remote_player::{self, RemotePlayer}};
 
 /// Arena's stage point lies 4 mm inside the platform's collision; a soldier created there falls through to the floor
 /// 3 m below, from where the cutscene would blend it in.
@@ -35,33 +28,17 @@ pub fn stand_in(build: &Build, stage: Spawn, appearance: &Appearance, entity: Id
 }
 
 /// Plays the cutscene with the stand-in bound to its agent slot.
-pub fn play(build: &Build, cutscene: Id, stand_in: Id, ids: &mut IdTable) -> Vec<u8> {
-    let mut frames = events::announce(build, ids, &[cutscene]);
-    frames.extend(change(build, ids, cutscene, AVAILABLE, None));
-    frames.extend(change(build, ids, cutscene, PLAY, Some(stand_in)));
+pub fn play(build: &Build, scene: Id, stand_in: Id, ids: &mut IdTable) -> Vec<u8> {
+    let mut frames = events::announce(build, ids, &[scene]);
+    frames.extend(cutscene::play(build, scene, &[], &[stand_in], ids));
     frames
 }
 
 /// Ends the scene and removes its stand-in.
-pub fn hide(build: &Build, cutscene: Id, stand_in: Id, ids: &IdTable) -> Vec<u8> {
-    let mut frames = change(build, ids, cutscene, STOP, None);
+pub fn hide(build: &Build, scene: Id, stand_in: Id, ids: &IdTable) -> Vec<u8> {
+    let mut frames = cutscene::stop(build, scene, ids);
     frames.extend(events::remove_entity(build, stand_in, ids));
     frames
-}
-
-fn change(build: &Build, ids: &IdTable, cutscene: Id, command: u8, agent: Option<Id>) -> Vec<u8> {
-    let mut w = Writer::with_ids(ids);
-    w.id(cutscene);
-    w.byte(command);
-    w.boolean(agent.is_some());
-    if let Some(agent) = agent {
-        // RShared_SequenceBindings (Xbox `14189ac90`): external props in order, then agents; the first agent fills
-        // the sequence's first `Agent:AgentSlot`.
-        w.uint(0);
-        w.uint(1);
-        w.id(agent);
-    }
-    w.into_message(build.events.cutscene_change.expect("a build with an MVP scene"))
 }
 
 /// The target and sender are match agents, followed by the chosen emoji resource.
@@ -173,7 +150,7 @@ mod tests {
             let messages = messages(&play(build, cutscene, stand_in, &mut ids));
             let index = |id: Id| ids.index(id).unwrap() as u8;
             let cutscenes: Vec<_> = messages.iter().filter(|m| Some(m.opcode) == build.events.cutscene_change).map(|m| m.body.clone()).collect();
-            assert_eq!(cutscenes, [vec![index(cutscene), AVAILABLE, 0], vec![index(cutscene), PLAY, 1, 0, 1, index(stand_in)]]);
+            assert_eq!(cutscenes, [vec![index(cutscene), 1, 0], vec![index(cutscene), 4, 1, 0, 1, index(stand_in)]]);
         }
     }
 }
