@@ -25,6 +25,9 @@
     <None Include="src\ballot.cjs">
       <Filter>src</Filter>
     </None>
+    <None Include="src\chat-log.cjs">
+      <Filter>src</Filter>
+    </None>
     <None Include="src\console.cjs">
       <Filter>src</Filter>
     </None>
@@ -128,6 +131,9 @@
       <Filter>src</Filter>
     </None>
     <None Include="test\ballot.test.cjs">
+      <Filter>test</Filter>
+    </None>
+    <None Include="test\chat-log.test.cjs">
       <Filter>test</Filter>
     </None>
     <None Include="test\chat.test.cjs">
